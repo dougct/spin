@@ -1,0 +1,13 @@
+never  {    /* <>(X p) */
+T0_init:
+	do
+	:: (1) -> goto accept_S0
+	:: (1) -> goto T0_init
+	od;
+accept_S0:
+	do
+	:: atomic { ((p)) -> assert(!((p))) }
+	od;
+accept_all:
+	skip
+}

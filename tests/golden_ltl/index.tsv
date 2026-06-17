@@ -23,3 +23,41 @@ e01e11d0b210	[]<>p -> <>[]q
 ca7b7cf62ca6	(p U q) U r
 61d1b171672b	p U (q U r)
 0442622d6fa7	[]((p && !q) -> (p U (q || r)))
+fd6998415cd9	(a U b) V c
+2a354ffecb2f	<> false
+7da33d0390e4	[] false
+7baa30b5be45	!<>p
+9666e7dbeb8c	![]p
+166df5f91880	<>(<>p && q)
+bba430b78848	<>(p && q)
+d5bf0f2b0ddc	<>(p -> []q)
+80bbfbc15fe3	<>[](p || q)
+17954c28dc60	<>[]p || []<>q
+c271dd4f4611	<>p && []q
+ce89155b098c	[]([]p -> q)
+8387489372aa	[](p -> []q)
+5f272283cb57	[](p || q)
+8a6e2c7b63db	[]<>(p && q)
+752b3dfead8a	[]<>p && <>[]q
+b7ee6b49214b	[]<>p -> []<>q
+5b6f6e9bcf4a	p -> (q -> r)
+4077aeceee8b	[](p -> (q U r))
+2624016e03b6	!(p U q)
+8ef1948963d3	[](p U q)
+836c42c834ec	(p U q) && (r U s)
+4dcec50cfe31	p U q || r U s
+a94c1a4b7666	!(p V q)
+317cc29d8ab8	(p V q) U r
+4a51ddf98f92	p V (q V r)
+f19ff10e77dd	<>(p && X q)
+0cdfc7e05a36	[](!p || X q)
+5510cfb71dbe	[](p -> X q)
+a9b0759fdb02	<> true
+efdcc88a1ba2	[] true
+a7f19fb10f34	true U (p && q)
+ae7e7bbec2ab	<>(X p)
+51de6ecf2388	[](X p)
+5189cdc7a1ba	X (p U q)
+6975b18f8a67	X true
+9ce1c2959c26	X X p
+bd6cb3672e16	X X X p

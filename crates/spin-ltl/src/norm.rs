@@ -213,15 +213,22 @@ pub fn anywhere(tok: NodeType, srch: &Node, in_: Option<&Node>) -> bool {
     }
 }
 
-/// Collect the operands of a right-linked `tok` chain (flatten nested `tok`).
-fn collect(tok: NodeType, n: Node, out: &mut Vec<Node>) {
-    if n.ntyp == tok {
-        let (l, r) = (*n.lft.expect("chain lft"), *n.rgt.expect("chain rgt"));
-        collect(tok, l, out);
-        collect(tok, r, out);
-    } else {
-        out.push(n);
+/// Collect the top-level cells of the `addcan` list: follow only the right
+/// spine, so a same-token left child remains one cell,
+/// matching `k1 = (m->ntyp == tok) ? m->lft : m` in `Canonical`.
+fn collect_addcan_cells(tok: NodeType, mut n: Node) -> Vec<Node> {
+    let mut out = Vec::new();
+    loop {
+        if n.ntyp == tok {
+            let (l, r) = (*n.lft.expect("chain lft"), *n.rgt.expect("chain rgt"));
+            out.push(l);
+            n = r;
+        } else {
+            out.push(n);
+            break;
+        }
     }
+    out
 }
 
 /// Rebuild a right-linked `tok` chain from operands (in order).
@@ -234,20 +241,93 @@ fn rebuild(tok: NodeType, mut ops: Vec<Node>) -> Node {
     acc
 }
 
-/// `Canonical` (tl_rewrt.c): if `n` is an AND/OR, flatten it, sort operands by
-/// their `do_dump` string, dedup, drop truth-identities, and apply absorption
-/// (`a && (a||b) == a`, `a || (a&&b) == a`). Otherwise return `n` unchanged.
+fn insert_at(tok: NodeType, ptr: Node, n: Node, s: &str) -> Node {
+    match s.cmp(&do_dump(&ptr)) {
+        std::cmp::Ordering::Equal => ptr,
+        std::cmp::Ordering::Less => Node::bin(tok, n, ptr),
+        std::cmp::Ordering::Greater => Node::bin(tok, ptr, n),
+    }
+}
+
+fn insert_after_prev(tok: NodeType, prev: Node, n: Node, s: &str) -> Node {
+    let Node {
+        ntyp,
+        sym,
+        lft,
+        rgt,
+    } = prev;
+    debug_assert_eq!(ntyp, tok);
+
+    let left = *lft.expect("chain lft");
+    let right = *rgt.expect("chain rgt");
+    let new_right = if right.ntyp == tok {
+        let right_left = right.left();
+        match s.cmp(&do_dump(right_left)) {
+            std::cmp::Ordering::Equal => right,
+            std::cmp::Ordering::Less => insert_at(tok, right, n, s),
+            std::cmp::Ordering::Greater => insert_after_prev(tok, right, n, s),
+        }
+    } else {
+        insert_at(tok, right, n, s)
+    };
+
+    Node {
+        ntyp,
+        sym,
+        lft: Some(Box::new(left)),
+        rgt: Some(Box::new(new_right)),
+    }
+}
+
+/// Exact port of `addcan`: flatten recursively by visiting the right branch
+/// before the left branch, then insert each operand into the right-linked
+/// canonical tree. This is intentionally not the same as flatten+sort: the C
+/// insertion path sometimes compares the new operand with the whole tail
+/// subtree, and that tree shape is observable in later `DoDump`/cache hits.
+fn insert_can(tok: NodeType, can: Option<Node>, n: Node) -> Node {
+    let Some(cur) = can else {
+        return n;
+    };
+
+    let s = do_dump(&n);
+    if cur.ntyp != tok {
+        return insert_at(tok, cur, n, &s);
+    }
+
+    let left_key = do_dump(cur.left());
+    match s.as_str().cmp(left_key.as_str()) {
+        std::cmp::Ordering::Equal => cur,
+        std::cmp::Ordering::Less => Node::bin(tok, n, cur),
+        std::cmp::Ordering::Greater => insert_after_prev(tok, cur, n, &s),
+    }
+}
+
+fn addcan(tok: NodeType, n: Node, can: &mut Option<Node>) {
+    if n.ntyp == tok {
+        let (l, r) = (*n.lft.expect("chain lft"), *n.rgt.expect("chain rgt"));
+        addcan(tok, r, can);
+        addcan(tok, l, can);
+        return;
+    }
+
+    *can = Some(insert_can(tok, can.take(), n));
+}
+
+/// `Canonical` (tl_rewrt.c): if `n` is an AND/OR, flatten it via `addcan`
+/// (sorted insertion — NOT a plain flatten+sort: the C insertion's tree shape is
+/// observable in later `do_dump`/cache results), then drop truth-identities and
+/// apply absorption (`a && (a||b) == a`, `a || (a&&b) == a`). Otherwise return
+/// `n` unchanged.
 pub fn canonical_node(n: Node) -> Node {
     let tok = n.ntyp;
     if tok != NodeType::And && tok != NodeType::Or {
         return n;
     }
 
-    // addcan: flatten + sort-by-DoDump + dedup.
-    let mut ops = Vec::new();
-    collect(tok, n, &mut ops);
-    ops.sort_by_cached_key(do_dump);
-    ops.dedup_by(|a, b| do_dump(a) == do_dump(b));
+    // addcan: flatten + sorted insertion + dedup.
+    let mut can = None;
+    addcan(tok, n, &mut can);
+    let ops = collect_addcan_cells(tok, can.expect("Canonical: addcan produced no operands"));
 
     let (true_t, false_t) = (NodeType::True, NodeType::False);
     let mut dflt: Option<Node> = None;

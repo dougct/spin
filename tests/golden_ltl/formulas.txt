@@ -35,3 +35,43 @@ true U p
 (p U q) U r
 p U (q U r)
 []((p && !q) -> (p U (q || r)))
+
+# --- extended coverage (Dwyer-style patterns, nesting, constants, twocases) ---
+(a U b) V c
+<> false
+[] false
+!<>p
+![]p
+<>(<>p && q)
+<>(p && q)
+<>(p -> []q)
+<>[](p || q)
+<>[]p || []<>q
+<>p && []q
+[]([]p -> q)
+[](p -> []q)
+[](p || q)
+[]<>(p && q)
+[]<>p && <>[]q
+[]<>p -> []<>q
+p -> (q -> r)
+[](p -> (q U r))
+!(p U q)
+[](p U q)
+(p U q) && (r U s)
+p U q || r U s
+!(p V q)
+(p V q) U r
+p V (q V r)
+<>(p && X q)
+[](!p || X q)
+[](p -> X q)
+<> true
+[] true
+true U (p && q)
+<>(X p)
+[](X p)
+X (p U q)
+X true
+X X p
+X X X p

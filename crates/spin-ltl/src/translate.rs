@@ -10,7 +10,7 @@
 use crate::ast::{Node, NodeType};
 use crate::norm::{anywhere, do_dump_opt, isequal};
 use crate::parser::parse;
-use crate::rewrite::rewrite;
+use crate::rewrite::{rewrite, right_linked};
 
 /// Translate an LTL formula to a never claim, matching `spin -f <formula>`.
 pub fn translate(formula: &str) -> Result<String, String> {
@@ -357,7 +357,7 @@ impl Translator {
     }
 
     fn mk_red(&mut self, n: &Node) {
-        let n = rewrite(n.clone()); // right_linked + canonical
+        let n = right_linked(n.clone());
         for i in 0..self.nodes_set.len() {
             if !self.nodes_set[i].outgoing.is_empty()
                 && has_clause(NodeType::True /*tok 0*/, &self.nodes_set[i], &n, true)
@@ -371,7 +371,7 @@ impl Translator {
     }
 
     fn mk_grn(&mut self, n: &Node) {
-        let mut cur = rewrite(n.clone());
+        let mut cur = right_linked(n.clone());
         loop {
             for i in 0..self.nodes_set.len() {
                 if !self.nodes_set[i].outgoing.is_empty()
@@ -547,7 +547,7 @@ fn has_clause(tok: NodeType, p: &Graph, n: &Node, red: bool) -> bool {
                 tok
             };
             for q in &p.other {
-                let qq = rewrite(q.clone());
+                let qq = right_linked(q.clone());
                 if anywhere(search_tok, n, Some(&qq)) {
                     return true;
                 }

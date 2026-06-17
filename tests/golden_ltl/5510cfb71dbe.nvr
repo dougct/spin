@@ -1,0 +1,14 @@
+never  {    /* [](p -> X q) */
+accept_init:
+T0_init:
+	do
+	:: (1) -> goto accept_S4
+	:: (! ((p))) -> goto T0_init
+	od;
+accept_S4:
+T0_S4:
+	do
+	:: ((q)) -> goto accept_S4
+	:: (! ((p)) && (q)) -> goto T0_init
+	od;
+}

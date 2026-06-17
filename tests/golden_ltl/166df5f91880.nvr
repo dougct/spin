@@ -1,0 +1,15 @@
+never  {    /* <>(<>p && q) */
+T0_init:
+	do
+	:: atomic { ((p) && (q)) -> assert(!((p) && (q))) }
+	:: ((q)) -> goto T0_S4
+	:: (1) -> goto T0_init
+	od;
+T0_S4:
+	do
+	:: atomic { ((p)) -> assert(!((p))) }
+	:: (1) -> goto T0_S4
+	od;
+accept_all:
+	skip
+}

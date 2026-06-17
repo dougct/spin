@@ -6,6 +6,7 @@
 //! `Canonical` AND/OR flatten-and-sort to Step 2.4 (its consumer is `trans`).
 
 use crate::ast::{Node, NodeType};
+use crate::norm::canonical_node;
 
 /// The `rewrite(n)` macro from `tl.h`: `canonical(right_linked(n))`.
 pub fn rewrite(n: Node) -> Node {
@@ -30,13 +31,13 @@ pub fn right_linked(mut n: Node) -> Node {
     n
 }
 
-/// Port of `canonical`: structurally recurse the (right-linked) tree. The
-/// pointer-dedup cache (`in_cache`/`cached`, `tl_cache.c`) is added in Step 2.6;
-/// without it this is a structural recursion.
+/// Port of `canonical`: canonicalize children bottom-up, then apply
+/// [`canonical_node`] (`Canonical`) at this node. The `tl_cache.c` memoization
+/// cache is omitted (it returns the same value, so it affects speed not output).
 pub fn canonical(mut n: Node) -> Node {
     n.rgt = n.rgt.map(|r| Box::new(canonical(*r)));
     n.lft = n.lft.map(|l| Box::new(canonical(*l)));
-    n
+    canonical_node(n)
 }
 
 /// The `Not(a)` macro from `tl.h`: `push_negation(tl_nn(NOT, a, ZN))`.

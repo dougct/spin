@@ -221,11 +221,12 @@ mod tests {
 
     #[test]
     fn equiv_expands() {
-        // p <-> q => (p && q) || (!p && !q)
+        // p <-> q => (p && q) || (!p && !q), then Canonical sorts the OR operands
+        // by their do_dump string ("&!q!p" < "&qp"), giving (!p && !q) || (p && q).
         let expect = Node::bin(
             NodeType::Or,
-            Node::bin(NodeType::And, p(), q()),
             Node::bin(NodeType::And, np("p"), np("q")),
+            Node::bin(NodeType::And, p(), q()),
         );
         assert_eq!(parse("p <-> q").unwrap(), expect);
     }

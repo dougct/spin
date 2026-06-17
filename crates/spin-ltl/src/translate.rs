@@ -1,11 +1,54 @@
 //! LTL → never-claim translation: the GPVW tableau (`tl_trans.c`), Büchi
 //! optimization + emission (`tl_buchi.c`), and the driver glue (`tl_main.c`).
 //!
-//! This is a faithful port; correctness is judged by byte-identical output
-//! against the frozen oracle (`spin -f`). Heavy global state and raw-pointer
-//! graphs in C become a single [`Translator`] with `Vec`-based obligation lists
-//! (the C `->nxt` lists) and name-based graph/state lookup. Memory management
-//! (`releasenode`/the cache) is handled by Rust ownership and omitted.
+//! # What this does
+//!
+//! Given a normalized LTL formula (from [`crate::parser`], already simplified to
+//! the leaf operators `PREDICATE/TRUE/FALSE/NOT/AND/OR/U/V/NEXT`), produce the
+//! ProMeLa `never { ... }` claim that the C `spin -f` emits, **byte-for-byte**.
+//!
+//! # Algorithm (Gerth–Peled–Vardi–Wolper tableau)
+//!
+//! The translation builds a graph of *tableau nodes* ([`Graph`]), then converts
+//! that graph into a Büchi automaton ([`State`]/[`Transition`]) and prints it.
+//!
+//! Each tableau node carries four obligation lists (the C `->nxt` chains, here
+//! `Vec<Node>`):
+//!   * `new`  — obligations still to be decomposed for the *current* time step,
+//!   * `old`  — obligations already decomposed and committed to *now*,
+//!   * `next` — obligations that must hold in the *successor* (the `X` part),
+//!   * `incoming` — names of predecessor nodes (edges point here from there).
+//!
+//! [`Translator::trans`] drives the whole pipeline:
+//!   1. [`twocases`] — pre-combine `[]a && []b == [](a&&b)` and `<>a || <>b ==
+//!      <>(a||b)` (one structural pass).
+//!   2. Seed one node whose `new` is the formula, `incoming = [init]`, and run
+//!      the worklist: pop a node, [`Translator::expand_g`] it until its `new` is
+//!      empty, at which point [`Translator::not_new`] either merges it into an
+//!      existing node (same `old`/`next` signature) or records it.
+//!   3. [`Translator::fixinit`] adds the distinguished `init` start node and
+//!      turns each node's `incoming` list into the predecessors' `outgoing`.
+//!   4. [`Translator::liveness`] colours nodes red/green per `U` sub-formula for
+//!      the acceptance (Streett→Büchi) construction.
+//!   5. [`Translator::mkbuchi`] walks the node graph and emits Büchi
+//!      states/transitions ([`Translator::addtrans`]), then [`Translator::fsm_print`]
+//!      optimizes (merge equivalent states/transitions) and writes the claim.
+//!
+//! # Faithfulness notes
+//!
+//! Correctness is judged ONLY by matching the frozen oracle, so every ordering,
+//! list direction, and naming choice mirrors C exactly (see the per-function
+//! comments — e.g. `nodes_set` is *prepended*, `addtrans`/`trans` lists are
+//! prepended and printed in reverse). Heavy C global state and raw-pointer
+//! graphs become one [`Translator`] with `Vec` lists and name-based lookup;
+//! `releasenode` is handled by Rust ownership.
+//!
+//! Known gap (see `plans/codex-ltl-remaining.md`): C's pointer *sharing* plus
+//! the `tl_cache.c` memoization can freeze a non-canonical intermediate AND/OR
+//! shape during expansion, which our clone-based deterministic [`crate::norm`]
+//! canonicalization does not reproduce. On rare deeply-nested formulas this
+//! changes how many transient nodes [`Translator::not_new`] merges, yielding a
+//! semantically-equivalent claim with different state numbering / disjunct order.
 
 use crate::ast::{Node, NodeType};
 use crate::norm::{anywhere, do_dump_opt, isequal};
@@ -337,14 +380,25 @@ impl Translator {
     }
 
     // ----- acceptance (liveness) -----
+    //
+    // Each `U` (until) sub-formula is an "eventuality" that must eventually be
+    // discharged, so it needs a Büchi acceptance class. `liveness` walks the
+    // original formula assigning each `U` a class number (`red_cnt`), and for
+    // each class colours the graph nodes:
+    //   * RED   (`isred`) — nodes whose obligations still owe this `U` (the `U`
+    //                       itself is pending in them),
+    //   * GREEN (`isgrn`) — nodes that discharge it (its right-hand side holds).
+    // `mkbuchi`/`set_prefix` later turn these colours into the `accept_`/`T<n>_`
+    // state prefixes (the Streett→Büchi "counting" construction).
 
+    /// `liveness`: assign an acceptance class to every `U` and colour the graph.
     fn liveness(&mut self, n: &Node) {
         match n.ntyp {
             NodeType::Next => self.liveness(n.left()),
             NodeType::Until => {
-                self.red_cnt += 1;
-                self.mk_red(n);
-                self.mk_grn(n.right());
+                self.red_cnt += 1; // new acceptance class for this eventuality
+                self.mk_red(n); // nodes still owing this U
+                self.mk_grn(n.right()); // nodes discharging it
                 self.liveness(n.left());
                 self.liveness(n.right());
             }
@@ -356,6 +410,10 @@ impl Translator {
         }
     }
 
+    /// `mk_red`: tag every outgoing node whose `Other` obligations still contain
+    /// `n` (the pending `U`) with the current acceptance class. Note: uses
+    /// `right_linked` (NOT full `rewrite`), matching tl_trans.c — the clause
+    /// search compares against un-canonicalized obligations.
     fn mk_red(&mut self, n: &Node) {
         let n = right_linked(n.clone());
         for i in 0..self.nodes_set.len() {
@@ -434,6 +492,14 @@ impl Translator {
         }
     }
 
+    /// `set_prefix`: choose a target state's name prefix in the Streett→Büchi
+    /// "counting" construction. A run cycles through acceptance classes `0..Max_Red`;
+    /// `count` is the class this state is currently waiting on. The prefix encodes
+    /// the next class still owed:
+    ///   * no eventualities at all  -> `accept` (everything is accepting),
+    ///   * already past the last class (`count >= Max_Red`) -> `T0` (wrap to 0),
+    ///   * otherwise advance by [`choueka`] over the classes the target already
+    ///     satisfies; if that reaches the last class -> `accept`, else `T<n>`.
     fn set_prefix(&self, count: i32, r2: usize) -> (String, i32) {
         if self.lab_cnt == 0 || self.max_red == 0 {
             ("accept".to_string(), 0)
@@ -449,6 +515,10 @@ impl Translator {
         }
     }
 
+    /// `choueka`: from class `count`, count how many consecutive classes the
+    /// target node `p` already discharges (GREEN, or simply not RED) — i.e. how
+    /// far the run's class counter can advance in one hop. Stops at the first
+    /// class the node still owes (RED and not GREEN).
     fn choueka(&self, p: usize, count: i32) -> i32 {
         let g = &self.nodes_set[p];
         let mut incr_cnt = 0;
@@ -1020,6 +1090,17 @@ impl Translator {
         self.total += 1;
     }
 
+    /// `fsm_print`: optimize the Büchi automaton and emit the `never` claim.
+    /// The optimization order mirrors tl_buchi.c exactly (it affects output):
+    ///   1. `clutter` — drop contradictory transitions (`q && !q`); `T0_init`
+    ///      becomes accepting when there are no eventualities (`Max_Red == 0`).
+    ///   2. `mergestates(0)` — collapse structurally-identical states.
+    ///   3. print the header `never  {    /* <formula> */`.
+    ///   4. fixpoint loop: re-mark reachable (`Dfs`), `mergetrans` (OR-combine
+    ///      transitions to the same target), `mergestates(1)` — until stable.
+    ///   5. `buckyballs` — merge mutually-pointing / shared-exit states.
+    ///   6. emit `accept_init`, the init state first, then the rest; finally the
+    ///      `accept_all` sink if any transition reaches it.
     fn fsm_print(&mut self) {
         self.clutter(); // tl_clutter == 1 for `spin -f`
         if let Some(bi) = self.findstate("T0_init") {
@@ -1034,6 +1115,8 @@ impl Translator {
         self.emit(&uform);
         self.emit(" */\n");
 
+        // Fixpoint: merging transitions can make more states equivalent, and
+        // vice versa, so repeat until mergestates finds nothing.
         loop {
             self.clr_reach();
             let b = self.findstate("T0_init");

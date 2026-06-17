@@ -1,0 +1,62 @@
+name: spin-rs
+
+# Oracle-driven differential CI for the Rust reimplementation of Spin.
+# The frozen C `spin` is the golden oracle; every gate diffs against it.
+
+on:
+  push:
+    branches: [ spin-rs-migration, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  oracle-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build deps (C oracle + yacc)
+        run: sudo apt-get update && sudo apt-get install -y gcc byacc
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Build and freeze the C oracle
+        run: bash tools/oracle/build_oracle.sh
+
+      - name: Capture oracle golden outputs
+        run: bash tools/oracle/capture_golden.sh
+
+      # Self-equivalence baseline: the oracle compared against its own captured
+      # golden must be 100% MATCH in every mode. This proves the harness itself
+      # is deterministic before any candidate is measured against it.
+      - name: Self-equivalence (oracle vs oracle)
+        run: |
+          for mode in pp sim gen; do
+            bash tools/oracle/diff_all.sh tools/oracle/spin-oracle "$mode"
+          done
+
+      # --- Rust crates (present once Phase 1 lands) ---
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo build (release)
+        run: cargo build --workspace --release
+
+      - name: cargo test
+        run: cargo test --workspace
+
+      # spin-rs vs oracle. Currently informational: the candidate only reaches
+      # equivalence per phase (pp at Phase 6, sim at Phase 7, gen at Phase 8).
+      # Flip continue-on-error to false as each mode goes green.
+      - name: Differential — spin-rs vs oracle
+        continue-on-error: true
+        run: |
+          for mode in pp sim gen; do
+            bash tools/oracle/diff_all.sh target/release/spin "$mode" || true
+          done

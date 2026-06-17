@@ -1,0 +1,37 @@
+# LTL formula corpus for the spin-ltl differential tests (one formula per line).
+# Lines starting with # or blank are ignored. Each formula is translated by the
+# frozen oracle (`spin -f`) into a never-claim golden under tests/golden_ltl/,
+# named <sha1-12>.nvr; the formula<->file mapping is recorded in index.tsv.
+#
+# Note: weak-until (W) is intentionally absent — `spin -f` does not accept it.
+
+# --- single operators ---
+[]p
+<>q
+X p
+!p
+p U q
+p V q
+p -> q
+p <-> q
+p && q
+p || q
+true
+false
+
+# --- common idioms ---
+[]<>p
+<>[]p
+[](p -> <>q)
+<>(p && []q)
+[]!(p && q)
+<>(p -> X q)
+true U p
+
+# --- nesting / edge cases ---
+!(p && X q)
+!(<>p)
+[]<>p -> <>[]q
+(p U q) U r
+p U (q U r)
+[]((p && !q) -> (p U (q || r)))

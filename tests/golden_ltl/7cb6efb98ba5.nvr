@@ -1,0 +1,9 @@
+never  {    /* false */
+accept_init:
+T0_init:
+	do
+	:: atomic { (false) -> assert(!(false)) }
+	od;
+accept_all:
+	skip
+}

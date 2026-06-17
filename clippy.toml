@@ -1,0 +1,4 @@
+# Clippy configuration. Warnings are denied in CI via:
+#   cargo clippy --workspace --all-targets -- -D warnings
+# Keep lint suggestions consistent with the toolchain we build against.
+msrv = "1.95"

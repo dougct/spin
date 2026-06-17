@@ -1,0 +1,31 @@
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		queue 2 (sender): [ack0]
+		queue 1 (receiver): 
+200:	proc  1 (Receiver:1) /home/dougct/Spin/Examples/abp.pml:28 (state 12)
+200:	proc  0 (Sender:1) /home/dougct/Spin/Examples/abp.pml:23 (state 22)
+2 processes created

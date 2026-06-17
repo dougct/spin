@@ -1,0 +1,11 @@
+ltl invariant: [] ((! ((P@CS))) || ((mutex==1)))
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		turn[0] = 0
+		turn[1] = 1
+		mutex = 1
+		CS = 0
+200:	proc  1 (P:1) /home/dougct/Spin/Examples/LTL/bakery.pml:14 (state 5)
+200:	proc  0 (P:1) /home/dougct/Spin/Examples/LTL/bakery.pml:8 (state 7)
+2 processes created

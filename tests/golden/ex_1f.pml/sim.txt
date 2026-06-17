@@ -1,0 +1,4 @@
+      timeout
+#processes: 1
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:9 (state 3)
+1 process created

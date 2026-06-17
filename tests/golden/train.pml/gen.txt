@@ -1,0 +1,12 @@
+ltl c1: [] (<> ((gate@Occupied)))
+ltl c2: [] (<> ((train[0]@Crossed)))
+ltl c3: [] (<> (((train[0]@Crossed)) && ((train[1]@Stopped))))
+ltl c4: [] (<> (((((train[0]@Crossed)) && ((train[1]@Stopped))) && ((train[2]@Stopped))) && ((train[3]@Stopped))))
+ltl c5: [] ((((((train[0]@Crossed)+(train[1]@Crossed))+(train[2]@Crossed))+(train[3]@Crossed))<=1))
+ltl c6: [] ((len(list)<4))
+ltl c7: [] ((! (((gate@Add1)) || ((gate@Add2)))) || ((len(list)<4)))
+ltl c8: (! ([] ((train[0]@Approaching)))) || (<> ((train[0]@Crossed)))
+  the model contains 8 never claims: c8, c7, c6, c5, c4, c3, c2, c1
+  only one claim is used in a verification run
+  choose which one with ./pan -a -N name (defaults to -N c1)
+  or use e.g.: spin -search -ltl c1 /home/dougct/Spin/Examples/LTL/train.pml

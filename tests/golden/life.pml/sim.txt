@@ -1,0 +1,98 @@
+      |      .      .      .      .      .      |
+      |      .      .      .      .      .      |
+      |      .      +      +      +      .      |
+      |-------------
+depth-limit (-u200 steps) reached
+#processes: 17
+		board[0] = 0
+		board[1] = 0
+		board[2] = 0
+		board[3] = 0
+		board[4] = 0
+		board[5] = 0
+		board[6] = 0
+		board[7] = 0
+		board[8] = 0
+		board[9] = 0
+		board[10] = 0
+		board[11] = 0
+		board[12] = 0
+		board[13] = 0
+		board[14] = 0
+		board[15] = 0
+		board[16] = 0
+		board[17] = 0
+		board[18] = 0
+		board[19] = 0
+		board[20] = 0
+		board[21] = 0
+		board[22] = 0
+		board[23] = 0
+		board[24] = 0
+		board[25] = 0
+		board[26] = 0
+		board[27] = 0
+		board[28] = 0
+		board[29] = 0
+		board[30] = 0
+		board[31] = 0
+		board[32] = 0
+		board[33] = 0
+		board[34] = 0
+		board[35] = 0
+		board[36] = 1
+		board[37] = 1
+		board[38] = 1
+		board[39] = 0
+		board[40] = 0
+		board[41] = 0
+		board[42] = 0
+		board[43] = 0
+		board[44] = 0
+		board[45] = 0
+		board[46] = 0
+		board[47] = 0
+		board[48] = 0
+		board[49] = 0
+		board[50] = 0
+		board[51] = 0
+		board[52] = 0
+		board[53] = 0
+		board[54] = 0
+		board[55] = 0
+		board[56] = 0
+		board[57] = 0
+		board[58] = 0
+		board[59] = 0
+		board[60] = 0
+		board[61] = 0
+		board[62] = 0
+		board[63] = 0
+		board[64] = 0
+		board[65] = 0
+		board[66] = 0
+		board[67] = 0
+		board[68] = 0
+		board[69] = 0
+		board[70] = 0
+		board[71] = 0
+		moveall = 0
+		which = 1
+200:	proc 16 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 15 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 14 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 13 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 12 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 11 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc 10 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  9 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  8 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  7 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  6 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  5 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  4 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  3 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  2 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  1 (cell:1) /home/dougct/Spin/Examples/life.pml:38 (state 42)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/life.pml:28 (state 40)
+17 processes created

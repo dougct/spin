@@ -1,0 +1,7 @@
+ltl p1: ((! ((len(flow_to_ses[1])>0))) || (flow_to_ses[1]?[white])) U (flow_to_ses[1]?[red])
+ltl p2: (! (flow_to_ses[1]?[blue])) U (flow_to_ses[1]?[red])
+ltl p3: <> (flow_to_ses[1]?[blue])
+  the model contains 3 never claims: p3, p2, p1
+  only one claim is used in a verification run
+  choose which one with ./pan -a -N name (defaults to -N p1)
+  or use e.g.: spin -search -ltl p1 /home/dougct/Spin/Examples/LTL/pftp.pml

@@ -1,0 +1,19 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 7
+		queue 5 (pres_to_ses[0]): [abort][abort]
+		queue 6 (pres_to_ses[1]): 
+		queue 7 (ses_to_pres[0]): 
+		queue 8 (ses_to_pres[1]): 
+		queue 1 (ses_to_flow[0]): 
+		queue 2 (ses_to_flow[1]): 
+		queue 2 (flow_to_ses[0]): 
+		queue 1 (flow_to_ses[1]): 
+200:	proc  6 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:12 (state 9)
+200:	proc  5 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:22 (state 23)
+200:	proc  4 (session:1) /home/dougct/Spin/Examples/Book_1991/p347.session.prog.h:33 (state 22)
+200:	proc  3 (session:1) /home/dougct/Spin/Examples/Book_1991/p347.session.prog.h:92 (state 62)
+200:	proc  2 (present:1) /home/dougct/Spin/Examples/Book_1991/p347.pres.sim.h:23 (state 16) <valid end state>
+200:	proc  1 (present:1) /home/dougct/Spin/Examples/Book_1991/p347.pres.sim.h:10 (state 13)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p347.pftp.ses5.pml:19 (state 10) <valid end state>
+7 processes created

@@ -1,0 +1,1 @@
+ltl invariant: [] ((! ((P@CS))) || ((mutex==1)))

@@ -1,0 +1,16 @@
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+spin: /home/dougct/Spin/Examples/loops.pml:10, Error: value (-1->255 (8)) truncated in assignment
+-------------
+depth-limit (-u200 steps) reached
+#processes: 1
+200:	proc  0 (loop:1) /home/dougct/Spin/Examples/loops.pml:7 (state 3)
+1 process created

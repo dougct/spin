@@ -1,0 +1,21 @@
+      i=15
+      i = 1
+      i = 2
+      i = 3
+      i = 4
+      i = 5
+      i = 6
+      i = 7
+      i = 8
+      i = 9
+      i = 10
+      a[0]	      b[0],       b[1],       b[2],       b[3],       
+      a[1]	      b[0],       b[1],       b[2],       b[3],       
+      a[2]	      b[0],       b[1],       b[2],       b[3],       
+      a[3]	      b[0],       b[1],       b[2],       b[3],       
+      a[4]	      b[0],       b[1],       b[2],       b[3],       
+      a[5]	      b[0],       b[1],       b[2], -------------
+depth-limit (-u200 steps) reached
+#processes: 1
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/for_select_example.pml:40 (state 41)
+1 process created

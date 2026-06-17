@@ -1,0 +1,5 @@
+      timeout
+#processes: 2
+ 10:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:7 (state 3)
+ 10:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:22 (state 6) <valid end state>
+5 processes created

@@ -1,0 +1,7 @@
+      timeout
+#processes: 3
+		state = 2
+  5:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:8 (state 1)
+  5:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:6 (state 4) <valid end state>
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p116.pml:11 (state 3) <valid end state>
+3 processes created

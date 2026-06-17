@@ -1,0 +1,8 @@
+      timeout
+#processes: 2
+		h_state = waiting
+		l_state = waiting
+		mutex = busy
+ 18:	proc  1 (low:1) /home/dougct/Spin/Examples/pathfinder.pml:42 (state 5)
+ 18:	proc  0 (high:1) /home/dougct/Spin/Examples/pathfinder.pml:28 (state 4)
+2 processes created

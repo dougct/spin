@@ -1,0 +1,36 @@
+ltl p1: ((! ((len(flow_to_ses[1])>0))) || (flow_to_ses[1]?[white])) U (flow_to_ses[1]?[red])
+ltl p2: (! (flow_to_ses[1]?[blue])) U (flow_to_ses[1]?[red])
+ltl p3: <> (flow_to_ses[1]?[blue])
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+-------------
+depth-limit (-u200 steps) reached
+#processes: 5
+		queue 1 (ses_to_flow[0]): [18,0][18,0]
+		queue 2 (ses_to_flow[1]): 
+		queue 5 (flow_to_ses[0]): 
+		queue 6 (flow_to_ses[1]): 
+		queue 3 (dll_to_flow[0]): 
+		queue 4 (dll_to_flow[1]): [18,0]
+200:	proc  4 (upper_r:1) /home/dougct/Spin/Examples/LTL/pftp.pml:179 (state 6)
+200:	proc  3 (upper_s:1) /home/dougct/Spin/Examples/LTL/pftp.pml:159 (state 23) <valid end state>
+200:	proc  2 (fc:1) /home/dougct/Spin/Examples/LTL/pftp.pml:51 (state 71) <valid end state>
+200:	proc  1 (fc:1) /home/dougct/Spin/Examples/LTL/pftp.pml:138 (state 72)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/LTL/pftp.pml:206 (state 6) <valid end state>
+5 processes created

@@ -1,0 +1,1 @@
+ltl bounded_bypass: (! ((user[1]@again))) || (<> ((user[1]@cs)))

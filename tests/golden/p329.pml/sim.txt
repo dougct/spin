@@ -1,0 +1,16 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 4
+		queue 3 (ses_to_flow[0]): [18,0]
+		queue 4 (ses_to_flow[1]): 
+		queue 5 (flow_to_ses[0]): 
+		queue 6 (flow_to_ses[1]): [18,0]
+		queue 1 (dll_to_flow[0]): [14,3]
+		queue 2 (dll_to_flow[1]): [18,0]
+		queue 2 (flow_to_dll[0]): [18,0]
+		queue 1 (flow_to_dll[1]): [14,3]
+200:	proc  3 (upper:1) /home/dougct/Spin/Examples/Book_1991/p327.upper.h:17 (state 38)
+200:	proc  2 (fc:1) /home/dougct/Spin/Examples/Book_1991/App.F.flow_cl.h:114 (state 71)
+200:	proc  1 (fc:1) /home/dougct/Spin/Examples/Book_1991/App.F.flow_cl.h:24 (state 70) <valid end state>
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p329.pml:33 (state 7) <valid end state>
+4 processes created

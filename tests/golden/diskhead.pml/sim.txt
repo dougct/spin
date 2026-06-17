@@ -1,0 +1,10 @@
+ltl p: [] ((! (client_busy[1])) || (<> (! (client_busy[1]))))
+-------------
+depth-limit (-u200 steps) reached
+#processes: 1
+		client_busy[0] = 0
+		client_busy[1] = 0
+		client_busy[2] = 1
+		Interrupt_set = 1
+200:	proc  0 (disk_sched:1) /home/dougct/Spin/Examples/LTL/diskhead.pml:43 (state 54)
+1 process created

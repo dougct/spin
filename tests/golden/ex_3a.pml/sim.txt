@@ -1,0 +1,10 @@
+ltl invariant: [] ((! ((p[0]@CS))) || (! ((p[1]@CS))))
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		b[0] = 0
+		b[1] = 1
+		CS = 0
+200:	proc  1 (p:1) /home/dougct/Spin/Examples/Exercises/ex_3a.pml:17 (state 15)
+200:	proc  0 (p:1) /home/dougct/Spin/Examples/Exercises/ex_3a.pml:14 (state 11)
+2 processes created

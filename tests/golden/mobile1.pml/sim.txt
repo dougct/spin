@@ -1,0 +1,54 @@
+ltl ltl_0: (! (! ([] (<> (((BS[a_id]@progress)) || ((BS[p_id]@progress))))))) || ([] ((! (<> (inp?[red]))) || (<> (out?[red]))))
+                                          MSC: ACTIVE
+                              MSC: PASSIVE
+                                      MSC: HAND-OFF
+                                      MSC: CH_REL
+                              MSC: ACTIVE
+                                          MSC: PASSIVE
+                                      MSC: HAND-OFF
+                                          MSC: ACTIVE
+                                      MSC: CH_REL
+                              MSC: PASSIVE
+                                      MSC: DATA
+                                      MSC: DATA
+                                      MSC: HAND-OFF
+                                          MSC: FAILURE
+                                      MSC: FAIL
+                                      MSC: DATA
+                                      MSC: HAND-OFF
+                                          MSC: FAILURE
+                                      MSC: FAIL
+                                      MSC: DATA
+                                      MSC: HAND-OFF
+                                          MSC: FAILURE
+                                      MSC: FAIL
+                                      MSC: DATA
+                                      MSC: DATA
+                                      MSC: HAND-OFF
+                                      MSC: CH_REL
+                              MSC: ACTIVE
+                                          MSC: PASSIVE
+                                      MSC: HAND-OFF
+                                          MSC: ACTIVE
+                                      MSC: CH_REL
+                              MSC: PASSIVE
+-------------
+depth-limit (-u200 steps) reached
+#processes: 11
+		a_id = 9
+		p_id = 6
+		queue 3 (inp): [red]
+		queue 4 (out): 
+		progress = 0
+200:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:98 (state 11)
+200:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:74 (state 24)
+200:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:45 (state 21)
+200:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:50 (state 3)
+200:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)
+200:	proc  5 (MSC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:62 (state 4) <valid end state>
+200:	proc  4 (Q:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:124 (state 4) <valid end state>
+200:	proc  3 (P:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:115 (state 4) <valid end state>
+200:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:144 (state 4)
+200:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 2)
+200:	proc  0 (System:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:134 (state 4) <valid end state>
+11 processes created

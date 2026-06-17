@@ -1,0 +1,19 @@
+      timeout
+#processes: 7
+		busy[0] = 1
+		busy[1] = 1
+		busy[2] = 1
+		queue 1 (up[0]): 
+		queue 2 (up[1]): 
+		queue 3 (up[2]): 
+		queue 4 (down[0]): 
+		queue 5 (down[1]): 
+		queue 6 (down[2]): 
+ 18:	proc  6 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  5 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  4 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  3 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  2 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  1 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:44 (state 8) <valid end state>
+7 processes created

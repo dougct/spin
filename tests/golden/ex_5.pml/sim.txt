@@ -1,0 +1,11 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		lk = 0
+		sleep_q = 1
+		r_lock = 0
+		r_want = 0
+		State = Running
+200:	proc  1 (server:1) /home/dougct/Spin/Examples/Exercises/ex_5.pml:49 (state 13)
+200:	proc  0 (client:1) /home/dougct/Spin/Examples/Exercises/ex_5.pml:23 (state 12)
+2 processes created

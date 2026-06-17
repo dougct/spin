@@ -1,0 +1,43 @@
+ltl p1: (! (<> (sent_r))) || (<> ((received_r) && (! (received_b))))
+          MSC: nbuf: 1
+      MSC: nbuf: 1
+          MSC: nbuf: 2
+      MSC: nbuf: 2
+          MSC: nbuf: 3
+          MSC: accept none 0
+      MSC: nbuf: 3
+          MSC: 0 3 3
+      MSC: accept red 0
+          MSC: accept none 1
+      MSC: 0 3 3
+      MSC: accept blue 1
+          MSC: 0 3 3
+      MSC: 0 3 3
+          MSC: accept none 2
+      MSC: accept white 2
+          MSC: 0 3 3
+      MSC: 0 3 3
+      timeout
+      MSC: timeout
+          MSC: reject
+          MSC: nbuf: 2
+          MSC: nbuf: 1
+          MSC: nbuf: 0
+          MSC: 3 2 3
+          MSC: reject
+          MSC: 3 2 3
+          MSC: reject
+          MSC: 3 2 3
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		sent_r = 1
+		sent_b = 1
+		received_r = 1
+		received_b = 1
+		queue 1 (q[0]): 
+		queue 2 (q[1]): 
+200:	proc  2 (Source:1) /home/dougct/Spin/Examples/Exercises/ex_6.pml:91 (state 16) <valid end state>
+200:	proc  1 (p5:1) /home/dougct/Spin/Examples/Exercises/ex_6.pml:25 (state 4)
+200:	proc  0 (p5:1) /home/dougct/Spin/Examples/Exercises/ex_6.pml:23 (state 57)
+3 processes created

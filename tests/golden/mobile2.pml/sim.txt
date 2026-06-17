@@ -1,0 +1,57 @@
+ltl ltl_0: (! (! ([] (<> (((BS[a_id]@progress)) || ((BS[p_id]@progress))))))) || ([] (<> ((! (inp?[red])) || (<> (out?[red])))))
+                      MSC: PASSIVE
+                          MSC: ACTIVE
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: DATA
+                  MSC: HAND-OFF
+                  MSC: CH_REL
+                      MSC: ACTIVE
+                          MSC: PASSIVE
+                  MSC: HAND-OFF
+                          MSC: ACTIVE
+                  MSC: CH_REL
+                      MSC: PASSIVE
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: DATA
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: DATA
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: DATA
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: DATA
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: HAND-OFF
+                          MSC: FAILURE
+                  MSC: FAIL
+                  MSC: HAND-OFF
+-------------
+depth-limit (-u200 steps) reached
+#processes: 7
+		queue 6 (inp): [blue]
+		queue 7 (out): 
+		a_id = 5
+		p_id = 4
+		progress = 0
+200:	proc  6 (MS:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:97 (state 11)
+200:	proc  5 (BS:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:76 (state 14)
+200:	proc  4 (BS:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:89 (state 28)
+200:	proc  3 (CC:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:43 (state 20)
+200:	proc  2 (HC:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:59 (state 2)
+200:	proc  1 (Out:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:125 (state 3)
+200:	proc  0 (System:1) /home/dougct/Spin/Examples/LTL/mobile2.pml:117 (state 10) <valid end state>
+7 processes created

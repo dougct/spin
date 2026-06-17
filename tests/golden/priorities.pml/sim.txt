@@ -1,0 +1,78 @@
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+              2
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		a[0] = 0
+		a[1] = 0
+		a[2] = 66
+		a[3] = 0
+		a[4] = 0
+200:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:11 (state 3)
+200:	proc  1 (A:1) /home/dougct/Spin/Examples/priorities.pml:11 (state 3)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/priorities.pml:20 (state 3)
+3 processes created

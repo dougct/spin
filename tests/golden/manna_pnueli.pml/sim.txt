@@ -1,0 +1,10 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		cnt = 0
+		request = 2
+		respond = 0
+200:	proc  2 (client:1) /home/dougct/Spin/Examples/manna_pnueli.pml:29 (state 10)
+200:	proc  1 (client:1) /home/dougct/Spin/Examples/manna_pnueli.pml:29 (state 10)
+200:	proc  0 (server:1) /home/dougct/Spin/Examples/manna_pnueli.pml:13 (state 4)
+3 processes created

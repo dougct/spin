@@ -1,0 +1,10 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		turn = 0
+		flag[0] = 1
+		flag[1] = 1
+		ncrit = 1
+200:	proc  1 (user:1) /home/dougct/Spin/Examples/peterson.pml:15 (state 6)
+200:	proc  0 (user:1) /home/dougct/Spin/Examples/peterson.pml:12 (state 4)
+2 processes created

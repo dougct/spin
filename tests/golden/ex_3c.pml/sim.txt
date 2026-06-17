@@ -1,0 +1,10 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		cnt = 0
+		x = 1
+		y = 2
+		z = 2
+200:	proc  1 (user:1) /home/dougct/Spin/Examples/Exercises/ex_3c.pml:21 (state 17)
+200:	proc  0 (user:1) /home/dougct/Spin/Examples/Exercises/ex_3c.pml:12 (state 3)
+2 processes created

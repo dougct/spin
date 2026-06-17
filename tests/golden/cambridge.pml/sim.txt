@@ -1,0 +1,27 @@
+          MSC: RTO
+      timeout
+          MSC: RTO
+          MSC: RTO
+          MSC: RTO
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+          MSC: RTO
+          MSC: RTO
+          MSC: RTO
+          MSC: RTO
+          MSC: RTO
+      timeout
+      timeout
+-------------
+depth-limit (-u200 steps) reached
+#processes: 2
+		queue 2 (sender): 
+		queue 1 (recv): 
+200:	proc  1 (Receiver:1) /home/dougct/Spin/Examples/cambridge.pml:242 (state 80)
+200:	proc  0 (Sender:1) /home/dougct/Spin/Examples/cambridge.pml:124 (state 70)
+2 processes created

@@ -1,0 +1,1 @@
+ltl ltl_0: (! (! ([] (<> (((BS[a_id]@progress)) || ((BS[p_id]@progress))))))) || ([] ((! (<> (inp?[red]))) || (<> (out?[red]))))

@@ -1,0 +1,8 @@
+spin: /home/dougct/Spin/Examples/Book_1991/p312.pml:13, Error: assertion violated
+spin: text of failed assertion: assert((i==(last_i+1)))
+#processes: 4
+ 63:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)
+ 63:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:34 (state 5)
+ 63:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:13 (state 3)
+ 63:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:47 (state 6) <valid end state>
+4 processes created

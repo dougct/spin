@@ -1,0 +1,9 @@
+spin: /home/dougct/Spin/Examples/hajek.pml:36, Error: assertion violated
+spin: text of failed assertion: assert((din==((prev_din+1)%8)))
+#processes: 3
+		queue 1 (q0): 
+		queue 2 (q1): [1,1]
+107:	proc  2 (station:1) /home/dougct/Spin/Examples/hajek.pml:36 (state 18)
+107:	proc  1 (station:1) /home/dougct/Spin/Examples/hajek.pml:26 (state 9)
+107:	proc  0 (:init::1) /home/dougct/Spin/Examples/hajek.pml:68 (state 4) <valid end state>
+3 processes created

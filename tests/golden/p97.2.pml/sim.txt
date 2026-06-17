@@ -1,0 +1,4 @@
+          result 1: 1
+              result 1: 6
+          result 1: 15
+4 processes created

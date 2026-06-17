@@ -1,0 +1,23 @@
+ltl bounded_bypass: (! ((user[1]@again))) || (<> ((user[1]@cs)))
+-------------
+depth-limit (-u200 steps) reached
+#processes: 5
+		turn[0] = 1
+		turn[1] = 2
+		turn[2] = 0
+		turn[3] = 0
+		turn[4] = 0
+		flag[0] = 0
+		flag[1] = 0
+		flag[2] = 1
+		flag[3] = 1
+		flag[4] = 1
+		ncrit = 0
+		again = 0
+		cs = 0
+200:	proc  4 (user:1) /home/dougct/Spin/Examples/LTL/petersonN.pml:20 (state 16)
+200:	proc  3 (user:1) /home/dougct/Spin/Examples/LTL/petersonN.pml:31 (state 15)
+200:	proc  2 (user:1) /home/dougct/Spin/Examples/LTL/petersonN.pml:20 (state 16)
+200:	proc  1 (user:1) /home/dougct/Spin/Examples/LTL/petersonN.pml:26 (state 10)
+200:	proc  0 (user:1) /home/dougct/Spin/Examples/LTL/petersonN.pml:32 (state 19)
+5 processes created

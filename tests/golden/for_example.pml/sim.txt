@@ -1,0 +1,4 @@
+      1: 1 12 1 (len(x)=3)
+      2: 0 10 0 (len(x)=3)
+      3: 0 10 0 (len(x)=3)
+1 process created

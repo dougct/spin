@@ -1,0 +1,32 @@
+warning: never claim not used in random simulation
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+      timeout
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		queue 2 (sender): [2]
+		queue 1 (receiver): 
+200:	proc  2 (Receiver:1) /home/dougct/Spin/Examples/Book_1991/p123.pml:47 (state 19)
+200:	proc  1 (Sender:1) /home/dougct/Spin/Examples/Book_1991/p123.pml:23 (state 16)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p123.pml:50 (state 4) <valid end state>
+3 processes created

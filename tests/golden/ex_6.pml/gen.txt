@@ -1,0 +1,1 @@
+ltl p1: (! (<> (sent_r))) || (<> ((received_r) && (! (received_b))))

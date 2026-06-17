@@ -1,0 +1,28 @@
+          MSC: 2 is prime
+              MSC: 3 is prime
+          MSC: 4 = 2*2
+          MSC: 6 = 2*3
+                  MSC: 5 is prime
+          MSC: 8 = 2*4
+              MSC: 9 = 3*3
+                      MSC: 7 is prime
+          MSC: 10 = 2*5
+          MSC: 12 = 2*6
+                          MSC: 11 is prime
+          MSC: 14 = 2*7
+                              MSC: 13 is prime
+              MSC: 15 = 3*5
+          MSC: 16 = 2*8
+          MSC: 18 = 2*9
+          MSC: 20 = 2*10
+-------------
+depth-limit (-u200 steps) reached
+#processes: 7
+200:	proc  6 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:17 (state 17) <valid end state>
+200:	proc  5 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:17 (state 17) <valid end state>
+200:	proc  4 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:23 (state 11)
+200:	proc  3 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:23 (state 11)
+200:	proc  2 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:17 (state 17) <valid end state>
+200:	proc  1 (sieve:1) /home/dougct/Spin/Examples/eratosthenes.pml:19 (state 13)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/eratosthenes.pml:46 (state 3)
+7 processes created

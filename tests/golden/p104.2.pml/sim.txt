@@ -1,0 +1,10 @@
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		queue 1 (inp): [6777][12][32][345]
+		queue 2 (large): 
+		queue 3 (small): 
+200:	proc  2 (merge:1) /home/dougct/Spin/Examples/Book_1991/p104.2.pml:27 (state 4)
+200:	proc  1 (split:1) /home/dougct/Spin/Examples/Book_1991/p104.2.pml:17 (state 7)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p104.2.pml:33 (state 8) <valid end state>
+3 processes created

@@ -1,0 +1,28 @@
+ltl p0: <> ((nr_leaders>0))
+ltl p1: <> ([] ((nr_leaders==1)))
+ltl p2: [] (((nr_leaders==0)) U ((nr_leaders==1)))
+ltl p3: ! ([] ((nr_leaders==0)))
+                          MSC: 4
+          MSC: 5
+                  MSC: 2
+              MSC: 1
+                      MSC: 3
+                  MSC: LOST
+                      MSC: LOST
+                          MSC: LOST
+          MSC: LEADER
+              MSC: LOST
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		nr_leaders = 1
+		I = 6
+		queue 1 (q[0]): 
+		queue 2 (q[1]): 
+		queue 3 (q[2]): 
+		queue 4 (q[3]): 
+		queue 5 (q[4]): 
+200:	proc  2 (nnode:1) /home/dougct/Spin/Examples/LTL/leader.pml:91 (state 43)
+200:	proc  1 (nnode:1) /home/dougct/Spin/Examples/LTL/leader.pml:93 (state 48) <valid end state>
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/LTL/leader.pml:125 (state 33) <valid end state>
+6 processes created

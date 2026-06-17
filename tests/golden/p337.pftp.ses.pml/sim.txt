@@ -1,0 +1,24 @@
+      timeout
+#processes: 9
+		queue 7 (use_to_pres[0]): 
+		queue 8 (use_to_pres[1]): 
+		queue 9 (pres_to_use[0]): 
+		queue 10 (pres_to_use[1]): 
+		queue 3 (pres_to_ses[0]): 
+		queue 4 (pres_to_ses[1]): 
+		queue 11 (ses_to_pres[0]): 
+		queue 12 (ses_to_pres[1]): 
+		queue 1 (ses_to_flow[0]): 
+		queue 2 (ses_to_flow[1]): 
+		queue 2 (flow_to_ses[0]): 
+		queue 1 (flow_to_ses[1]): 
+ 91:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:7 (state 28) <valid end state>
+ 91:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:7 (state 28) <valid end state>
+ 91:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:10 (state 13) <valid end state>
+ 91:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:10 (state 13) <valid end state>
+ 91:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:9 (state 6) <valid end state>
+ 91:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:9 (state 6) <valid end state>
+ 91:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:20 (state 17) <valid end state>
+ 91:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:20 (state 17) <valid end state>
+ 91:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:21 (state 12) <valid end state>
+9 processes created

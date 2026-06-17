@@ -1,0 +1,26 @@
+ltl c1: [] (<> ((gate@Occupied)))
+ltl c2: [] (<> ((train[0]@Crossed)))
+ltl c3: [] (<> (((train[0]@Crossed)) && ((train[1]@Stopped))))
+ltl c4: [] (<> (((((train[0]@Crossed)) && ((train[1]@Stopped))) && ((train[2]@Stopped))) && ((train[3]@Stopped))))
+ltl c5: [] ((((((train[0]@Crossed)+(train[1]@Crossed))+(train[2]@Crossed))+(train[3]@Crossed))<=1))
+ltl c6: [] ((len(list)<4))
+ltl c7: [] ((! (((gate@Add1)) || ((gate@Add2)))) || ((len(list)<4)))
+ltl c8: (! ([] ((train[0]@Approaching)))) || (<> ((train[0]@Crossed)))
+-------------
+depth-limit (-u200 steps) reached
+#processes: 6
+		queue 4 (g): [appr,3]
+		queue 2 (list): [0][2][1]
+		Occupied = 0
+		Crossed = 0
+		Stopped = 0
+		Add1 = 0
+		Add2 = 0
+		Approaching = 0
+200:	proc  5 (queue:1) /home/dougct/Spin/Examples/LTL/train.pml:59 (state 6)
+200:	proc  4 (gate:1) /home/dougct/Spin/Examples/LTL/train.pml:36 (state 5)
+200:	proc  3 (train:1) /home/dougct/Spin/Examples/LTL/train.pml:22 (state 6)
+200:	proc  2 (train:1) /home/dougct/Spin/Examples/LTL/train.pml:27 (state 8)
+200:	proc  1 (train:1) /home/dougct/Spin/Examples/LTL/train.pml:27 (state 8)
+200:	proc  0 (train:1) /home/dougct/Spin/Examples/LTL/train.pml:27 (state 8)
+6 processes created

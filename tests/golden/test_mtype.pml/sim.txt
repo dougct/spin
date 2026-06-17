@@ -1,0 +1,10 @@
+          z:           pear          
+          y:           two          
+      one      pear      large      
+          one          pear          large          
+spin: /home/dougct/Spin/Examples/test_mtype.pml:60, Error: assertion violated
+spin: text of failed assertion: assert(0)
+#processes: 2
+ 20:	proc  1 (recipient:1) /home/dougct/Spin/Examples/test_mtype.pml:27 (state 14)
+ 20:	proc  0 (:init::1) /home/dougct/Spin/Examples/test_mtype.pml:60 (state 10)
+2 processes created

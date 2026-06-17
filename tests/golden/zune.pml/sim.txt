@@ -1,0 +1,8 @@
+ltl p1: [] ((! ((zune@S))) || (<> ((zune@E))))
+      Year: 2009, Day 1
+      timeout
+#processes: 1
+		S = 0
+		E = 0
+195:	proc  0 (zune:1) /home/dougct/Spin/Examples/LTL/zune.pml:22 (state 21) <valid end state>
+2 processes created

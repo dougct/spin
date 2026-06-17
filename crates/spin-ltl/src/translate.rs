@@ -14,6 +14,10 @@ use crate::rewrite::rewrite;
 
 /// Translate an LTL formula to a never claim, matching `spin -f <formula>`.
 pub fn translate(formula: &str) -> Result<String, String> {
+    // Reset the canonicalization cache so each translation is independent
+    // (mirrors `ini_cache()` in tl_main.c). Must precede `parse`, which already
+    // canonicalizes during simplification.
+    crate::rewrite::ini_cache();
     let p = parse(formula)?;
     let mut t = Translator::new(formula);
     t.trans(p);

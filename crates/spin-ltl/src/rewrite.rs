@@ -1,12 +1,96 @@
-//! Formula rewriting — port of `tl_rewrt.c`.
+//! Formula rewriting — port of `tl_rewrt.c` and the cache from `tl_cache.c`.
 //!
 //! [`push_negation`] (with the `Not` helper) pushes negations to the leaves via
 //! the De Morgan / temporal dualities; [`rewrite`] is `canonical ∘ right_linked`.
-//! The pointer-dedup cache (`tl_cache.c`) is deferred to Step 2.6, and the
-//! `Canonical` AND/OR flatten-and-sort to Step 2.4 (its consumer is `trans`).
+//!
+//! The memoization cache ([`in_cache`]/[`cached`]) is essential, not just an
+//! optimization: its lookup uses the *order-independent* [`isequal`], so once an
+//! AND/OR operand set has been canonicalized, that exact canonical form (and its
+//! operand order) is returned for every later occurrence — even one built in a
+//! different order. This freezing of "first canonical form wins" is what makes
+//! byte-identical output match the oracle on formulas where the same boolean
+//! sub-expression recurs (e.g. nested `<->`). The cache is global+stateful in C
+//! (reset once per run via `ini_cache`); we mirror that with a thread-local that
+//! [`ini_cache`] clears at the start of each translation.
+
+use std::cell::RefCell;
 
 use crate::ast::{Node, NodeType};
-use crate::norm::canonical_node;
+use crate::norm::{canonical_node, isequal};
+
+/// One memoized canonicalization: `before` (as first seen) → `after` (its
+/// canonical form). `same` records that `before` was already canonical
+/// (`after == before`), letting `in_cache` return a structurally-identical query
+/// unchanged.
+struct CacheEntry {
+    before: Node,
+    after: Node,
+    same: bool,
+}
+
+thread_local! {
+    static CACHE: RefCell<Vec<CacheEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `ini_cache`: clear the canonicalization cache. Must run at the start of every
+/// translation so runs are independent.
+pub fn ini_cache() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// `in_cache`: look up `n` by *order-independent* `isequal`. On a hit, return the
+/// cached canonical form (or `n` itself when it already matches a canonical
+/// entry structurally). This is what freezes the first canonical order.
+fn in_cache(n: &Node) -> Option<Node> {
+    CACHE.with(|c| {
+        for d in c.borrow().iter() {
+            if isequal(Some(&d.before), Some(n)) {
+                if d.same && d.before == *n {
+                    // ismatch: n is structurally identical to a canonical entry.
+                    return Some(n.clone());
+                }
+                return Some(d.after.clone());
+            }
+        }
+        None
+    })
+}
+
+/// `cached`: canonicalize `n` (via [`canonical_node`]) and memoize it.
+fn cached(n: Node) -> Node {
+    if let Some(m) = in_cache(&n) {
+        return m;
+    }
+    let before = n.clone();
+    let after = canonical_node(n);
+    if before == after {
+        // ismatch(before, after): the input was already canonical.
+        CACHE.with(|c| {
+            c.borrow_mut().insert(
+                0,
+                CacheEntry {
+                    before: before.clone(),
+                    after: before.clone(),
+                    same: true,
+                },
+            )
+        });
+        before
+    } else {
+        let ret = after.clone();
+        CACHE.with(|c| {
+            c.borrow_mut().insert(
+                0,
+                CacheEntry {
+                    before,
+                    after,
+                    same: false,
+                },
+            )
+        });
+        ret
+    }
+}
 
 /// The `rewrite(n)` macro from `tl.h`: `canonical(right_linked(n))`.
 pub fn rewrite(n: Node) -> Node {
@@ -31,13 +115,16 @@ pub fn right_linked(mut n: Node) -> Node {
     n
 }
 
-/// Port of `canonical`: canonicalize children bottom-up, then apply
-/// [`canonical_node`] (`Canonical`) at this node. The `tl_cache.c` memoization
-/// cache is omitted (it returns the same value, so it affects speed not output).
+/// Port of `canonical`: cache lookup first (order-independent), else
+/// canonicalize children bottom-up (rgt then lft, as in C) and memoize via
+/// [`cached`] (which applies [`canonical_node`], i.e. `Canonical`).
 pub fn canonical(mut n: Node) -> Node {
+    if let Some(m) = in_cache(&n) {
+        return m;
+    }
     n.rgt = n.rgt.map(|r| Box::new(canonical(*r)));
     n.lft = n.lft.map(|l| Box::new(canonical(*l)));
-    canonical_node(n)
+    cached(n)
 }
 
 /// The `Not(a)` macro from `tl.h`: `push_negation(tl_nn(NOT, a, ZN))`.

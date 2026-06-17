@@ -2,3 +2,6 @@
 Src/spin
 Src/y.tab.h
 Src/y.output
+
+# Rust workspace build artifacts
+/target

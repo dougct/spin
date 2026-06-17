@@ -9,3 +9,7 @@ name = "spin"
 path = "src/main.rs"
 
 [dependencies]
+
+[dev-dependencies]
+assert_cmd.workspace = true
+predicates.workspace = true

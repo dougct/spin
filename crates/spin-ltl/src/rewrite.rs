@@ -1,14 +1,41 @@
 //! Formula rewriting — port of `tl_rewrt.c`.
 //!
-//! Step 2.2 lands [`push_negation`] (and the `Not` helper), which the parser
-//! calls while building the normalized tree. Step 2.3 fills in the real
-//! [`rewrite`] (`canonical ∘ right_linked`) and the algebraic simplifications;
-//! for now `rewrite` is the identity, which preserves tree structure.
+//! [`push_negation`] (with the `Not` helper) pushes negations to the leaves via
+//! the De Morgan / temporal dualities; [`rewrite`] is `canonical ∘ right_linked`.
+//! The pointer-dedup cache (`tl_cache.c`) is deferred to Step 2.6, and the
+//! `Canonical` AND/OR flatten-and-sort to Step 2.4 (its consumer is `trans`).
 
 use crate::ast::{Node, NodeType};
 
-/// `rewrite(n) = canonical(right_linked(n))` in C. Identity until Step 2.3.
+/// The `rewrite(n)` macro from `tl.h`: `canonical(right_linked(n))`.
 pub fn rewrite(n: Node) -> Node {
+    canonical(right_linked(n))
+}
+
+/// Port of `right_linked`: re-associate `AND`/`OR` chains to the right, so
+/// `(a && b) && c` becomes `a && (b && c)`, recursively. This gives chains a
+/// canonical shape before `canonical`/`Canonical` process them.
+pub fn right_linked(mut n: Node) -> Node {
+    if n.ntyp == NodeType::And || n.ntyp == NodeType::Or {
+        while n.lft.as_ref().map(|l| l.ntyp) == Some(n.ntyp) {
+            // tmp = n.lft; n.lft = tmp.rgt; tmp.rgt = n; n = tmp;
+            let mut tmp = *n.lft.take().expect("same-type left child");
+            n.lft = tmp.rgt.take();
+            tmp.rgt = Some(Box::new(n));
+            n = tmp;
+        }
+    }
+    n.lft = n.lft.map(|l| Box::new(right_linked(*l)));
+    n.rgt = n.rgt.map(|r| Box::new(right_linked(*r)));
+    n
+}
+
+/// Port of `canonical`: structurally recurse the (right-linked) tree. The
+/// pointer-dedup cache (`in_cache`/`cached`, `tl_cache.c`) is added in Step 2.6;
+/// without it this is a structural recursion.
+pub fn canonical(mut n: Node) -> Node {
+    n.rgt = n.rgt.map(|r| Box::new(canonical(*r)));
+    n.lft = n.lft.map(|l| Box::new(canonical(*l)));
     n
 }
 
@@ -105,5 +132,50 @@ mod tests {
     #[test]
     fn predicate_negation_is_a_leaf_not() {
         assert_eq!(not(p()), Node::unary(NodeType::Not, p()));
+    }
+
+    #[test]
+    fn not_eventually_is_always_not() {
+        // !<>p => []!p : !(true U p) => false V !p
+        let eventually_p = Node::bin(NodeType::Until, Node::truth(), p());
+        assert_eq!(
+            not(eventually_p),
+            Node::bin(NodeType::Release, Node::falsehood(), not(p()))
+        );
+    }
+
+    #[test]
+    fn not_always_is_eventually_not() {
+        // ![]p => <>!p : !(false V p) => true U !p
+        let always_p = Node::bin(NodeType::Release, Node::falsehood(), p());
+        assert_eq!(
+            not(always_p),
+            Node::bin(NodeType::Until, Node::truth(), not(p()))
+        );
+    }
+
+    #[test]
+    fn right_linked_reassociates_to_the_right() {
+        // (a && b) && c => a && (b && c)
+        let a = Node::pred("a");
+        let b = Node::pred("b");
+        let c = Node::pred("c");
+        let left_leaning = Node::bin(
+            NodeType::And,
+            Node::bin(NodeType::And, a.clone(), b.clone()),
+            c.clone(),
+        );
+        let right_leaning = Node::bin(NodeType::And, a, Node::bin(NodeType::And, b, c));
+        assert_eq!(right_linked(left_leaning), right_leaning);
+    }
+
+    #[test]
+    fn right_linked_leaves_mixed_chains_alone() {
+        // (a && b) || c stays as-is (different outer/inner type).
+        let a = Node::pred("a");
+        let b = Node::pred("b");
+        let c = Node::pred("c");
+        let n = Node::bin(NodeType::Or, Node::bin(NodeType::And, a, b), c);
+        assert_eq!(right_linked(n.clone()), n);
     }
 }

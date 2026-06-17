@@ -1,0 +1,25 @@
+never  {    /* []([]p || []q) */
+accept_init:
+T0_init:
+	do
+	:: ((q)) -> goto accept_S6
+	:: ((p)) -> goto accept_S51
+	od;
+accept_S6:
+T0_S6:
+	do
+	:: ((q)) -> goto accept_S6
+	:: ((p) && (q)) -> goto accept_S18
+	od;
+accept_S18:
+T0_S18:
+	do
+	:: ((p) && (q)) -> goto accept_S18
+	od;
+accept_S51:
+T0_S51:
+	do
+	:: ((p) && (q)) -> goto accept_S18
+	:: ((p)) -> goto accept_S51
+	od;
+}

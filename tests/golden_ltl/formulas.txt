@@ -75,3 +75,45 @@ X (p U q)
 X true
 X X p
 X X X p
+
+# --- broader patterns (response/precedence chains, nested temporal, dual ops) ---
+[](a -> (b U (c || d)))
+[]((a && b) -> X (c U d))
+!(<> p)
+!([] p)
+<>(!p || !q)
+<>(<>p || <>q)
+<>(p && <>q)
+<>(p <-> q)
+<>[](p -> q)
+[](!(p && q))
+[]([]p || []q)
+[](p -> !q)
+[](p <-> q)
+[]<>(p -> q)
+(<>p) && (<>q) && (<>r)
+[](p -> <>(q && <>r))
+[](p -> q) && <>r
+[]<>p && []<>q && []<>r
+[]<>p || []<>q || []<>r
+(p -> q) U r
+[]((p -> q) U r)
+[](p -> (!q U r))
+(p && q) V r
+[](p -> (q V r))
+<>(p U q)
+<>(p) U []q
+[]<>(p U q)
+[]p U <>q
+(!p) U (q && !p)
+!(p U q) || r
+[](p U (q || r))
+p U (q -> r)
+p V (q && r)
+<>[](p || X q)
+[]<>(p && X q)
+[](p -> (X q && X r))
+[](p -> X X q)
+[](q -> (p -> (!r U (s && !r))))
+[](X p -> p)
+X (X (X p))

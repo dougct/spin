@@ -1,0 +1,38 @@
+never  {    /* []<>p || []<>q || []<>r */
+T0_init:
+	do
+	:: ((r)) -> goto accept_S11
+	:: (1) -> goto T0_S11
+	:: ((q)) -> goto accept_S32
+	:: (1) -> goto T0_S32
+	:: ((p)) -> goto accept_S53
+	:: (1) -> goto T0_S53
+	od;
+accept_S11:
+	do
+	:: (1) -> goto T0_S11
+	od;
+accept_S32:
+	do
+	:: (1) -> goto T0_S32
+	od;
+accept_S53:
+	do
+	:: (1) -> goto T0_S53
+	od;
+T0_S11:
+	do
+	:: ((r)) -> goto accept_S11
+	:: (1) -> goto T0_S11
+	od;
+T0_S32:
+	do
+	:: ((q)) -> goto accept_S32
+	:: (1) -> goto T0_S32
+	od;
+T0_S53:
+	do
+	:: ((p)) -> goto accept_S53
+	:: (1) -> goto T0_S53
+	od;
+}

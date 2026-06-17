@@ -1,0 +1,51 @@
+never  {    /* (<>p) && (<>q) && (<>r) */
+T0_init:
+	do
+	:: atomic { ((p) && (q) && (r)) -> assert(!((p) && (q) && (r))) }
+	:: ((p) && (q)) -> goto T0_S33
+	:: ((p) && (r)) -> goto T0_S46
+	:: ((p)) -> goto T0_S18
+	:: ((q) && (r)) -> goto T0_S45
+	:: ((q)) -> goto T0_S36
+	:: ((r)) -> goto T0_S49
+	:: (1) -> goto T0_init
+	od;
+T0_S18:
+	do
+	:: atomic { ((q) && (r)) -> assert(!((q) && (r))) }
+	:: ((q)) -> goto T0_S33
+	:: ((r)) -> goto T0_S46
+	:: (1) -> goto T0_S18
+	od;
+T0_S33:
+	do
+	:: atomic { ((r)) -> assert(!((r))) }
+	:: (1) -> goto T0_S33
+	od;
+T0_S36:
+	do
+	:: atomic { ((p) && (r)) -> assert(!((p) && (r))) }
+	:: ((p)) -> goto T0_S33
+	:: ((r)) -> goto T0_S45
+	:: (1) -> goto T0_S36
+	od;
+T0_S46:
+	do
+	:: atomic { ((q)) -> assert(!((q))) }
+	:: (1) -> goto T0_S46
+	od;
+T0_S45:
+	do
+	:: atomic { ((p)) -> assert(!((p))) }
+	:: (1) -> goto T0_S45
+	od;
+T0_S49:
+	do
+	:: atomic { ((p) && (q)) -> assert(!((p) && (q))) }
+	:: ((p)) -> goto T0_S46
+	:: ((q)) -> goto T0_S45
+	:: (1) -> goto T0_S49
+	od;
+accept_all:
+	skip
+}

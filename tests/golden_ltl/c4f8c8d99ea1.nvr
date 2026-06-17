@@ -1,0 +1,35 @@
+never  {    /* []<>(p && X q) */
+T0_init:
+	do
+	:: ((p)) -> goto accept_S4
+	:: (1) -> goto T0_S31
+	od;
+accept_S4:
+	do
+	:: ((p) && (q)) -> goto T0_S4
+	:: ((q)) -> goto T0_S31
+	od;
+accept_S16:
+	do
+	:: ((p) && (q)) -> goto T0_S4
+	:: ((q)) -> goto T0_S31
+	:: ((p) && (q)) -> goto T0_S16
+	od;
+T0_S4:
+	do
+	:: ((p) && (q)) -> goto accept_S4
+	:: ((q)) -> goto T0_S31
+	od;
+T0_S16:
+	do
+	:: ((p) && (q)) -> goto accept_S4
+	:: ((q)) -> goto T0_S31
+	:: ((p) && (q)) -> goto accept_S16
+	od;
+T0_S31:
+	do
+	:: ((p)) -> goto accept_S4
+	:: ((p)) -> goto accept_S16
+	:: (1) -> goto T0_S31
+	od;
+}

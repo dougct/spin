@@ -1,0 +1,16 @@
+never  {    /* !(p U q) || r */
+accept_init:
+T0_init:
+	do
+	:: atomic { (((! ((p)) && ! ((q))) || ((r)))) -> assert(!(((! ((p)) && ! ((q))) || ((r))))) }
+	:: (! ((q))) -> goto accept_S2
+	od;
+accept_S2:
+T0_S2:
+	do
+	:: (! ((q))) -> goto accept_S2
+	:: atomic { (! ((p)) && ! ((q))) -> assert(!(! ((p)) && ! ((q)))) }
+	od;
+accept_all:
+	skip
+}

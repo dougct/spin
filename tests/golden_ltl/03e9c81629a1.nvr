@@ -1,0 +1,80 @@
+never  {    /* [](p -> <>(q && <>r)) */
+T0_init:
+	do
+	:: (((! ((p))) || ((q) && (r)))) -> goto accept_S71
+	:: ((q)) -> goto T1_S80
+	:: (1) -> goto T0_S131
+	od;
+accept_S71:
+	do
+	:: (((! ((p))) || ((q) && (r)))) -> goto T0_init
+	:: ((q)) -> goto T0_S80
+	:: (1) -> goto T0_S131
+	od;
+accept_S131:
+	do
+	:: ((q) && (r)) -> goto T0_init
+	:: ((q)) -> goto T0_S80
+	:: (1) -> goto T0_S131
+	:: ((q)) -> goto T0_S158
+	od;
+accept_S158:
+	do
+	:: ((q) && (r)) -> goto T0_init
+	:: ((q)) -> goto T0_S80
+	:: ((r)) -> goto T0_S131
+	:: (1) -> goto T0_S158
+	od;
+accept_S80:
+	do
+	:: (((! ((p)) && (r)) || ((q) && (r)))) -> goto T0_init
+	:: (((! ((p))) || ((q)))) -> goto T0_S80
+	:: ((r)) -> goto T0_S131
+	:: (1) -> goto T0_S158
+	od;
+T1_S158:
+	do
+	:: ((q) && (r)) -> goto accept_S71
+	:: ((q)) -> goto T1_S80
+	:: ((q) && (r)) -> goto accept_S80
+	:: ((r)) -> goto accept_S131
+	:: (1) -> goto T1_S158
+	:: ((q) && (r)) -> goto accept_S158
+	od;
+T1_S80:
+	do
+	:: (((! ((p)) && (r)) || ((q) && (r)))) -> goto accept_S71
+	:: (((! ((p))) || ((q)))) -> goto T1_S80
+	:: ((q) && (r)) -> goto accept_S80
+	:: ((r)) -> goto accept_S131
+	:: (1) -> goto T1_S158
+	od;
+T0_S131:
+	do
+	:: ((q) && (r)) -> goto accept_S71
+	:: ((q)) -> goto T1_S80
+	:: ((q) && (r)) -> goto accept_S80
+	:: ((q) && (r)) -> goto accept_S131
+	:: (1) -> goto T0_S131
+	:: ((q)) -> goto T1_S158
+	od;
+T0_S158:
+	do
+	:: ((q) && (r)) -> goto accept_S71
+	:: ((q)) -> goto T1_S80
+	:: ((q) && (r)) -> goto accept_S80
+	:: ((r)) -> goto T0_S131
+	:: ((q) && (r)) -> goto accept_S131
+	:: ((q)) -> goto T1_S158
+	:: (1) -> goto T0_S158
+	:: ((q) && (r)) -> goto accept_S158
+	od;
+T0_S80:
+	do
+	:: (((! ((p)) && (r)) || ((q) && (r)))) -> goto accept_S71
+	:: (((! ((p))) || ((q)))) -> goto T1_S80
+	:: ((q) && (r)) -> goto accept_S80
+	:: ((r)) -> goto T0_S131
+	:: (1) -> goto T0_S158
+	od;
+}

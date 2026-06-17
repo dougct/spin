@@ -1,0 +1,7 @@
+[package]
+name = "spin-sim"
+edition.workspace = true
+version.workspace = true
+license-file.workspace = true
+
+[dependencies]

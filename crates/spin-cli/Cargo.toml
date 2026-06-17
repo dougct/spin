@@ -1,0 +1,11 @@
+[package]
+name = "spin-cli"
+edition.workspace = true
+version.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "spin"
+path = "src/main.rs"
+
+[dependencies]

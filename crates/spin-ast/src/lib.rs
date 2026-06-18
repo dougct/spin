@@ -1,7 +1,13 @@
+//! ProMeLa abstract syntax tree — idiomatic typed enums (architecture decision
+//! D1b in `plans/spin-rust-migration-phase4.md`).
+//!
+//! Built incrementally over Phase 4. This first slice covers **expressions**
+//! (`spin.y`'s `expr`/`varref` productions). Statements, declarations, and units
+//! are added in later batches. A lowering bridge to the C `Lextok`'s `ntyp`/`lft`/
+//! `rgt` shape (for the byte-identical pretty-printer and codegen) is added at the
+//! Phase 6/8 boundary; until then these enums are the source of truth.
+
 #![allow(dead_code)]
 
-#[cfg(test)]
-mod smoke {
-    #[test]
-    fn it_builds() {}
-}
+mod expr;
+pub use expr::*;

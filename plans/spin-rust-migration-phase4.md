@@ -34,7 +34,18 @@ thin "token source" adapter over the Phase-3 `Lexer` exposing that state.
 
 ---
 
-## 2. Architectural decisions (review these)
+## 2. Architectural decisions
+
+> **DECIDED (architect):** **D1b — idiomatic typed enums** for the AST, and
+> **D2 — hand-written recursive-descent + Pratt** parser.
+>
+> Consequence to manage: the C pretty-printer (`reprosrc.c`) and codegen
+> (`pangen*`) switch on a generic `ntyp` and walk `lft`/`rgt`. With typed enums we
+> will add a **lowering/bridge** at the Phase 6/8 boundary (each enum variant
+> knows its `ntyp` + child layout) so those phases can still emit byte-identical
+> output. Keep variants carrying every field the C node carries (`val`, `sym`,
+> `ln`, `ismtyp`, …) so nothing needed downstream is lost. Re-evaluate before
+> Group C if a construct fights the enum shape.
 
 ### D1 — AST shape: mirror `Lextok` on an arena (recommended)
 

@@ -232,6 +232,10 @@ version = "0.0.1"
 [[package]]
 name = "spin-parser"
 version = "0.0.1"
+dependencies = [
+ "spin-ast",
+ "spin-lexer",
+]
 
 [[package]]
 name = "spin-pp"

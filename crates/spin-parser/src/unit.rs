@@ -2,10 +2,10 @@
 //! `claim`/`utype`. Bodies use explicit step separators (ASI is a later batch),
 //! so whole-model parsing of real source awaits the lexer feedback loop.
 
-use spin_ast::{Decl, InitProc, Mtype, Never, Proctype, Program, Typedef, Unit};
+use spin_ast::{Decl, InitProc, InlineDef, Mtype, Never, Proctype, Program, Typedef, Unit};
 use spin_lexer::Tok;
 
-use crate::Parser;
+use crate::{NameKind, Parser};
 
 /// Parse a whole program (a sequence of units).
 pub fn parse_program(src: &str) -> Result<Program, String> {
@@ -52,15 +52,40 @@ impl Parser {
             Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_) => {
                 Ok(Unit::Decl(self.one_decl()?))
             }
-            // Deferred unit kinds (need ltl_mode / symbol table / embedded-C).
+            Tok::Inline => Ok(Unit::Inline(self.inline_def()?)),
+            // a typedef'd type name introduces a `UNAME var_list` declaration
+            Tok::Name(n) if self.is_kind(&n, NameKind::Typedef) => Ok(Unit::Decl(self.one_decl()?)),
+            // Deferred unit kinds (need ltl_mode / embedded-C).
             Tok::Ltl => Err("ltl properties are deferred to a later batch".into()),
             Tok::Trace => Err("trace/notrace assertions are deferred".into()),
-            Tok::Inline => Err("inline definitions are deferred".into()),
             Tok::CCode | Tok::CDecl | Tok::CState | Tok::CTrack => {
                 Err("embedded C units are deferred".into())
             }
             other => Err(format!("expected a top-level unit, found {other:?}")),
         }
+    }
+
+    /// `ns : INLINE nm l_par params r_par` followed by a `{ body }`. The C
+    /// raw-scans the body for textual expansion; we parse it as a sequence.
+    fn inline_def(&mut self) -> Result<InlineDef, String> {
+        self.bump(); // inline
+        let name = self.name()?;
+        self.declare(&name, NameKind::Inline); // before body, for recursion
+        self.expect_char('(')?;
+        let mut params = Vec::new();
+        if *self.peek() != Tok::Char(')') {
+            loop {
+                params.push(self.name()?);
+                if *self.peek() == Tok::Char(',') {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_char(')')?;
+        let body = self.body()?;
+        Ok(InlineDef { name, params, body })
     }
 
     /// `proc : inst proctype NAME l_par decl r_par Opt_priority Opt_enabler body`.
@@ -85,6 +110,7 @@ impl Parser {
             other => return Err(format!("expected 'proctype', found {other:?}")),
         };
         let name = self.name()?;
+        self.declare(&name, NameKind::Proctype); // before body, for remote refs
         self.expect_char('(')?;
         let params = if *self.peek() == Tok::Char(')') {
             Vec::new()
@@ -158,6 +184,9 @@ impl Parser {
         self.expect_char('{')?;
         let names = self.nlst()?;
         self.expect_char('}')?;
+        for n in &names {
+            self.declare(n, NameKind::Mtype);
+        }
         Ok(Mtype { name, names })
     }
 
@@ -178,6 +207,7 @@ impl Parser {
     fn typedef_unit(&mut self) -> Result<Typedef, String> {
         self.bump(); // typedef
         let name = self.name()?;
+        self.declare(&name, NameKind::Typedef);
         self.expect_char('{')?;
         self.in_seq += 1;
         let fields = self.decl_lst();

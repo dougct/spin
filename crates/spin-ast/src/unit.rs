@@ -21,8 +21,20 @@ pub enum Unit {
     Typedef(Typedef),
     /// An `mtype` value declaration.
     Mtype(Mtype),
+    /// An `inline name(params) { body }` definition.
+    Inline(InlineDef),
     /// A global variable/channel declaration.
     Decl(Decl),
+}
+
+/// An `inline` macro definition (`spin.y`'s `ns`). The body is parsed as a
+/// sequence here (the C raw-scans it for later textual expansion; for the AST we
+/// keep it structured). Parameter substitution at call sites is deferred.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineDef {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Sequence,
 }
 
 /// An `mtype` value declaration: `mtype [: name] [=] { n0, n1, ... }`

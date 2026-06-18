@@ -96,6 +96,11 @@ impl Parser {
             // run name(args) [priority]
             Tok::Run => self.run_expr(),
 
+            // an mtype value used as a constant (classified via the symbol table)
+            Tok::Name(name) if self.is_kind(&name, crate::NameKind::Mtype) => {
+                self.bump();
+                Ok(Expr::Mtype(name))
+            }
             Tok::Name(_) => self.name_or_recv_poll(),
             other => Err(format!("expected an expression, found {other:?}")),
         }
@@ -186,8 +191,9 @@ impl Parser {
         Ok(Expr::Recv { chan, args, random })
     }
 
-    /// `args` (951): a possibly-empty comma-separated list of expressions.
-    fn arg_list(&mut self) -> Result<Vec<Expr>, String> {
+    /// `args` (951): a possibly-empty comma-separated list of expressions
+    /// (terminated by the closing `)`).
+    pub(crate) fn arg_list(&mut self) -> Result<Vec<Expr>, String> {
         let mut out = Vec::new();
         if *self.peek() == Tok::Char(')') {
             return Ok(out); // empty
@@ -203,16 +209,32 @@ impl Parser {
         Ok(out)
     }
 
-    /// `rargs` (1002): comma-separated receive arguments. (The parenthesised
-    /// `rarg(...)` grouping for typed messages is deferred.)
+    /// `rargs` (1002): receive arguments. A comma list, the typed-message form
+    /// `tag(field, ...)` (`rarg '(' rargs ')'`), or a parenthesised group
+    /// (`'(' rargs ')'`); the parenthesised fields are flattened into the list.
     pub(crate) fn recv_args(&mut self) -> Result<Vec<RecvArg>, String> {
         let mut out = Vec::new();
+        // leading `( rargs )` group
+        if *self.peek() == Tok::Char('(') {
+            self.bump();
+            out.extend(self.recv_args()?);
+            self.expect_char(')')?;
+            return Ok(out);
+        }
+        out.push(self.recv_arg()?);
         loop {
-            out.push(self.recv_arg()?);
-            if *self.peek() == Tok::Char(',') {
-                self.bump();
-            } else {
-                break;
+            match self.peek() {
+                // typed message: tag(f1, f2, ...)
+                Tok::Char('(') => {
+                    self.bump();
+                    out.extend(self.recv_args()?);
+                    self.expect_char(')')?;
+                }
+                Tok::Char(',') => {
+                    self.bump();
+                    out.push(self.recv_arg()?);
+                }
+                _ => break,
             }
         }
         Ok(out)

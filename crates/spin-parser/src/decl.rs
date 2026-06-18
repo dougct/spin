@@ -16,7 +16,7 @@ pub fn parse_decl(src: &str) -> Result<Decl, String> {
 }
 
 impl Parser {
-    /// `one_decl : vis TYPE osubt var_list`.
+    /// `one_decl : vis TYPE osubt var_list | vis UNAME var_list`.
     pub(crate) fn one_decl(&mut self) -> Result<Decl, String> {
         let vis = match self.peek() {
             Tok::Hidden => {
@@ -33,18 +33,25 @@ impl Parser {
             }
             _ => Vis::None,
         };
-        let code = match self.bump() {
-            Tok::Type(c) => c,
+        // A built-in `TYPE` (with optional `: subtype`), or a typedef name
+        // (`UNAME`) classified via the symbol table.
+        let typ = match self.peek().clone() {
+            Tok::Type(code) => {
+                self.bump();
+                let subtype = if *self.peek() == Tok::Char(':') {
+                    self.bump();
+                    Some(self.name()?)
+                } else {
+                    None
+                };
+                TypeSpec::Builtin { code, subtype }
+            }
+            Tok::Name(n) if self.is_kind(&n, crate::NameKind::Typedef) => {
+                self.bump();
+                TypeSpec::User(n)
+            }
             other => return Err(format!("expected a type, found {other:?}")),
         };
-        // osubt : /* empty */ | ':' NAME  (a type subtype, e.g. mtype:foo)
-        let subtype = if *self.peek() == Tok::Char(':') {
-            self.bump();
-            Some(self.name()?)
-        } else {
-            None
-        };
-        let typ = TypeSpec::Builtin { code, subtype };
         let vars = self.var_list()?;
         Ok(Decl { vis, typ, vars })
     }

@@ -97,12 +97,20 @@ impl Parser {
         }
     }
 
-    /// A declaration begins with a visibility keyword or a `TYPE` token.
+    /// A declaration begins with a visibility keyword, a `TYPE` token, or a
+    /// typedef'd type name (`UNAME`).
     fn starts_decl(&mut self) -> bool {
-        matches!(
+        if matches!(
             self.peek(),
             Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_)
-        )
+        ) {
+            return true;
+        }
+        if let Tok::Name(n) = self.peek() {
+            let n = n.clone();
+            return self.is_kind(&n, crate::NameKind::Typedef);
+        }
+        false
     }
 
     /// `stmnt` — dispatch on the leading token.
@@ -177,10 +185,26 @@ impl Parser {
             Tok::For => self.for_stmt(),
             Tok::Select => self.select_stmt(),
 
+            // an inline call `name(args)` (name classified as an inline)
+            Tok::Name(n)
+                if self.is_kind(&n, crate::NameKind::Inline)
+                    && *self.peek_at(1) == Tok::Char('(') =>
+            {
+                self.inline_call()
+            }
             Tok::Name(_) => self.varref_led_stmt(),
             // run / constants / probes / (expr) / !expr ... used as a guard
             _ => Ok(Stmt::Expr(Box::new(self.expr(0)?))),
         }
+    }
+
+    /// `INAME l_par args r_par` — a call to an inline definition.
+    fn inline_call(&mut self) -> Result<Stmt, String> {
+        let name = self.name()?;
+        self.expect_char('(')?;
+        let args = self.arg_list()?;
+        self.expect_char(')')?;
+        Ok(Stmt::InlineCall { name, args })
     }
 
     /// `IF options FI` / `DO options OD`.
@@ -327,13 +351,22 @@ impl Parser {
         }
     }
 
-    /// `varref (SND|O_SND) margs` — send statement.
+    /// `varref (SND|O_SND) margs` — send statement. `margs` is a comma list, or
+    /// the typed-message form `tag(field, ...)` (`expr '(' arg ')'`) which is
+    /// flattened into the field list.
     fn send_stmt(&mut self, chan: VarRef, sorted: bool) -> Result<Stmt, String> {
         self.bump(); // ! or !!
         let mut args = vec![self.expr(0)?];
-        while *self.peek() == Tok::Char(',') {
+        if *self.peek() == Tok::Char('(') {
+            // typed message: tag(f1, f2, ...)
             self.bump();
-            args.push(self.expr(0)?);
+            args.extend(self.arg_list()?);
+            self.expect_char(')')?;
+        } else {
+            while *self.peek() == Tok::Char(',') {
+                self.bump();
+                args.push(self.expr(0)?);
+            }
         }
         Ok(Stmt::Send { chan, args, sorted })
     }

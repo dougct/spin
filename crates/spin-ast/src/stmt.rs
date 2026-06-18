@@ -49,6 +49,9 @@ pub enum Stmt {
     Goto(String),
     /// `label: stmt` (or a bare `label:`, which guards `skip`).
     Label(String, Option<Box<Stmt>>),
+    /// A call to an `inline` definition: `name(args)` (classified once the name
+    /// is known to be an inline). Expansion/substitution is a later concern.
+    InlineCall { name: String, args: Vec<Expr> },
 
     // ---- control flow ----
     /// `if :: opt1 :: opt2 ... fi` — each option is a sequence.

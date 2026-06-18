@@ -28,10 +28,25 @@ pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
 pub use unit::{parse_program, parse_unit};
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use spin_ast::Expr;
 use spin_lexer::{Lexer, Tok, Token};
+
+/// How a declared name should be classified when later referenced — the
+/// symbol-table half of `check_name` (`spinlex.c`). Populated as declarations are
+/// parsed (one pass, so a name is classified by what precedes it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameKind {
+    /// An `mtype` value → a constant.
+    Mtype,
+    /// A `typedef` name → `UNAME` (a user type).
+    Typedef,
+    /// A `proctype` name → `PNAME` (for remote references).
+    Proctype,
+    /// An `inline` name → `INAME` (for inline calls).
+    Inline,
+}
 
 /// Parse a single ProMeLa expression from source text.
 pub fn parse_expr(src: &str) -> Result<Expr, String> {
@@ -54,6 +69,8 @@ struct Parser {
     in_seq: i32,
     /// First lexer error encountered (surfaced by [`Parser::finish`]).
     lex_err: Option<String>,
+    /// Identifier classification table (the lexer-hack's symbol-table half).
+    syms: HashMap<String, NameKind>,
 }
 
 impl Parser {
@@ -65,7 +82,18 @@ impl Parser {
             par_cnt: 0,
             in_seq: 0,
             lex_err: None,
+            syms: HashMap::new(),
         }
+    }
+
+    /// Record a declared name's classification.
+    fn declare(&mut self, name: &str, kind: NameKind) {
+        self.syms.insert(name.to_string(), kind);
+    }
+
+    /// Whether `name` was declared with the given classification.
+    fn is_kind(&self, name: &str, kind: NameKind) -> bool {
+        self.syms.get(name) == Some(&kind)
     }
 
     /// Fill the lookahead buffer to at least `n` tokens, applying automatic

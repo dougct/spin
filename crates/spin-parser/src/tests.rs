@@ -700,8 +700,10 @@ fn whole_program() {
 
 #[test]
 fn deferred_units_report_errors() {
+    // ltl properties still need ltl_mode lexing
     assert!(parse_unit("ltl { [] p }").is_err());
-    assert!(parse_unit("inline f() { skip }").is_err());
+    // inline definitions now parse
+    assert!(parse_unit("inline f() { skip }").is_ok());
 }
 
 // ---- automatic semicolon insertion (ASI) ----
@@ -841,4 +843,72 @@ fn remote_label_reference() {
         parse_expr("worker@crit && x").unwrap(),
         Expr::Bin(BinOp::And, _, _)
     ));
+}
+
+// ---- symbol-table classification & typed messages ----
+#[test]
+fn typed_message_send_and_recv() {
+    // ch ! tag(1, 2)  -> fields [tag, 1, 2]
+    assert_eq!(
+        parse_stmt("ch ! tag(1, 2)").unwrap(),
+        Stmt::Send {
+            chan: VarRef::scalar("ch"),
+            args: vec![v("tag"), c(1), c(2)],
+            sorted: false,
+        }
+    );
+    // ch ? tag(x)  -> recv fields [tag, x]
+    assert_eq!(
+        parse_stmt("ch ? tag(x)").unwrap(),
+        Stmt::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![
+                RecvArg::Var(VarRef::scalar("tag")),
+                RecvArg::Var(VarRef::scalar("x"))
+            ],
+            random: false,
+            poll: false,
+        }
+    );
+}
+
+#[test]
+fn typedef_name_classifies_as_type() {
+    let prog = parse_program("typedef Pt { int x; int y }\nPt p").unwrap();
+    let Unit::Decl(d) = &prog.0[1] else {
+        panic!("expected decl")
+    };
+    assert_eq!(d.typ, TypeSpec::User("Pt".into()));
+}
+
+#[test]
+fn mtype_value_classifies_as_constant() {
+    let prog = parse_program("mtype = { red, blue }\nproctype p() { byte c; c = red }").unwrap();
+    let Unit::Proc(pt) = &prog.0[1] else {
+        panic!("expected proctype")
+    };
+    assert_eq!(
+        pt.body.0[1],
+        Step::Stmt(Stmt::Assign(
+            VarRef::scalar("c"),
+            Box::new(Expr::Mtype("red".into()))
+        ))
+    );
+}
+
+#[test]
+fn inline_definition_and_call() {
+    let prog =
+        parse_program("inline inc(v) { v = v + 1 }\nproctype p() { byte x; inc(x) }").unwrap();
+    assert!(matches!(prog.0[0], Unit::Inline(_)));
+    let Unit::Proc(pt) = &prog.0[1] else {
+        panic!("expected proctype")
+    };
+    assert_eq!(
+        pt.body.0[1],
+        Step::Stmt(Stmt::InlineCall {
+            name: "inc".into(),
+            args: vec![v("x")]
+        })
+    );
 }

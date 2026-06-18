@@ -56,6 +56,10 @@ pub enum RecvArg {
 pub enum Expr {
     /// `CONST` integer (also `true`/`false`/`skip`/char literals after lexing).
     Const(i64),
+    /// An `mtype` value used as a constant (classified from a `NAME` once the
+    /// symbol table knows it was declared in an `mtype = {...}`). The name is
+    /// kept (pretty-print emits it; codegen maps it to its mtype number).
+    Mtype(String),
     /// A variable reference (`varref`).
     Var(VarRef),
     /// Binary operation (precedence handled by the parser).

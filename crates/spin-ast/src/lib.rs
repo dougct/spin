@@ -9,5 +9,7 @@
 
 #![allow(dead_code)]
 
+mod decl;
 mod expr;
+pub use decl::*;
 pub use expr::*;

@@ -8,10 +8,13 @@
 
 #![allow(dead_code)]
 
+mod decl;
 mod expr;
 
 #[cfg(test)]
 mod tests;
+
+pub use decl::parse_decl;
 
 use spin_ast::Expr;
 use spin_lexer::{Tok, Token};

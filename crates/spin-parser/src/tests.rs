@@ -256,3 +256,114 @@ fn receive_poll_expression() {
         )
     );
 }
+
+// ---- declarations ----
+use crate::parse_decl;
+use spin_ast::{ChanInit, Decl, Init, TypeSpec, VarDecl, Vis};
+use spin_lexer::{BYTE, CHAN, INT, MTYPE};
+
+fn d(src: &str) -> Decl {
+    parse_decl(src).unwrap()
+}
+fn builtin(code: i32) -> TypeSpec {
+    TypeSpec::Builtin {
+        code,
+        subtype: None,
+    }
+}
+fn scalar_var(name: &str) -> VarDecl {
+    VarDecl {
+        name: name.into(),
+        width: None,
+        array: None,
+        init: None,
+    }
+}
+
+#[test]
+fn simple_scalar_decl() {
+    assert_eq!(
+        d("byte x"),
+        Decl {
+            vis: Vis::None,
+            typ: builtin(BYTE),
+            vars: vec![scalar_var("x")]
+        }
+    );
+}
+
+#[test]
+fn multi_var_decl() {
+    assert_eq!(
+        d("int a, b, c"),
+        Decl {
+            vis: Vis::None,
+            typ: builtin(INT),
+            vars: vec![scalar_var("a"), scalar_var("b"), scalar_var("c")],
+        }
+    );
+}
+
+#[test]
+fn visibility_prefixes() {
+    assert_eq!(d("hidden byte x").vis, Vis::Hidden);
+    assert_eq!(d("show int y").vis, Vis::Show);
+    assert_eq!(d("local byte z").vis, Vis::Local);
+}
+
+#[test]
+fn scalar_initializer() {
+    let dec = d("byte x = 5");
+    assert_eq!(dec.vars[0].init, Some(Init::Scalar(Box::new(c(5)))));
+}
+
+#[test]
+fn bitfield_and_array() {
+    // width: NAME : CONST
+    let dec = d("unsigned u : 3");
+    assert_eq!(dec.vars[0].width, Some(3));
+    // array: NAME [ const ]
+    let dec = d("byte a[4]");
+    assert_eq!(dec.vars[0].array, Some(Box::new(c(4))));
+}
+
+#[test]
+fn array_initializer() {
+    let dec = d("byte a[3] = {1, 2, 3}");
+    assert_eq!(dec.vars[0].array, Some(Box::new(c(3))));
+    assert_eq!(dec.vars[0].init, Some(Init::Array(vec![1, 2, 3])));
+}
+
+#[test]
+fn channel_initializer() {
+    // chan c = [2] of { byte, mtype }
+    let dec = d("chan c = [2] of { byte, mtype }");
+    assert_eq!(dec.typ, builtin(CHAN));
+    assert_eq!(
+        dec.vars[0].init,
+        Some(Init::Chan(ChanInit {
+            len: Box::new(c(2)),
+            msg: vec![builtin(BYTE), builtin(MTYPE)],
+        }))
+    );
+}
+
+#[test]
+fn subtype_and_user_msg_type() {
+    // mtype:foo subtype on the declared type
+    let dec = d("mtype:foo m");
+    assert_eq!(
+        dec.typ,
+        TypeSpec::Builtin {
+            code: MTYPE,
+            subtype: Some("foo".into())
+        }
+    );
+    // a bare name as a channel message type is a (deferred) typedef type
+    let dec = d("chan c = [1] of { mystruct }");
+    if let Some(Init::Chan(ci)) = &dec.vars[0].init {
+        assert_eq!(ci.msg, vec![TypeSpec::User("mystruct".into())]);
+    } else {
+        panic!("expected chan init");
+    }
+}

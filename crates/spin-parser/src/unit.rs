@@ -1,0 +1,177 @@
+//! Unit & program parsing — `spin.y`'s `program`/`unit` and `proc`/`init`/
+//! `claim`/`utype`. Bodies use explicit step separators (ASI is a later batch),
+//! so whole-model parsing of real source awaits the lexer feedback loop.
+
+use spin_ast::{Decl, InitProc, Never, Proctype, Program, Typedef, Unit};
+use spin_lexer::Tok;
+
+use crate::Parser;
+
+/// Parse a whole program (a sequence of units).
+pub fn parse_program(src: &str) -> Result<Program, String> {
+    let toks = spin_lexer::lex(src)?;
+    let mut p = Parser::new(toks);
+    let prog = p.program()?;
+    p.expect_eof()?;
+    Ok(prog)
+}
+
+/// Parse a single top-level unit.
+pub fn parse_unit(src: &str) -> Result<Unit, String> {
+    let toks = spin_lexer::lex(src)?;
+    let mut p = Parser::new(toks);
+    let u = p.unit()?;
+    p.expect_eof()?;
+    Ok(u)
+}
+
+impl Parser {
+    fn program(&mut self) -> Result<Program, String> {
+        let mut units = Vec::new();
+        loop {
+            // skip optional `;`/`->` unit separators
+            while matches!(self.peek(), Tok::Semi | Tok::Arrow) {
+                self.bump();
+            }
+            if *self.peek() == Tok::Eof {
+                break;
+            }
+            units.push(self.unit()?);
+        }
+        Ok(Program(units))
+    }
+
+    /// `unit` — dispatch on the leading token.
+    pub(crate) fn unit(&mut self) -> Result<Unit, String> {
+        match self.peek() {
+            Tok::Active | Tok::Proctype | Tok::DProctype => Ok(Unit::Proc(self.proctype_unit()?)),
+            Tok::Init => Ok(Unit::Init(self.init_unit()?)),
+            Tok::Claim => Ok(Unit::Never(self.never_unit()?)),
+            Tok::Typedef => Ok(Unit::Typedef(self.typedef_unit()?)),
+            Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_) => {
+                Ok(Unit::Decl(self.one_decl()?))
+            }
+            // Deferred unit kinds (need ltl_mode / symbol table / embedded-C).
+            Tok::Ltl => Err("ltl properties are deferred to a later batch".into()),
+            Tok::Trace => Err("trace/notrace assertions are deferred".into()),
+            Tok::Inline => Err("inline definitions are deferred".into()),
+            Tok::CCode | Tok::CDecl | Tok::CState | Tok::CTrack => {
+                Err("embedded C units are deferred".into())
+            }
+            other => Err(format!("expected a top-level unit, found {other:?}")),
+        }
+    }
+
+    /// `proc : inst proctype NAME l_par decl r_par Opt_priority Opt_enabler body`.
+    fn proctype_unit(&mut self) -> Result<Proctype, String> {
+        // inst : /* empty */ | ACTIVE | ACTIVE '[' const_expr ']'
+        let active = if *self.peek() == Tok::Active {
+            self.bump();
+            if *self.peek() == Tok::Char('[') {
+                self.bump();
+                let n = self.expr(0)?;
+                self.expect_char(']')?;
+                Some(Box::new(n))
+            } else {
+                Some(Box::new(spin_ast::Expr::Const(1)))
+            }
+        } else {
+            None
+        };
+        let deterministic = match self.bump() {
+            Tok::Proctype => false,
+            Tok::DProctype => true,
+            other => return Err(format!("expected 'proctype', found {other:?}")),
+        };
+        let name = self.name()?;
+        self.expect_char('(')?;
+        let params = if *self.peek() == Tok::Char(')') {
+            Vec::new()
+        } else {
+            self.decl_lst()?
+        };
+        self.expect_char(')')?;
+        let priority = self.opt_priority()?;
+        let provided = self.opt_enabler()?;
+        let body = self.body()?;
+        Ok(Proctype {
+            active,
+            deterministic,
+            name,
+            params,
+            priority,
+            provided,
+            body,
+        })
+    }
+
+    /// `init : INIT Opt_priority body`.
+    fn init_unit(&mut self) -> Result<InitProc, String> {
+        self.bump(); // init
+        let priority = self.opt_priority()?;
+        let body = self.body()?;
+        Ok(InitProc { priority, body })
+    }
+
+    /// `claim : CLAIM optname body` — a `never` claim.
+    fn never_unit(&mut self) -> Result<Never, String> {
+        self.bump(); // never
+        let name = if matches!(self.peek(), Tok::Name(_)) {
+            Some(self.name()?)
+        } else {
+            None
+        };
+        let body = self.body()?;
+        Ok(Never { name, body })
+    }
+
+    /// `utype : TYPEDEF NAME '{' decl_lst '}'`.
+    fn typedef_unit(&mut self) -> Result<Typedef, String> {
+        self.bump(); // typedef
+        let name = self.name()?;
+        self.expect_char('{')?;
+        let fields = self.decl_lst()?;
+        self.expect_char('}')?;
+        Ok(Typedef { name, fields })
+    }
+
+    /// `decl_lst : one_decl (SEMI one_decl)*` — used for params and typedef bodies.
+    pub(crate) fn decl_lst(&mut self) -> Result<Vec<Decl>, String> {
+        let mut out = vec![self.one_decl()?];
+        while *self.peek() == Tok::Semi {
+            self.bump();
+            // tolerate a trailing `;` before the closing `)`/`}`
+            if matches!(self.peek(), Tok::Char(')') | Tok::Char('}')) {
+                break;
+            }
+            out.push(self.one_decl()?);
+        }
+        Ok(out)
+    }
+
+    /// `Opt_priority : /* none */ | PRIORITY CONST`.
+    fn opt_priority(&mut self) -> Result<i64, String> {
+        if *self.peek() == Tok::Priority {
+            self.bump();
+            match self.bump() {
+                Tok::Const(v) => Ok(v),
+                other => Err(format!("expected a priority constant, found {other:?}")),
+            }
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// `Opt_enabler : /* none */ | PROVIDED l_par full_expr r_par`.
+    fn opt_enabler(&mut self) -> Result<Option<Box<spin_ast::Expr>>, String> {
+        if *self.peek() == Tok::Provided {
+            self.bump();
+            self.expect_char('(')?;
+            let e = self.expr(0)?;
+            self.expect_char(')')?;
+            Ok(Some(Box::new(e)))
+        } else {
+            Ok(None)
+        }
+    }
+}

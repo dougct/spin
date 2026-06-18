@@ -11,12 +11,14 @@
 mod decl;
 mod expr;
 mod stmt;
+mod unit;
 
 #[cfg(test)]
 mod tests;
 
 pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
+pub use unit::{parse_program, parse_unit};
 
 use spin_ast::Expr;
 use spin_lexer::{Tok, Token};

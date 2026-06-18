@@ -605,3 +605,101 @@ fn for_loops_and_select() {
     let st = s("select (n : 1 .. 5)");
     assert!(matches!(st, Stmt::Select { .. }));
 }
+
+// ---- units & programs ----
+use crate::{parse_program, parse_unit};
+use spin_ast::{InitProc, Never, Typedef, Unit};
+
+#[test]
+fn passive_proctype() {
+    let u = parse_unit("proctype p() { x = 1 }").unwrap();
+    let Unit::Proc(pt) = u else {
+        panic!("expected proctype")
+    };
+    assert_eq!(pt.name, "p");
+    assert_eq!(pt.active, None);
+    assert!(!pt.deterministic);
+    assert!(pt.params.is_empty());
+    assert_eq!(pt.priority, 0);
+    assert_eq!(pt.provided, None);
+    assert_eq!(pt.body.0.len(), 1);
+}
+
+#[test]
+fn active_and_dproctype_with_params() {
+    // active[2] with parameters, priority, provided
+    let u = parse_unit("active [2] proctype w(byte a; int b) priority 3 provided (a > 0) { skip }")
+        .unwrap();
+    let Unit::Proc(pt) = u else {
+        panic!("expected proctype")
+    };
+    assert_eq!(pt.active, Some(Box::new(c(2))));
+    assert_eq!(pt.params.len(), 2);
+    assert_eq!(pt.priority, 3);
+    assert!(pt.provided.is_some());
+    // bare `active` defaults to 1
+    let u = parse_unit("active proctype q() { skip }").unwrap();
+    let Unit::Proc(pt) = u else { panic!() };
+    assert_eq!(pt.active, Some(Box::new(c(1))));
+    // D_proctype
+    let u = parse_unit("D_proctype d() { skip }").unwrap();
+    let Unit::Proc(pt) = u else { panic!() };
+    assert!(pt.deterministic);
+}
+
+#[test]
+fn init_unit_parses() {
+    let u = parse_unit("init { run p() }").unwrap();
+    assert!(matches!(u, Unit::Init(InitProc { priority: 0, .. })));
+    let u = parse_unit("init priority 2 { skip }").unwrap();
+    let Unit::Init(i) = u else { panic!() };
+    assert_eq!(i.priority, 2);
+}
+
+#[test]
+fn never_claim_named_and_anon() {
+    let u = parse_unit("never { skip }").unwrap();
+    assert_eq!(
+        u,
+        Unit::Never(Never {
+            name: None,
+            body: parse_body("{ skip }").unwrap()
+        })
+    );
+    let u = parse_unit("never watcher { skip }").unwrap();
+    let Unit::Never(n) = u else { panic!() };
+    assert_eq!(n.name, Some("watcher".into()));
+}
+
+#[test]
+fn typedef_unit_parses() {
+    let u = parse_unit("typedef Point { int x; int y }").unwrap();
+    let Unit::Typedef(Typedef { name, fields }) = u else {
+        panic!()
+    };
+    assert_eq!(name, "Point");
+    assert_eq!(fields.len(), 2);
+}
+
+#[test]
+fn global_decl_unit() {
+    let u = parse_unit("byte counter = 0").unwrap();
+    assert!(matches!(u, Unit::Decl(_)));
+}
+
+#[test]
+fn whole_program() {
+    // a small but complete program: global decl, proctype, init (explicit `;`
+    // unit separators — automatic-semicolon insertion is a later batch)
+    let prog = parse_program("byte g; proctype p() { g++ }; init { run p() }").unwrap();
+    assert_eq!(prog.0.len(), 3);
+    assert!(matches!(prog.0[0], Unit::Decl(_)));
+    assert!(matches!(prog.0[1], Unit::Proc(_)));
+    assert!(matches!(prog.0[2], Unit::Init(_)));
+}
+
+#[test]
+fn deferred_units_report_errors() {
+    assert!(parse_unit("ltl { [] p }").is_err());
+    assert!(parse_unit("inline f() { skip }").is_err());
+}

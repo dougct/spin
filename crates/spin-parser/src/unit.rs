@@ -2,7 +2,9 @@
 //! `claim`/`utype`. Bodies use explicit step separators (ASI is a later batch),
 //! so whole-model parsing of real source awaits the lexer feedback loop.
 
-use spin_ast::{Decl, InitProc, InlineDef, Mtype, Never, Proctype, Program, Typedef, Unit};
+use spin_ast::{
+    Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program, Typedef, Unit,
+};
 use spin_lexer::Tok;
 
 use crate::{NameKind, Parser};
@@ -53,16 +55,38 @@ impl Parser {
                 Ok(Unit::Decl(self.one_decl()?))
             }
             Tok::Inline => Ok(Unit::Inline(self.inline_def()?)),
+            Tok::Ltl => Ok(Unit::Ltl(self.ltl_unit()?)),
             // a typedef'd type name introduces a `UNAME var_list` declaration
             Tok::Name(n) if self.is_kind(&n, NameKind::Typedef) => Ok(Unit::Decl(self.one_decl()?)),
-            // Deferred unit kinds (need ltl_mode / embedded-C).
-            Tok::Ltl => Err("ltl properties are deferred to a later batch".into()),
+            // Deferred unit kinds (need embedded-C capture / sym annotation).
             Tok::Trace => Err("trace/notrace assertions are deferred".into()),
             Tok::CCode | Tok::CDecl | Tok::CState | Tok::CTrack => {
                 Err("embedded C units are deferred".into())
             }
             other => Err(format!("expected a top-level unit, found {other:?}")),
         }
+    }
+
+    /// `ltl : LTL optname2 '{' full_expr OS '}'`. The body is captured as raw
+    /// text (the `spin-ltl` translator parses formula strings). Because the body
+    /// is grabbed at the character level, the lookahead buffer must be empty after
+    /// the `{` — which holds since this path never looks two tokens ahead.
+    fn ltl_unit(&mut self) -> Result<LtlProp, String> {
+        self.bump(); // ltl
+        let name = if matches!(self.peek(), Tok::Name(_)) {
+            Some(self.name()?)
+        } else {
+            None
+        };
+        self.expect_char('{')?;
+        debug_assert!(
+            self.buf.is_empty(),
+            "ltl body capture needs empty lookahead"
+        );
+        let raw = self.lx.scan_braced_body()?;
+        // strip surrounding whitespace and an optional trailing `;` (the OS).
+        let formula = raw.trim().trim_end_matches(';').trim().to_string();
+        Ok(LtlProp { name, formula })
     }
 
     /// `ns : INLINE nm l_par params r_par` followed by a `{ body }`. The C

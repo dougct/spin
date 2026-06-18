@@ -140,6 +140,30 @@ impl Lexer {
         Ok((Token { tok, line }, nl))
     }
 
+    /// Capture raw text from the current position up to the matching `}` (the
+    /// opening `{` having already been consumed as a token), tracking `{}`
+    /// nesting, and consume the closing `}`. Used to grab an `ltl { ... }` body
+    /// verbatim so its predicate spacing is preserved for the LTL translator.
+    pub fn scan_braced_body(&mut self) -> Result<String, String> {
+        let mut depth = 0i32;
+        let mut s = String::new();
+        loop {
+            match self.getchar() {
+                None => return Err("unterminated '{' body".to_string()),
+                Some('}') if depth == 0 => return Ok(s),
+                Some(c) => {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        '\n' => self.line += 1,
+                        _ => {}
+                    }
+                    s.push(c);
+                }
+            }
+        }
+    }
+
     /// Skip up to and including the closing `*/` (counting newlines). Returns
     /// whether a newline was crossed.
     fn skip_block_comment(&mut self) -> bool {

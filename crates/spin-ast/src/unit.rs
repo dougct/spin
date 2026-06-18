@@ -23,8 +23,19 @@ pub enum Unit {
     Mtype(Mtype),
     /// An `inline name(params) { body }` definition.
     Inline(InlineDef),
+    /// An `ltl [name] { formula }` property.
+    Ltl(LtlProp),
     /// A global variable/channel declaration.
     Decl(Decl),
+}
+
+/// An `ltl` property (`spin.y`'s `ltl`). The formula is captured as raw text (the
+/// `spin-ltl` translator parses formula strings); the C renders it via
+/// `ltl_to_string` for codegen, which is a later concern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LtlProp {
+    pub name: Option<String>,
+    pub formula: String,
 }
 
 /// An `inline` macro definition (`spin.y`'s `ns`). The body is parsed as a

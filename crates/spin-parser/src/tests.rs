@@ -700,9 +700,10 @@ fn whole_program() {
 
 #[test]
 fn deferred_units_report_errors() {
-    // ltl properties still need ltl_mode lexing
-    assert!(parse_unit("ltl { [] p }").is_err());
-    // inline definitions now parse
+    // trace/notrace assertions are still deferred
+    assert!(parse_unit("trace { skip }").is_err());
+    // ltl and inline definitions now parse
+    assert!(parse_unit("ltl { [] p }").is_ok());
     assert!(parse_unit("inline f() { skip }").is_ok());
 }
 
@@ -911,4 +912,37 @@ fn inline_definition_and_call() {
             args: vec![v("x")]
         })
     );
+}
+
+// ---- ltl properties ----
+use spin_ast::LtlProp;
+
+#[test]
+fn ltl_property_capture() {
+    // anonymous ltl, formula captured verbatim (spacing preserved)
+    assert_eq!(
+        parse_unit("ltl { [](p -> <>q) }").unwrap(),
+        Unit::Ltl(LtlProp {
+            name: None,
+            formula: "[](p -> <>q)".into()
+        })
+    );
+    // named ltl; trailing OS `;` is stripped
+    assert_eq!(
+        parse_unit("ltl safe { []!(a && b) ; }").unwrap(),
+        Unit::Ltl(LtlProp {
+            name: Some("safe".into()),
+            formula: "[]!(a && b)".into()
+        })
+    );
+}
+
+#[test]
+fn ltl_in_program() {
+    let prog = parse_program("bit p\nbit q\nltl resp { [](p -> <>q) }").unwrap();
+    assert_eq!(prog.0.len(), 3);
+    let Unit::Ltl(l) = &prog.0[2] else {
+        panic!("expected ltl")
+    };
+    assert_eq!(l.formula, "[](p -> <>q)");
 }

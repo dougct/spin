@@ -367,3 +367,160 @@ fn subtype_and_user_msg_type() {
         panic!("expected chan init");
     }
 }
+
+// ---- statements & sequences ----
+use crate::{parse_body, parse_stmt};
+use spin_ast::{RecvArg, Sequence, Step, Stmt};
+
+fn s(src: &str) -> Stmt {
+    parse_stmt(src).unwrap()
+}
+
+#[test]
+fn assignment_and_incr_decr() {
+    assert_eq!(
+        s("x = 5"),
+        Stmt::Assign(VarRef::scalar("x"), Box::new(c(5)))
+    );
+    assert_eq!(s("x++"), Stmt::Incr(VarRef::scalar("x")));
+    assert_eq!(s("x--"), Stmt::Decr(VarRef::scalar("x")));
+    // assignment to a field/array element
+    assert_eq!(
+        s("a[0] = 1"),
+        Stmt::Assign(
+            VarRef {
+                name: "a".into(),
+                index: Some(Box::new(c(0))),
+                field: None
+            },
+            Box::new(c(1))
+        )
+    );
+}
+
+#[test]
+fn send_statements() {
+    assert_eq!(
+        s("ch ! 1, x"),
+        Stmt::Send {
+            chan: VarRef::scalar("ch"),
+            args: vec![c(1), v("x")],
+            sorted: false
+        }
+    );
+    assert_eq!(
+        s("ch !! 1"),
+        Stmt::Send {
+            chan: VarRef::scalar("ch"),
+            args: vec![c(1)],
+            sorted: true
+        }
+    );
+}
+
+#[test]
+fn receive_statements() {
+    assert_eq!(
+        s("ch ? x"),
+        Stmt::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![RecvArg::Var(VarRef::scalar("x"))],
+            random: false,
+            poll: false,
+        }
+    );
+    // random receive: ch ?? x
+    assert_eq!(
+        s("ch ?? x"),
+        Stmt::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![RecvArg::Var(VarRef::scalar("x"))],
+            random: true,
+            poll: false,
+        }
+    );
+    // non-destructive poll: ch?<x>
+    assert!(matches!(
+        s("ch ? <x>"),
+        Stmt::Recv {
+            poll: true,
+            random: false,
+            ..
+        }
+    ));
+    // bracketed ch?[x] is a poll EXPRESSION used as a guard
+    assert_eq!(
+        s("ch ? [x]"),
+        Stmt::Expr(Box::new(Expr::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![RecvArg::Var(VarRef::scalar("x"))],
+            random: false,
+        }))
+    );
+}
+
+#[test]
+fn print_assert_family() {
+    assert_eq!(
+        s("assert(x > 0)"),
+        Stmt::Assert(Box::new(bin(BinOp::Gt, v("x"), c(0))))
+    );
+    assert_eq!(
+        s("printf(\"hi %d\", x)"),
+        Stmt::Print {
+            fmt: "hi %d".into(),
+            args: vec![v("x")]
+        }
+    );
+    assert_eq!(
+        s("printf(\"hi\")"),
+        Stmt::Print {
+            fmt: "hi".into(),
+            args: vec![]
+        }
+    );
+    assert_eq!(s("printm(m)"), Stmt::Printm(Box::new(v("m"))));
+    assert_eq!(
+        s("set_priority(p, 3)"),
+        Stmt::SetPriority(Box::new(v("p")), Box::new(c(3)))
+    );
+}
+
+#[test]
+fn guards_else_break_goto_label() {
+    assert_eq!(s("else"), Stmt::Else);
+    assert_eq!(s("break"), Stmt::Break);
+    assert_eq!(s("goto done"), Stmt::Goto("done".into()));
+    // a bare expression is a guard
+    assert_eq!(
+        s("x > 0"),
+        Stmt::Expr(Box::new(bin(BinOp::Gt, v("x"), c(0))))
+    );
+    // skip is a CONST guard
+    assert_eq!(s("skip"), Stmt::Expr(Box::new(c(1))));
+    // label with a statement
+    assert_eq!(
+        s("again: x = 1"),
+        Stmt::Label(
+            "again".into(),
+            Some(Box::new(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))))
+        )
+    );
+}
+
+#[test]
+fn sequences_and_bodies() {
+    // explicit `;` / `->` separators
+    let seq = parse_body("{ byte x; x = 1; assert(x == 1) }").unwrap();
+    assert_eq!(
+        seq,
+        Sequence(vec![
+            Step::Decl(d("byte x")),
+            Step::Stmt(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))),
+            Step::Stmt(Stmt::Assert(Box::new(bin(BinOp::Eq, v("x"), c(1))))),
+        ])
+    );
+    // `->` is also a separator; trailing separator allowed
+    let seq = parse_body("{ x > 0 -> x = 0; }").unwrap();
+    assert_eq!(seq.0.len(), 2);
+}

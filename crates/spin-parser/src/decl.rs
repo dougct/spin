@@ -167,7 +167,7 @@ impl Parser {
     }
 
     /// Consume a `NAME`, returning its text.
-    fn name(&mut self) -> Result<String, String> {
+    pub(crate) fn name(&mut self) -> Result<String, String> {
         match self.bump() {
             Tok::Name(s) => Ok(s),
             other => Err(format!("expected a name, found {other:?}")),

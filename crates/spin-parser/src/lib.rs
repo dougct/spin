@@ -10,11 +10,13 @@
 
 mod decl;
 mod expr;
+mod stmt;
 
 #[cfg(test)]
 mod tests;
 
 pub use decl::parse_decl;
+pub use stmt::{parse_body, parse_stmt};
 
 use spin_ast::Expr;
 use spin_lexer::{Tok, Token};
@@ -42,6 +44,14 @@ impl Parser {
     /// The current token (`Eof` past the end).
     fn peek(&self) -> &Tok {
         self.toks.get(self.pos).map(|t| &t.tok).unwrap_or(&Tok::Eof)
+    }
+
+    /// The token `n` positions ahead (`Eof` past the end).
+    fn peek_at(&self, n: usize) -> &Tok {
+        self.toks
+            .get(self.pos + n)
+            .map(|t| &t.tok)
+            .unwrap_or(&Tok::Eof)
     }
 
     /// Advance, returning the consumed token.

@@ -19,7 +19,14 @@ const UNARY_BP: u8 = 110;
 impl Parser {
     /// Parse an expression whose operators bind at least as tightly as `min_bp`.
     pub(crate) fn expr(&mut self, min_bp: u8) -> Result<Expr, String> {
-        let mut lhs = self.nud()?;
+        let lhs = self.nud()?;
+        self.led_loop(lhs, min_bp)
+    }
+
+    /// The Pratt left-denotation loop: extend an already-parsed `lhs` with infix
+    /// operators binding at least as tightly as `min_bp`. Exposed so statement
+    /// parsing can resume an expression after committing its leading `varref`.
+    pub(crate) fn led_loop(&mut self, mut lhs: Expr, min_bp: u8) -> Result<Expr, String> {
         while let Some((op, lbp)) = bin_op(self.peek()) {
             if lbp < min_bp {
                 break;
@@ -177,7 +184,7 @@ impl Parser {
 
     /// `rargs` (1002): comma-separated receive arguments. (The parenthesised
     /// `rarg(...)` grouping for typed messages is deferred.)
-    fn recv_args(&mut self) -> Result<Vec<RecvArg>, String> {
+    pub(crate) fn recv_args(&mut self) -> Result<Vec<RecvArg>, String> {
         let mut out = Vec::new();
         loop {
             out.push(self.recv_arg()?);
@@ -224,7 +231,7 @@ impl Parser {
 
     /// `cmpnd : pfld sfld` — a name, an optional `[index]`, and an optional
     /// `.field` subreference (recursively another `cmpnd`).
-    fn cmpnd(&mut self) -> Result<VarRef, String> {
+    pub(crate) fn cmpnd(&mut self) -> Result<VarRef, String> {
         let name = match self.bump() {
             Tok::Name(s) => s,
             other => return Err(format!("expected a name, found {other:?}")),

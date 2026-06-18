@@ -60,6 +60,11 @@ pub struct Lexer {
     last_tok: Tok,
     /// Tokens queued ahead of the input (the `timeout` rewrite's `( .. )`).
     pending: std::collections::VecDeque<Token>,
+    /// DEFER_LTL: `ltl {...}` blocks captured from their original positions, to be
+    /// replayed (re-lexed) at end of input.
+    deferred: String,
+    /// True while replaying the deferred ltl blocks (so they are not re-deferred).
+    replaying: bool,
 }
 
 impl Lexer {
@@ -73,7 +78,14 @@ impl Lexer {
             pp_mode: false,
             last_tok: Tok::Eof,
             pending: std::collections::VecDeque::new(),
+            deferred: String::new(),
+            replaying: false,
         }
+    }
+
+    /// The current 1-based line number (for error reporting).
+    pub fn line(&self) -> u32 {
+        self.line
     }
 
     /// Run to EOF, returning all tokens (the trailing [`Tok::Eof`] included).
@@ -125,69 +137,201 @@ impl Lexer {
             return Ok((t, false));
         }
         let mut nl = false;
-        let c = loop {
-            match self.getchar() {
-                None => {
-                    return Ok((
-                        Token {
-                            tok: Tok::Eof,
-                            line: self.line,
-                        },
-                        nl,
-                    ))
-                }
-                Some('\n') => {
-                    self.line += 1;
-                    nl = true;
-                }
-                Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
-                // `/*  */` block comment (Spin has no `//` line comments).
-                Some('/') if self.peek(0) == Some('*') => {
-                    self.pos += 1; // consume '*'
-                    nl |= self.skip_block_comment();
-                }
-                // `#` preprocessor line. In pp_mode, return it verbatim as a
-                // Preproc token; otherwise skip it (honouring gcc line markers).
-                Some('#') => {
-                    if self.pp_mode {
-                        let line = self.line;
-                        let text = self.read_hash_line_text();
+        // Outer loop so a deferred `ltl` block (DEFER_LTL) can be skipped here and
+        // replayed at end of input without returning a token.
+        loop {
+            let c = loop {
+                match self.getchar() {
+                    None => {
+                        // DEFER_LTL: at end of input, replay the ltl blocks that
+                        // were moved here from their original positions.
+                        if !self.replaying && !self.deferred.is_empty() {
+                            self.replaying = true;
+                            self.chars = std::mem::take(&mut self.deferred).chars().collect();
+                            self.pos = 0;
+                            continue;
+                        }
                         return Ok((
                             Token {
-                                tok: Tok::Preproc(text),
-                                line,
+                                tok: Tok::Eof,
+                                line: self.line,
                             },
                             nl,
                         ));
                     }
-                    nl |= self.skip_hash_line();
+                    Some('\n') => {
+                        self.line += 1;
+                        nl = true;
+                    }
+                    Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
+                    // `/*  */` block comment (Spin has no `//` line comments).
+                    Some('/') if self.peek(0) == Some('*') => {
+                        self.pos += 1; // consume '*'
+                        nl |= self.skip_block_comment()?;
+                    }
+                    // `#` preprocessor line. In pp_mode, return it verbatim as a
+                    // Preproc token; otherwise skip it (honouring gcc line markers).
+                    Some('#') => {
+                        if self.pp_mode {
+                            let line = self.line;
+                            let text = self.read_hash_line_text();
+                            return Ok((
+                                Token {
+                                    tok: Tok::Preproc(text),
+                                    line,
+                                },
+                                nl,
+                            ));
+                        }
+                        nl |= self.skip_hash_line();
+                    }
+                    Some(c) => break c,
                 }
-                Some(c) => break c,
+            };
+            let line = self.line;
+            let tok = self.classify(c)?;
+            // DEFER_LTL: capture an `ltl {...}` block and re-emit it at EOF.
+            if tok == Tok::Ltl && !self.replaying {
+                self.capture_ltl_block();
+                continue;
             }
-        };
-        let line = self.line;
-        let tok = self.classify(c)?;
-        // `timeout` not already after `(` becomes `( timeout )` (spinlex.c).
-        if tok == Tok::Timeout && self.last_tok != Tok::Char('(') {
-            self.pending.push_back(Token {
-                tok: Tok::Timeout,
-                line,
-            });
-            self.pending.push_back(Token {
-                tok: Tok::Char(')'),
-                line,
-            });
-            self.last_tok = Tok::Char('(');
-            return Ok((
-                Token {
-                    tok: Tok::Char('('),
+            // EXPAND_SELECT: `select (v:a..b)` with integer bounds expands inline.
+            if tok == Tok::Select && self.try_select_expand() {
+                continue;
+            }
+            // `timeout` not already after `(` becomes `( timeout )` (spinlex.c).
+            if tok == Tok::Timeout && self.last_tok != Tok::Char('(') {
+                self.pending.push_back(Token {
+                    tok: Tok::Timeout,
                     line,
-                },
-                nl,
-            ));
+                });
+                self.pending.push_back(Token {
+                    tok: Tok::Char(')'),
+                    line,
+                });
+                self.last_tok = Tok::Char('(');
+                return Ok((
+                    Token {
+                        tok: Tok::Char('('),
+                        line,
+                    },
+                    nl,
+                ));
+            }
+            self.last_tok = tok.clone();
+            return Ok((Token { tok, line }, nl));
         }
-        self.last_tok = tok.clone();
-        Ok((Token { tok, line }, nl))
+    }
+
+    /// DEFER_LTL (`put_deferred`): the `ltl` keyword has just been read; capture
+    /// the rest of the block (`[name] { body }`) raw and append `ltl ...}` to the
+    /// deferred buffer, to be replayed at end of input.
+    fn capture_ltl_block(&mut self) {
+        let mut s = String::from("ltl ");
+        let mut cnt = 0i32;
+        while let Some(c) = self.getchar() {
+            if c == '{' {
+                cnt += 1;
+            }
+            if c == '}' {
+                cnt -= 1;
+                if cnt == 0 {
+                    break;
+                }
+            }
+            s.push(c);
+        }
+        s.push_str("}\n");
+        self.deferred.push_str(&s);
+    }
+
+    /// `push_back`: re-inject text into the input at the current position.
+    fn push_back_str(&mut self, s: &str) {
+        let ins: Vec<char> = s.chars().collect();
+        self.chars.splice(self.pos..self.pos, ins);
+    }
+
+    /// Part of select-expansion (`scan_to`): read raw chars up to `stop`,
+    /// collecting an alnum/digit token into `out` (`tst`: 0=any, 1=alnum,
+    /// 2=digit). Returns false on a disallowed char or EOF before `stop`. Every
+    /// consumed char is appended to `eaten` so the caller can restore on failure.
+    fn scan_field(
+        &mut self,
+        stop: char,
+        tst: u8,
+        mut out: Option<&mut String>,
+        eaten: &mut String,
+    ) -> bool {
+        loop {
+            let c = match self.getchar() {
+                Some(c) => c,
+                None => return false,
+            };
+            eaten.push(c);
+            if c == '\n' {
+                self.line += 1;
+                continue;
+            }
+            if c == stop {
+                return true;
+            }
+            if c == ' ' || c == '\t' {
+                continue;
+            }
+            let ok = match tst {
+                1 => c.is_ascii_alphanumeric(),
+                2 => c.is_ascii_digit(),
+                _ => true,
+            };
+            if !ok {
+                return false;
+            }
+            if let Some(o) = out.as_deref_mut() {
+                o.push(c);
+            }
+        }
+    }
+
+    /// EXPAND_SELECT: `select (v : a .. b)` with integer bounds becomes inline
+    /// `if :: v=a ... :: v=b fi` (range <= 32) or a counting do-loop, pushed back
+    /// for re-lexing. Returns false (restoring the consumed text) if the header is
+    /// not of that exact form, so `select` then lexes as an ordinary token.
+    fn try_select_expand(&mut self) -> bool {
+        if self.replaying {
+            return false;
+        }
+        let mut eaten = String::new();
+        let mut name = String::new();
+        let mut from = String::new();
+        let mut upto = String::new();
+        let ok = self.scan_field('(', 0, None, &mut eaten)
+            && self.scan_field(':', 1, Some(&mut name), &mut eaten)
+            && self.scan_field('.', 2, Some(&mut from), &mut eaten)
+            && self.scan_field('.', 0, None, &mut eaten)
+            && self.scan_field(')', 2, Some(&mut upto), &mut eaten);
+        if !ok {
+            self.push_back_str(&eaten);
+            return false;
+        }
+        let a: i64 = from.parse().unwrap_or(0);
+        let b: i64 = upto.parse().unwrap_or(0);
+        if a > b {
+            return true; // bad range: drop it (C: non_fatal + skip)
+        }
+        let mut exp = String::new();
+        if b - a <= 32 {
+            exp.push_str("if ");
+            for i in a..=b {
+                exp.push_str(&format!(":: {name} = {i} "));
+            }
+            exp.push_str("fi ");
+        } else {
+            exp.push_str(&format!("{name} = {a}; do "));
+            exp.push_str(&format!(":: ({name} < {b}) -> {name}++ "));
+            exp.push_str(":: break od; ");
+        }
+        self.push_back_str(&exp);
+        true
     }
 
     /// Capture raw text from the current position up to the matching `}` (the
@@ -215,8 +359,10 @@ impl Lexer {
     }
 
     /// Skip up to and including the closing `*/` (counting newlines). Returns
-    /// whether a newline was crossed.
-    fn skip_block_comment(&mut self) -> bool {
+    /// whether a newline was crossed. NB: C processes `$` (an ltl-string) even
+    /// inside comments — its `ltl definition not terminated` fatal is not
+    /// comment-guarded — so an unterminated `$...` in a comment is an error here too.
+    fn skip_block_comment(&mut self) -> Result<bool, String> {
         let mut nl = false;
         while let Some(c) = self.getchar() {
             match c {
@@ -224,20 +370,36 @@ impl Lexer {
                     self.line += 1;
                     nl = true;
                 }
-                '*' if self.eat('/') => break,
+                '*' if self.eat('/') => return Ok(nl),
+                '$' => {
+                    // ltl-string: read up to the closing `$` (notdollar stops at
+                    // `$` or newline); a newline before `$` is an error.
+                    let mut yytext = String::from("\"");
+                    loop {
+                        match self.getchar() {
+                            Some('$') => break,
+                            Some('\n') | None => {
+                                return Err(format!(
+                                    "ltl definition not terminated near '{yytext}'"
+                                ));
+                            }
+                            Some(ch) => yytext.push(ch),
+                        }
+                    }
+                }
                 _ => {}
             }
         }
-        nl
+        Ok(nl)
     }
 
     /// Read a `#` directive line verbatim (the leading `#` already consumed),
-    /// returning `#` + the rest of the line; the trailing newline is consumed.
+    /// returning `#` + the rest of the line. The trailing newline is consumed but
+    /// NOT counted — matching C's `pre_proc`, so error line numbers align.
     fn read_hash_line_text(&mut self) -> String {
         let mut s = String::from("#");
         while let Some(c) = self.getchar() {
             if c == '\n' {
-                self.line += 1;
                 break;
             }
             s.push(c);
@@ -350,9 +512,11 @@ impl Lexer {
     /// `'c'` character constant → `CONST` of the char's code. Handles the
     /// `\n \r \t \f` escapes the C lexer recognises.
     fn read_char_const(&mut self) -> Result<Tok, String> {
+        // The error text matches the oracle's `character quote missing: %s`
+        // (yytext is the opening quote, i.e. `'`).
         let mut c = self
             .getchar()
-            .ok_or_else(|| "character quote missing".to_string())?;
+            .ok_or_else(|| "character quote missing: '".to_string())?;
         if c == '\\' {
             c = match self.getchar() {
                 Some('n') => '\n',
@@ -360,11 +524,11 @@ impl Lexer {
                 Some('t') => '\t',
                 Some('f') => '\x0c',
                 Some(other) => other,
-                None => return Err("character quote missing".to_string()),
+                None => return Err("character quote missing: '".to_string()),
             };
         }
         if !self.eat('\'') {
-            return Err(format!("character quote missing at line {}", self.line));
+            return Err("character quote missing: '".to_string());
         }
         Ok(Tok::Const(c as i64))
     }

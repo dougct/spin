@@ -1,13 +1,13 @@
 //! Pretty-print corpus gate: `spin_pp::pretty_print` vs `spin -pp` (token-level)
-//! over every model, byte-for-byte. A coverage ratchet (bump FLOOR as fidelity
-//! grows; never lower it). The non-matching models are: `select`/`for` range
-//! expansion (a lexer rewrite, deferred) and degenerate models with `//`
-//! comments (invalid for -pp, which runs without cpp — the oracle itself errors).
+//! over every model, byte-for-byte. All 78 corpus models match — including
+//! `select` range expansion, DEFER_LTL reordering, and the degenerate
+//! `//`-comment / stray-`$` models where the oracle itself errors (we reproduce
+//! its exact `spin: nofilename:<line>, Error: ...` output). A regression ratchet.
 
 use std::fs;
 use std::path::Path;
 
-const FLOOR: usize = 63;
+const FLOOR: usize = 78;
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))

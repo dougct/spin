@@ -601,9 +601,15 @@ fn for_loops_and_select() {
             ..
         }
     ));
-    // select
-    let st = s("select (n : 1 .. 5)");
+    // select with *non-numeric* bounds parses as Stmt::Select...
+    let st = s("select (n : 1 .. hi)");
     assert!(matches!(st, Stmt::Select { .. }));
+    // ...but integer-bound select is expanded by the lexer into an if/fi.
+    let st = s("select (n : 1 .. 3)");
+    let Stmt::If(opts) = st else {
+        panic!("integer-bound select should expand to if")
+    };
+    assert_eq!(opts.len(), 3); // n=1, n=2, n=3
 }
 
 // ---- units & programs ----

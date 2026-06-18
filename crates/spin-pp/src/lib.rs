@@ -34,7 +34,16 @@ impl Pp {
         lx.pp_mode = true;
         let mut last = Tok::Eof;
         loop {
-            let (t, _) = lx.pull()?;
+            // On a lex error the oracle prints the partial output already flushed,
+            // then `spin: nofilename:<line>, Error: <msg>` (stdout+stderr merged).
+            let (t, _) = match lx.pull() {
+                Ok(x) => x,
+                Err(msg) => {
+                    self.out
+                        .push_str(&format!("spin: nofilename:{}, Error: {msg}\n", lx.line()));
+                    return Ok(std::mem::take(&mut self.out));
+                }
+            };
             let c = t.tok;
             if c == Tok::Eof {
                 break;
@@ -259,7 +268,6 @@ fn tok_text(t: &Tok) -> String {
         Provided => "provided",
         Return => "return",
         Run => "run",
-        Select => "select",
         SetP => "set_priority",
         Show => "show",
         Timeout => "(timeout)",
@@ -271,7 +279,10 @@ fn tok_text(t: &Tok) -> String {
         Asgn => "=",
         Arrow => "->",
         Sep => "::",
-        DotDot => "..",
+        // `blip` has no case for these, so the oracle prints `<token-number?>`
+        // (the yacc token id). `select` reaches here only when not expanded.
+        DotDot => "<292?>",
+        Select => "<289?>",
         Incr => "++",
         Decr => "--",
         Eq => "==",

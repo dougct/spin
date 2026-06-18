@@ -146,3 +146,113 @@ fn errors_are_reported_not_panicked() {
     assert!(parse_expr("a b").is_err()); // trailing token
     assert!(parse_expr("(a + b").is_err()); // missing ')'
 }
+
+#[test]
+fn channel_status_probes() {
+    use spin_ast::ProbeKind::*;
+    assert_eq!(p("full(c)"), Expr::Probe(Full, VarRef::scalar("c")));
+    assert_eq!(p("nfull(c)"), Expr::Probe(Nfull, VarRef::scalar("c")));
+    assert_eq!(p("empty(c)"), Expr::Probe(Empty, VarRef::scalar("c")));
+    assert_eq!(p("nempty(c)"), Expr::Probe(Nempty, VarRef::scalar("c")));
+    // probes combine with && / ||
+    assert_eq!(
+        p("full(c) && nempty(d)"),
+        bin(
+            BinOp::And,
+            Expr::Probe(Full, VarRef::scalar("c")),
+            Expr::Probe(Nempty, VarRef::scalar("d")),
+        )
+    );
+}
+
+#[test]
+fn builtins_and_nullary() {
+    assert_eq!(p("len(q)"), Expr::Len(VarRef::scalar("q")));
+    assert_eq!(p("enabled(i)"), Expr::Enabled(Box::new(v("i"))));
+    assert_eq!(p("pc_value(1)"), Expr::PcValue(Box::new(c(1))));
+    assert_eq!(p("get_priority(p)"), Expr::GetPriority(Box::new(v("p"))));
+    assert_eq!(p("timeout"), Expr::Timeout);
+    assert_eq!(p("np_"), Expr::Nonprogress);
+    // len participates in arithmetic
+    assert_eq!(
+        p("len(q) > 0"),
+        bin(BinOp::Gt, Expr::Len(VarRef::scalar("q")), c(0))
+    );
+}
+
+#[test]
+fn run_expression() {
+    assert_eq!(
+        p("run worker()"),
+        Expr::Run {
+            name: "worker".into(),
+            args: vec![],
+            priority: 0,
+        }
+    );
+    assert_eq!(
+        p("run worker(1, x)"),
+        Expr::Run {
+            name: "worker".into(),
+            args: vec![c(1), v("x")],
+            priority: 0,
+        }
+    );
+    assert_eq!(
+        p("run worker(1) priority 5"),
+        Expr::Run {
+            name: "worker".into(),
+            args: vec![c(1)],
+            priority: 5,
+        }
+    );
+}
+
+#[test]
+fn receive_poll_expression() {
+    use spin_ast::RecvArg;
+    // ch?[x] binds a variable
+    assert_eq!(
+        p("ch?[x]"),
+        Expr::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![RecvArg::Var(VarRef::scalar("x"))],
+            random: false,
+        }
+    );
+    // ?? is the random variant
+    assert_eq!(
+        p("ch??[x]"),
+        Expr::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![RecvArg::Var(VarRef::scalar("x"))],
+            random: true,
+        }
+    );
+    // eval / const / -const args
+    assert_eq!(
+        p("ch?[eval(y), 3, -1]"),
+        Expr::Recv {
+            chan: VarRef::scalar("ch"),
+            args: vec![
+                RecvArg::Eval(Box::new(v("y"))),
+                RecvArg::Const(3),
+                RecvArg::Const(-1),
+            ],
+            random: false,
+        }
+    );
+    // poll combines into a boolean expression
+    assert_eq!(
+        p("ch?[x] && c"),
+        bin(
+            BinOp::And,
+            Expr::Recv {
+                chan: VarRef::scalar("ch"),
+                args: vec![RecvArg::Var(VarRef::scalar("x"))],
+                random: false,
+            },
+            v("c"),
+        )
+    );
+}

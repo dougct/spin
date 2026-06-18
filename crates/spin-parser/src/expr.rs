@@ -8,7 +8,7 @@
 //! `* / %` < prefix `~ - !`. All binary operators are left-associative, so a
 //! left binding power `bp` parses its right operand at `bp + 1`.
 
-use spin_ast::{BinOp, Expr, UnOp, VarRef};
+use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, UnOp, VarRef};
 use spin_lexer::Tok;
 
 use crate::Parser;
@@ -57,8 +57,162 @@ impl Parser {
                 self.bump();
                 Ok(Expr::Const(v))
             }
-            Tok::Name(_) => Ok(Expr::Var(self.cmpnd()?)),
+
+            // nullary system expressions
+            Tok::Timeout => {
+                self.bump();
+                Ok(Expr::Timeout)
+            }
+            Tok::Nonprogress => {
+                self.bump();
+                Ok(Expr::Nonprogress)
+            }
+
+            // channel-status probes `kind ( varref )`
+            Tok::Full => self.probe(ProbeKind::Full),
+            Tok::Nfull => self.probe(ProbeKind::Nfull),
+            Tok::Empty => self.probe(ProbeKind::Empty),
+            Tok::Nempty => self.probe(ProbeKind::Nempty),
+
+            // builtins taking a parenthesised operand
+            Tok::Len => {
+                self.bump();
+                self.expect_char('(')?;
+                let vr = self.cmpnd()?;
+                self.expect_char(')')?;
+                Ok(Expr::Len(vr))
+            }
+            Tok::Enabled => Ok(Expr::Enabled(Box::new(self.paren_expr_after_kw()?))),
+            Tok::PcVal => Ok(Expr::PcValue(Box::new(self.paren_expr_after_kw()?))),
+            Tok::GetP => Ok(Expr::GetPriority(Box::new(self.paren_expr_after_kw()?))),
+
+            // run name(args) [priority]
+            Tok::Run => self.run_expr(),
+
+            Tok::Name(_) => self.name_or_recv_poll(),
             other => Err(format!("expected an expression, found {other:?}")),
+        }
+    }
+
+    /// `kind l_par varref r_par` — a channel-status probe.
+    fn probe(&mut self, kind: ProbeKind) -> Result<Expr, String> {
+        self.bump();
+        self.expect_char('(')?;
+        let vr = self.cmpnd()?;
+        self.expect_char(')')?;
+        Ok(Expr::Probe(kind, vr))
+    }
+
+    /// Consume a keyword then `( expr )`, returning the inner expression.
+    fn paren_expr_after_kw(&mut self) -> Result<Expr, String> {
+        self.bump(); // the keyword
+        self.expect_char('(')?;
+        let e = self.expr(0)?;
+        self.expect_char(')')?;
+        Ok(e)
+    }
+
+    /// `RUN aname l_par args r_par Opt_priority`.
+    fn run_expr(&mut self) -> Result<Expr, String> {
+        self.bump(); // run
+        let name = match self.bump() {
+            Tok::Name(s) => s,
+            other => {
+                return Err(format!(
+                    "expected a proctype name after 'run', found {other:?}"
+                ))
+            }
+        };
+        self.expect_char('(')?;
+        let args = self.arg_list()?;
+        self.expect_char(')')?;
+        // Opt_priority : /* none */ | PRIORITY CONST
+        let priority = if *self.peek() == Tok::Priority {
+            self.bump();
+            match self.bump() {
+                Tok::Const(v) => v,
+                other => return Err(format!("expected a constant priority, found {other:?}")),
+            }
+        } else {
+            0
+        };
+        Ok(Expr::Run {
+            name,
+            args,
+            priority,
+        })
+    }
+
+    /// A `varref`, possibly followed by a receive-poll `?[args]` / `??[args]`.
+    fn name_or_recv_poll(&mut self) -> Result<Expr, String> {
+        let chan = self.cmpnd()?;
+        let random = match self.peek() {
+            Tok::Rcv => false,
+            Tok::RRcv => true,
+            _ => return Ok(Expr::Var(chan)),
+        };
+        self.bump(); // ? or ??
+        self.expect_char('[')?;
+        let args = self.recv_args()?;
+        self.expect_char(']')?;
+        Ok(Expr::Recv { chan, args, random })
+    }
+
+    /// `args` (951): a possibly-empty comma-separated list of expressions.
+    fn arg_list(&mut self) -> Result<Vec<Expr>, String> {
+        let mut out = Vec::new();
+        if *self.peek() == Tok::Char(')') {
+            return Ok(out); // empty
+        }
+        loop {
+            out.push(self.expr(0)?);
+            if *self.peek() == Tok::Char(',') {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `rargs` (1002): comma-separated receive arguments. (The parenthesised
+    /// `rarg(...)` grouping for typed messages is deferred.)
+    fn recv_args(&mut self) -> Result<Vec<RecvArg>, String> {
+        let mut out = Vec::new();
+        loop {
+            out.push(self.recv_arg()?);
+            if *self.peek() == Tok::Char(',') {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `rarg` (982): a variable to bind, `eval(expr)`, a constant, or `-CONST`.
+    fn recv_arg(&mut self) -> Result<RecvArg, String> {
+        match self.peek().clone() {
+            Tok::Eval => {
+                self.bump();
+                self.expect_char('(')?;
+                let e = self.expr(0)?;
+                self.expect_char(')')?;
+                Ok(RecvArg::Eval(Box::new(e)))
+            }
+            Tok::Const(v) => {
+                self.bump();
+                Ok(RecvArg::Const(v))
+            }
+            Tok::Char('-') => {
+                self.bump();
+                match self.bump() {
+                    Tok::Const(v) => Ok(RecvArg::Const(-v)),
+                    other => Err(format!("expected a constant after '-', found {other:?}")),
+                }
+            }
+            Tok::Name(_) => Ok(RecvArg::Var(self.cmpnd()?)),
+            other => Err(format!("expected a receive argument, found {other:?}")),
         }
     }
 

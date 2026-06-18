@@ -33,6 +33,24 @@ pub enum UnOp {
     Not,    // '!'  (NEG; the SND token doubles as boolean negation)
 }
 
+/// Channel-status probe operator (`spin.y` `Probe`, 908-913).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    Full,   // full(ch)
+    Nfull,  // nfull(ch)
+    Empty,  // empty(ch)
+    Nempty, // nempty(ch)
+}
+
+/// An element of a receive argument list (`spin.y` `rarg`, 982-995): a variable
+/// to bind, an `eval(expr)` to match, or a constant to match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecvArg {
+    Var(VarRef),
+    Eval(Box<Expr>),
+    Const(i64),
+}
+
 /// A ProMeLa expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -46,6 +64,34 @@ pub enum Expr {
     Un(UnOp, Box<Expr>),
     /// Conditional expression `( cond -> then : else )` (`spin.y:826`).
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+
+    /// `timeout` — the system-wide deadlock guard.
+    Timeout,
+    /// `np_` — the non-progress system variable (`NONPROGRESS`).
+    Nonprogress,
+    /// `len(ch)` — number of messages queued in a channel.
+    Len(VarRef),
+    /// `enabled(expr)` — is the process with this pid executable?
+    Enabled(Box<Expr>),
+    /// `pc_value(expr)` — control state of a process.
+    PcValue(Box<Expr>),
+    /// `get_priority(expr)`.
+    GetPriority(Box<Expr>),
+    /// A channel-status probe `full/nfull/empty/nempty(ch)`.
+    Probe(ProbeKind, VarRef),
+    /// `run name(args)` with an optional `priority` (0 if unspecified).
+    Run {
+        name: String,
+        args: Vec<Expr>,
+        priority: i64,
+    },
+    /// A receive *poll* expression `ch?[args]` / `ch??[args]` (`random` set for
+    /// `??`). The non-bracketed receive *statement* form lives with statements.
+    Recv {
+        chan: VarRef,
+        args: Vec<RecvArg>,
+        random: bool,
+    },
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

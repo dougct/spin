@@ -752,3 +752,45 @@ fn asi_whole_program_no_explicit_semis() {
     .unwrap();
     assert_eq!(prog.0.len(), 3);
 }
+
+// ---- mtype declarations ----
+use spin_ast::Mtype;
+
+#[test]
+fn mtype_value_declaration() {
+    // mtype = { ... }
+    let u = parse_unit("mtype = { red, green, blue }").unwrap();
+    assert_eq!(
+        u,
+        Unit::Mtype(Mtype {
+            name: None,
+            names: vec!["red".into(), "green".into(), "blue".into()]
+        })
+    );
+    // commas are optional
+    let u = parse_unit("mtype { a b c }").unwrap();
+    let Unit::Mtype(m) = u else { panic!() };
+    assert_eq!(m.names, vec!["a", "b", "c"]);
+    // typed mtype: mtype:name = { ... }
+    let u = parse_unit("mtype:colors = { r, g }").unwrap();
+    let Unit::Mtype(m) = u else { panic!() };
+    assert_eq!(m.name, Some("colors".into()));
+    assert_eq!(m.names, vec!["r", "g"]);
+}
+
+#[test]
+fn mtype_variable_decl_is_not_value_decl() {
+    // `mtype x` is a normal variable declaration, not an mtype value list
+    let u = parse_unit("mtype m").unwrap();
+    assert!(matches!(u, Unit::Decl(_)));
+    // `mtype:foo m` is a typed mtype variable, also a Decl
+    let u = parse_unit("mtype:foo m").unwrap();
+    assert!(matches!(u, Unit::Decl(_)));
+}
+
+#[test]
+fn mtype_in_program() {
+    let prog = parse_program("mtype = { ack, nak }\nbyte x\nproctype p() { x = ack }").unwrap();
+    assert_eq!(prog.0.len(), 3);
+    assert!(matches!(prog.0[0], Unit::Mtype(_)));
+}

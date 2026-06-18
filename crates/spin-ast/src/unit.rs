@@ -19,8 +19,20 @@ pub enum Unit {
     Init(InitProc),
     Never(Never),
     Typedef(Typedef),
+    /// An `mtype` value declaration.
+    Mtype(Mtype),
     /// A global variable/channel declaration.
     Decl(Decl),
+}
+
+/// An `mtype` value declaration: `mtype [: name] [=] { n0, n1, ... }`
+/// (`spin.y`'s `vis TYPE asgn '{' nlst '}'` alternative of `one_decl`). `name`
+/// is the optional typed-mtype subtype. The symbol-table effects (each name
+/// becoming a `CONST` later) are part of identifier classification, deferred.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mtype {
+    pub name: Option<String>,
+    pub names: Vec<String>,
 }
 
 /// A `proctype` (or `D_proctype`) definition (`proc`, 129).

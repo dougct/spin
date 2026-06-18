@@ -2,7 +2,7 @@
 //! `claim`/`utype`. Bodies use explicit step separators (ASI is a later batch),
 //! so whole-model parsing of real source awaits the lexer feedback loop.
 
-use spin_ast::{Decl, InitProc, Never, Proctype, Program, Typedef, Unit};
+use spin_ast::{Decl, InitProc, Mtype, Never, Proctype, Program, Typedef, Unit};
 use spin_lexer::Tok;
 
 use crate::Parser;
@@ -41,11 +41,14 @@ impl Parser {
 
     /// `unit` — dispatch on the leading token.
     pub(crate) fn unit(&mut self) -> Result<Unit, String> {
-        match self.peek() {
+        match self.peek().clone() {
             Tok::Active | Tok::Proctype | Tok::DProctype => Ok(Unit::Proc(self.proctype_unit()?)),
             Tok::Init => Ok(Unit::Init(self.init_unit()?)),
             Tok::Claim => Ok(Unit::Never(self.never_unit()?)),
             Tok::Typedef => Ok(Unit::Typedef(self.typedef_unit()?)),
+            // `mtype = {...}` value decl is distinguished from an `mtype` variable
+            // declaration (`mtype x`) by a following `{`/`=` (or `: name =`).
+            Tok::Type(_) if self.is_mtype_value_decl() => Ok(Unit::Mtype(self.mtype_decl()?)),
             Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_) => {
                 Ok(Unit::Decl(self.one_decl()?))
             }
@@ -121,6 +124,53 @@ impl Parser {
         };
         let body = self.body()?;
         Ok(Never { name, body })
+    }
+
+    /// Is the upcoming declaration an `mtype` *value* decl (`mtype [: n] [=] {`)
+    /// rather than an `mtype` *variable* decl (`mtype x`)? Pure lookahead.
+    fn is_mtype_value_decl(&mut self) -> bool {
+        if *self.peek() != Tok::Type(spin_lexer::MTYPE) {
+            return false;
+        }
+        match self.peek_at(1).clone() {
+            // mtype = {...}  or  mtype {...}
+            Tok::Asgn | Tok::Char('{') => true,
+            // mtype : name = {...}
+            Tok::Char(':') => {
+                matches!(self.peek_at(2), Tok::Name(_)) && *self.peek_at(3) == Tok::Asgn
+            }
+            _ => false,
+        }
+    }
+
+    /// `vis TYPE asgn '{' nlst '}'` (the `mtype` value declaration).
+    fn mtype_decl(&mut self) -> Result<Mtype, String> {
+        self.bump(); // mtype
+        let name = if *self.peek() == Tok::Char(':') {
+            self.bump();
+            Some(self.name()?)
+        } else {
+            None
+        };
+        if *self.peek() == Tok::Asgn {
+            self.bump(); // optional `=`
+        }
+        self.expect_char('{')?;
+        let names = self.nlst()?;
+        self.expect_char('}')?;
+        Ok(Mtype { name, names })
+    }
+
+    /// `nlst : NAME (','? NAME)*` — the mtype name list (commas are optional).
+    fn nlst(&mut self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        while matches!(self.peek(), Tok::Name(_)) {
+            names.push(self.name()?);
+            if *self.peek() == Tok::Char(',') {
+                self.bump();
+            }
+        }
+        Ok(names)
     }
 
     /// `utype : TYPEDEF NAME '{' decl_lst '}'`. The typedef body sets `in_seq`

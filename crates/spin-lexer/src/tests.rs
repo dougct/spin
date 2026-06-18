@@ -1,0 +1,278 @@
+//! Unit tests for the ProMeLa scanner. Because there is no oracle token dump,
+//! these pin each token class directly (the end-to-end oracle gate is Phase 6).
+
+use super::*;
+
+/// Lex `src` (non-LTL) and drop the trailing `Eof`, panicking on a lex error.
+fn toks(src: &str) -> Vec<Tok> {
+    let mut v: Vec<Tok> = lex(src).unwrap().into_iter().map(|t| t.tok).collect();
+    assert_eq!(v.pop(), Some(Tok::Eof), "stream must end with Eof");
+    v
+}
+
+fn name(s: &str) -> Tok {
+    Tok::Name(s.to_string())
+}
+
+#[test]
+fn keywords_and_types() {
+    assert_eq!(toks("proctype"), [Tok::Proctype]);
+    assert_eq!(
+        toks("active proctype init never"),
+        [Tok::Active, Tok::Proctype, Tok::Init, Tok::Claim]
+    );
+    assert_eq!(toks("if fi do od"), [Tok::If, Tok::Fi, Tok::Do, Tok::Od]);
+    // type keywords carry their width/kind code
+    assert_eq!(
+        toks("bit bool byte pid short int unsigned chan mtype"),
+        [
+            Tok::Type(BIT),
+            Tok::Type(BIT),
+            Tok::Type(BYTE),
+            Tok::Type(BYTE),
+            Tok::Type(SHORT),
+            Tok::Type(INT),
+            Tok::Type(UNSIGNED),
+            Tok::Type(CHAN),
+            Tok::Type(MTYPE),
+        ]
+    );
+    // CONST-valued keywords
+    assert_eq!(
+        toks("true false skip"),
+        [Tok::Const(1), Tok::Const(0), Tok::Const(1)]
+    );
+    // xr/xs
+    assert_eq!(toks("xr xs"), [Tok::Xu(XR), Tok::Xu(XS)]);
+    // c_* family
+    assert_eq!(
+        toks("c_code c_decl c_expr c_state c_track"),
+        [Tok::CCode, Tok::CDecl, Tok::CExpr, Tok::CState, Tok::CTrack]
+    );
+}
+
+#[test]
+fn identifiers_are_name_tokens() {
+    // Non-keywords (including would-be mtype/typedef/proctype names) are plain
+    // Name here; classification is deferred to symbol resolution.
+    assert_eq!(
+        toks("x foo _bar a1"),
+        [name("x"), name("foo"), name("_bar"), name("a1")]
+    );
+    // `in` is a Name unless inside a for-header (in_for).
+    assert_eq!(toks("in"), [name("in")]);
+    let mut lx = Lexer::new("in");
+    lx.in_for = true;
+    assert_eq!(lx.run().unwrap()[0].tok, Tok::In);
+}
+
+#[test]
+fn multi_char_operators() {
+    assert_eq!(
+        toks(":: -> .. ++ -- << >> <= >= == != && || !! ??"),
+        [
+            Tok::Sep,
+            Tok::Arrow,
+            Tok::DotDot,
+            Tok::Incr,
+            Tok::Decr,
+            Tok::Lshift,
+            Tok::Rshift,
+            Tok::Le,
+            Tok::Ge,
+            Tok::Eq,
+            Tok::Ne,
+            Tok::And,
+            Tok::Or,
+            Tok::OSnd,
+            Tok::RRcv,
+        ]
+    );
+}
+
+#[test]
+fn single_char_operators_and_punctuation() {
+    assert_eq!(
+        toks("= ! ? < > ; + - * / % & | ^ ~ ( ) { } [ ] , : ."),
+        [
+            Tok::Asgn,
+            Tok::Snd,
+            Tok::Rcv,
+            Tok::Lt,
+            Tok::Gt,
+            Tok::Semi,
+            Tok::Char('+'),
+            Tok::Char('-'),
+            Tok::Char('*'),
+            Tok::Char('/'),
+            Tok::Char('%'),
+            Tok::Char('&'),
+            Tok::Char('|'),
+            Tok::Char('^'),
+            Tok::Char('~'),
+            Tok::Char('('),
+            Tok::Char(')'),
+            Tok::Char('{'),
+            Tok::Char('}'),
+            Tok::Char('['),
+            Tok::Char(']'),
+            Tok::Char(','),
+            Tok::Char(':'),
+            Tok::Char('.'),
+        ]
+    );
+}
+
+#[test]
+fn send_receive_forms() {
+    // ! / !! and ? / ?? around a channel op.
+    assert_eq!(toks("c!x"), [name("c"), Tok::Snd, name("x")]);
+    assert_eq!(toks("c!!x"), [name("c"), Tok::OSnd, name("x")]);
+    assert_eq!(toks("c?x"), [name("c"), Tok::Rcv, name("x")]);
+    assert_eq!(toks("c??x"), [name("c"), Tok::RRcv, name("x")]);
+}
+
+#[test]
+fn numbers_are_decimal_only() {
+    assert_eq!(
+        toks("0 42 1000"),
+        [Tok::Const(0), Tok::Const(42), Tok::Const(1000)]
+    );
+    // No hex: scanning stops at the first non-digit (matches strtol base 10).
+    assert_eq!(toks("0x1f"), [Tok::Const(0), name("x1f")]);
+}
+
+#[test]
+fn strings_and_char_constants() {
+    assert_eq!(
+        toks("\"hello world\""),
+        [Tok::Str("hello world".to_string())]
+    );
+    // `$...$` ltl-string normalises to the same string token.
+    assert_eq!(toks("$abc$"), [Tok::Str("abc".to_string())]);
+    // escaped quote stays inside the string
+    assert_eq!(toks("\"a\\\"b\""), [Tok::Str("a\\\"b".to_string())]);
+    // char constants -> CONST of the code point; escapes recognised
+    assert_eq!(toks("'a'"), [Tok::Const('a' as i64)]);
+    assert_eq!(toks("'\\n'"), [Tok::Const(10)]);
+    // unterminated string is an error, not a panic
+    assert!(lex("\"oops").is_err());
+}
+
+#[test]
+fn comments_and_whitespace_are_skipped() {
+    assert_eq!(toks("a /* comment */ b"), [name("a"), name("b")]);
+    assert_eq!(toks("a/* x */b"), [name("a"), name("b")]);
+    // Spin has no `//` line comments: `//` is two raw slashes.
+    assert_eq!(
+        toks("a // b"),
+        [name("a"), Tok::Char('/'), Tok::Char('/'), name("b")]
+    );
+}
+
+#[test]
+fn line_numbers_track_newlines_and_comments() {
+    let ts = lex("a\nb\n\nc").unwrap();
+    let lines: Vec<u32> = ts
+        .iter()
+        .filter(|t| t.tok != Tok::Eof)
+        .map(|t| t.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 4]);
+    // newlines inside a block comment still advance the counter
+    let ts = lex("a /* x\n y\n */ b").unwrap();
+    let b = ts.iter().find(|t| t.tok == Tok::Name("b".into())).unwrap();
+    assert_eq!(b.line, 3);
+}
+
+#[test]
+fn hash_line_marker_resets_line() {
+    // gcc emits `# <n> "file"`: the following line becomes line n.
+    let ts = lex("a\n# 100 \"f.pml\"\nb").unwrap();
+    let b = ts.iter().find(|t| t.tok == Tok::Name("b".into())).unwrap();
+    assert_eq!(b.line, 100);
+    // a non-marker `#` line (e.g. an un-expanded #define) is just dropped
+    assert_eq!(toks("#define MAX 5\nx"), [name("x")]);
+}
+
+#[test]
+fn ltl_mode_intercepts_operators() {
+    let run = |s: &str| {
+        let mut lx = Lexer::new(s);
+        lx.ltl_mode = true;
+        lx.run()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.tok)
+            .filter(|t| *t != Tok::Eof)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        run("[] <> -> <-> /\\ \\/"),
+        [
+            Tok::Always,
+            Tok::Eventually,
+            Tok::Implies,
+            Tok::Equiv,
+            Tok::And,
+            Tok::Or,
+        ]
+    );
+    // word forms
+    assert_eq!(
+        run("always eventually until release next implies equivalent"),
+        [
+            Tok::Always,
+            Tok::Eventually,
+            Tok::Until,
+            Tok::Release,
+            Tok::Next,
+            Tok::Implies,
+            Tok::Equiv,
+        ]
+    );
+    assert_eq!(
+        run("U V W X"),
+        [Tok::Until, Tok::Release, Tok::WeakUntil, Tok::Next]
+    );
+    // `<` that is not `<>`/`<->` still lexes as comparison
+    assert_eq!(run("a < b"), [name("a"), Tok::Lt, name("b")]);
+    // outside ltl_mode, `[]` and `->` are NOT temporal operators
+    assert_eq!(toks("[]"), [Tok::Char('['), Tok::Char(']')]);
+    assert_eq!(toks("->"), [Tok::Arrow]);
+}
+
+#[test]
+fn small_program_token_stream() {
+    let src =
+        "proctype p() {\n  byte x = 1;\n  do\n  :: x < 10 -> x++\n  :: else -> break\n  od\n}";
+    assert_eq!(
+        toks(src),
+        [
+            Tok::Proctype,
+            name("p"),
+            Tok::Char('('),
+            Tok::Char(')'),
+            Tok::Char('{'),
+            Tok::Type(BYTE),
+            name("x"),
+            Tok::Asgn,
+            Tok::Const(1),
+            Tok::Semi,
+            Tok::Do,
+            Tok::Sep,
+            name("x"),
+            Tok::Lt,
+            Tok::Const(10),
+            Tok::Arrow,
+            name("x"),
+            Tok::Incr,
+            Tok::Sep,
+            Tok::Else,
+            Tok::Arrow,
+            Tok::Break,
+            Tok::Od,
+            Tok::Char('}'),
+        ]
+    );
+}

@@ -1,7 +1,479 @@
-#![allow(dead_code)]
+//! ProMeLa lexer — a port of the portable scanning core of `Src/spinlex.c`'s
+//! `lex()`.
+//!
+//! # Scope (read this first)
+//!
+//! Spin's lexer is *mutually recursive* with the parser and symbol table. The
+//! parts that depend on that coupling are intentionally **not** implemented here
+//! and are deferred to later phases:
+//!
+//! * **Identifier classification.** `check_name` (`spinlex.c:1815`) turns a name
+//!   into `NAME`/`UNAME`/`PNAME`/`INAME`, or an `mtype` value into `CONST`, using
+//!   the symbol table built during parsing. This scanner emits every non-keyword
+//!   identifier as [`Tok::Name`]; a later symbol-resolution pass refines it.
+//! * **Automatic semicolon insertion.** `lex()` synthesises `SEMI` at some
+//!   newlines based on parser state (`in_seq`/`last_token`/`par_cnt`). Newlines
+//!   here only advance the line counter.
+//! * **`inline`/`select` expansion** and the `timeout`→`(timeout)` rewrite —
+//!   parser/inline-state driven.
+//! * **Preprocessing.** Spin shells out to `cpp` (`gcc -E`) for `#define`/
+//!   `#include`/`#if` (`main.c:606`); this scanner only *skips* `#` lines and
+//!   honours `# <n> "file"` line markers (the gcc output it would actually see).
+//!
+//! Because the oracle has no token dump, the lexer is validated *transitively*
+//! via the Phase-6 pretty-print differential. The unit tests here pin each token
+//! class directly.
+
+pub mod token;
+pub use token::*;
+
+/// Tokenise a ProMeLa fragment (non-LTL mode). Convenience wrapper over
+/// [`Lexer`]; see the module docs for what is and isn't handled.
+pub fn lex(input: &str) -> Result<Vec<Token>, String> {
+    Lexer::new(input).run()
+}
+
+/// The scanner. `ltl_mode` and `in_for` mirror the C globals the parser flips;
+/// they default off and can be set by an embedding parser later.
+pub struct Lexer {
+    chars: Vec<char>,
+    pos: usize,
+    line: u32,
+    /// `ltl_mode` (spinlex.c): intercept `[] <> -> <-> /\ \/` as LTL operators.
+    pub ltl_mode: bool,
+    /// `in_for` (spinlex.c): only then is the keyword `in` the `IN` token.
+    pub in_for: bool,
+}
+
+impl Lexer {
+    pub fn new(input: &str) -> Self {
+        Lexer {
+            chars: input.chars().collect(),
+            pos: 0,
+            line: 1,
+            ltl_mode: false,
+            in_for: false,
+        }
+    }
+
+    /// Run to EOF, returning all tokens (the trailing [`Tok::Eof`] included).
+    pub fn run(&mut self) -> Result<Vec<Token>, String> {
+        let mut out = Vec::new();
+        loop {
+            let t = self.next_tok()?;
+            let eof = t.tok == Tok::Eof;
+            out.push(t);
+            if eof {
+                return Ok(out);
+            }
+        }
+    }
+
+    // ---- low-level char access (Getchar/Ungetch/peek) ----
+    fn getchar(&mut self) -> Option<char> {
+        let c = self.chars.get(self.pos).copied();
+        if c.is_some() {
+            self.pos += 1;
+        }
+        c
+    }
+    fn peek(&self, off: usize) -> Option<char> {
+        self.chars.get(self.pos + off).copied()
+    }
+    /// `follow`: consume one char iff it equals `ch`.
+    fn eat(&mut self, ch: char) -> bool {
+        if self.peek(0) == Some(ch) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Produce the next token, skipping whitespace, comments, and `#` lines.
+    fn next_tok(&mut self) -> Result<Token, String> {
+        let c = loop {
+            match self.getchar() {
+                None => {
+                    return Ok(Token {
+                        tok: Tok::Eof,
+                        line: self.line,
+                    })
+                }
+                Some('\n') => self.line += 1,
+                Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
+                // `/*  */` block comment (Spin has no `//` line comments).
+                Some('/') if self.peek(0) == Some('*') => {
+                    self.pos += 1; // consume '*'
+                    self.skip_block_comment();
+                }
+                // `#` preprocessor line: skip it; honour gcc `# <n> "file"` markers.
+                Some('#') => self.skip_hash_line(),
+                Some(c) => break c,
+            }
+        };
+        let line = self.line;
+        let tok = self.classify(c)?;
+        Ok(Token { tok, line })
+    }
+
+    /// Skip up to and including the closing `*/` (counting newlines).
+    fn skip_block_comment(&mut self) {
+        while let Some(c) = self.getchar() {
+            match c {
+                '\n' => self.line += 1,
+                '*' if self.eat('/') => break,
+                _ => {}
+            }
+        }
+    }
+
+    /// Consume a `#` directive line. A gcc line marker `# <n> "file"` resets the
+    /// line counter; anything else (a leftover `#define`/`#pragma` when no cpp
+    /// ran) is simply dropped — full macro handling is the cpp integration's job.
+    fn skip_hash_line(&mut self) {
+        let mut rest = String::new();
+        while let Some(c) = self.getchar() {
+            if c == '\n' {
+                self.line += 1;
+                break;
+            }
+            rest.push(c);
+        }
+        // `# 12 "foo.pml"` => the next line is line 12.
+        if let Some(n) = rest.split_whitespace().next() {
+            if let Ok(num) = n.parse::<u32>() {
+                self.line = num;
+            }
+        }
+    }
+
+    /// Classify a non-whitespace lead char `c` into a token.
+    fn classify(&mut self, c: char) -> Result<Tok, String> {
+        // string / ltl-string / char literals
+        match c {
+            '"' => return Ok(Tok::Str(self.read_string('"')?)),
+            '$' => return Ok(Tok::Str(self.read_string('$')?)),
+            '\'' => return self.read_char_const(),
+            _ => {}
+        }
+
+        if c.is_ascii_digit() {
+            return Ok(self.read_number(c));
+        }
+
+        if c.is_ascii_alphabetic() || c == '_' {
+            let word = self.read_word(c);
+            return Ok(self.classify_word(word));
+        }
+
+        if self.ltl_mode {
+            if let Some(t) = self.ltl_operator(c) {
+                return Ok(t);
+            }
+        }
+        Ok(self.operator(c))
+    }
+
+    /// `getword(first, isalnum_)`: a maximal identifier.
+    fn read_word(&mut self, first: char) -> String {
+        let mut s = String::from(first);
+        while let Some(c) = self.peek(0) {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                s.push(c);
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        s
+    }
+
+    /// Decimal integer (`getword(c, isdigit_)` + `strtol`). Spin does not lex hex
+    /// or octal — scanning stops at the first non-digit.
+    fn read_number(&mut self, first: char) -> Tok {
+        let mut s = String::from(first);
+        while let Some(c) = self.peek(0) {
+            if c.is_ascii_digit() {
+                s.push(c);
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        Tok::Const(s.parse::<i64>().unwrap_or(0))
+    }
+
+    /// Read a `"..."` / `$...$` body up to `term` (`notquote`: a literal newline
+    /// terminates with an error), keeping `\x` escapes verbatim. Both forms yield
+    /// the same string token (the C normalises `$...$` to `"..."`).
+    fn read_string(&mut self, term: char) -> Result<String, String> {
+        let mut s = String::new();
+        loop {
+            match self.getchar() {
+                None | Some('\n') => {
+                    return Err(format!("string not terminated at line {}", self.line))
+                }
+                Some(c) if c == term => return Ok(s),
+                Some('\\') => {
+                    s.push('\\');
+                    if let Some(n) = self.getchar() {
+                        s.push(n); // escaped char kept without interpretation
+                    }
+                }
+                Some(c) => s.push(c),
+            }
+        }
+    }
+
+    /// `'c'` character constant → `CONST` of the char's code. Handles the
+    /// `\n \r \t \f` escapes the C lexer recognises.
+    fn read_char_const(&mut self) -> Result<Tok, String> {
+        let mut c = self
+            .getchar()
+            .ok_or_else(|| "character quote missing".to_string())?;
+        if c == '\\' {
+            c = match self.getchar() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                Some('f') => '\x0c',
+                Some(other) => other,
+                None => return Err("character quote missing".to_string()),
+            };
+        }
+        if !self.eat('\'') {
+            return Err(format!("character quote missing at line {}", self.line));
+        }
+        Ok(Tok::Const(c as i64))
+    }
+
+    /// Recognise keywords (`Names[]`/`LTL_syms[]`); otherwise [`Tok::Name`].
+    fn classify_word(&mut self, w: String) -> Tok {
+        if self.ltl_mode {
+            if let Some(t) = ltl_keyword(&w) {
+                return t;
+            }
+        }
+        // `in` is the IN token only inside a `for (.. in ..)` header.
+        if w == "in" {
+            return if self.in_for { Tok::In } else { Tok::Name(w) };
+        }
+        keyword(&w).unwrap_or(Tok::Name(w))
+    }
+
+    /// LTL-mode operator interceptions (`spinlex.c` ltl_mode switch). Returns
+    /// `None` to fall through to the general [`Self::operator`] handling.
+    fn ltl_operator(&mut self, c: char) -> Option<Tok> {
+        match c {
+            '-' if self.eat('>') => Some(Tok::Implies), // else fall through to '-'
+            '[' => Some(if self.eat(']') {
+                Tok::Always
+            } else {
+                Tok::Char('[')
+            }),
+            '/' if self.eat('\\') => Some(Tok::And), // else fall through ('/' op)
+            '\\' => Some(if self.eat('/') {
+                Tok::Or
+            } else {
+                Tok::Char('\\')
+            }),
+            '<' => {
+                if self.eat('>') {
+                    Some(Tok::Eventually)
+                } else if self.peek(0) == Some('-') && self.peek(1) == Some('>') {
+                    self.pos += 2;
+                    Some(Tok::Equiv)
+                } else {
+                    None // fall through to general '<' (LSHIFT/LE/LT)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// General operator/punctuation handling — the `follow()` chains and the raw
+    /// single chars the C lexer returns via `ValToken(0, c)`.
+    fn operator(&mut self, c: char) -> Tok {
+        match c {
+            ':' => {
+                if self.eat(':') {
+                    Tok::Sep
+                } else {
+                    Tok::Char(':')
+                }
+            }
+            '-' => {
+                if self.eat('>') {
+                    Tok::Arrow
+                } else if self.eat('-') {
+                    Tok::Decr
+                } else {
+                    Tok::Char('-')
+                }
+            }
+            '+' => {
+                if self.eat('+') {
+                    Tok::Incr
+                } else {
+                    Tok::Char('+')
+                }
+            }
+            '<' => {
+                if self.eat('<') {
+                    Tok::Lshift
+                } else if self.eat('=') {
+                    Tok::Le
+                } else {
+                    Tok::Lt
+                }
+            }
+            '>' => {
+                if self.eat('>') {
+                    Tok::Rshift
+                } else if self.eat('=') {
+                    Tok::Ge
+                } else {
+                    Tok::Gt
+                }
+            }
+            '=' => {
+                if self.eat('=') {
+                    Tok::Eq
+                } else {
+                    Tok::Asgn
+                }
+            }
+            '!' => {
+                if self.eat('=') {
+                    Tok::Ne
+                } else if self.eat('!') {
+                    Tok::OSnd
+                } else {
+                    Tok::Snd
+                }
+            }
+            '?' => {
+                if self.eat('?') {
+                    Tok::RRcv
+                } else {
+                    Tok::Rcv
+                }
+            }
+            '&' => {
+                if self.eat('&') {
+                    Tok::And
+                } else {
+                    Tok::Char('&')
+                }
+            }
+            '|' => {
+                if self.eat('|') {
+                    Tok::Or
+                } else {
+                    Tok::Char('|')
+                }
+            }
+            ';' => Tok::Semi,
+            '.' => {
+                if self.eat('.') {
+                    Tok::DotDot
+                } else {
+                    Tok::Char('.')
+                }
+            }
+            // everything else returned raw (parens, braces, brackets, comma,
+            // ~ ^ @ * / % \ etc.).
+            other => Tok::Char(other),
+        }
+    }
+}
+
+/// `Names[]` (spinlex.c): fixed ProMeLa keywords. `in` is handled by the caller
+/// (it is context-sensitive). Returns `None` for ordinary identifiers.
+fn keyword(s: &str) -> Option<Tok> {
+    Some(match s {
+        "active" => Tok::Active,
+        "assert" => Tok::Assert,
+        "atomic" => Tok::Atomic,
+        "bit" | "bool" => Tok::Type(BIT),
+        "break" => Tok::Break,
+        "byte" | "pid" => Tok::Type(BYTE),
+        "c_code" => Tok::CCode,
+        "c_decl" => Tok::CDecl,
+        "c_expr" => Tok::CExpr,
+        "c_state" => Tok::CState,
+        "c_track" => Tok::CTrack,
+        "D_proctype" => Tok::DProctype,
+        "do" => Tok::Do,
+        "chan" => Tok::Type(CHAN),
+        "else" => Tok::Else,
+        "empty" => Tok::Empty,
+        "enabled" => Tok::Enabled,
+        "eval" => Tok::Eval,
+        "false" => Tok::Const(0),
+        "fi" => Tok::Fi,
+        "for" => Tok::For,
+        "full" => Tok::Full,
+        "get_priority" => Tok::GetP,
+        "goto" => Tok::Goto,
+        "hidden" => Tok::Hidden,
+        "if" => Tok::If,
+        "init" => Tok::Init,
+        "inline" => Tok::Inline,
+        "int" => Tok::Type(INT),
+        "len" => Tok::Len,
+        "local" => Tok::IsLocal,
+        "ltl" => Tok::Ltl,
+        "mtype" => Tok::Type(MTYPE),
+        "nempty" => Tok::Nempty,
+        "never" => Tok::Claim,
+        "nfull" => Tok::Nfull,
+        "notrace" => Tok::Trace,
+        "np_" => Tok::Nonprogress,
+        "od" => Tok::Od,
+        "of" => Tok::Of,
+        "pc_value" => Tok::PcVal,
+        "printf" => Tok::Print,
+        "printm" => Tok::Printm,
+        "priority" => Tok::Priority,
+        "proctype" => Tok::Proctype,
+        "provided" => Tok::Provided,
+        "return" => Tok::Return,
+        "run" => Tok::Run,
+        "d_step" => Tok::DStep,
+        "select" => Tok::Select,
+        "set_priority" => Tok::SetP,
+        "short" => Tok::Type(SHORT),
+        "skip" => Tok::Const(1),
+        "timeout" => Tok::Timeout,
+        "trace" => Tok::Trace,
+        "true" => Tok::Const(1),
+        "show" => Tok::Show,
+        "typedef" => Tok::Typedef,
+        "unless" => Tok::Unless,
+        "unsigned" => Tok::Type(UNSIGNED),
+        "xr" => Tok::Xu(XR),
+        "xs" => Tok::Xu(XS),
+        _ => return None,
+    })
+}
+
+/// `LTL_syms[]` (spinlex.c): word forms of LTL operators, recognised only in
+/// `ltl_mode` and checked before [`keyword`].
+fn ltl_keyword(s: &str) -> Option<Tok> {
+    Some(match s {
+        "U" | "until" | "stronguntil" => Tok::Until,
+        "V" | "release" => Tok::Release,
+        "W" | "weakuntil" => Tok::WeakUntil,
+        "X" | "next" => Tok::Next,
+        "always" => Tok::Always,
+        "eventually" => Tok::Eventually,
+        "implies" => Tok::Implies,
+        "equivalent" => Tok::Equiv,
+        _ => return None,
+    })
+}
 
 #[cfg(test)]
-mod smoke {
-    #[test]
-    fn it_builds() {}
-}
+mod tests;

@@ -1,0 +1,151 @@
+//! ProMeLa token set — mirrors the `%token` declarations in `Src/spin.y` and the
+//! single-character operators that the C `yylex()` returns as raw char codes
+//! (the final `ValToken(0, c)` in `spinlex.c`).
+//!
+//! # What the scanner emits vs. what it defers
+//!
+//! Spin's lexer is *mutually recursive* with the parser and symbol table (the
+//! classic "lexer hack"). A bare identifier becomes `NAME`, `UNAME`
+//! (user-typedef), `PNAME` (proctype), `INAME` (inline), or even `CONST` (an
+//! `mtype` value) depending on the **symbol table**, which is populated while
+//! parsing earlier declarations (`check_name` in `spinlex.c:1815`). That
+//! classification, the automatic-semicolon insertion (which depends on parser
+//! state `in_seq`/`last_token`/`par_cnt`), `inline`/`select` expansion, and
+//! preprocessing (`#` directives — handled by the shelled-out `cpp`) are **not**
+//! the scanner's job and are deferred to later phases.
+//!
+//! Therefore this scanner emits every identifier that is not a fixed keyword as
+//! [`Tok::Name`]; a later symbol-resolution pass refines it. Keyword tokens,
+//! literals, operators, and punctuation are produced faithfully.
+
+/// Type width/kind codes (`spin.h`) carried by a `TYPE` keyword token.
+pub const BIT: i32 = 1;
+pub const UNSIGNED: i32 = 5;
+pub const BYTE: i32 = 8;
+pub const SHORT: i32 = 16;
+pub const INT: i32 = 32;
+pub const CHAN: i32 = 64;
+pub const MTYPE: i32 = 274;
+
+/// `xr`/`xs` channel-assertion codes (`spin.h`) carried by an `XU` token.
+pub const XR: i32 = 1;
+pub const XS: i32 = 2;
+
+/// A ProMeLa token. Named variants mirror `spin.y`'s `%token`s; [`Tok::Char`]
+/// carries the single-character operators/punctuation the C lexer returns as
+/// raw char codes (`( ) { } [ ] , : . ~ ^ & | + - * / % @`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tok {
+    // ---- literals & names (carry a value) ----
+    /// `CONST`: integer literal, char constant `'c'`, or `true`/`false`/`skip`.
+    Const(i64),
+    /// `TYPE`: `bit`/`bool`/`byte`/`pid`/`short`/`int`/`unsigned`/`chan`/`mtype`.
+    /// The payload is the width/kind code (`BIT`, `BYTE`, ... above).
+    Type(i32),
+    /// `XU`: `xr` (=[`XR`]) or `xs` (=[`XS`]).
+    Xu(i32),
+    /// `NAME`: an identifier. `UNAME`/`PNAME`/`INAME`/mtype-`CONST` refinement is
+    /// deferred to symbol resolution (see module docs).
+    Name(String),
+    /// `STRING`: a `"..."` (or `$...$` ltl) literal. Stores the raw inner text.
+    Str(String),
+
+    // ---- statement / declaration keywords (Names[] in spinlex.c) ----
+    Active,
+    Assert,
+    Atomic,
+    Break,
+    CCode,  // c_code
+    CDecl,  // c_decl
+    CExpr,  // c_expr
+    CState, // c_state
+    CTrack, // c_track
+    Claim,  // never
+    DProctype,
+    DStep, // d_step
+    Do,
+    Else,
+    Empty,
+    Enabled,
+    Eval,
+    Fi,
+    For,
+    Full,
+    GetP, // get_priority
+    Goto,
+    Hidden,
+    If,
+    In,
+    Init,
+    Inline,
+    IsLocal, // local
+    Len,
+    Ltl,
+    Nempty,
+    Nfull,
+    Nonprogress, // np_
+    Od,
+    Of,
+    PcVal, // pc_value
+    Print, // printf
+    Printm,
+    Priority,
+    Proctype,
+    Provided,
+    Return,
+    Run,
+    Select,
+    SetP, // set_priority
+    Show,
+    Timeout,
+    Trace, // trace / notrace
+    Typedef,
+    Unless,
+
+    // ---- multi-character operators (named %token) ----
+    Asgn,   // =
+    Arrow,  // ->
+    Sep,    // ::
+    DotDot, // ..
+    Incr,   // ++
+    Decr,   // --
+    Eq,     // ==
+    Ne,     // !=
+    Gt,     // >
+    Lt,     // <
+    Ge,     // >=
+    Le,     // <=
+    Lshift, // <<
+    Rshift, // >>
+    And,    // && (and ltl /\)
+    Or,     // || (and ltl \/)
+    Snd,    // !  (send / boolean negation)
+    OSnd,   // !!  (sorted send)
+    Rcv,    // ?
+    RRcv,   // ??
+    Semi,   // ;
+
+    // ---- LTL operators (only produced in ltl_mode) ----
+    Always,     // [] / always
+    Eventually, // <> / eventually
+    Until,      // U / until / stronguntil
+    WeakUntil,  // W / weakuntil
+    Release,    // V / release
+    Next,       // X / next
+    Implies,    // -> / implies
+    Equiv,      // <-> / equivalent
+
+    /// A single-character operator/punctuation returned raw by the C lexer:
+    /// `( ) { } [ ] , : . ~ ^ & | + - * / % @`.
+    Char(char),
+
+    /// End of input (the C lexer returns `EOF`).
+    Eof,
+}
+
+/// A token plus the 1-based source line it started on (the C lexer's `lineno`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub tok: Tok,
+    pub line: u32,
+}

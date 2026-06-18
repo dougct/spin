@@ -13,19 +13,17 @@ use crate::Parser;
 
 /// Parse a single statement from source text.
 pub fn parse_stmt(src: &str) -> Result<Stmt, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let s = p.stmt()?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(s)
 }
 
 /// Parse a `{ ... }` body (a brace-delimited sequence) from source text.
 pub fn parse_body(src: &str) -> Result<Sequence, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let seq = p.body()?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(seq)
 }
 
@@ -39,8 +37,16 @@ impl Parser {
     }
 
     /// `sequence : step (MS step)*` with an optional trailing separator (`OS`).
-    /// `MS`/`OS` are `;` or `->`.
+    /// `MS`/`OS` are `;` or `->`. Raises `in_seq` so automatic-semicolon
+    /// insertion is active for the steps (a newline becomes a step separator).
     pub(crate) fn sequence(&mut self) -> Result<Sequence, String> {
+        self.in_seq += 1;
+        let r = self.sequence_inner();
+        self.in_seq -= 1;
+        r
+    }
+
+    fn sequence_inner(&mut self) -> Result<Sequence, String> {
         let mut steps = Vec::new();
         loop {
             // stop at a sequence terminator: block end `}`, an option separator
@@ -83,7 +89,7 @@ impl Parser {
     }
 
     /// A declaration begins with a visibility keyword or a `TYPE` token.
-    fn starts_decl(&self) -> bool {
+    fn starts_decl(&mut self) -> bool {
         matches!(
             self.peek(),
             Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_)
@@ -253,7 +259,7 @@ impl Parser {
 
     /// `in` keyword. NB: until the lexer feedback loop sets `in_for`, the lexer
     /// emits `in` as a plain `NAME`, so accept either form here.
-    fn at_in(&self) -> bool {
+    fn at_in(&mut self) -> bool {
         matches!(self.peek(), Tok::In) || matches!(self.peek(), Tok::Name(n) if n == "in")
     }
 

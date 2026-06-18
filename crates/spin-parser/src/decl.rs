@@ -9,10 +9,9 @@ use crate::Parser;
 
 /// Parse a single variable/channel declaration from source text.
 pub fn parse_decl(src: &str) -> Result<Decl, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let d = p.one_decl()?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(d)
 }
 

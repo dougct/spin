@@ -703,3 +703,52 @@ fn deferred_units_report_errors() {
     assert!(parse_unit("ltl { [] p }").is_err());
     assert!(parse_unit("inline f() { skip }").is_err());
 }
+
+// ---- automatic semicolon insertion (ASI) ----
+#[test]
+fn asi_newlines_separate_steps() {
+    // newline-separated statements (no explicit `;`)
+    let seq = parse_body("{\n  x = 1\n  y = 2\n  assert(x == 1)\n}").unwrap();
+    assert_eq!(seq.0.len(), 3);
+    // mix of newline and explicit `;`
+    let seq = parse_body("{ x = 1;\n y = 2 }").unwrap();
+    assert_eq!(seq.0.len(), 2);
+}
+
+#[test]
+fn asi_suppressed_inside_parens_and_after_operators() {
+    // a newline inside parentheses is NOT a separator
+    let seq = parse_body("{ x = (1 +\n 2) }").unwrap();
+    assert_eq!(seq.0.len(), 1);
+    // a newline after a binary operator (not a statement-ender) is not a separator
+    let seq = parse_body("{ x = 1 +\n 2 }").unwrap();
+    assert_eq!(seq.0.len(), 1);
+}
+
+#[test]
+fn asi_in_options_and_nested_bodies() {
+    // newline-separated steps within an if-option and after fi
+    let st = parse_stmt("if\n:: x > 0 ->\n   x = 1\n   y = 2\n:: else ->\n   skip\nfi").unwrap();
+    let Stmt::If(opts) = st else {
+        panic!("expected if")
+    };
+    assert_eq!(opts.len(), 2);
+    assert_eq!(opts[0].0.len(), 3); // guard, x=1, y=2
+}
+
+#[test]
+fn asi_whole_program_no_explicit_semis() {
+    // a realistic program relying on newline separators
+    let prog = parse_program(
+        "byte g\n\
+         proctype p() {\n\
+         \tg++\n\
+         \tg = g + 1\n\
+         }\n\
+         init {\n\
+         \trun p()\n\
+         }\n",
+    )
+    .unwrap();
+    assert_eq!(prog.0.len(), 3);
+}

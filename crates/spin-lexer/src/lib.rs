@@ -101,50 +101,73 @@ impl Lexer {
 
     /// Produce the next token, skipping whitespace, comments, and `#` lines.
     fn next_tok(&mut self) -> Result<Token, String> {
+        Ok(self.pull()?.0)
+    }
+
+    /// Like [`Self::next_tok`] but also reports whether at least one newline was
+    /// skipped before the token. The parser uses that flag to drive automatic
+    /// semicolon insertion (a newline between statements becomes a `SEMI`).
+    pub fn pull(&mut self) -> Result<(Token, bool), String> {
+        let mut nl = false;
         let c = loop {
             match self.getchar() {
                 None => {
-                    return Ok(Token {
-                        tok: Tok::Eof,
-                        line: self.line,
-                    })
+                    return Ok((
+                        Token {
+                            tok: Tok::Eof,
+                            line: self.line,
+                        },
+                        nl,
+                    ))
                 }
-                Some('\n') => self.line += 1,
+                Some('\n') => {
+                    self.line += 1;
+                    nl = true;
+                }
                 Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
                 // `/*  */` block comment (Spin has no `//` line comments).
                 Some('/') if self.peek(0) == Some('*') => {
                     self.pos += 1; // consume '*'
-                    self.skip_block_comment();
+                    nl |= self.skip_block_comment();
                 }
                 // `#` preprocessor line: skip it; honour gcc `# <n> "file"` markers.
-                Some('#') => self.skip_hash_line(),
+                Some('#') => nl |= self.skip_hash_line(),
                 Some(c) => break c,
             }
         };
         let line = self.line;
         let tok = self.classify(c)?;
-        Ok(Token { tok, line })
+        Ok((Token { tok, line }, nl))
     }
 
-    /// Skip up to and including the closing `*/` (counting newlines).
-    fn skip_block_comment(&mut self) {
+    /// Skip up to and including the closing `*/` (counting newlines). Returns
+    /// whether a newline was crossed.
+    fn skip_block_comment(&mut self) -> bool {
+        let mut nl = false;
         while let Some(c) = self.getchar() {
             match c {
-                '\n' => self.line += 1,
+                '\n' => {
+                    self.line += 1;
+                    nl = true;
+                }
                 '*' if self.eat('/') => break,
                 _ => {}
             }
         }
+        nl
     }
 
     /// Consume a `#` directive line. A gcc line marker `# <n> "file"` resets the
     /// line counter; anything else (a leftover `#define`/`#pragma` when no cpp
     /// ran) is simply dropped — full macro handling is the cpp integration's job.
-    fn skip_hash_line(&mut self) {
+    /// Returns whether a newline was crossed (the directive's own line end).
+    fn skip_hash_line(&mut self) -> bool {
         let mut rest = String::new();
+        let mut nl = false;
         while let Some(c) = self.getchar() {
             if c == '\n' {
                 self.line += 1;
+                nl = true;
                 break;
             }
             rest.push(c);
@@ -155,6 +178,7 @@ impl Lexer {
                 self.line = num;
             }
         }
+        nl
     }
 
     /// Classify a non-whitespace lead char `c` into a token.

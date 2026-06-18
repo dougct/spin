@@ -9,19 +9,17 @@ use crate::Parser;
 
 /// Parse a whole program (a sequence of units).
 pub fn parse_program(src: &str) -> Result<Program, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let prog = p.program()?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(prog)
 }
 
 /// Parse a single top-level unit.
 pub fn parse_unit(src: &str) -> Result<Unit, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let u = p.unit()?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(u)
 }
 
@@ -125,12 +123,16 @@ impl Parser {
         Ok(Never { name, body })
     }
 
-    /// `utype : TYPEDEF NAME '{' decl_lst '}'`.
+    /// `utype : TYPEDEF NAME '{' decl_lst '}'`. The typedef body sets `in_seq`
+    /// in C, so newlines between fields are ASI step separators here too.
     fn typedef_unit(&mut self) -> Result<Typedef, String> {
         self.bump(); // typedef
         let name = self.name()?;
         self.expect_char('{')?;
-        let fields = self.decl_lst()?;
+        self.in_seq += 1;
+        let fields = self.decl_lst();
+        self.in_seq -= 1;
+        let fields = fields?;
         self.expect_char('}')?;
         Ok(Typedef { name, fields })
     }

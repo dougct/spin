@@ -1,10 +1,18 @@
 //! ProMeLa parser — hand-written recursive descent + Pratt expressions
 //! (architecture decision D2 in `plans/spin-rust-migration-phase4.md`).
 //!
-//! This first slice parses **expressions** (`spin.y`'s `expr`/`varref`). It reads
-//! a `Vec<Token>` from [`spin_lexer::lex`]; the parser↔lexer↔symbol-table feedback
-//! loop (ltl_mode/in_for/automatic-semicolons/identifier classification) is wired
-//! when statements and declarations arrive in later batches.
+//! The parser pulls tokens from [`spin_lexer::Lexer`] on demand so it can drive
+//! the lexer ↔ parser feedback loop ("the lexer hack"):
+//!
+//! * **Automatic semicolon insertion.** A newline that follows a
+//!   statement-ending token, while inside a sequence (`in_seq > 0`) and outside
+//!   parentheses (`par_cnt == 0`), is turned into a synthetic `SEMI`
+//!   ([`follows_token`] mirrors Spin's `specials[]`; the `} unless` pair is
+//!   exempt). `par_cnt` is maintained as `(`/`)` are consumed and `in_seq` is
+//!   raised while parsing a sequence (see `stmt::sequence`).
+//!
+//! Identifier classification (`NAME` → `UNAME`/`PNAME`/`INAME`/mtype-`CONST`) is
+//! the remaining half of the loop and lands with the symbol table.
 
 #![allow(dead_code)]
 
@@ -20,48 +28,107 @@ pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
 pub use unit::{parse_program, parse_unit};
 
+use std::collections::VecDeque;
+
 use spin_ast::Expr;
-use spin_lexer::{Tok, Token};
+use spin_lexer::{Lexer, Tok, Token};
 
 /// Parse a single ProMeLa expression from source text.
 pub fn parse_expr(src: &str) -> Result<Expr, String> {
-    let toks = spin_lexer::lex(src)?;
-    let mut p = Parser::new(toks);
+    let mut p = Parser::new(src);
     let e = p.expr(0)?;
-    p.expect_eof()?;
+    p.finish()?;
     Ok(e)
 }
 
-/// A token cursor over a lexed fragment.
+/// A pull-based token cursor over the lexer, with a small lookahead buffer.
 struct Parser {
-    toks: Vec<Token>,
-    pos: usize,
+    lx: Lexer,
+    /// Lookahead buffer, lazily filled by [`Parser::ensure`].
+    buf: VecDeque<Token>,
+    /// The most recently consumed token (drives `follows_token` for ASI).
+    last: Tok,
+    /// Open-parenthesis depth (`(`..`)`); ASI is suppressed while `> 0`.
+    par_cnt: i32,
+    /// Sequence-nesting depth; ASI is active while `> 0`.
+    in_seq: i32,
+    /// First lexer error encountered (surfaced by [`Parser::finish`]).
+    lex_err: Option<String>,
 }
 
 impl Parser {
-    fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, pos: 0 }
+    fn new(src: &str) -> Self {
+        Parser {
+            lx: Lexer::new(src),
+            buf: VecDeque::new(),
+            last: Tok::Eof,
+            par_cnt: 0,
+            in_seq: 0,
+            lex_err: None,
+        }
+    }
+
+    /// Fill the lookahead buffer to at least `n` tokens, applying automatic
+    /// semicolon insertion as each token is pulled.
+    fn ensure(&mut self, n: usize) {
+        while self.buf.len() < n {
+            // The token preceding the one we are about to pull, for ASI.
+            let prev = self
+                .buf
+                .back()
+                .map(|t| t.tok.clone())
+                .unwrap_or_else(|| self.last.clone());
+            let (tok, nl) = match self.lx.pull() {
+                Ok(x) => x,
+                Err(e) => {
+                    self.lex_err.get_or_insert(e);
+                    (
+                        Token {
+                            tok: Tok::Eof,
+                            line: 0,
+                        },
+                        false,
+                    )
+                }
+            };
+            if nl
+                && self.in_seq > 0
+                && self.par_cnt == 0
+                && follows_token(&prev)
+                && !(prev == Tok::Char('}') && tok.tok == Tok::Unless)
+            {
+                let line = tok.line;
+                self.buf.push_back(Token {
+                    tok: Tok::Semi,
+                    line,
+                });
+            }
+            self.buf.push_back(tok);
+        }
     }
 
     /// The current token (`Eof` past the end).
-    fn peek(&self) -> &Tok {
-        self.toks.get(self.pos).map(|t| &t.tok).unwrap_or(&Tok::Eof)
+    fn peek(&mut self) -> &Tok {
+        self.ensure(1);
+        &self.buf[0].tok
     }
 
-    /// The token `n` positions ahead (`Eof` past the end).
-    fn peek_at(&self, n: usize) -> &Tok {
-        self.toks
-            .get(self.pos + n)
-            .map(|t| &t.tok)
-            .unwrap_or(&Tok::Eof)
+    /// The token `n` positions ahead.
+    fn peek_at(&mut self, n: usize) -> &Tok {
+        self.ensure(n + 1);
+        &self.buf[n].tok
     }
 
-    /// Advance, returning the consumed token.
+    /// Advance, returning the consumed token, and update ASI state.
     fn bump(&mut self) -> Tok {
-        let t = self.peek().clone();
-        if self.pos < self.toks.len() {
-            self.pos += 1;
+        self.ensure(1);
+        let t = self.buf.pop_front().map(|t| t.tok).unwrap_or(Tok::Eof);
+        match t {
+            Tok::Char('(') => self.par_cnt += 1,
+            Tok::Char(')') => self.par_cnt -= 1,
+            _ => {}
         }
+        self.last = t.clone();
         t
     }
 
@@ -75,11 +142,41 @@ impl Parser {
         }
     }
 
-    fn expect_eof(&self) -> Result<(), String> {
+    fn expect_eof(&mut self) -> Result<(), String> {
         if *self.peek() == Tok::Eof {
             Ok(())
         } else {
             Err(format!("unexpected trailing token {:?}", self.peek()))
         }
     }
+
+    /// End of parse: surface any lexer error, then require end of input.
+    fn finish(&mut self) -> Result<(), String> {
+        if let Some(e) = self.lex_err.take() {
+            return Err(e);
+        }
+        self.expect_eof()
+    }
+}
+
+/// `follows_token` (`spinlex.c`'s `specials[]`): the tokens after which a newline
+/// is turned into a `SEMI`.
+fn follows_token(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Char('}')
+            | Tok::Char(')')
+            | Tok::Char(']')
+            | Tok::Od
+            | Tok::Fi
+            | Tok::Else
+            | Tok::Break
+            | Tok::CCode
+            | Tok::CExpr
+            | Tok::CDecl
+            | Tok::Name(_)
+            | Tok::Const(_)
+            | Tok::Incr
+            | Tok::Decr
+    )
 }

@@ -700,11 +700,12 @@ fn whole_program() {
 
 #[test]
 fn deferred_units_report_errors() {
-    // trace/notrace assertions are still deferred
-    assert!(parse_unit("trace { skip }").is_err());
-    // ltl and inline definitions now parse
+    // embedded-C units are still deferred
+    assert!(parse_unit("c_code { int x; }").is_err());
+    // ltl, inline, and trace units now parse
     assert!(parse_unit("ltl { [] p }").is_ok());
     assert!(parse_unit("inline f() { skip }").is_ok());
+    assert!(parse_unit("trace { skip }").is_ok());
 }
 
 // ---- automatic semicolon insertion (ASI) ----
@@ -945,4 +946,20 @@ fn ltl_in_program() {
         panic!("expected ltl")
     };
     assert_eq!(l.formula, "[](p -> <>q)");
+}
+
+// ---- trace / notrace ----
+#[test]
+fn trace_and_notrace_units() {
+    use spin_ast::TraceDecl;
+    let u = parse_unit("trace { x = 1 }").unwrap();
+    let Unit::Trace(TraceDecl { notrace, .. }) = u else {
+        panic!("expected trace")
+    };
+    assert!(!notrace);
+    let u = parse_unit("notrace { y = 2 }").unwrap();
+    let Unit::Trace(TraceDecl { notrace, .. }) = u else {
+        panic!("expected notrace")
+    };
+    assert!(notrace);
 }

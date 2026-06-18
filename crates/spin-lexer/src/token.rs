@@ -98,7 +98,10 @@ pub enum Tok {
     SetP, // set_priority
     Show,
     Timeout,
-    Trace, // trace / notrace
+    /// `trace` (C uses one `TRACE` token + a `:trace:` sym; we split for clarity).
+    Trace,
+    /// `notrace` (C: `TRACE` token + `:notrace:` sym).
+    Notrace,
     Typedef,
     Unless,
 

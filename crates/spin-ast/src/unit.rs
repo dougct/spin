@@ -25,8 +25,18 @@ pub enum Unit {
     Inline(InlineDef),
     /// An `ltl [name] { formula }` property.
     Ltl(LtlProp),
+    /// A `trace`/`notrace` event assertion.
+    Trace(TraceDecl),
     /// A global variable/channel declaration.
     Decl(Decl),
+}
+
+/// A `trace { ... }` / `notrace { ... }` event-sequence assertion (`spin.y`'s
+/// `events`). `notrace` negates the asserted event ordering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceDecl {
+    pub notrace: bool,
+    pub body: Sequence,
 }
 
 /// An `ltl` property (`spin.y`'s `ltl`). The formula is captured as raw text (the

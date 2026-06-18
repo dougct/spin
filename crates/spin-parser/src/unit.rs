@@ -3,7 +3,7 @@
 //! so whole-model parsing of real source awaits the lexer feedback loop.
 
 use spin_ast::{
-    Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program, Typedef, Unit,
+    Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program, TraceDecl, Typedef, Unit,
 };
 use spin_lexer::Tok;
 
@@ -56,15 +56,23 @@ impl Parser {
             }
             Tok::Inline => Ok(Unit::Inline(self.inline_def()?)),
             Tok::Ltl => Ok(Unit::Ltl(self.ltl_unit()?)),
+            Tok::Trace => Ok(Unit::Trace(self.trace_unit(false)?)),
+            Tok::Notrace => Ok(Unit::Trace(self.trace_unit(true)?)),
             // a typedef'd type name introduces a `UNAME var_list` declaration
             Tok::Name(n) if self.is_kind(&n, NameKind::Typedef) => Ok(Unit::Decl(self.one_decl()?)),
-            // Deferred unit kinds (need embedded-C capture / sym annotation).
-            Tok::Trace => Err("trace/notrace assertions are deferred".into()),
+            // Deferred unit kinds (need embedded-C capture).
             Tok::CCode | Tok::CDecl | Tok::CState | Tok::CTrack => {
                 Err("embedded C units are deferred".into())
             }
             other => Err(format!("expected a top-level unit, found {other:?}")),
         }
+    }
+
+    /// `events : (TRACE | notrace) body` — an event-sequence assertion.
+    fn trace_unit(&mut self, notrace: bool) -> Result<TraceDecl, String> {
+        self.bump(); // trace / notrace
+        let body = self.body()?;
+        Ok(TraceDecl { notrace, body })
     }
 
     /// `ltl : LTL optname2 '{' full_expr OS '}'`. The body is captured as raw

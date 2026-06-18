@@ -486,7 +486,7 @@ fn keyword(s: &str) -> Option<Tok> {
         "nempty" => Tok::Nempty,
         "never" => Tok::Claim,
         "nfull" => Tok::Nfull,
-        "notrace" => Tok::Trace,
+        "notrace" => Tok::Notrace,
         "np_" => Tok::Nonprogress,
         "od" => Tok::Od,
         "of" => Tok::Of,

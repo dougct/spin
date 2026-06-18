@@ -52,6 +52,14 @@ pub struct Lexer {
     pub ltl_mode: bool,
     /// `in_for` (spinlex.c): only then is the keyword `in` the `IN` token.
     pub in_for: bool,
+    /// `pp_mode` (spinlex.c): for `spin -pp`, return `#` directive lines as a
+    /// [`Tok::Preproc`] token (preserved verbatim) instead of skipping them.
+    pub pp_mode: bool,
+    /// The last token produced (for the `timeout`→`( timeout )` rewrite, which
+    /// only fires when `timeout` is not already preceded by `(`).
+    last_tok: Tok,
+    /// Tokens queued ahead of the input (the `timeout` rewrite's `( .. )`).
+    pending: std::collections::VecDeque<Token>,
 }
 
 impl Lexer {
@@ -62,6 +70,9 @@ impl Lexer {
             line: 1,
             ltl_mode: false,
             in_for: false,
+            pp_mode: false,
+            last_tok: Tok::Eof,
+            pending: std::collections::VecDeque::new(),
         }
     }
 
@@ -108,6 +119,11 @@ impl Lexer {
     /// skipped before the token. The parser uses that flag to drive automatic
     /// semicolon insertion (a newline between statements becomes a `SEMI`).
     pub fn pull(&mut self) -> Result<(Token, bool), String> {
+        // drain any tokens queued by a rewrite (e.g. `timeout` -> `( .. )`)
+        if let Some(t) = self.pending.pop_front() {
+            self.last_tok = t.tok.clone();
+            return Ok((t, false));
+        }
         let mut nl = false;
         let c = loop {
             match self.getchar() {
@@ -130,13 +146,47 @@ impl Lexer {
                     self.pos += 1; // consume '*'
                     nl |= self.skip_block_comment();
                 }
-                // `#` preprocessor line: skip it; honour gcc `# <n> "file"` markers.
-                Some('#') => nl |= self.skip_hash_line(),
+                // `#` preprocessor line. In pp_mode, return it verbatim as a
+                // Preproc token; otherwise skip it (honouring gcc line markers).
+                Some('#') => {
+                    if self.pp_mode {
+                        let line = self.line;
+                        let text = self.read_hash_line_text();
+                        return Ok((
+                            Token {
+                                tok: Tok::Preproc(text),
+                                line,
+                            },
+                            nl,
+                        ));
+                    }
+                    nl |= self.skip_hash_line();
+                }
                 Some(c) => break c,
             }
         };
         let line = self.line;
         let tok = self.classify(c)?;
+        // `timeout` not already after `(` becomes `( timeout )` (spinlex.c).
+        if tok == Tok::Timeout && self.last_tok != Tok::Char('(') {
+            self.pending.push_back(Token {
+                tok: Tok::Timeout,
+                line,
+            });
+            self.pending.push_back(Token {
+                tok: Tok::Char(')'),
+                line,
+            });
+            self.last_tok = Tok::Char('(');
+            return Ok((
+                Token {
+                    tok: Tok::Char('('),
+                    line,
+                },
+                nl,
+            ));
+        }
+        self.last_tok = tok.clone();
         Ok((Token { tok, line }, nl))
     }
 
@@ -179,6 +229,20 @@ impl Lexer {
             }
         }
         nl
+    }
+
+    /// Read a `#` directive line verbatim (the leading `#` already consumed),
+    /// returning `#` + the rest of the line; the trailing newline is consumed.
+    fn read_hash_line_text(&mut self) -> String {
+        let mut s = String::from("#");
+        while let Some(c) = self.getchar() {
+            if c == '\n' {
+                self.line += 1;
+                break;
+            }
+            s.push(c);
+        }
+        s
     }
 
     /// Consume a `#` directive line. A gcc line marker `# <n> "file"` resets the

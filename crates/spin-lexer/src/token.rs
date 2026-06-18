@@ -142,6 +142,11 @@ pub enum Tok {
     /// `( ) { } [ ] , : . ~ ^ & | + - * / % @`.
     Char(char),
 
+    /// A `#` preprocessor line, captured verbatim — only produced in the lexer's
+    /// `pp_mode` (for `spin -pp`, which preserves directives rather than running
+    /// cpp). The string includes the leading `#`.
+    Preproc(String),
+
     /// End of input (the C lexer returns `EOF`).
     Eof,
 }

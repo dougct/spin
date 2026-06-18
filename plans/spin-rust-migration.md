@@ -629,7 +629,21 @@ Annotate the AST with resolved symbols; emit the same "undeclared variable" / sc
 
 # Phase 6 — Pretty-Printer (`spin-pp`)
 
-> First **full end-to-end differential gate**: `spin -pp < model.pml` reproduces (reformats) the source on stdin. Ports `reprosrc.c`. Cheap, high-signal — proves lexer+parser+sym are faithful. (Bare `spin model.pml` runs the *simulator*, not the pretty-printer — that's Phase 7. Pretty-print is the `-pp` flag, which reads stdin.)
+> First end-to-end differential gate: `spin -pp < model.pml` reformats the source
+> on stdin. Pretty-print is the `-pp` flag, which reads stdin. (Bare `spin
+> model.pml` runs the *simulator* — Phase 7.)
+>
+> **Correction (verified in source):** `-pp` is **NOT** an AST walk. `main.c:939`
+> (`case 'p'`, `pp`) calls `reprosrc.c::pretty_print()`, a **token-level
+> reformatter**: it re-lexes the source (`pp_mode=1`, so `#` directives are
+> *preserved* not expanded — no cpp) and emits text via `blip`/`purge`/`doindent`
+> using token-adjacency spacing rules. It uses **only the lexer** — not the parser
+> or symbol table — so this phase does **not** need the AST→source bridge. (The
+> AST walker `repro_src()` is a *different* feature, used for `-J`/inlineonly.)
+> Therefore `spin-pp` ports `pretty_print`+`blip`+`purge` driven by `spin-lexer`
+> (with a new `pp_mode` that returns `#` lines as a `Preproc` token). Note the
+> lexer's pp-time rewrites also apply: `'c'`→its char code, `timeout`→`(timeout)`,
+> and `select`/`for` range expansion — the golden gate will surface these.
 
 ## Step 6.1: Statement/expression printer
 TDD per AST node: snapshot the rendered text, then assert equality with the oracle's rendering for that construct.

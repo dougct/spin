@@ -16,15 +16,24 @@
 //!   here only advance the line counter.
 //! * **`inline`/`select` expansion** and the `timeout`→`(timeout)` rewrite —
 //!   parser/inline-state driven.
+//! * **Embedded-C blocks** (`c_code`/`c_decl`/`c_expr`/`c_state`/`c_track`). The
+//!   scanner emits the keyword token ([`Tok::CCode`] etc.); the `{ ... }` body is
+//!   captured **by the parser**, whose grammar action calls `prep_inline`
+//!   (`spin.y:312`, `spinlex.c:1183`) to raw-scan the brace-balanced text at the
+//!   right reduction point. That capture therefore lives in Phase 4, not here.
 //! * **Preprocessing.** Spin shells out to `cpp` (`gcc -E`) for `#define`/
-//!   `#include`/`#if` (`main.c:606`); this scanner only *skips* `#` lines and
-//!   honours `# <n> "file"` line markers (the gcc output it would actually see).
+//!   `#include`/`#if` (`main.c:606`). [`preprocess`] runs that exact command;
+//!   this scanner then *skips* the residual `#` lines and honours `# <n> "file"`
+//!   line markers in the cpp output.
 //!
-//! Because the oracle has no token dump, the lexer is validated *transitively*
-//! via the Phase-6 pretty-print differential. The unit tests here pin each token
-//! class directly.
+//! Because the oracle has no token dump, the lexer is validated *transitively*:
+//! `preprocess` + [`lex`] over the whole corpus (see `tests/corpus_lex.rs`), and
+//! end-to-end via the Phase-6 pretty-print differential. The unit tests here pin
+//! each token class directly.
 
+pub mod preprocess;
 pub mod token;
+pub use preprocess::{preprocess, preprocess_with};
 pub use token::*;
 
 /// Tokenise a ProMeLa fragment (non-LTL mode). Convenience wrapper over

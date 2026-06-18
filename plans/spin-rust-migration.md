@@ -563,13 +563,22 @@ byte-identity downstream. **Therefore spin-rs must invoke the same external
 preprocessor (and honor `-P`), not port CPP.** TDD: same pre-processed token
 stream as the oracle on `grep -l '#define' Examples/*.pml`.
 
-## Step 3.5: `inline` and `c_code`/`c_expr` lexing
-ProMeLa-specific embedded-C and inline-substitution token streams. TDD against examples that use them.
+## Step 3.5: `inline` and `c_code`/`c_expr` lexing — **deferred to Phase 4**
+⚠️ This is **not** a standalone-lexer concern. Embedded-C block bodies
+(`c_code`/`c_decl`/`c_expr`/`c_state`/`c_track`) are captured by a **grammar
+action** that calls `prep_inline` (`spin.y:312`, `spinlex.c:1183`) to raw-scan the
+brace-balanced `{...}` at the right reduction point; `inline` definition/expansion
+(`def_inline`/`pickup_inline`) is likewise parser- and symbol-table-driven. The
+scanner emits the `C_CODE`/`C_EXPR`/… keyword tokens (done in Step 3.2); the body
+capture and inline substitution are implemented in Phase 4 where they belong.
 
-## Step 3.6: Lexer differential harness
+## Step 3.6: Lexer differential harness — **done**
+No oracle token dump exists, so the lexer is validated *transitively*:
+`spin_lexer::preprocess` (shells out to `gcc -E`, Step 3.4) + `lex` over the whole
+corpus must tokenize every model without error (`crates/spin-lexer/tests/corpus_lex.rs`
+→ 78/78), and end-to-end byte-identity lands at the Phase-6 pretty-print diff.
 ```bash
-# Add a debug subcommand `spin-rs --dump-tokens` and diff token streams against an oracle token dump
-# (oracle has no token dump; instead validate transitively via the parser/pretty-print golden in Phase 6).
+cargo test -p spin-lexer
 git commit -am "[spin-rs] Step 3.x: ProMeLa lexer"
 ```
 

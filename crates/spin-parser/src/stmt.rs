@@ -70,10 +70,19 @@ impl Parser {
         Ok(Sequence(steps))
     }
 
-    /// `step : one_decl | stmnt | stmnt UNLESS stmnt` (xr/xs claims deferred).
+    /// `step : one_decl | XU vref_lst | stmnt | stmnt UNLESS stmnt`.
     fn step(&mut self) -> Result<Step, String> {
         if self.starts_decl() {
             return Ok(Step::Decl(self.one_decl()?));
+        }
+        // `xr`/`xs` exclusive-channel-access assertion.
+        if let &Tok::Xu(code) = self.peek() {
+            self.bump();
+            let chans = self.vref_lst()?;
+            return Ok(Step::Xu {
+                is_send: code == spin_lexer::XS,
+                chans,
+            });
         }
         let st = self.stmt()?;
         if *self.peek() == Tok::Unless {

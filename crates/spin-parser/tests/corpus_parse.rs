@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// Current floor of corpus models that parse end-to-end. Bump this up as parser
 /// coverage grows; never lower it (a drop signals a regression).
-const FLOOR: usize = 41;
+const FLOOR: usize = 45;
 
 fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Examples")

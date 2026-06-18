@@ -794,3 +794,51 @@ fn mtype_in_program() {
     assert_eq!(prog.0.len(), 3);
     assert!(matches!(prog.0[0], Unit::Mtype(_)));
 }
+
+// ---- xr/xs assertions & remote refs ----
+#[test]
+fn xr_xs_channel_assertions() {
+    let seq = parse_body("{ xr q1, q2 }").unwrap();
+    assert_eq!(
+        seq.0[0],
+        Step::Xu {
+            is_send: false,
+            chans: vec![VarRef::scalar("q1"), VarRef::scalar("q2")],
+        }
+    );
+    let seq = parse_body("{ xs out }").unwrap();
+    assert_eq!(
+        seq.0[0],
+        Step::Xu {
+            is_send: true,
+            chans: vec![VarRef::scalar("out")]
+        }
+    );
+}
+
+#[test]
+fn remote_label_reference() {
+    // proc@label
+    assert_eq!(
+        parse_expr("worker@crit").unwrap(),
+        Expr::RemoteLabel {
+            proc: "worker".into(),
+            index: None,
+            label: "crit".into()
+        }
+    );
+    // proc[index]@label
+    assert_eq!(
+        parse_expr("worker[2]@crit").unwrap(),
+        Expr::RemoteLabel {
+            proc: "worker".into(),
+            index: Some(Box::new(c(2))),
+            label: "crit".into(),
+        }
+    );
+    // usable in a boolean expression
+    assert!(matches!(
+        parse_expr("worker@crit && x").unwrap(),
+        Expr::Bin(BinOp::And, _, _)
+    ));
+}

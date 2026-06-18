@@ -150,9 +150,30 @@ impl Parser {
         })
     }
 
-    /// A `varref`, possibly followed by a receive-poll `?[args]` / `??[args]`.
+    /// `vref_lst : varref (',' varref)*` — used by `xr`/`xs` assertions.
+    pub(crate) fn vref_lst(&mut self) -> Result<Vec<VarRef>, String> {
+        let mut v = vec![self.cmpnd()?];
+        while *self.peek() == Tok::Char(',') {
+            self.bump();
+            v.push(self.cmpnd()?);
+        }
+        Ok(v)
+    }
+
+    /// A `varref`, possibly followed by a remote label ref `@label` or a
+    /// receive-poll `?[args]` / `??[args]`.
     fn name_or_recv_poll(&mut self) -> Result<Expr, String> {
         let chan = self.cmpnd()?;
+        // remote label reference `proc[index]@label`
+        if *self.peek() == Tok::Char('@') {
+            self.bump();
+            let label = self.name()?;
+            return Ok(Expr::RemoteLabel {
+                proc: chan.name,
+                index: chan.index,
+                label,
+            });
+        }
         let random = match self.peek() {
             Tok::Rcv => false,
             Tok::RRcv => true,

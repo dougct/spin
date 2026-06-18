@@ -92,6 +92,15 @@ pub enum Expr {
         args: Vec<RecvArg>,
         random: bool,
     },
+    /// A remote label reference `proc[index]@label` (`PNAME [..] '@' NAME`): true
+    /// when process `proc` (instance `index`) is at control point `label`. The
+    /// `proc:var` remote *variable* form needs PNAME classification and is
+    /// deferred.
+    RemoteLabel {
+        proc: String,
+        index: Option<Box<Expr>>,
+        label: String,
+    },
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

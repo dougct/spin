@@ -88,11 +88,14 @@ pub enum ForRange {
     In(VarRef),
 }
 
-/// One element of a sequence: a declaration or a statement (`step`).
+/// One element of a sequence: a declaration, a statement, or an `xr`/`xs`
+/// exclusive-channel-access assertion (`step : XU vref_lst`, which has no runtime
+/// effect — `is_send` distinguishes `xs` from `xr`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Decl(Decl),
     Stmt(Stmt),
+    Xu { is_send: bool, chans: Vec<VarRef> },
 }
 
 /// A `{ ... }` sequence of steps.

@@ -41,13 +41,15 @@ pub type SymId = u32;
 pub const ZN: NodeId = 0;
 pub const ZS: SymId = 0;
 
+/// One arena node. C's `Node` also has a `->nxt` field that threads the
+/// New/Old/Next obligation *chains*; here those chains are `Vec<NodeId>` on
+/// [`Graph`] instead, so no per-node `nxt` is needed.
 #[derive(Clone, Copy)]
 struct NodeData {
     ntyp: i16,
     sym: SymId,
     lft: NodeId,
     rgt: NodeId,
-    nxt: NodeId, // C `->nxt`: the New/Old/Next obligation chains
 }
 
 const NIL: NodeData = NodeData {
@@ -55,7 +57,6 @@ const NIL: NodeData = NodeData {
     sym: ZS,
     lft: ZN,
     rgt: ZN,
-    nxt: ZN,
 };
 
 struct Cache {
@@ -184,17 +185,11 @@ impl Tl {
     fn rgt(&self, n: NodeId) -> NodeId {
         self.nodes[n as usize].rgt
     }
-    fn nxt(&self, n: NodeId) -> NodeId {
-        self.nodes[n as usize].nxt
-    }
     fn set_lft(&mut self, n: NodeId, v: NodeId) {
         self.nodes[n as usize].lft = v;
     }
     fn set_rgt(&mut self, n: NodeId, v: NodeId) {
         self.nodes[n as usize].rgt = v;
-    }
-    fn set_nxt(&mut self, n: NodeId, v: NodeId) {
-        self.nodes[n as usize].nxt = v;
     }
 
     fn alloc(&mut self, d: NodeData) -> NodeId {
@@ -227,7 +222,6 @@ impl Tl {
             sym: ZS,
             lft: ll,
             rgt: rl,
-            nxt: ZN,
         })
     }
     /// `getnode(p)`: shallow copy SHARING children (same ids), like C.
@@ -236,13 +230,7 @@ impl Tl {
             return ZN;
         }
         let d = self.nodes[p as usize];
-        self.alloc(NodeData {
-            ntyp: d.ntyp,
-            sym: d.sym,
-            lft: d.lft,
-            rgt: d.rgt,
-            nxt: ZN,
-        })
+        self.alloc(d)
     }
     /// `dupnode(n)`: deep copy (fresh ids for the whole subtree).
     fn dupnode(&mut self, n: NodeId) -> NodeId {
@@ -257,7 +245,6 @@ impl Tl {
             sym: d.sym,
             lft,
             rgt,
-            nxt: ZN,
         })
     }
 
@@ -267,7 +254,6 @@ impl Tl {
             sym,
             lft: ZN,
             rgt: ZN,
-            nxt: ZN,
         })
     }
     fn truth(&mut self) -> NodeId {
@@ -585,6 +571,26 @@ impl Tl {
         self.set_ntyp(m, MARKED);
     }
 
+    /// Head operand of chain cell `m` in a right-linked `tok` list: the `lft` of
+    /// a `tok` cell, or `m` itself for the final (leaf) operand.
+    fn chain_head(&self, tok: i16, m: NodeId) -> NodeId {
+        if self.ntyp(m) == tok {
+            self.lft(m)
+        } else {
+            m
+        }
+    }
+    /// Next chain cell after `m`, or `ZN` at the end. A non-`tok` cell (a leaf,
+    /// or one just marked redundant) terminates the walk — matching C, whose
+    /// `m = (m->ntyp==tok) ? m->rgt : ZN` step likewise stops at a marked/leaf cell.
+    fn chain_next(&self, tok: i16, m: NodeId) -> NodeId {
+        if self.ntyp(m) == tok {
+            self.rgt(m)
+        } else {
+            ZN
+        }
+    }
+
     /// `Canonical(n)`: flatten AND/OR via `addcan`, drop truth-identities, apply
     /// absorption (`a&&(a||b)=a`, `a||(a&&b)=a`), and remove marked cells.
     fn canonical_top(&mut self, n: NodeId) -> NodeId {
@@ -599,63 +605,44 @@ impl Tl {
         self.addcan(tok, n);
         let mut dflt = ZN;
 
-        if tok == AND {
-            // truth identities
-            let mut m = self.can;
-            while m != ZN {
-                let k1 = if self.ntyp(m) == AND { self.lft(m) } else { m };
-                if self.ntyp(k1) == TRUE {
-                    self.marknode(AND, m);
-                    dflt = self.truth();
-                } else if self.ntyp(k1) == FALSE {
-                    return self.falsehood();
-                }
-                m = if self.ntyp(m) == AND { self.rgt(m) } else { ZN };
-            }
-            // absorption / dedup
-            let mut m = self.can;
-            while m != ZN {
-                let mut p = self.can;
-                while p != ZN {
-                    if p != m && self.ntyp(p) != MARKED && self.ntyp(m) != MARKED {
-                        let k1 = if self.ntyp(m) == AND { self.lft(m) } else { m };
-                        let k2 = if self.ntyp(p) == AND { self.lft(p) } else { p };
-                        if self.isequal(k1, k2) || self.anywhere(OR, k1, k2) {
-                            self.marknode(AND, p);
-                        }
-                    }
-                    p = if self.ntyp(p) == AND { self.rgt(p) } else { ZN };
-                }
-                m = if self.ntyp(m) == AND { self.rgt(m) } else { ZN };
-            }
+        // AND and OR are duals. For AND: the identity TRUE is dropped, the
+        // annihilator FALSE collapses the whole conjunction, and a conjunct is
+        // absorbed when it is a disjunct of another (`a && (a||b) = a`, found via
+        // `anywhere(OR, ..)`). For OR, swap TRUE<->FALSE and the absorb operator.
+        let (ident, annih, absorb) = if tok == AND {
+            (TRUE, FALSE, OR)
         } else {
-            // OR: dual
-            let mut m = self.can;
-            while m != ZN {
-                let k1 = if self.ntyp(m) == OR { self.lft(m) } else { m };
-                if self.ntyp(k1) == FALSE {
-                    self.marknode(OR, m);
-                    dflt = self.falsehood();
-                } else if self.ntyp(k1) == TRUE {
-                    return self.truth();
-                }
-                m = if self.ntyp(m) == OR { self.rgt(m) } else { ZN };
+            (FALSE, TRUE, AND)
+        };
+
+        // Pass 1: drop identity operands; short-circuit to the annihilator.
+        let mut m = self.can;
+        while m != ZN {
+            let k1 = self.chain_head(tok, m);
+            if self.ntyp(k1) == ident {
+                self.marknode(tok, m);
+                dflt = self.nn(ident, ZN, ZN);
+            } else if self.ntyp(k1) == annih {
+                return self.nn(annih, ZN, ZN);
             }
-            let mut m = self.can;
-            while m != ZN {
-                let mut p = self.can;
-                while p != ZN {
-                    if p != m && self.ntyp(p) != MARKED && self.ntyp(m) != MARKED {
-                        let k1 = if self.ntyp(m) == OR { self.lft(m) } else { m };
-                        let k2 = if self.ntyp(p) == OR { self.lft(p) } else { p };
-                        if self.isequal(k1, k2) || self.anywhere(AND, k1, k2) {
-                            self.marknode(OR, p);
-                        }
+            m = self.chain_next(tok, m);
+        }
+
+        // Pass 2: drop operands subsumed by another (dedup + absorption).
+        let mut m = self.can;
+        while m != ZN {
+            let mut p = self.can;
+            while p != ZN {
+                if p != m && self.ntyp(p) != MARKED && self.ntyp(m) != MARKED {
+                    let k1 = self.chain_head(tok, m);
+                    let k2 = self.chain_head(tok, p);
+                    if self.isequal(k1, k2) || self.anywhere(absorb, k1, k2) {
+                        self.marknode(tok, p);
                     }
-                    p = if self.ntyp(p) == OR { self.rgt(p) } else { ZN };
                 }
-                m = if self.ntyp(m) == OR { self.rgt(m) } else { ZN };
+                p = self.chain_next(tok, p);
             }
+            m = self.chain_next(tok, m);
         }
 
         // remove marked nodes (with chain collapse)
@@ -1223,16 +1210,10 @@ impl Tl {
             ..Graph::default()
         };
         g.incoming = dup_slist(incoming);
-        let nw = self.flatten(isnew);
-        if nw != ZN {
-            g.new = vec![nw];
-        }
+        g.new = obligation(self.flatten(isnew));
         // Old: Duplicate (chain copy, dupnode each, NOT flattened).
         g.old = isold.iter().map(|&n| self.dupnode(n)).collect();
-        let nx = self.flatten(next);
-        if nx != ZN {
-            g.next = vec![nx];
-        }
+        g.next = obligation(self.flatten(next));
         self.nodes_stack.push(g);
     }
 
@@ -1299,7 +1280,7 @@ impl Tl {
                 let mut n2 = vec![p, q];
                 n2.extend(rest_new);
                 let fl = self.flatten(&n2);
-                g.new = if fl == ZN { vec![] } else { vec![fl] };
+                g.new = obligation(fl);
 
                 let inc = g.incoming.clone();
                 let old = g.old.clone();
@@ -1325,7 +1306,7 @@ impl Tl {
                 let old = g.old.clone();
                 self.ng(None, &inc, &n1, &old, &nx);
                 let fl = self.flatten(&n2);
-                g.new = if fl == ZN { vec![] } else { vec![fl] };
+                g.new = obligation(fl);
                 self.nodes_stack.push(g);
             }
             OR => {
@@ -1344,7 +1325,7 @@ impl Tl {
                 let old = g.old.clone();
                 self.ng(None, &inc, &n1, &old, &rest_next);
                 let fl = self.flatten(&n2);
-                g.new = if fl == ZN { vec![] } else { vec![fl] };
+                g.new = obligation(fl);
                 self.nodes_stack.push(g);
             }
             NEXT => {
@@ -1363,7 +1344,7 @@ impl Tl {
     fn not_new(&mut self, g: &mut Graph) -> bool {
         let folded = self.flatten(&g.old);
         g.other = g.old.clone();
-        g.old = if folded == ZN { vec![] } else { vec![folded] };
+        g.old = obligation(folded);
         g.oldstring = self.do_dump(folded);
 
         let nxt = self.flatten(&g.next);
@@ -2300,6 +2281,17 @@ impl Tl {
     }
 }
 
+/// A single-element obligation list, or empty when `id` is the null node.
+/// `flatten` returns `ZN` for an empty list; this turns that back into the
+/// `Vec<NodeId>` the [`Graph`] obligation fields hold.
+fn obligation(id: NodeId) -> Vec<NodeId> {
+    if id == ZN {
+        vec![]
+    } else {
+        vec![id]
+    }
+}
+
 /// `dupSlist`: dedup a name list, first-occurrence order reversed (C prepend).
 fn dup_slist(s: &[String]) -> Vec<String> {
     let mut firsts: Vec<String> = Vec::new();
@@ -2338,4 +2330,178 @@ pub fn translate(formula: &str) -> Result<String, String> {
     let p = t.parse(formula)?;
     t.trans(p);
     Ok(t.out)
+}
+
+#[cfg(test)]
+mod tests {
+    //! White-box tests of the internal node algebra. These build node trees
+    //! *directly* in the arena (via `nn`/`nn_sym`), deliberately bypassing the
+    //! lexer — recall that `(a || b)` lexes as a single atomic predicate, so the
+    //! absorption/canonical rules below can only be exercised from real `OR`/`AND`
+    //! nodes built by hand. End-to-end (oracle-matched) behavior is covered by
+    //! the golden corpus and `tests/phase2.rs`.
+    use super::*;
+
+    /// A fresh predicate node named `name`.
+    fn pred(tl: &mut Tl, name: &str) -> NodeId {
+        let s = tl.lookup(name);
+        tl.nn_sym(PREDICATE, s)
+    }
+
+    #[test]
+    fn isequal_treats_and_or_as_unordered() {
+        let mut tl = Tl::new();
+        let (a, b, c) = (pred(&mut tl, "a"), pred(&mut tl, "b"), pred(&mut tl, "c"));
+        let ab = tl.nn(AND, a, b);
+        let ba = tl.nn(AND, b, a);
+        assert!(tl.isequal(ab, ba), "a&&b == b&&a");
+        let ac = tl.nn(AND, a, c);
+        assert!(!tl.isequal(ab, ac), "a&&b != a&&c");
+        // ismatch is order-SENSITIVE (used by the cache `same` short-circuit).
+        assert!(!tl.ismatch(ab, ba), "ismatch is strict/ordered");
+    }
+
+    #[test]
+    fn canonical_identities_and_dedup() {
+        let mut tl = Tl::new();
+        let (a, b) = (pred(&mut tl, "a"), pred(&mut tl, "b"));
+        // a && a == a ; a && true == a ; a && false == false
+        let aa = tl.nn(AND, a, a);
+        let r = tl.rewrite(aa);
+        assert!(tl.isequal(r, a));
+        let t = tl.truth();
+        let at = tl.nn(AND, a, t);
+        let r = tl.rewrite(at);
+        assert!(tl.isequal(r, a));
+        let f = tl.falsehood();
+        let af = tl.nn(AND, a, f);
+        let r = tl.rewrite(af);
+        assert_eq!(tl.ntyp(r), FALSE);
+        // dual for OR: a || false == a ; b || true == true
+        let f = tl.falsehood();
+        let af = tl.nn(OR, a, f);
+        let r = tl.rewrite(af);
+        assert!(tl.isequal(r, a));
+        let t = tl.truth();
+        let at = tl.nn(OR, b, t);
+        let r = tl.rewrite(at);
+        assert_eq!(tl.ntyp(r), TRUE);
+    }
+
+    #[test]
+    fn canonical_absorption() {
+        let mut tl = Tl::new();
+        let (a, b) = (pred(&mut tl, "a"), pred(&mut tl, "b"));
+        // a && (a || b) == a
+        let aorb = tl.nn(OR, a, b);
+        let n = tl.nn(AND, a, aorb);
+        let r = tl.rewrite(n);
+        assert!(tl.isequal(r, a), "a && (a||b) == a");
+        // a || (a && b) == a  (dual)
+        let aandb = tl.nn(AND, a, b);
+        let n = tl.nn(OR, a, aandb);
+        let r = tl.rewrite(n);
+        assert!(tl.isequal(r, a), "a || (a&&b) == a");
+    }
+
+    #[test]
+    fn push_negation_dualities() {
+        let mut tl = Tl::new();
+        let (a, b) = (pred(&mut tl, "a"), pred(&mut tl, "b"));
+        // !!a == a
+        let na = tl.not(a);
+        let nna = tl.not(na);
+        assert!(tl.isequal(nna, a));
+        // !(a && b) == !a || !b
+        let ab = tl.nn(AND, a, b);
+        let lhs = tl.not(ab);
+        let na = tl.not(a);
+        let nb = tl.not(b);
+        let or = tl.nn(OR, na, nb);
+        let rhs = tl.rewrite(or);
+        assert!(tl.isequal(lhs, rhs), "!(a&&b) == !a||!b");
+        // !true == false
+        let t = tl.truth();
+        let nt = tl.not(t);
+        assert_eq!(tl.ntyp(nt), FALSE);
+        // !X a == X !a
+        let xa = tl.nn(NEXT, a, ZN);
+        let nxa = tl.not(xa);
+        assert_eq!(tl.ntyp(nxa), NEXT);
+        assert_eq!(tl.ntyp(tl.lft(nxa)), NOT);
+    }
+
+    #[test]
+    fn do_dump_prefix_form() {
+        let mut tl = Tl::new();
+        let a = pred(&mut tl, "a");
+        // A predicate dumps to its own interned name.
+        let s = tl.do_dump(a);
+        assert_eq!(tl.sym_name(s), "a");
+        // NOT a -> "!a" ; X a -> "Xa" (operator prefix, then operand).
+        let na = tl.nn(NOT, a, ZN);
+        let s = tl.do_dump(na);
+        assert_eq!(tl.sym_name(s), "!a");
+        let xa = tl.nn(NEXT, a, ZN);
+        let s = tl.do_dump(xa);
+        assert_eq!(tl.sym_name(s), "Xa");
+    }
+
+    #[test]
+    fn twocases_combines_box_and_diamond() {
+        let mut tl = Tl::new();
+        let (a, b) = (pred(&mut tl, "a"), pred(&mut tl, "b"));
+        // []a && []b  ==  [](a && b), i.e. (F V a) && (F V b) -> F V (a && b).
+        let f1 = tl.falsehood();
+        let ba = tl.nn(V_OPER, f1, a);
+        let f2 = tl.falsehood();
+        let bb = tl.nn(V_OPER, f2, b);
+        let conj = tl.nn(AND, ba, bb);
+        let r = tl.twocases(conj);
+        assert_eq!(tl.ntyp(r), V_OPER);
+        assert_eq!(tl.ntyp(tl.lft(r)), FALSE);
+        assert_eq!(tl.ntyp(tl.rgt(r)), AND);
+    }
+
+    #[test]
+    fn parser_until_binds_tighter_than_and() {
+        let mut tl = Tl::new();
+        // `p && q U r` parses as `p && (q U r)` (U is in the tighter prec level).
+        let x = tl.parse("p && q U r").unwrap();
+        let y = tl.parse("p && (q U r)").unwrap();
+        assert!(tl.isequal(x, y));
+        // and NOT as `(p && q) U r` — note `(p && q)` is a single atom anyway.
+        let z = tl.parse("(p && q) U r").unwrap();
+        assert!(!tl.isequal(x, z));
+    }
+
+    #[test]
+    fn parser_paren_atom_vs_operator() {
+        let mut tl = Tl::new();
+        // Booleans inside parens stay a single atomic predicate.
+        let atom = tl.parse("(p && q)").unwrap();
+        assert_eq!(tl.ntyp(atom), PREDICATE);
+        // Without parens it is a genuine conjunction node.
+        let conj = tl.parse("p && q").unwrap();
+        assert_eq!(tl.ntyp(conj), AND);
+    }
+
+    #[test]
+    fn parser_factor_and_bin_simplifications() {
+        let mut tl = Tl::new();
+        // p U p == p ; p -> p == true ; X true == true.
+        let n = tl.parse("p U p").unwrap();
+        assert_eq!(tl.ntyp(n), PREDICATE);
+        let n = tl.parse("p -> p").unwrap();
+        assert_eq!(tl.ntyp(n), TRUE);
+        let n = tl.parse("X true").unwrap();
+        assert_eq!(tl.ntyp(n), TRUE);
+        // [][]p == []p and <><>p == <>p (factor optimizations).
+        let a = tl.parse("[][]p").unwrap();
+        let b = tl.parse("[]p").unwrap();
+        assert!(tl.isequal(a, b));
+        let a = tl.parse("<><>p").unwrap();
+        let b = tl.parse("<>p").unwrap();
+        assert!(tl.isequal(a, b));
+    }
 }

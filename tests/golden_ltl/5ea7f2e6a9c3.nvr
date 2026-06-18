@@ -1,0 +1,9 @@
+never  {    /* c_expr { a } U c_expr { b } */
+T0_init:
+	do
+	:: atomic { (c_expr { ( b ) } ) -> assert(!(c_expr { ( b ) } )) }
+	:: (c_expr { ( a ) } ) -> goto T0_init
+	od;
+accept_all:
+	skip
+}

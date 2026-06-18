@@ -1,0 +1,56 @@
+never  {    /* []<>(p -> X q) */
+T0_init:
+	do
+	:: (1) -> goto accept_S5
+	:: (! ((p))) -> goto accept_S15
+	:: (1) -> goto T0_S64
+	od;
+accept_S5:
+	do
+	:: ((q)) -> goto T0_S5
+	:: (! ((p)) && (q)) -> goto T0_init
+	:: ((q)) -> goto T0_S64
+	od;
+accept_S15:
+	do
+	:: (1) -> goto T0_S5
+	:: (! ((p))) -> goto T0_init
+	:: (1) -> goto T0_S64
+	od;
+accept_S29:
+	do
+	:: ((q)) -> goto T0_S5
+	:: (! ((p)) && (q)) -> goto T0_init
+	:: ((q)) -> goto T0_S29
+	:: ((q)) -> goto T0_S64
+	od;
+accept_S64:
+	do
+	:: (1) -> goto T0_S5
+	:: (! ((p))) -> goto T0_init
+	:: (1) -> goto T0_S64
+	:: (1) -> goto T0_S29
+	od;
+T0_S5:
+	do
+	:: ((q)) -> goto accept_S5
+	:: (! ((p)) && (q)) -> goto accept_S15
+	:: ((q)) -> goto T0_S64
+	od;
+T0_S29:
+	do
+	:: ((q)) -> goto accept_S5
+	:: (! ((p)) && (q)) -> goto accept_S15
+	:: ((q)) -> goto accept_S29
+	:: (! ((p)) && (q)) -> goto accept_S64
+	:: ((q)) -> goto T0_S64
+	od;
+T0_S64:
+	do
+	:: (1) -> goto accept_S5
+	:: (! ((p))) -> goto accept_S15
+	:: (1) -> goto T0_S64
+	:: (1) -> goto accept_S29
+	:: (! ((p))) -> goto accept_S64
+	od;
+}

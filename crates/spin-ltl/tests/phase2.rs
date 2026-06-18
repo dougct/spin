@@ -177,3 +177,26 @@ fn simplification_identities() {
         body(&translate("[]p").unwrap())
     );
 }
+
+/// `U`/`V` bind tighter than `&&`/`||`/`->`/`<->` (the two tl_parse.c precedence
+/// levels), so `p && q U r` groups as `p && (q U r)`, not `(p && q) U r`.
+#[test]
+fn until_binds_tighter_than_and() {
+    assert_eq!(
+        body(&translate("p && q U r").unwrap()),
+        body(&translate("p && (q U r)").unwrap()),
+        "U binds tighter than &&"
+    );
+    // `(p && q)` is a single atomic predicate, so this groups differently.
+    assert_ne!(
+        body(&translate("p && q U r").unwrap()),
+        body(&translate("(p && q) U r").unwrap()),
+    );
+}
+
+/// `c_expr { ... }` predicates survive into the emitted guards verbatim.
+#[test]
+fn cexpr_predicate_emitted() {
+    let nc = translate("[] c_expr { p }").unwrap();
+    assert!(nc.contains("c_expr"), "c_expr guard not emitted: {nc}");
+}

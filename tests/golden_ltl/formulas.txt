@@ -117,3 +117,62 @@ p V (q && r)
 [](q -> (p -> (!r U (s && !r))))
 [](X p -> p)
 X (X (X p))
+
+# --- simplification & absorption coverage (bin_and/bin_or, bin_until/release,
+#     twocases, factor optimizations, c_expr, equiv/implies chains) ---
+p && (q U p)
+(q U p) && p
+(p U q) && (r U q)
+(p V q) && (p V r)
+X p && X q
+(p V q) && (r U q)
+p || (q U p)
+p || (q V p)
+(p U q) || (p U r)
+(p V q) || (r V q)
+(p V q) || (r U q)
+(p U q) U p
+p U (true U q)
+(X p) U (X q)
+[](p V q)
+p V []q
+([]p) V q
+[]p && []q
+[]a && []b && []c
+<>p || <>q
+<>a || <>b || <>c
+([]p && []q) U r
+<>(<>a || <>b)
+[][]p
+<><>p
+[]<>[]p
+X []p
+X <>p
+X (X p)
+!X p
+(p -> q) -> r
+p <-> (q <-> r)
+(p && q) <-> (q && p)
+[](p <-> X q)
+[](p -> (!q U (r || s)))
+[]((p && X q) -> X X r)
+<>(p && X(q U r))
+[]<>(p -> X q)
+[](p -> (q U (r U s)))
+(a && b) U (c || d)
+[]((a && b) -> (c U d))
+<>((a || b) && c)
+c_expr { p }
+[] c_expr { p }
+c_expr { a } U c_expr { b }
+[](c_expr { x } -> <> c_expr { y })
+p U (q V r)
+(p U q) V (r U s)
+[]<>p <-> []<>q
+<>[]p && <>[]q
+[](p -> (q && X r))
+!(p -> X q)
+[]( (p || q) U r )
+<>[] (p -> q)
+[](p U q) || []<>r
+(p && X p) U q

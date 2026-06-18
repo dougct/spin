@@ -1,0 +1,9 @@
+never  {    /* (a && b) U (c || d) */
+T0_init:
+	do
+	:: atomic { ((c || d)) -> assert(!((c || d))) }
+	:: ((a && b)) -> goto T0_init
+	od;
+accept_all:
+	skip
+}

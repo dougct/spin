@@ -1,0 +1,18 @@
+never  {    /* ([]p && []q) U r */
+T0_init:
+	do
+	:: atomic { ((r)) -> assert(!((r))) }
+	:: ((p) && (q)) -> goto T0_S2
+	od;
+accept_S7:
+	do
+	:: ((p) && (q)) -> goto accept_S7
+	od;
+T0_S2:
+	do
+	:: ((p) && (q)) -> goto T0_S2
+	:: ((p) && (q) && (r)) -> goto accept_S7
+	od;
+accept_all:
+	skip
+}

@@ -1,0 +1,11 @@
+never  {    /* []( (p || q) U r ) */
+T0_init:
+	do
+	:: ((r)) -> goto accept_S9
+	:: ((p || q)) -> goto T0_init
+	od;
+accept_S9:
+	do
+	:: ((((p || q)) || ((r)))) -> goto T0_init
+	od;
+}

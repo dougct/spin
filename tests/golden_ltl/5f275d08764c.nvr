@@ -1,0 +1,9 @@
+never  {    /* <>a || <>b || <>c */
+T0_init:
+	do
+	:: atomic { ((((a)) || ((((b)) || ((c)))))) -> assert(!((((a)) || ((((b)) || ((c))))))) }
+	:: (1) -> goto T0_init
+	od;
+accept_all:
+	skip
+}

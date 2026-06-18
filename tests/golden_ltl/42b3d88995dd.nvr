@@ -1,0 +1,23 @@
+never  {    /* <>[]p && <>[]q */
+T0_init:
+	do
+	:: ((p) && (q)) -> goto accept_S44
+	:: ((p)) -> goto T0_S23
+	:: ((q)) -> goto T0_S48
+	:: (1) -> goto T0_init
+	od;
+accept_S44:
+	do
+	:: ((p) && (q)) -> goto accept_S44
+	od;
+T0_S23:
+	do
+	:: ((p) && (q)) -> goto accept_S44
+	:: ((p)) -> goto T0_S23
+	od;
+T0_S48:
+	do
+	:: ((p) && (q)) -> goto accept_S44
+	:: ((q)) -> goto T0_S48
+	od;
+}

@@ -1,0 +1,48 @@
+never  {    /* []<>p <-> []<>q */
+T0_init:
+	do
+	:: ((p) && (q)) -> goto accept_S82
+	:: ((p)) -> goto T3_S82
+	:: (1) -> goto T0_S82
+	:: (! ((p)) && ! ((q))) -> goto accept_S216
+	:: (! ((p))) -> goto T0_S220
+	:: (! ((q))) -> goto T0_S227
+	:: (1) -> goto T0_S226
+	od;
+accept_S82:
+	do
+	:: (1) -> goto T0_S82
+	od;
+accept_S216:
+	do
+	:: (! ((p)) && ! ((q))) -> goto accept_S216
+	od;
+T3_S82:
+	do
+	:: ((q)) -> goto accept_S82
+	:: (1) -> goto T3_S82
+	od;
+T0_S82:
+	do
+	:: ((p) && (q)) -> goto accept_S82
+	:: ((p)) -> goto T3_S82
+	:: (1) -> goto T0_S82
+	od;
+T0_S220:
+	do
+	:: (! ((p)) && ! ((q))) -> goto accept_S216
+	:: (! ((p))) -> goto T0_S220
+	od;
+T0_S227:
+	do
+	:: (! ((p)) && ! ((q))) -> goto accept_S216
+	:: (! ((q))) -> goto T0_S227
+	od;
+T0_S226:
+	do
+	:: (! ((p)) && ! ((q))) -> goto accept_S216
+	:: (! ((p))) -> goto T0_S220
+	:: (! ((q))) -> goto T0_S227
+	:: (1) -> goto T0_S226
+	od;
+}

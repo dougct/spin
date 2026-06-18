@@ -471,12 +471,19 @@ git commit -am "[spin-rs] Step 2.1: LTL lexer"
 ### 2.2a. Write failing test
 ```rust
 #[test]
-fn parses_precedence_until_binds_looser_than_and() {
-    // p && q U r  ==  (p && q) U r  per tl_parse.c precedence
+fn parses_precedence_until_binds_tighter_than_and() {
+    // U/V are the TIGHTER precedence level in tl_parse.c, so
+    //   p && q U r  ==  p && (q U r)   (verified against the oracle)
     let ast = parse("p && q U r").unwrap();
-    assert_eq!(format!("{ast:?}"), "Until(And(P, Q), R)"); // adjust to real Debug
+    assert_eq!(format!("{ast:?}"), "And(P, Until(Q, R))"); // adjust to real Debug
 }
 ```
+> **Done (hindsight):** Implemented as `crates/spin-ltl/src/tl.rs` — a single
+> module over an **index arena**, not the separate `rewrite/trans/buchi/cache`
+> files anticipated below. Byte-identity requires reproducing C's pointer
+> *sharing*: `tl_cache.c`'s memoization can freeze a non-canonical AND/OR form
+> that a clone-based AST would re-canonicalize differently. See
+> `plans/spin-rust-migration-review.md`. Entry point: `spin_ltl::tl::translate`.
 
 ### 2.2c. Write implementation
 Port the operator-precedence grammar from `tl_parse.c` into a Pratt/recursive-descent parser producing an `LtlNode` enum (`crates/spin-ltl/src/ast.rs`). Match the exact precedence/associativity Spin uses.
@@ -545,8 +552,16 @@ Per-category TDD: one failing test per token class against hand-picked inputs, t
 ## Step 3.3: Comment + whitespace handling
 Match Spin's `/* */` and line-tracking behavior; unit-test line numbers (used in diagnostics that must match oracle).
 
-## Step 3.4: Preprocessor (`#define`, `#include`, `#if`) port
-The trickiest part of `spinlex.c`. TDD each directive; validate against oracle pretty-print of models that use macros (`grep -l '#define' Examples/*.pml`).
+## Step 3.4: Preprocessor (`#define`, `#include`, `#if`) — shell out, do NOT reimplement
+⚠️ The oracle does **not** preprocess internally: for both `spin -a` and
+simulation it shells out to an external CPP (default `gcc -std=gnu99 ... -E -x c`,
+`main.c:106`, invoked at `main.c:606`), honoring the `-P` override. The resulting
+`# <line> "file"` directives set `Fname` (`spinlex.c:1131-1150`), which is
+embedded verbatim into `pan.c` and simulation output. A hand-written Rust CPP
+would diverge from gcc on macro edge cases and line directives, breaking
+byte-identity downstream. **Therefore spin-rs must invoke the same external
+preprocessor (and honor `-P`), not port CPP.** TDD: same pre-processed token
+stream as the oracle on `grep -l '#define' Examples/*.pml`.
 
 ## Step 3.5: `inline` and `c_code`/`c_expr` lexing
 ProMeLa-specific embedded-C and inline-substitution token streams. TDD against examples that use them.
@@ -634,7 +649,14 @@ Process table, variable store, channel queues, program counters. Unit-test state
 For each statement kind: `executable()` predicate + `apply()` effect. TDD per kind (assign, send, recv, expr-guard, else, printf, assert).
 
 ## Step 7.3: Scheduler + interleaving (`sched.c`)
-Process selection with the fixed RNG ported bit-exactly (the seed→choice mapping must match `main.c`'s `-n` semantics, or sim traces won't match). Unit-test the RNG sequence in isolation first.
+Process selection with the fixed RNG ported bit-exactly. The generator is **not**
+libc `rand()` — it is a self-contained Park–Miller "minimal standard" PRNG
+(`run.c:38-43`: `Seed = 16807*(Seed%127773) - 2836*(Seed/127773); if (Seed<=0)
+Seed += 2147483647`), seeded by `-n<N>` via `Srand` (`main.c:1152`), with choices
+made by `Rand()%k` (`sched.c:441,461,800`, `run.c:176`). Port exactly this; it is
+portable/bit-reproducible. ⚠️ The default seed (no `-n`) is `time()`
+(`main.c:888`) — the harness must ALWAYS pass `-n<seed>`. Unit-test the `Rand()`
+sequence for a known seed in isolation before wiring the scheduler.
 
 ## Step 7.4: Channels (`mesg.c`)
 Rendezvous + buffered send/recv, `len`/`full`/`empty`/`nfull`/`nempty`, sorted send, random recv. TDD per channel op.
@@ -728,7 +750,12 @@ git commit -am "[spin-rs] Step 10.4: full oracle equivalence; spin-rs v0.1"
 `spin-rs` is complete when, on the full corpus and a fuzz set:
 1. `diff_all.sh target/release/spin pp` → **ALL MATCH**
 2. `diff_all.sh target/release/spin sim` → **ALL MATCH** (fixed seed/bound)
-3. `diff_all.sh target/release/spin gen` → **ALL MATCH** (byte-identical `pan.*`)
+3. `diff_all.sh target/release/spin gen` → **ALL MATCH** (byte-identical `pan.*`,
+   modulo the documented normalization: `pan.c` embeds the **absolute source
+   path** (`pangen2.c:462`) and the version/release-date constant
+   (`version.h:9`). Pass an identical path to both, and either normalize the
+   `From source:`/`PanSource`/version lines before diffing or regenerate goldens
+   locally — do not commit path-bearing goldens.)
 4. Generated verifiers compile and report **identical verdicts + state-space counts** as the oracle across safety/liveness/BFS/bitstate modes
 5. `spin -V`, `usage`, and error/diagnostic text are byte-identical
 6. `cargo test --workspace` and `cargo clippy --workspace -- -D warnings` are green

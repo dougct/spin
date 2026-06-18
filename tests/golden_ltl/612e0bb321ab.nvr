@@ -1,0 +1,12 @@
+never  {    /* X []p */
+accept_init:
+T0_init:
+	do
+	:: (1) -> goto accept_S2
+	od;
+accept_S2:
+T0_S2:
+	do
+	:: ((p)) -> goto accept_S2
+	od;
+}

@@ -1,0 +1,13 @@
+never  {    /* ([]p) V q */
+accept_init:
+T0_init:
+	do
+	:: ((q)) -> goto T0_init
+	:: ((p) && (q)) -> goto accept_S6
+	od;
+accept_S6:
+T0_S6:
+	do
+	:: ((p)) -> goto accept_S6
+	od;
+}

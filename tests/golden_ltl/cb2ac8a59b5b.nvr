@@ -1,0 +1,23 @@
+never  {    /* [](p -> (!q U (r || s))) */
+T0_init:
+	do
+	:: (((! ((p))) || ((r || s)))) -> goto accept_S20
+	:: (! ((q))) -> goto T0_S27
+	od;
+accept_S20:
+	do
+	:: (((! ((p))) || ((r || s)))) -> goto T0_init
+	:: (! ((q))) -> goto T0_S27
+	od;
+accept_S27:
+	do
+	:: ((r || s)) -> goto T0_init
+	:: (! ((q))) -> goto T0_S27
+	od;
+T0_S27:
+	do
+	:: ((r || s)) -> goto accept_S20
+	:: (! ((q))) -> goto T0_S27
+	:: (! ((q)) && (r || s)) -> goto accept_S27
+	od;
+}

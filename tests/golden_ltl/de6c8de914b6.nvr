@@ -1,0 +1,9 @@
+never  {    /* (p -> q) -> r */
+accept_init:
+T0_init:
+	do
+	:: atomic { (((! ((q)) && (p) && ((! ((q)) && (p)) || ((r)))) || ((r)))) -> assert(!(((! ((q)) && (p) && ((! ((q)) && (p)) || ((r)))) || ((r))))) }
+	od;
+accept_all:
+	skip
+}

@@ -1,0 +1,10 @@
+never  {    /* (p V q) && (p V r) */
+accept_init:
+T0_init:
+	do
+	:: ((q) && (r)) -> goto T0_init
+	:: atomic { ((p) && (q) && (r)) -> assert(!((p) && (q) && (r))) }
+	od;
+accept_all:
+	skip
+}

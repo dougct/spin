@@ -1,0 +1,23 @@
+never  {    /* [](c_expr { x } -> <> c_expr { y }) */
+T0_init:
+	do
+	:: (((! (c_expr {( x )})) || (c_expr { ( y ) } ))) -> goto accept_S20
+	:: (1) -> goto T0_S27
+	od;
+accept_S20:
+	do
+	:: (((! (c_expr {( x )})) || (c_expr { ( y ) } ))) -> goto T0_init
+	:: (1) -> goto T0_S27
+	od;
+accept_S27:
+	do
+	:: (c_expr { ( y ) } ) -> goto T0_init
+	:: (1) -> goto T0_S27
+	od;
+T0_S27:
+	do
+	:: (c_expr { ( y ) } ) -> goto accept_S20
+	:: (1) -> goto T0_S27
+	:: (c_expr { ( y ) } ) -> goto accept_S27
+	od;
+}

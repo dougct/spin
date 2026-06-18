@@ -1,0 +1,7 @@
+never  {    /* []a && []b && []c */
+accept_init:
+T0_init:
+	do
+	:: ((a) && (b) && (c)) -> goto T0_init
+	od;
+}

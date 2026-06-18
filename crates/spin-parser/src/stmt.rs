@@ -6,7 +6,7 @@
 //! insertion (a lexer/parser-state feedback, needed to parse real source) is
 //! wired in a later batch — until then unit tests separate steps explicitly.
 
-use spin_ast::{Expr, Sequence, Step, Stmt, VarRef};
+use spin_ast::{Expr, ForRange, Sequence, Step, Stmt, VarRef};
 use spin_lexer::Tok;
 
 use crate::Parser;
@@ -43,8 +43,12 @@ impl Parser {
     pub(crate) fn sequence(&mut self) -> Result<Sequence, String> {
         let mut steps = Vec::new();
         loop {
-            // allow leading/closing separators and stop at the block end
-            if matches!(self.peek(), Tok::Char('}') | Tok::Eof) {
+            // stop at a sequence terminator: block end `}`, an option separator
+            // `::`, the `fi`/`od` that close an if/do, or end of input.
+            if matches!(
+                self.peek(),
+                Tok::Char('}') | Tok::Sep | Tok::Fi | Tok::Od | Tok::Eof
+            ) {
                 break;
             }
             steps.push(self.step()?);
@@ -60,12 +64,21 @@ impl Parser {
         Ok(Sequence(steps))
     }
 
-    /// `step : one_decl | stmnt` (xr/xs claims and `unless` are a later batch).
+    /// `step : one_decl | stmnt | stmnt UNLESS stmnt` (xr/xs claims deferred).
     fn step(&mut self) -> Result<Step, String> {
         if self.starts_decl() {
-            Ok(Step::Decl(self.one_decl()?))
+            return Ok(Step::Decl(self.one_decl()?));
+        }
+        let st = self.stmt()?;
+        if *self.peek() == Tok::Unless {
+            self.bump();
+            let escape = self.stmt()?;
+            Ok(Step::Stmt(Stmt::Unless {
+                body: Box::new(st),
+                escape: Box::new(escape),
+            }))
         } else {
-            Ok(Step::Stmt(self.stmt()?))
+            Ok(Step::Stmt(st))
         }
     }
 
@@ -129,9 +142,127 @@ impl Parser {
                 self.bump();
                 Ok(Stmt::Goto(self.name()?))
             }
+
+            // ---- control flow ----
+            Tok::If => self.if_do(true),
+            Tok::Do => self.if_do(false),
+            Tok::Atomic => {
+                self.bump();
+                Ok(Stmt::Atomic(self.body()?))
+            }
+            Tok::DStep => {
+                self.bump();
+                Ok(Stmt::DStep(self.body()?))
+            }
+            Tok::Char('{') => Ok(Stmt::Block(self.body()?)),
+            Tok::Return => {
+                self.bump();
+                Ok(Stmt::Return(Box::new(self.expr(0)?)))
+            }
+            Tok::For => self.for_stmt(),
+            Tok::Select => self.select_stmt(),
+
             Tok::Name(_) => self.varref_led_stmt(),
             // run / constants / probes / (expr) / !expr ... used as a guard
             _ => Ok(Stmt::Expr(Box::new(self.expr(0)?))),
+        }
+    }
+
+    /// `IF options FI` / `DO options OD`.
+    fn if_do(&mut self, is_if: bool) -> Result<Stmt, String> {
+        self.bump(); // if / do
+        let opts = self.options()?;
+        let (close, name) = if is_if {
+            (Tok::Fi, "fi")
+        } else {
+            (Tok::Od, "od")
+        };
+        if *self.peek() != close {
+            return Err(format!("expected '{name}', found {:?}", self.peek()));
+        }
+        self.bump();
+        Ok(if is_if {
+            Stmt::If(opts)
+        } else {
+            Stmt::Do(opts)
+        })
+    }
+
+    /// `options : (SEP sequence)+` — one or more `:: ...` option sequences.
+    fn options(&mut self) -> Result<Vec<Sequence>, String> {
+        let mut opts = Vec::new();
+        while *self.peek() == Tok::Sep {
+            self.bump(); // ::
+            opts.push(self.sequence()?);
+        }
+        if opts.is_empty() {
+            return Err(format!("expected '::' option, found {:?}", self.peek()));
+        }
+        Ok(opts)
+    }
+
+    /// `for_pre (':' expr DOTDOT expr | IN varref) r_par for_post`.
+    fn for_stmt(&mut self) -> Result<Stmt, String> {
+        self.bump(); // for
+        self.expect_char('(')?;
+        let var = self.cmpnd()?;
+        let range = if *self.peek() == Tok::Char(':') {
+            self.bump();
+            let lo = self.expr(0)?;
+            self.expect_dotdot()?;
+            let hi = self.expr(0)?;
+            ForRange::Range(Box::new(lo), Box::new(hi))
+        } else if self.at_in() {
+            self.bump(); // in
+            ForRange::In(self.cmpnd()?)
+        } else {
+            return Err(format!(
+                "expected ':' or 'in' in for, found {:?}",
+                self.peek()
+            ));
+        };
+        self.expect_char(')')?;
+        let body = self.for_post()?;
+        Ok(Stmt::For { var, range, body })
+    }
+
+    /// `for_post : ['; '] '{' sequence '}'`.
+    fn for_post(&mut self) -> Result<Sequence, String> {
+        if *self.peek() == Tok::Semi {
+            self.bump();
+        }
+        self.body()
+    }
+
+    /// `SELECT l_par varref ':' expr DOTDOT expr r_par`.
+    fn select_stmt(&mut self) -> Result<Stmt, String> {
+        self.bump(); // select
+        self.expect_char('(')?;
+        let var = self.cmpnd()?;
+        self.expect_char(':')?;
+        let from = self.expr(0)?;
+        self.expect_dotdot()?;
+        let to = self.expr(0)?;
+        self.expect_char(')')?;
+        Ok(Stmt::Select {
+            var,
+            from: Box::new(from),
+            to: Box::new(to),
+        })
+    }
+
+    /// `in` keyword. NB: until the lexer feedback loop sets `in_for`, the lexer
+    /// emits `in` as a plain `NAME`, so accept either form here.
+    fn at_in(&self) -> bool {
+        matches!(self.peek(), Tok::In) || matches!(self.peek(), Tok::Name(n) if n == "in")
+    }
+
+    fn expect_dotdot(&mut self) -> Result<(), String> {
+        if *self.peek() == Tok::DotDot {
+            self.bump();
+            Ok(())
+        } else {
+            Err(format!("expected '..', found {:?}", self.peek()))
         }
     }
 

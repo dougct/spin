@@ -524,3 +524,84 @@ fn sequences_and_bodies() {
     let seq = parse_body("{ x > 0 -> x = 0; }").unwrap();
     assert_eq!(seq.0.len(), 2);
 }
+
+// ---- control flow ----
+use spin_ast::ForRange;
+
+#[test]
+fn if_and_do() {
+    // if :: g1 -> s1 :: else -> s2 fi
+    let st = s("if :: x > 0 -> x = 1 :: else -> x = 2 fi");
+    let Stmt::If(opts) = st else {
+        panic!("expected if")
+    };
+    assert_eq!(opts.len(), 2);
+    // option 1: guard then assignment
+    assert_eq!(opts[0].0.len(), 2);
+    // option 2 starts with else
+    assert_eq!(opts[1].0[0], Step::Stmt(Stmt::Else));
+
+    let st = s("do :: x++ :: break od");
+    let Stmt::Do(opts) = st else {
+        panic!("expected do")
+    };
+    assert_eq!(opts.len(), 2);
+    assert_eq!(opts[1].0, vec![Step::Stmt(Stmt::Break)]);
+}
+
+#[test]
+fn atomic_dstep_block() {
+    assert!(matches!(s("atomic { x = 1 }"), Stmt::Atomic(_)));
+    assert!(matches!(s("d_step { x = 1; y = 2 }"), Stmt::DStep(_)));
+    let st = s("{ x = 1; y = 2 }");
+    let Stmt::Block(seq) = st else {
+        panic!("expected block")
+    };
+    assert_eq!(seq.0.len(), 2);
+}
+
+#[test]
+fn nested_if_inside_do() {
+    let st = s("do :: if :: a -> b :: c -> d fi :: e od");
+    let Stmt::Do(opts) = st else {
+        panic!("expected do")
+    };
+    assert_eq!(opts.len(), 2);
+    // first option's single step is an `if`
+    assert!(matches!(opts[0].0[0], Step::Stmt(Stmt::If(_))));
+}
+
+#[test]
+fn return_and_unless() {
+    assert_eq!(
+        s("return x + 1"),
+        Stmt::Return(Box::new(bin(BinOp::Add, v("x"), c(1))))
+    );
+    // unless lives at step level, so test it through a body
+    let seq = parse_body("{ a unless b }").unwrap();
+    assert!(matches!(seq.0[0], Step::Stmt(Stmt::Unless { .. })));
+}
+
+#[test]
+fn for_loops_and_select() {
+    // range for
+    let st = s("for (i : 0 .. 9) { x = i }");
+    let Stmt::For { var, range, body } = st else {
+        panic!("expected for")
+    };
+    assert_eq!(var, VarRef::scalar("i"));
+    assert_eq!(range, ForRange::Range(Box::new(c(0)), Box::new(c(9))));
+    assert_eq!(body.0.len(), 1);
+    // in for (note: `in` currently lexes as a NAME; parser accepts it)
+    let st = s("for (i in arr) { skip }");
+    assert!(matches!(
+        st,
+        Stmt::For {
+            range: ForRange::In(_),
+            ..
+        }
+    ));
+    // select
+    let st = s("select (n : 1 .. 5)");
+    assert!(matches!(st, Stmt::Select { .. }));
+}

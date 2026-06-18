@@ -49,6 +49,43 @@ pub enum Stmt {
     Goto(String),
     /// `label: stmt` (or a bare `label:`, which guards `skip`).
     Label(String, Option<Box<Stmt>>),
+
+    // ---- control flow ----
+    /// `if :: opt1 :: opt2 ... fi` — each option is a sequence.
+    If(Vec<Sequence>),
+    /// `do :: opt1 :: opt2 ... od`.
+    Do(Vec<Sequence>),
+    /// `atomic { ... }`.
+    Atomic(Sequence),
+    /// `d_step { ... }`.
+    DStep(Sequence),
+    /// A bare `{ ... }` sub-sequence (NON_ATOMIC).
+    Block(Sequence),
+    /// `return expr`.
+    Return(Box<Expr>),
+    /// `stmt unless stmt` — `escape` interrupts `body`.
+    Unless { body: Box<Stmt>, escape: Box<Stmt> },
+    /// `for (var : lo .. hi) { ... }` or `for (var in array) { ... }`.
+    For {
+        var: VarRef,
+        range: ForRange,
+        body: Sequence,
+    },
+    /// `select (var : lo .. hi)`.
+    Select {
+        var: VarRef,
+        from: Box<Expr>,
+        to: Box<Expr>,
+    },
+}
+
+/// The iteration domain of a `for` loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForRange {
+    /// `: lo .. hi`
+    Range(Box<Expr>, Box<Expr>),
+    /// `in array`
+    In(VarRef),
 }
 
 /// One element of a sequence: a declaration or a statement (`step`).

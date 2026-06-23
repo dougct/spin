@@ -151,9 +151,11 @@ pub enum Tok {
     Eof,
 }
 
-/// A token plus the 1-based source line it started on (the C lexer's `lineno`).
+/// A token plus the 1-based source line it started on (the C lexer's `lineno`)
+/// and the current cpp-mapped source file, when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
     pub tok: Tok,
     pub line: u32,
+    pub file: Option<String>,
 }

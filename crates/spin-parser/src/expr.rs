@@ -23,6 +23,80 @@ impl Parser {
         self.led_loop(lhs, min_bp)
     }
 
+    /// Parse an LTL formula (Pratt), with the `spin.y` precedence ladder:
+    /// `->`/`<->` (loosest) < `||` < `&&` < `[]`/`<>` < `U`/`W`/`V` < `X` < `!`
+    /// < ProMeLa expression leaves. Leaves use [`Parser::expr`] with a binding
+    /// floor of 21 so `||`/`&&` stay at the LTL level (bp 10/20 in `bin_op`).
+    pub(crate) fn ltl_bp(&mut self, min_bp: u8) -> Result<spin_ast::Ltl, String> {
+        use spin_ast::LtlBin::*;
+        let mut lhs = self.ltl_factor()?;
+        loop {
+            let (op, lbp, rbp) = match self.peek() {
+                Tok::Implies | Tok::Arrow => (Implies, 1, 2),
+                Tok::Equiv => (Equiv, 1, 2),
+                Tok::Or => (Or, 2, 3),
+                Tok::And => (And, 3, 4),
+                Tok::Until => (Until, 5, 6),
+                Tok::WeakUntil => (WeakUntil, 5, 6),
+                Tok::Release => (Release, 5, 6),
+                _ => break,
+            };
+            if lbp < min_bp {
+                break;
+            }
+            self.bump();
+            let rhs = self.ltl_bp(rbp)?;
+            use spin_ast::{Ltl, LtlUn};
+            lhs = match op {
+                // C expands `a -> b` to `!a || b` at parse time (`spin.y`).
+                Implies => Ltl::Bin(
+                    Or,
+                    Box::new(Ltl::Un(LtlUn::Not, Box::new(lhs))),
+                    Box::new(rhs),
+                ),
+                // and `a W b` to `([]a) || (a U b)`.
+                WeakUntil => Ltl::Bin(
+                    Or,
+                    Box::new(Ltl::Un(LtlUn::Always, Box::new(lhs.clone()))),
+                    Box::new(Ltl::Bin(Until, Box::new(lhs), Box::new(rhs))),
+                ),
+                _ => Ltl::Bin(op, Box::new(lhs), Box::new(rhs)),
+            };
+        }
+        Ok(lhs)
+    }
+
+    /// One LTL factor: a prefix temporal/`!` operator applied to a factor, a
+    /// parenthesized sub-formula, or a ProMeLa-expression leaf.
+    fn ltl_factor(&mut self) -> Result<spin_ast::Ltl, String> {
+        use spin_ast::{Ltl, LtlUn};
+        let un = |s: &mut Self, op: LtlUn, bp: u8| -> Result<Ltl, String> {
+            s.bump();
+            let o = s.ltl_bp(bp)?;
+            Ok(Ltl::Un(op, Box::new(o)))
+        };
+        match self.peek() {
+            Tok::Snd => {
+                // `!` binds tightest; its operand is a single factor.
+                self.bump();
+                let o = self.ltl_factor()?;
+                Ok(Ltl::Un(LtlUn::Not, Box::new(o)))
+            }
+            Tok::Always => un(self, LtlUn::Always, 4),
+            Tok::Eventually => un(self, LtlUn::Eventually, 4),
+            Tok::Next => un(self, LtlUn::Next, 6),
+            Tok::Char('(') => {
+                self.bump();
+                let f = self.ltl_bp(0)?;
+                self.expect_char(')')?;
+                Ok(f)
+            }
+            // A propositional leaf: a ProMeLa expression that stops before the
+            // LTL-level `||`/`&&` (bp 10/20).
+            _ => Ok(Ltl::Leaf(Box::new(self.expr(21)?))),
+        }
+    }
+
     /// The Pratt left-denotation loop: extend an already-parsed `lhs` with infix
     /// operators binding at least as tightly as `min_bp`. Exposed so statement
     /// parsing can resume an expression after committing its leading `varref`.
@@ -260,6 +334,13 @@ impl Parser {
                     Tok::Const(v) => Ok(RecvArg::Const(-v)),
                     other => Err(format!("expected a constant after '-', found {other:?}")),
                 }
+            }
+            // An mtype name used as a receive argument is a CONST *match*
+            // (the lexer would classify it as `CONST` with `ismtyp` set), not a
+            // variable to bind (`rarg : CONST`).
+            Tok::Name(name) if self.is_kind(&name, crate::NameKind::Mtype) => {
+                self.bump();
+                Ok(RecvArg::Eval(Box::new(Expr::Mtype(name))))
             }
             Tok::Name(_) => Ok(RecvArg::Var(self.cmpnd()?)),
             other => Err(format!("expected a receive argument, found {other:?}")),

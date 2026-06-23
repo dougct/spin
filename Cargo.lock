@@ -212,6 +212,11 @@ dependencies = [
 [[package]]
 name = "spin-flow"
 version = "0.0.1"
+dependencies = [
+ "spin-ast",
+ "spin-lexer",
+ "spin-parser",
+]
 
 [[package]]
 name = "spin-lexer"
@@ -247,10 +252,22 @@ dependencies = [
 [[package]]
 name = "spin-sim"
 version = "0.0.1"
+dependencies = [
+ "spin-ast",
+ "spin-flow",
+ "spin-lexer",
+ "spin-parser",
+ "spin-sym",
+]
 
 [[package]]
 name = "spin-sym"
 version = "0.0.1"
+dependencies = [
+ "spin-ast",
+ "spin-lexer",
+ "spin-parser",
+]
 
 [[package]]
 name = "syn"

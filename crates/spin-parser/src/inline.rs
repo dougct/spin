@@ -1,0 +1,306 @@
+//! Inline (`inline name(params) { body }`) expansion.
+//!
+//! C performs this as **textual** substitution at lex time: each call
+//! `name(a0, a1, ...)` is replaced by the inline's body with every parameter
+//! token rewritten to the corresponding argument's text. We reproduce that
+//! structurally — substitute each parameter identifier (in rvalue `Expr`s and in
+//! lvalue `VarRef`s) with the call argument, then splice the body in place of the
+//! call. Nested inline calls are expanded recursively.
+
+use std::collections::HashMap;
+
+use spin_ast::{
+    Expr, ForRange, InlineDef, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit, VarRef,
+};
+
+/// Expand all inline calls in every proctype/init/never body.
+pub fn expand_inlines(prog: &mut Program) {
+    let defs: HashMap<String, InlineDef> = prog
+        .0
+        .iter()
+        .filter_map(|u| match u {
+            Unit::Inline(d) => Some((d.name.clone(), d.clone())),
+            _ => None,
+        })
+        .collect();
+    if defs.is_empty() {
+        return;
+    }
+    for unit in &mut prog.0 {
+        match unit {
+            Unit::Proc(p) => expand_seq(&mut p.body, &defs, 0),
+            Unit::Init(i) => expand_seq(&mut i.body, &defs, 0),
+            Unit::Never(n) => expand_seq(&mut n.body, &defs, 0),
+            _ => {}
+        }
+    }
+}
+
+/// Expand inline calls inside a sequence, splicing call bodies in place.
+fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32) {
+    let mut out: Vec<Step> = Vec::new();
+    for step in seq.0.drain(..) {
+        match step.kind {
+            StepKind::Stmt(Stmt::InlineCall { name, args }) => {
+                if let Some(def) = defs.get(&name) {
+                    if depth < 200 {
+                        let mut body = def.body.clone();
+                        let map: HashMap<String, Expr> = def
+                            .params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        subst_seq(&mut body, &map);
+                        expand_seq(&mut body, defs, depth + 1);
+                        // C expands `name(...)` to `{ body }` — the inline's
+                        // braces become a NON_ATOMIC block wrapper element.
+                        out.push(Step {
+                            line: def.start_line,
+                            file: def.start_file.clone(),
+                            kind: StepKind::Stmt(Stmt::Block(
+                                body,
+                                def.end_line,
+                                def.end_file.clone(),
+                            )),
+                        });
+                        continue;
+                    }
+                }
+                // Unknown inline / recursion cap: keep as a no-op.
+                out.push(Step {
+                    line: step.line,
+                    file: step.file,
+                    kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
+                });
+            }
+            StepKind::Stmt(mut s) => {
+                expand_stmt(&mut s, defs, depth);
+                out.push(Step {
+                    line: step.line,
+                    file: step.file,
+                    kind: StepKind::Stmt(s),
+                });
+            }
+            other => out.push(Step {
+                line: step.line,
+                file: step.file,
+                kind: other,
+            }),
+        }
+    }
+    seq.0 = out;
+}
+
+/// Recurse into a statement's nested sequences/sub-statements to expand inlines.
+fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, depth: u32) {
+    match s {
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for o in opts {
+                expand_seq(o, defs, depth);
+            }
+        }
+        Stmt::Atomic(b, _, _)
+        | Stmt::DStep(b, _, _)
+        | Stmt::Block(b, _, _)
+        | Stmt::For { body: b, .. } => expand_seq(b, defs, depth),
+        Stmt::Unless { body, escape } => {
+            expand_stmt(body, defs, depth);
+            expand_stmt(escape, defs, depth);
+        }
+        Stmt::Label(_, _, Some(inner)) => {
+            if let Stmt::InlineCall { name, args } = inner.as_ref() {
+                if let Some(def) = defs.get(name) {
+                    if depth < 200 {
+                        let mut body = def.body.clone();
+                        let map: HashMap<String, Expr> = def
+                            .params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        subst_seq(&mut body, &map);
+                        expand_seq(&mut body, defs, depth + 1);
+                        **inner = Stmt::Block(body, def.end_line, def.end_file.clone());
+                        return;
+                    }
+                }
+            }
+            expand_stmt(inner, defs, depth)
+        }
+        _ => {}
+    }
+}
+
+// ---- parameter substitution ------------------------------------------------
+
+fn subst_seq(seq: &mut Sequence, map: &HashMap<String, Expr>) {
+    for step in &mut seq.0 {
+        match &mut step.kind {
+            StepKind::Stmt(s) => subst_stmt(s, map),
+            StepKind::Xu { chans, .. } => {
+                for c in chans {
+                    subst_varref(c, map);
+                }
+            }
+            StepKind::Decl(_) => {}
+        }
+    }
+}
+
+fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
+    match s {
+        Stmt::Assign(vr, e) => {
+            subst_varref(vr, map);
+            subst_expr(e, map);
+        }
+        Stmt::Incr(vr) | Stmt::Decr(vr) => subst_varref(vr, map),
+        Stmt::Send { chan, args, .. } => {
+            subst_varref(chan, map);
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        Stmt::Recv { chan, args, .. } => {
+            subst_varref(chan, map);
+            for a in args {
+                subst_recv_arg(a, map);
+            }
+        }
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => subst_expr(e, map),
+        Stmt::Print { args, .. } => {
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        Stmt::SetPriority(a, b) => {
+            subst_expr(a, map);
+            subst_expr(b, map);
+        }
+        Stmt::InlineCall { args, .. } => {
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for o in opts {
+                subst_seq(o, map);
+            }
+        }
+        Stmt::Atomic(b, _, _)
+        | Stmt::DStep(b, _, _)
+        | Stmt::Block(b, _, _)
+        | Stmt::For { body: b, .. } => subst_seq(b, map),
+        Stmt::Unless { body, escape } => {
+            subst_stmt(body, map);
+            subst_stmt(escape, map);
+        }
+        Stmt::Label(_, _, Some(inner)) => subst_stmt(inner, map),
+        Stmt::Select { var, from, to } => {
+            subst_varref(var, map);
+            subst_expr(from, map);
+            subst_expr(to, map);
+        }
+        _ => {}
+    }
+    // `for (var in chan)` etc. have their range referencing a var.
+    if let Stmt::For {
+        range: ForRange::In(vr),
+        ..
+    } = s
+    {
+        subst_varref(vr, map);
+    } else if let Stmt::For {
+        range: ForRange::Range(lo, hi),
+        ..
+    } = s
+    {
+        subst_expr(lo, map);
+        subst_expr(hi, map);
+    }
+}
+
+fn subst_recv_arg(a: &mut RecvArg, map: &HashMap<String, Expr>) {
+    match a {
+        RecvArg::Var(vr) => {
+            // A bare param used as a receive binding may itself be an mtype
+            // argument, turning the bind into a const match.
+            if vr.index.is_none() && vr.field.is_none() {
+                if let Some(rep) = map.get(&vr.name) {
+                    *a = RecvArg::Eval(Box::new(rep.clone()));
+                    return;
+                }
+            }
+            subst_varref(vr, map);
+        }
+        RecvArg::Eval(e) => subst_expr(e, map),
+        RecvArg::Const(_) => {}
+    }
+}
+
+fn subst_expr(e: &mut Expr, map: &HashMap<String, Expr>) {
+    match e {
+        Expr::Var(vr) => {
+            if vr.index.is_none() && vr.field.is_none() {
+                if let Some(rep) = map.get(&vr.name) {
+                    *e = rep.clone();
+                    return;
+                }
+            }
+            subst_varref(vr, map);
+        }
+        Expr::Mtype(name) => {
+            if let Some(rep) = map.get(name) {
+                *e = rep.clone();
+            }
+        }
+        Expr::Bin(_, l, r) => {
+            subst_expr(l, map);
+            subst_expr(r, map);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            subst_expr(x, map)
+        }
+        Expr::Cond(c, t, f) => {
+            subst_expr(c, map);
+            subst_expr(t, map);
+            subst_expr(f, map);
+        }
+        Expr::Len(vr) | Expr::Probe(_, vr) => subst_varref(vr, map),
+        Expr::Recv { chan, args, .. } => {
+            subst_varref(chan, map);
+            for a in args {
+                subst_recv_arg(a, map);
+            }
+        }
+        Expr::Run { args, .. } => {
+            for a in args {
+                subst_expr(a, map);
+            }
+        }
+        Expr::RemoteLabel { index: Some(i), .. } => subst_expr(i, map),
+        _ => {}
+    }
+}
+
+/// Substitute a parameter name appearing as (part of) an lvalue reference. If the
+/// reference's leading name is a parameter whose argument is itself a variable
+/// reference, splice the argument's name/index/field in (preserving any trailing
+/// index/field of the original reference).
+fn subst_varref(vr: &mut VarRef, map: &HashMap<String, Expr>) {
+    if let Some(Expr::Var(arg)) = map.get(&vr.name) {
+        let orig_index = vr.index.take();
+        let orig_field = vr.field.take();
+        vr.name = arg.name.clone();
+        // The argument's own index/field take precedence; otherwise keep the
+        // reference's.
+        vr.index = arg.index.clone().or(orig_index);
+        vr.field = arg.field.clone().or(orig_field);
+    }
+    if let Some(i) = &mut vr.index {
+        subst_expr(i, map);
+    }
+    if let Some(f) = &mut vr.field {
+        subst_varref(f, map);
+    }
+}

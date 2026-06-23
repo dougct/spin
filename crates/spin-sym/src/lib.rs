@@ -1,7 +1,556 @@
+//! Symbol table & types (`spin-sym`) — ports the runtime-relevant parts of
+//! `sym.c`, `vars.c`, and `structs.c`: typed/sized/scoped symbols, the `mtype`
+//! numbering, and value masking ([`types::cast_val`]).
+//!
+//! This is the static declaration model the simulator and the verifier generator
+//! both build on. The simulator keeps a separate *runtime* value store (Stage C
+//! of the Phase 7 sub-plan); this crate owns the immutable facts: each name's
+//! type, width, array length, owning proctype, and mtype value.
+//!
+//! Scope model (matching C's `lookup`, `sym.c:85`): a name declared inside a
+//! proctype has that proctype as its `context`; globals have `context == None`.
+//! A reference resolves to a same-context symbol first, then falls back to a
+//! global of the same name — exactly the two-pass lookup the C does.
+
 #![allow(dead_code)]
 
+mod structs;
+mod types;
+pub use structs::*;
+pub use types::*;
+
+use spin_ast::{Decl, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarRef, Vis};
+
+/// A symbol-table entry — a faithful subset of C's `Symbol` (`spin.h:53`).
+///
+/// Runtime values (`val[]` in C) live in the simulator's store, not here; this
+/// struct is the static shape of a declared name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    /// Type/width code: `BIT`/`BYTE`/`SHORT`/`INT`/`UNSIGNED`/`CHAN`/`MTYPE`/
+    /// `STRUCT`/`PROCTYPE`/`LABEL` (see [`types`]).
+    pub type_code: i32,
+    /// Width in bits for `UNSIGNED` (a `name : N` bit-field), else 0.
+    pub nbits: i32,
+    /// Element count: 1 for a scalar, the bound for an array.
+    pub nel: i32,
+    /// True when the declaration gave an explicit `[N]` (affects index display
+    /// even when `nel == 1`).
+    pub is_array: bool,
+    /// Owning proctype name, or `None` for a global.
+    pub context: Option<String>,
+    /// For `STRUCT` symbols, the typedef name; otherwise `None`.
+    pub user_type: Option<String>,
+    /// For `MTYPE` symbols, the name of the mtype list they belong to.
+    pub mtype_name: Option<String>,
+    /// Visibility prefix (`hidden`/`show`/`local`).
+    pub vis: Vis,
+}
+
+impl Symbol {
+    fn new(name: impl Into<String>, type_code: i32) -> Self {
+        Symbol {
+            name: name.into(),
+            type_code,
+            nbits: 0,
+            nel: 1,
+            is_array: false,
+            context: None,
+            user_type: None,
+            mtype_name: None,
+            vis: Vis::None,
+        }
+    }
+}
+
+/// One `mtype` declaration list (named, or the default `_unnamed_`). Members are
+/// stored in value order; C Spin prepends each declaration group's names, so
+/// `mtype = {red, green, blue}` gives `blue=1`, `green=2`, `red=3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtypeList {
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+/// The set of all `mtype` lists. Multiple `mtype = {...}` declarations with the
+/// same (or default) name concatenate (`setmtype` appends), so the numbering
+/// continues across them within one list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MtypeTable {
+    pub lists: Vec<MtypeList>,
+}
+
+impl MtypeTable {
+    const UNNAMED: &'static str = "_unnamed_";
+
+    /// Append one declaration group to the list `name` (default `_unnamed_`),
+    /// creating it if needed. Each group is reversed before appending, matching
+    /// `setmtype`'s value assignment.
+    pub fn add(&mut self, name: Option<&str>, members: &[String]) {
+        let list_name = name.unwrap_or(Self::UNNAMED);
+        let list = match self.lists.iter_mut().find(|l| l.name == list_name) {
+            Some(l) => l,
+            None => {
+                self.lists.push(MtypeList {
+                    name: list_name.to_string(),
+                    members: Vec::new(),
+                });
+                self.lists.last_mut().unwrap()
+            }
+        };
+        list.members.extend(members.iter().rev().cloned());
+    }
+
+    /// The 1-based value of an mtype constant, searching all lists
+    /// (`sym.c::ismtype`). `None` if the name is not an mtype constant.
+    pub fn value_of(&self, name: &str) -> Option<i32> {
+        for list in &self.lists {
+            if let Some(i) = list.members.iter().position(|m| m == name) {
+                return Some(i as i32 + 1);
+            }
+        }
+        None
+    }
+
+    /// The name of the mtype constant with value `v` in list `list_name`
+    /// (`sym.c::which_mtype_val`, scoped to one list for `%e`/dumps).
+    pub fn name_of(&self, list_name: &str, v: i32) -> Option<&str> {
+        let list = self.lists.iter().find(|l| l.name == list_name)?;
+        list.members.get((v - 1) as usize).map(String::as_str)
+    }
+
+    /// The list name an mtype constant belongs to (`sym.c::which_mtype`).
+    pub fn list_of(&self, name: &str) -> Option<&str> {
+        self.lists
+            .iter()
+            .find(|l| l.members.iter().any(|m| m == name))
+            .map(|l| l.name.as_str())
+    }
+}
+
+/// The symbol table: all declared names in declaration order (C's `all_names`
+/// `Ordered` list), which is the order `dumpglobals` walks.
+#[derive(Debug, Clone, Default)]
+pub struct SymbolTable {
+    /// Declaration order preserved (drives the globals dump).
+    pub syms: Vec<Symbol>,
+    pub mtypes: MtypeTable,
+    /// User struct (`typedef`) layouts, by name.
+    pub structs: Vec<StructDef>,
+}
+
+/// The resolved type facts of a (possibly dotted/indexed) variable reference —
+/// the leaf type after walking `a.b.c`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefInfo {
+    pub type_code: i32,
+    pub nbits: i32,
+    pub mtype_name: Option<String>,
+}
+
+impl SymbolTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Insert a symbol, returning its index. Does not deduplicate — callers
+    /// (the AST builder) are responsible for redeclaration checks.
+    pub fn insert(&mut self, sym: Symbol) -> usize {
+        self.syms.push(sym);
+        self.syms.len() - 1
+    }
+
+    /// Resolve `name` as seen from `context` (a proctype, or `None` for global
+    /// scope): same-context match first, then a global fallback — `lookup`'s two
+    /// passes (`sym.c:85`).
+    pub fn lookup(&self, context: Option<&str>, name: &str) -> Option<&Symbol> {
+        if let Some(ctx) = context {
+            if let Some(s) = self
+                .syms
+                .iter()
+                .find(|s| s.name == name && s.context.as_deref() == Some(ctx))
+            {
+                return Some(s);
+            }
+        }
+        self.syms
+            .iter()
+            .find(|s| s.name == name && s.context.is_none())
+    }
+
+    /// The layout of struct type `name`, if defined.
+    pub fn struct_def(&self, name: &str) -> Option<&StructDef> {
+        self.structs.iter().find(|s| s.name == name)
+    }
+
+    /// Resolve the leaf type of a variable reference `vr` as seen from
+    /// `context`, walking `.field` chains through struct definitions (`a.b.c`).
+    /// `None` if the base name is undeclared or a field does not exist.
+    pub fn resolve(&self, context: Option<&str>, vr: &VarRef) -> Option<RefInfo> {
+        let base = self.lookup(context, &vr.name)?;
+        self.resolve_chain(
+            base.type_code,
+            base.user_type.as_deref(),
+            base.nbits,
+            base.mtype_name.as_deref(),
+            vr.field.as_deref(),
+        )
+    }
+
+    /// Walk one `.field` link at a time. The current node's type is given by the
+    /// four scalar args; `field` is the remaining reference (or `None` at the
+    /// leaf).
+    fn resolve_chain(
+        &self,
+        type_code: i32,
+        user_type: Option<&str>,
+        nbits: i32,
+        mtype_name: Option<&str>,
+        field: Option<&VarRef>,
+    ) -> Option<RefInfo> {
+        match field {
+            None => Some(RefInfo {
+                type_code,
+                nbits,
+                mtype_name: mtype_name.map(str::to_string),
+            }),
+            Some(f) => {
+                // To take a `.field`, the current node must be a struct.
+                let sd = self.struct_def(user_type?)?;
+                let fld = sd.fields.iter().find(|x| x.name == f.name)?;
+                self.resolve_chain(
+                    fld.type_code,
+                    fld.user_type.as_deref(),
+                    fld.nbits,
+                    fld.mtype_name.as_deref(),
+                    f.field.as_deref(),
+                )
+            }
+        }
+    }
+
+    /// All globals in declaration order, excluding mtype constants and proctype
+    /// names — the set `dumpglobals` prints.
+    pub fn globals(&self) -> impl Iterator<Item = &Symbol> {
+        self.syms.iter().filter(|s| {
+            s.context.is_none()
+                && s.type_code != PROCTYPE
+                && s.type_code != PREDEF
+                && self.mtypes.value_of(&s.name).is_none()
+        })
+    }
+}
+
+/// Width/kind code for a parsed [`TypeSpec`]. `User` types are `STRUCT`.
+pub(crate) fn type_code_of(ts: &TypeSpec) -> (i32, Option<String>) {
+    match ts {
+        TypeSpec::Builtin { code, .. } => (*code, None),
+        TypeSpec::User(name) => (STRUCT, Some(name.clone())),
+    }
+}
+
+/// The `mtype` list name carried by a type spec, if it is an `mtype` type
+/// (`mtype` → the default list, `mtype:foo` → `foo`).
+fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
+    match ts {
+        TypeSpec::Builtin { code, subtype } if *code == MTYPE => {
+            Some(subtype.clone().unwrap_or_else(|| "_unnamed_".to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Lower one `Decl` into symbols under `context`, appending them to `out`.
+fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
+    let (code, user_type) = type_code_of(&d.typ);
+    let mtype_name = mtype_list_of(&d.typ);
+    for v in &d.vars {
+        let mut sym = Symbol::new(v.name.clone(), code);
+        sym.context = context.map(str::to_string);
+        sym.user_type = user_type.clone();
+        sym.mtype_name = mtype_name.clone();
+        sym.vis = d.vis;
+        sym.nbits = v.width.unwrap_or(0) as i32;
+        // Array length is a constant expression; fold the common literal form.
+        // (Arrays with non-literal bounds are sized when the runtime store is
+        // built, once expression evaluation is available.)
+        if let Some(arr) = &v.array {
+            sym.is_array = true;
+            if let Some(n) = const_fold(arr) {
+                sym.nel = n;
+            }
+        }
+        out.push(sym);
+    }
+}
+
+fn const_fold(e: &spin_ast::Expr) -> Option<i32> {
+    use spin_ast::BinOp;
+    match e {
+        spin_ast::Expr::Const(n) => Some(*n as i32),
+        spin_ast::Expr::Bin(op, l, r) => {
+            let a = const_fold(l)?;
+            let b = const_fold(r)?;
+            Some(match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div if b != 0 => a / b,
+                BinOp::Mod if b != 0 => a % b,
+                BinOp::Shl => a << b,
+                BinOp::Shr => a >> b,
+                BinOp::BitAnd => a & b,
+                BinOp::BitXor => a ^ b,
+                BinOp::BitOr => a | b,
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Collect declarations nested anywhere in a `Sequence` as locals of `context`,
+/// recursing through control-flow statements. (C registers a proctype's locals
+/// regardless of block nesting; per-block shadowing via `bscp` is not exercised
+/// by the corpus and is left for if it ever surfaces.)
+fn collect_locals(out: &mut Vec<Symbol>, context: &str, seq: &Sequence) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => add_decl(out, Some(context), d),
+            StepKind::Stmt(s) => collect_stmt_locals(out, context, s),
+            StepKind::Xu { .. } => {}
+        }
+    }
+}
+
+/// Recurse into a statement's nested sequences looking for declarations.
+fn collect_stmt_locals(out: &mut Vec<Symbol>, context: &str, s: &Stmt) {
+    match s {
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for o in opts {
+                collect_locals(out, context, o);
+            }
+        }
+        Stmt::Atomic(b, _, _)
+        | Stmt::DStep(b, _, _)
+        | Stmt::Block(b, _, _)
+        | Stmt::For { body: b, .. } => {
+            collect_locals(out, context, b);
+        }
+        Stmt::Unless { body, escape } => {
+            collect_stmt_locals(out, context, body);
+            collect_stmt_locals(out, context, escape);
+        }
+        Stmt::Label(_, _, Some(inner)) => collect_stmt_locals(out, context, inner),
+        _ => {}
+    }
+}
+
+/// Build the symbol table from a parsed program: mtype lists, struct (`typedef`)
+/// layouts, globals, proctype/typedef names, per-proctype parameters, and all
+/// statement-nested locals (including `init`'s `:init:` and `never`'s `:never:`
+/// contexts — the names the C lexer gives those processes).
+pub fn build(prog: &Program) -> SymbolTable {
+    let mut table = SymbolTable::new();
+
+    // Pass 1: mtype lists (so later decls can classify mtype constants/fields).
+    for unit in &prog.0 {
+        if let Unit::Mtype(m) = unit {
+            table.mtypes.add(m.name.as_deref(), &m.names);
+        }
+    }
+
+    // Pass 2: struct layouts from typedefs (fields may be mtype-typed, hence
+    // after pass 1).
+    for unit in &prog.0 {
+        if let Unit::Typedef(t) = unit {
+            table.structs.push(StructDef {
+                name: t.name.clone(),
+                fields: lower_fields(&t.fields),
+            });
+        }
+    }
+
+    // Register each mtype constant as an MTYPE symbol (global), in order.
+    let lists = table.mtypes.lists.clone();
+    for list in &lists {
+        for member in &list.members {
+            let mut sym = Symbol::new(member.clone(), MTYPE);
+            sym.mtype_name = Some(list.name.clone());
+            table.insert(sym);
+        }
+    }
+
+    // Pass 3: declarations, proctype/typedef names, and every process's locals.
+    let mut syms = Vec::new();
+    for unit in &prog.0 {
+        match unit {
+            Unit::Decl(d) => add_decl(&mut syms, None, d),
+            Unit::Proc(p) => {
+                syms.push(Symbol::new(p.name.clone(), PROCTYPE));
+                for d in &p.params {
+                    add_decl(&mut syms, Some(&p.name), d);
+                }
+                collect_locals(&mut syms, &p.name, &p.body);
+            }
+            Unit::Init(i) => collect_locals(&mut syms, ":init:", &i.body),
+            Unit::Never(n) => {
+                let ctx = n.name.as_deref().unwrap_or(":never:");
+                collect_locals(&mut syms, ctx, &n.body);
+            }
+            Unit::Typedef(t) => {
+                let mut tsym = Symbol::new(t.name.clone(), STRUCT);
+                tsym.user_type = Some(t.name.clone());
+                syms.push(tsym);
+            }
+            _ => {}
+        }
+    }
+    for s in syms {
+        table.insert(s);
+    }
+
+    table
+}
+
 #[cfg(test)]
-mod smoke {
+mod tests {
+    use super::*;
+    use spin_parser::parse_program;
+
+    fn table_for(src: &str) -> SymbolTable {
+        let prog = parse_program(src).expect("parse");
+        build(&prog)
+    }
+
     #[test]
-    fn it_builds() {}
+    fn mtype_numbering_reverse_1based() {
+        let mt = table_for("mtype = { red, green, blue }\ninit { skip }\n").mtypes;
+        assert_eq!(mt.value_of("red"), Some(3));
+        assert_eq!(mt.value_of("green"), Some(2));
+        assert_eq!(mt.value_of("blue"), Some(1));
+        assert_eq!(mt.value_of("nope"), None);
+        assert_eq!(mt.name_of("_unnamed_", 2), Some("green"));
+    }
+
+    #[test]
+    fn mtype_declarations_concatenate() {
+        let mut mt = MtypeTable::default();
+        mt.add(None, &["a".into(), "b".into()]);
+        mt.add(None, &["c".into()]);
+        assert_eq!(mt.value_of("a"), Some(2));
+        assert_eq!(mt.value_of("b"), Some(1));
+        assert_eq!(mt.value_of("c"), Some(3));
+    }
+
+    #[test]
+    fn named_mtype_lists_are_independent() {
+        let mut mt = MtypeTable::default();
+        mt.add(Some("colors"), &["red".into(), "green".into()]);
+        mt.add(Some("dirs"), &["north".into()]);
+        assert_eq!(mt.value_of("red"), Some(2));
+        assert_eq!(mt.value_of("north"), Some(1));
+        assert_eq!(mt.list_of("green"), Some("colors"));
+        assert_eq!(mt.list_of("north"), Some("dirs"));
+    }
+
+    #[test]
+    fn globals_get_type_and_width() {
+        let t = table_for("byte x = 1; short y; int z; bit b;\ninit { skip }\n");
+        assert_eq!(t.lookup(None, "x").unwrap().type_code, BYTE);
+        assert_eq!(t.lookup(None, "y").unwrap().type_code, SHORT);
+        assert_eq!(t.lookup(None, "z").unwrap().type_code, INT);
+        assert_eq!(t.lookup(None, "b").unwrap().type_code, BIT);
+    }
+
+    #[test]
+    fn array_length_recorded() {
+        let t = table_for("byte a[4];\ninit { skip }\n");
+        let a = t.lookup(None, "a").unwrap();
+        assert_eq!(a.nel, 4);
+        assert!(a.is_array);
+    }
+
+    #[test]
+    fn local_resolves_over_global_then_falls_back() {
+        let t =
+            table_for("byte g; byte shared;\nproctype P(byte shared) { skip }\ninit { skip }\n");
+        // `shared` exists both globally and as P's param: in P, the param wins.
+        let in_p = t.lookup(Some("P"), "shared").unwrap();
+        assert_eq!(in_p.context.as_deref(), Some("P"));
+        // `g` is only global: resolves via the fallback even from inside P.
+        assert_eq!(t.lookup(Some("P"), "g").unwrap().context, None);
+    }
+
+    #[test]
+    fn proctype_name_registered() {
+        let t = table_for("proctype P() { skip }\ninit { run P() }\n");
+        assert_eq!(t.lookup(None, "P").unwrap().type_code, PROCTYPE);
+    }
+
+    #[test]
+    fn typedef_fields_laid_out() {
+        let t = table_for("typedef m { bool b; int i; chan c; }\nm foo;\ninit { skip }\n");
+        let sd = t.struct_def("m").expect("struct m");
+        let names: Vec<_> = sd.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["b", "i", "c"]);
+        assert_eq!(sd.fields[1].type_code, INT);
+        assert_eq!(sd.fields[2].type_code, CHAN);
+        // `foo` is a STRUCT variable linked to typedef `m`.
+        let foo = t.lookup(None, "foo").unwrap();
+        assert_eq!(foo.type_code, STRUCT);
+        assert_eq!(foo.user_type.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn dotted_field_reference_resolves() {
+        let t = table_for("typedef m { bool b; int i; }\nm foo;\ninit { skip }\n");
+        // foo.i is an int; foo.b is a bit (bool == bit).
+        let i_ref = VarRef {
+            name: "foo".into(),
+            index: None,
+            field: Some(Box::new(VarRef::scalar("i"))),
+        };
+        assert_eq!(t.resolve(None, &i_ref).unwrap().type_code, INT);
+        // foo by itself is a struct.
+        assert_eq!(
+            t.resolve(None, &VarRef::scalar("foo")).unwrap().type_code,
+            STRUCT
+        );
+        // a nonexistent field does not resolve.
+        let bad = VarRef {
+            name: "foo".into(),
+            index: None,
+            field: Some(Box::new(VarRef::scalar("nope"))),
+        };
+        assert!(t.resolve(None, &bad).is_none());
+    }
+
+    #[test]
+    fn nested_block_locals_collected() {
+        // a local declared inside an `if` option is still a proctype local.
+        let t = table_for(
+            "proctype P() {\n  if\n  :: int deep = 3; deep > 0 -> skip\n  :: else -> skip\n  fi\n}\ninit { skip }\n",
+        );
+        let d = t.lookup(Some("P"), "deep").unwrap();
+        assert_eq!(d.type_code, INT);
+        assert_eq!(d.context.as_deref(), Some("P"));
+    }
+
+    #[test]
+    fn init_locals_use_init_context() {
+        let t = table_for("init {\n  byte loc = 7;\n  printf(\"%d\", loc)\n}\n");
+        let loc = t.lookup(Some(":init:"), "loc").unwrap();
+        assert_eq!(loc.type_code, BYTE);
+        assert_eq!(loc.context.as_deref(), Some(":init:"));
+    }
+
+    #[test]
+    fn mtype_typed_variable_records_list() {
+        let t = table_for("mtype = { a, b }\nmtype x;\ninit { skip }\n");
+        let x = t.lookup(None, "x").unwrap();
+        assert_eq!(x.type_code, MTYPE);
+        assert_eq!(x.mtype_name.as_deref(), Some("_unnamed_"));
+    }
 }

@@ -56,6 +56,15 @@ pub struct InlineDef {
     pub name: String,
     pub params: Vec<String>,
     pub body: Sequence,
+    /// Source line of the inline body's opening `{`. Textual expansion makes
+    /// the synthetic non-atomic wrapper element carry this line.
+    pub start_line: u32,
+    pub start_file: Option<String>,
+    /// Source line of the body's closing `}`. When the inline is spliced in, a
+    /// trailing `do`/`if` join target's lookahead line is this brace (matching
+    /// C's textual expansion), not the call site's continuation.
+    pub end_line: u32,
+    pub end_file: Option<String>,
 }
 
 /// An `mtype` value declaration: `mtype [: name] [=] { n0, n1, ... }`
@@ -83,6 +92,9 @@ pub struct Proctype {
     /// `provided ( expr )` enabler (`Opt_enabler`).
     pub provided: Option<Box<Expr>>,
     pub body: Sequence,
+    /// Source line of the body's closing `}` — the terminal `@` state's line.
+    pub end_line: u32,
+    pub end_file: Option<String>,
 }
 
 /// The `init { ... }` process.
@@ -90,6 +102,8 @@ pub struct Proctype {
 pub struct InitProc {
     pub priority: i64,
     pub body: Sequence,
+    pub end_line: u32,
+    pub end_file: Option<String>,
 }
 
 /// A `never { ... }` claim (`claim`), with its optional name (`optname`).
@@ -97,6 +111,8 @@ pub struct InitProc {
 pub struct Never {
     pub name: Option<String>,
     pub body: Sequence,
+    pub end_line: u32,
+    pub end_file: Option<String>,
 }
 
 /// A `typedef NAME { fields }` user struct (`utype`).

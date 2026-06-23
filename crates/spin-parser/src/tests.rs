@@ -370,7 +370,7 @@ fn subtype_and_user_msg_type() {
 
 // ---- statements & sequences ----
 use crate::{parse_body, parse_stmt};
-use spin_ast::{RecvArg, Sequence, Step, Stmt};
+use spin_ast::{RecvArg, Sequence, Step, StepKind, Stmt};
 
 fn s(src: &str) -> Stmt {
     parse_stmt(src).unwrap()
@@ -503,6 +503,7 @@ fn guards_else_break_goto_label() {
         s("again: x = 1"),
         Stmt::Label(
             "again".into(),
+            1,
             Some(Box::new(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))))
         )
     );
@@ -515,9 +516,9 @@ fn sequences_and_bodies() {
     assert_eq!(
         seq,
         Sequence(vec![
-            Step::Decl(d("byte x")),
-            Step::Stmt(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))),
-            Step::Stmt(Stmt::Assert(Box::new(bin(BinOp::Eq, v("x"), c(1))))),
+            Step::decl(d("byte x")),
+            Step::stmt(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))),
+            Step::stmt(Stmt::Assert(Box::new(bin(BinOp::Eq, v("x"), c(1))))),
         ])
     );
     // `->` is also a separator; trailing separator allowed
@@ -532,29 +533,29 @@ use spin_ast::ForRange;
 fn if_and_do() {
     // if :: g1 -> s1 :: else -> s2 fi
     let st = s("if :: x > 0 -> x = 1 :: else -> x = 2 fi");
-    let Stmt::If(opts) = st else {
+    let Stmt::If(opts, _, _) = st else {
         panic!("expected if")
     };
     assert_eq!(opts.len(), 2);
     // option 1: guard then assignment
     assert_eq!(opts[0].0.len(), 2);
     // option 2 starts with else
-    assert_eq!(opts[1].0[0], Step::Stmt(Stmt::Else));
+    assert_eq!(opts[1].0[0], Step::stmt(Stmt::Else));
 
     let st = s("do :: x++ :: break od");
-    let Stmt::Do(opts) = st else {
+    let Stmt::Do(opts, _, _) = st else {
         panic!("expected do")
     };
     assert_eq!(opts.len(), 2);
-    assert_eq!(opts[1].0, vec![Step::Stmt(Stmt::Break)]);
+    assert_eq!(opts[1].0, vec![Step::stmt(Stmt::Break)]);
 }
 
 #[test]
 fn atomic_dstep_block() {
-    assert!(matches!(s("atomic { x = 1 }"), Stmt::Atomic(_)));
-    assert!(matches!(s("d_step { x = 1; y = 2 }"), Stmt::DStep(_)));
+    assert!(matches!(s("atomic { x = 1 }"), Stmt::Atomic(_, _, _)));
+    assert!(matches!(s("d_step { x = 1; y = 2 }"), Stmt::DStep(_, _, _)));
     let st = s("{ x = 1; y = 2 }");
-    let Stmt::Block(seq) = st else {
+    let Stmt::Block(seq, _, _) = st else {
         panic!("expected block")
     };
     assert_eq!(seq.0.len(), 2);
@@ -563,12 +564,15 @@ fn atomic_dstep_block() {
 #[test]
 fn nested_if_inside_do() {
     let st = s("do :: if :: a -> b :: c -> d fi :: e od");
-    let Stmt::Do(opts) = st else {
+    let Stmt::Do(opts, _, _) = st else {
         panic!("expected do")
     };
     assert_eq!(opts.len(), 2);
     // first option's single step is an `if`
-    assert!(matches!(opts[0].0[0], Step::Stmt(Stmt::If(_))));
+    assert!(matches!(
+        opts[0].0[0].kind,
+        StepKind::Stmt(Stmt::If(_, _, _))
+    ));
 }
 
 #[test]
@@ -579,7 +583,7 @@ fn return_and_unless() {
     );
     // unless lives at step level, so test it through a body
     let seq = parse_body("{ a unless b }").unwrap();
-    assert!(matches!(seq.0[0], Step::Stmt(Stmt::Unless { .. })));
+    assert!(matches!(seq.0[0].kind, StepKind::Stmt(Stmt::Unless { .. })));
 }
 
 #[test]
@@ -606,7 +610,7 @@ fn for_loops_and_select() {
     assert!(matches!(st, Stmt::Select { .. }));
     // ...but integer-bound select is expanded by the lexer into an if/fi.
     let st = s("select (n : 1 .. 3)");
-    let Stmt::If(opts) = st else {
+    let Stmt::If(opts, _, _) = st else {
         panic!("integer-bound select should expand to if")
     };
     assert_eq!(opts.len(), 3); // n=1, n=2, n=3
@@ -669,7 +673,9 @@ fn never_claim_named_and_anon() {
         u,
         Unit::Never(Never {
             name: None,
-            body: parse_body("{ skip }").unwrap()
+            body: parse_body("{ skip }").unwrap(),
+            end_line: 1,
+            end_file: None,
         })
     );
     let u = parse_unit("never watcher { skip }").unwrap();
@@ -739,7 +745,7 @@ fn asi_suppressed_inside_parens_and_after_operators() {
 fn asi_in_options_and_nested_bodies() {
     // newline-separated steps within an if-option and after fi
     let st = parse_stmt("if\n:: x > 0 ->\n   x = 1\n   y = 2\n:: else ->\n   skip\nfi").unwrap();
-    let Stmt::If(opts) = st else {
+    let Stmt::If(opts, _, _) = st else {
         panic!("expected if")
     };
     assert_eq!(opts.len(), 2);
@@ -811,18 +817,24 @@ fn xr_xs_channel_assertions() {
     let seq = parse_body("{ xr q1, q2 }").unwrap();
     assert_eq!(
         seq.0[0],
-        Step::Xu {
-            is_send: false,
-            chans: vec![VarRef::scalar("q1"), VarRef::scalar("q2")],
-        }
+        Step::new(
+            0,
+            StepKind::Xu {
+                is_send: false,
+                chans: vec![VarRef::scalar("q1"), VarRef::scalar("q2")],
+            }
+        )
     );
     let seq = parse_body("{ xs out }").unwrap();
     assert_eq!(
         seq.0[0],
-        Step::Xu {
-            is_send: true,
-            chans: vec![VarRef::scalar("out")]
-        }
+        Step::new(
+            0,
+            StepKind::Xu {
+                is_send: true,
+                chans: vec![VarRef::scalar("out")]
+            }
+        )
     );
 }
 
@@ -897,7 +909,7 @@ fn mtype_value_classifies_as_constant() {
     };
     assert_eq!(
         pt.body.0[1],
-        Step::Stmt(Stmt::Assign(
+        Step::stmt(Stmt::Assign(
             VarRef::scalar("c"),
             Box::new(Expr::Mtype("red".into()))
         ))
@@ -912,12 +924,21 @@ fn inline_definition_and_call() {
     let Unit::Proc(pt) = &prog.0[1] else {
         panic!("expected proctype")
     };
+    // C expands `inc(x)` as a non-atomic block whose body has the parameter `v`
+    // substituted with the argument `x`.
+    let StepKind::Stmt(Stmt::Block(body, _, _)) = &pt.body.0[1].kind else {
+        panic!("expected expanded inline block")
+    };
     assert_eq!(
-        pt.body.0[1],
-        Step::Stmt(Stmt::InlineCall {
-            name: "inc".into(),
-            args: vec![v("x")]
-        })
+        body.0[0],
+        Step::stmt(Stmt::Assign(
+            VarRef::scalar("x"),
+            Box::new(Expr::Bin(
+                spin_ast::BinOp::Add,
+                Box::new(v("x")),
+                Box::new(c(1))
+            ))
+        ))
     );
 }
 

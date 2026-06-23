@@ -5,3 +5,8 @@ version.workspace = true
 license-file.workspace = true
 
 [dependencies]
+spin-lexer = { path = "../spin-lexer" }
+spin-ast = { path = "../spin-ast" }
+
+[dev-dependencies]
+spin-parser = { path = "../spin-parser" }

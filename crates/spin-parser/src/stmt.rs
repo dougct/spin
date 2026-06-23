@@ -6,7 +6,7 @@
 //! insertion (a lexer/parser-state feedback, needed to parse real source) is
 //! wired in a later batch — until then unit tests separate steps explicitly.
 
-use spin_ast::{Expr, ForRange, Sequence, Step, Stmt, VarRef};
+use spin_ast::{Expr, ForRange, Sequence, Step, StepKind, Stmt, VarRef};
 use spin_lexer::Tok;
 
 use crate::Parser;
@@ -30,10 +30,22 @@ pub fn parse_body(src: &str) -> Result<Sequence, String> {
 impl Parser {
     /// `body : '{' sequence OS '}'`.
     pub(crate) fn body(&mut self) -> Result<Sequence, String> {
+        Ok(self.body_end()?.0)
+    }
+
+    /// Like [`Parser::body`] but also returns the source line of the closing
+    /// `}` (the terminal `@` state's line).
+    pub(crate) fn body_end(&mut self) -> Result<(Sequence, u32), String> {
+        self.body_end_loc().map(|(seq, line, _)| (seq, line))
+    }
+
+    pub(crate) fn body_end_loc(&mut self) -> Result<(Sequence, u32, Option<String>), String> {
         self.expect_char('{')?;
         let seq = self.sequence()?;
+        let end = self.peek_line();
+        let file = self.peek_file();
         self.expect_char('}')?;
-        Ok(seq)
+        Ok((seq, end, file))
     }
 
     /// `sequence : step (MS step)*` with an optional trailing separator (`OS`).
@@ -72,29 +84,36 @@ impl Parser {
 
     /// `step : one_decl | XU vref_lst | stmnt | stmnt UNLESS stmnt`.
     fn step(&mut self) -> Result<Step, String> {
+        let line = self.peek_line();
+        let file = self.peek_file();
         if self.starts_decl() {
-            return Ok(Step::Decl(self.one_decl()?));
+            return Ok(Step::new_at(line, file, StepKind::Decl(self.one_decl()?)));
         }
         // `xr`/`xs` exclusive-channel-access assertion.
         if let &Tok::Xu(code) = self.peek() {
             self.bump();
             let chans = self.vref_lst()?;
-            return Ok(Step::Xu {
-                is_send: code == spin_lexer::XS,
-                chans,
-            });
+            return Ok(Step::new_at(
+                line,
+                file,
+                StepKind::Xu {
+                    is_send: code == spin_lexer::XS,
+                    chans,
+                },
+            ));
         }
         let st = self.stmt()?;
-        if *self.peek() == Tok::Unless {
+        let kind = if *self.peek() == Tok::Unless {
             self.bump();
             let escape = self.stmt()?;
-            Ok(Step::Stmt(Stmt::Unless {
+            StepKind::Stmt(Stmt::Unless {
                 body: Box::new(st),
                 escape: Box::new(escape),
-            }))
+            })
         } else {
-            Ok(Step::Stmt(st))
-        }
+            StepKind::Stmt(st)
+        };
+        Ok(Step::new_at(line, file, kind))
     }
 
     /// A declaration begins with a visibility keyword, a `TYPE` token, or a
@@ -120,6 +139,7 @@ impl Parser {
             let name = self.name()?;
             self.bump(); // ':'
                          // a bare `label:` is allowed (guards skip); else a statement follows
+            let inner_line = self.peek_line();
             let body = if matches!(
                 self.peek(),
                 Tok::Char('}') | Tok::Semi | Tok::Arrow | Tok::Eof
@@ -128,7 +148,7 @@ impl Parser {
             } else {
                 Some(Box::new(self.stmt()?))
             };
-            return Ok(Stmt::Label(name, body));
+            return Ok(Stmt::Label(name, inner_line, body));
         }
 
         match self.peek().clone() {
@@ -171,13 +191,18 @@ impl Parser {
             Tok::Do => self.if_do(false),
             Tok::Atomic => {
                 self.bump();
-                Ok(Stmt::Atomic(self.body()?))
+                let (body, end_line, end_file) = self.body_end_loc()?;
+                Ok(Stmt::Atomic(body, end_line, end_file))
             }
             Tok::DStep => {
                 self.bump();
-                Ok(Stmt::DStep(self.body()?))
+                let (body, end_line, end_file) = self.body_end_loc()?;
+                Ok(Stmt::DStep(body, end_line, end_file))
             }
-            Tok::Char('{') => Ok(Stmt::Block(self.body()?)),
+            Tok::Char('{') => {
+                let (body, end_line, end_file) = self.body_end_loc()?;
+                Ok(Stmt::Block(body, end_line, end_file))
+            }
             Tok::Return => {
                 self.bump();
                 Ok(Stmt::Return(Box::new(self.expr(0)?)))
@@ -219,11 +244,13 @@ impl Parser {
         if *self.peek() != close {
             return Err(format!("expected '{name}', found {:?}", self.peek()));
         }
+        let end_line = self.peek_line();
+        let end_file = self.peek_file();
         self.bump();
         Ok(if is_if {
-            Stmt::If(opts)
+            Stmt::If(opts, end_line, end_file)
         } else {
-            Stmt::Do(opts)
+            Stmt::Do(opts, end_line, end_file)
         })
     }
 

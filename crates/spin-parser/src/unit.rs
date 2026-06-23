@@ -12,8 +12,11 @@ use crate::{NameKind, Parser};
 /// Parse a whole program (a sequence of units).
 pub fn parse_program(src: &str) -> Result<Program, String> {
     let mut p = Parser::new(src);
-    let prog = p.program()?;
+    let mut prog = p.program()?;
     p.finish()?;
+    // Expand `inline` calls (textual macro substitution in C) before any other
+    // consumer sees the program.
+    crate::inline::expand_inlines(&mut prog);
     Ok(prog)
 }
 
@@ -116,8 +119,18 @@ impl Parser {
             }
         }
         self.expect_char(')')?;
-        let body = self.body()?;
-        Ok(InlineDef { name, params, body })
+        let start_line = self.peek_line();
+        let start_file = self.peek_file();
+        let (body, end_line, end_file) = self.body_end_loc()?;
+        Ok(InlineDef {
+            name,
+            params,
+            body,
+            start_line,
+            start_file,
+            end_line,
+            end_file,
+        })
     }
 
     /// `proc : inst proctype NAME l_par decl r_par Opt_priority Opt_enabler body`.
@@ -152,7 +165,7 @@ impl Parser {
         self.expect_char(')')?;
         let priority = self.opt_priority()?;
         let provided = self.opt_enabler()?;
-        let body = self.body()?;
+        let (body, end_line, end_file) = self.body_end_loc()?;
         Ok(Proctype {
             active,
             deterministic,
@@ -161,6 +174,8 @@ impl Parser {
             priority,
             provided,
             body,
+            end_line,
+            end_file,
         })
     }
 
@@ -168,8 +183,13 @@ impl Parser {
     fn init_unit(&mut self) -> Result<InitProc, String> {
         self.bump(); // init
         let priority = self.opt_priority()?;
-        let body = self.body()?;
-        Ok(InitProc { priority, body })
+        let (body, end_line, end_file) = self.body_end_loc()?;
+        Ok(InitProc {
+            priority,
+            body,
+            end_line,
+            end_file,
+        })
     }
 
     /// `claim : CLAIM optname body` — a `never` claim.
@@ -180,8 +200,13 @@ impl Parser {
         } else {
             None
         };
-        let body = self.body()?;
-        Ok(Never { name, body })
+        let (body, end_line, end_file) = self.body_end_loc()?;
+        Ok(Never {
+            name,
+            body,
+            end_line,
+            end_file,
+        })
     }
 
     /// Is the upcoming declaration an `mtype` *value* decl (`mtype [: n] [=] {`)

@@ -48,6 +48,7 @@ pub struct Lexer {
     chars: Vec<char>,
     pos: usize,
     line: u32,
+    file: Option<String>,
     /// `ltl_mode` (spinlex.c): intercept `[] <> -> <-> /\ \/` as LTL operators.
     pub ltl_mode: bool,
     /// `in_for` (spinlex.c): only then is the keyword `in` the `IN` token.
@@ -73,6 +74,7 @@ impl Lexer {
             chars: input.chars().collect(),
             pos: 0,
             line: 1,
+            file: None,
             ltl_mode: false,
             in_for: false,
             pp_mode: false,
@@ -155,6 +157,7 @@ impl Lexer {
                             Token {
                                 tok: Tok::Eof,
                                 line: self.line,
+                                file: self.file.clone(),
                             },
                             nl,
                         ));
@@ -179,6 +182,7 @@ impl Lexer {
                                 Token {
                                     tok: Tok::Preproc(text),
                                     line,
+                                    file: self.file.clone(),
                                 },
                                 nl,
                             ));
@@ -204,22 +208,32 @@ impl Lexer {
                 self.pending.push_back(Token {
                     tok: Tok::Timeout,
                     line,
+                    file: self.file.clone(),
                 });
                 self.pending.push_back(Token {
                     tok: Tok::Char(')'),
                     line,
+                    file: self.file.clone(),
                 });
                 self.last_tok = Tok::Char('(');
                 return Ok((
                     Token {
                         tok: Tok::Char('('),
                         line,
+                        file: self.file.clone(),
                     },
                     nl,
                 ));
             }
             self.last_tok = tok.clone();
-            return Ok((Token { tok, line }, nl));
+            return Ok((
+                Token {
+                    tok,
+                    line,
+                    file: self.file.clone(),
+                },
+                nl,
+            ));
         }
     }
 
@@ -423,9 +437,18 @@ impl Lexer {
             rest.push(c);
         }
         // `# 12 "foo.pml"` => the next line is line 12.
-        if let Some(n) = rest.split_whitespace().next() {
+        let mut parts = rest.split_whitespace();
+        if let Some(n) = parts.next() {
             if let Ok(num) = n.parse::<u32>() {
                 self.line = num;
+                if let Some(file) = parts.next() {
+                    let path = file.trim_matches('"');
+                    self.file = Some(
+                        std::fs::canonicalize(path)
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_else(|_| path.to_string()),
+                    );
+                }
             }
         }
         nl

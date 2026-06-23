@@ -18,6 +18,7 @@
 
 mod decl;
 mod expr;
+mod inline;
 mod stmt;
 mod unit;
 
@@ -54,6 +55,17 @@ pub fn parse_expr(src: &str) -> Result<Expr, String> {
     let e = p.expr(0)?;
     p.finish()?;
     Ok(e)
+}
+
+/// Parse an `ltl { }` formula body into an [`Ltl`] tree (for the `ltl <name>:`
+/// echo). The lexer runs in `ltl_mode` so `[]`/`<>`/`U`/`->` lex as temporal
+/// operators.
+pub fn parse_ltl(src: &str) -> Result<spin_ast::Ltl, String> {
+    let mut p = Parser::new(src);
+    p.lx.ltl_mode = true;
+    let f = p.ltl_bp(0)?;
+    p.finish()?;
+    Ok(f)
 }
 
 /// A pull-based token cursor over the lexer, with a small lookahead buffer.
@@ -114,6 +126,7 @@ impl Parser {
                         Token {
                             tok: Tok::Eof,
                             line: 0,
+                            file: None,
                         },
                         false,
                     )
@@ -129,6 +142,7 @@ impl Parser {
                 self.buf.push_back(Token {
                     tok: Tok::Semi,
                     line,
+                    file: tok.file.clone(),
                 });
             }
             self.buf.push_back(tok);
@@ -139,6 +153,17 @@ impl Parser {
     fn peek(&mut self) -> &Tok {
         self.ensure(1);
         &self.buf[0].tok
+    }
+
+    /// The source line of the current token (cpp-mapped; 0 past the end).
+    fn peek_line(&mut self) -> u32 {
+        self.ensure(1);
+        self.buf[0].line
+    }
+
+    fn peek_file(&mut self) -> Option<String> {
+        self.ensure(1);
+        self.buf[0].file.clone()
     }
 
     /// The token `n` positions ahead.

@@ -1,0 +1,1808 @@
+//! The interpreter core (`run.c`'s `eval`/`assign`/`interprint`): expression
+//! evaluation, variable read/write, the per-statement effect, `printf`
+//! rendering, and `if`/`do` option selection via the RNG.
+//!
+//! This is Stage E — the building blocks. Whole-program navigation
+//! (`eval_sub`'s silent moves, atomic continuation) and the scheduler loop are
+//! Stage G; here each piece is exercised directly.
+
+use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, Stmt, UnOp, VarRef};
+use spin_flow::{ElNode, FlowGraph, SeqId, ATOM, D_ATOM, ENDSTATE, L_ATOM};
+use spin_sym::{Field, SymbolTable};
+
+use crate::state::{Process, Runtime};
+
+/// The result of attempting a leaf statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exec {
+    /// Executed; the effect (if any) was applied.
+    Done,
+    /// Not executable now (a false guard, full/empty channel) — the process
+    /// blocks.
+    Blocked,
+}
+
+/// The simulator: runtime state plus the (immutable) flow graph and symbol
+/// table, and the accumulated output.
+pub struct Sim<'a> {
+    pub rt: Runtime,
+    pub flow: &'a FlowGraph,
+    pub sym: &'a SymbolTable,
+    /// stdout text accumulated so far (printf, diagnostics).
+    pub out: String,
+    /// A fatal error recorded during a step (assertion, div-by-zero, …); the
+    /// scheduler turns this into the oracle's error output.
+    pub err: Option<String>,
+    /// pids currently blocked since the last successful step (`is_blocked`);
+    /// when all live processes are blocked, a timeout/deadlock is detected.
+    blocked: std::collections::HashSet<i32>,
+    /// True while resolving a rendezvous handshake (`Rvous`): only a synchronous
+    /// receive may execute.
+    rvous: bool,
+    /// Set when a rendezvous handshake completed during the current step. C's
+    /// `complete_rendez` leaves `X_lst` pointing at the receiver, so on return the
+    /// main loop sees `oX != X_lst` and silent-moves the *sender's* continuation.
+    rvous_done: bool,
+    rvous_receiver: Option<usize>,
+    /// Source file name shown in `file:line (state N)` lines (the model path, as
+    /// the oracle was invoked).
+    pub fname: String,
+    /// Source line of the statement currently executing (for error messages).
+    cur_line: u32,
+    /// The element executed in the current step (`LastStep`), for tracing.
+    last_step: Option<usize>,
+    /// Debug: emit a per-step trace to stderr (set from `SPIN_TRACE`).
+    trace: bool,
+    /// Label names referenced via `@label` in `ltl { }` formulas. Spin's remote
+    /// label lookup registers each as a global symbol (value 0), so they appear
+    /// in the `dumpglobals` block after the real globals, in first-use order.
+    pub ltl_labels: Vec<String>,
+    stdin_blocked: bool,
+    suppress_wrapup: bool,
+}
+
+impl<'a> Sim<'a> {
+    pub fn new(rt: Runtime, flow: &'a FlowGraph, sym: &'a SymbolTable) -> Self {
+        Sim {
+            rt,
+            flow,
+            sym,
+            out: String::new(),
+            err: None,
+            blocked: std::collections::HashSet::new(),
+            rvous: false,
+            rvous_done: false,
+            rvous_receiver: None,
+            fname: String::new(),
+            cur_line: 0,
+            last_step: None,
+            trace: std::env::var_os("SPIN_TRACE").is_some(),
+            ltl_labels: Vec::new(),
+            stdin_blocked: false,
+            suppress_wrapup: false,
+        }
+    }
+
+    // ---- expression evaluation (`eval`) ----------------------------------
+
+    /// Evaluate an expression in process `pid`'s context.
+    pub fn eval(&mut self, pid: usize, e: &Expr) -> i64 {
+        match e {
+            Expr::Const(n) => *n,
+            Expr::Mtype(name) => self.sym.mtypes.value_of(name).unwrap_or(0) as i64,
+            Expr::Var(vr) => self.getval(pid, vr) as i64,
+            Expr::Bin(op, l, r) => self.eval_bin(pid, *op, l, r),
+            Expr::Un(op, x) => {
+                let v = self.eval(pid, x);
+                match op {
+                    UnOp::BitNot => !v,
+                    UnOp::Neg => -v,
+                    UnOp::Not => (v == 0) as i64,
+                }
+            }
+            Expr::Cond(c, t, f) => {
+                if self.eval(pid, c) != 0 {
+                    self.eval(pid, t)
+                } else {
+                    self.eval(pid, f)
+                }
+            }
+            Expr::Timeout => self.rt.tval as i64,
+            Expr::Len(vr) => {
+                let q = self.getval(pid, vr);
+                self.rt.channel(q).map(|c| c.len() as i64).unwrap_or(0)
+            }
+            Expr::GetPriority(x) => {
+                let pid = self.eval(pid, x) as i32;
+                self.get_priority(pid)
+            }
+            Expr::Probe(kind, vr) => {
+                let q = self.getval(pid, vr);
+                let ch = self.rt.channel(q);
+                let v = match (kind, ch) {
+                    (ProbeKind::Full, Some(c)) => c.is_full(),
+                    (ProbeKind::Nfull, Some(c)) => !c.is_full(),
+                    (ProbeKind::Empty, Some(c)) => c.is_empty(),
+                    (ProbeKind::Nempty, Some(c)) => !c.is_empty(),
+                    (_, None) => false,
+                };
+                v as i64
+            }
+            Expr::Run {
+                name,
+                args,
+                priority,
+            } => self.enable(pid, name, args, *priority),
+            Expr::Recv { chan, args, random } => {
+                (self.recv_ready(pid, chan, args, *random) == Exec::Done) as i64
+            }
+            // Remaining forms (remote refs, np_, pc_value, enabled) arrive in
+            // later iterations.
+            _ => 0,
+        }
+    }
+
+    /// `&&`/`||` short-circuit exactly like C `eval` (`run.c:401-402`); the rest
+    /// evaluate both sides.
+    fn eval_bin(&mut self, pid: usize, op: BinOp, l: &Expr, r: &Expr) -> i64 {
+        if op == BinOp::And {
+            return ((self.eval(pid, l) != 0) && (self.eval(pid, r) != 0)) as i64;
+        }
+        if op == BinOp::Or {
+            return ((self.eval(pid, l) != 0) || (self.eval(pid, r) != 0)) as i64;
+        }
+        let a = self.eval(pid, l);
+        let b = self.eval(pid, r);
+        match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => {
+                if b == 0 {
+                    self.err.get_or_insert_with(|| "division by zero".into());
+                    0
+                } else {
+                    a / b
+                }
+            }
+            BinOp::Mod => {
+                if b == 0 {
+                    self.err
+                        .get_or_insert_with(|| "taking modulo of zero".into());
+                    0
+                } else {
+                    a % b
+                }
+            }
+            BinOp::BitAnd => a & b,
+            BinOp::BitXor => a ^ b,
+            BinOp::BitOr => a | b,
+            BinOp::Eq => (a == b) as i64,
+            BinOp::Ne => (a != b) as i64,
+            BinOp::Gt => (a > b) as i64,
+            BinOp::Lt => (a < b) as i64,
+            BinOp::Ge => (a >= b) as i64,
+            BinOp::Le => (a <= b) as i64,
+            BinOp::Shl => a << b,
+            BinOp::Shr => a >> b,
+            BinOp::And | BinOp::Or => unreachable!(),
+        }
+    }
+
+    // ---- variable access (`getval`/`setval`) ------------------------------
+
+    /// Read a variable reference: process-local first, then global, then an
+    /// mtype constant, then the predefined `_pid` (`getval`/`lookup`).
+    pub fn getval(&mut self, pid: usize, vr: &VarRef) -> i32 {
+        if vr.field.is_some() {
+            let key = self.dotted_key(pid, vr);
+            self.ensure_field_cell(pid, vr);
+            let proc = &self.rt.procs[pid];
+            if let Some(cell) = proc.locals.get(&key) {
+                return cell.get(0);
+            }
+            if let Some(cell) = self.rt.globals.get(&key) {
+                return cell.get(0);
+            }
+            return 0;
+        }
+        let idx = self.index_of(pid, vr);
+        self.ensure_chan(pid, &vr.name, idx);
+        let proc = &self.rt.procs[pid];
+        if let Some(cell) = proc.locals.get(&vr.name) {
+            return cell.get(idx.min(cell.vals.len() - 1));
+        }
+        if let Some(cell) = self.rt.globals.get(&vr.name) {
+            return cell.get(idx.min(cell.vals.len() - 1));
+        }
+        if let Some(v) = self.sym.mtypes.value_of(&vr.name) {
+            return v;
+        }
+        if vr.name == "_pid" {
+            return proc.pid;
+        }
+        if vr.name == "_priority" {
+            return proc.priority as i32;
+        }
+        if vr.name == "_nr_pr" {
+            return self.rt.nproc - self.rt.nstop;
+        }
+        0
+    }
+
+    /// Write a variable reference (process-local first, else global), masking to
+    /// the cell's width (`setval`/`cast_val`).
+    pub fn setval(&mut self, pid: usize, vr: &VarRef, v: i32) {
+        if vr.field.is_some() {
+            let key = self.dotted_key(pid, vr);
+            self.ensure_field_cell(pid, vr);
+            let (type_code, truncated, masked) =
+                if let Some(cell) = self.rt.procs[pid].locals.get_mut(&key) {
+                    let t = cell.set(0, v);
+                    (cell.type_code, t, cell.vals[0])
+                } else if let Some(cell) = self.rt.globals.get_mut(&key) {
+                    let t = cell.set(0, v);
+                    (cell.type_code, t, cell.vals[0])
+                } else {
+                    return;
+                };
+            if truncated {
+                self.out.push_str(&format!(
+                    "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
+                    self.fname, self.cur_line, v, masked, type_code
+                ));
+            }
+            return;
+        }
+        let idx = self.index_of(pid, vr);
+        if vr.name == "_priority" {
+            let old = self.rt.procs[pid].priority;
+            self.rt.priority_sum += v as i64 - old;
+            self.rt.procs[pid].priority = v as i64;
+            return;
+        }
+        if vr.name.starts_with("_f0r_t3mp") && !self.rt.procs[pid].locals.contains_key(&vr.name) {
+            self.rt
+                .procs
+                .get_mut(pid)
+                .unwrap()
+                .locals
+                .insert(vr.name.clone(), crate::Cell::new(spin_sym::INT, 0, 1));
+        }
+        let proc = &mut self.rt.procs[pid];
+        let (type_code, truncated, masked) = if let Some(cell) = proc.locals.get_mut(&vr.name) {
+            let i = idx.min(cell.vals.len() - 1);
+            let t = cell.set(i, v);
+            (cell.type_code, t, cell.vals[i])
+        } else if let Some(cell) = self.rt.globals.get_mut(&vr.name) {
+            let i = idx.min(cell.vals.len() - 1);
+            let t = cell.set(i, v);
+            (cell.type_code, t, cell.vals[i])
+        } else {
+            return;
+        };
+        if truncated {
+            // `cast_val`'s non-fatal "value truncated in assignment" warning.
+            self.out.push_str(&format!(
+                "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
+                self.fname, self.cur_line, v, masked, type_code
+            ));
+        }
+    }
+
+    /// Lazily create the channel a `chan` variable refers to, on first access
+    /// (`checkvar`): a chan cell whose slot is still 0 and which has an
+    /// initializer gets a freshly-`qmake`d channel. This is what makes qids
+    /// follow access order, matching the oracle.
+    fn ensure_chan(&mut self, pid: usize, name: &str, idx: usize) {
+        // Find the cell (local first, then global) and check whether this slot
+        // needs a channel created.
+        let ci = {
+            let local = self.rt.procs[pid].locals.get(name);
+            let cell = local.or_else(|| self.rt.globals.get(name));
+            match cell {
+                Some(c) if c.chan_init.is_some() => {
+                    let i = idx.min(c.vals.len() - 1);
+                    if c.vals[i] == 0 {
+                        Some(c.chan_init.clone().unwrap())
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        if let Some(ci) = ci {
+            let local = self.rt.procs[pid].locals.get_mut(name);
+            if let Some(c) = local.or_else(|| self.rt.globals.get_mut(name)) {
+                let mut needed = Vec::new();
+                for (i, v) in c.vals.iter().enumerate() {
+                    if *v == 0 {
+                        needed.push(i);
+                    }
+                }
+                for i in needed {
+                    let qid = self.rt.make_channel(&ci);
+                    let local = self.rt.procs[pid].locals.get_mut(name);
+                    if let Some(c) = local.or_else(|| self.rt.globals.get_mut(name)) {
+                        c.vals[i] = qid;
+                    }
+                }
+            }
+        }
+    }
+
+    fn ensure_field_cell(&mut self, pid: usize, vr: &VarRef) {
+        let key = self.dotted_key(pid, vr);
+        if self.rt.procs[pid].locals.contains_key(&key) || self.rt.globals.contains_key(&key) {
+            return;
+        }
+        let ctx = &self.rt.procs[pid].context;
+        let Some(info) = self.sym.resolve(Some(ctx), vr) else {
+            return;
+        };
+        let cell = crate::Cell::new(info.type_code, info.nbits, 1);
+        if self.rt.procs[pid].locals.contains_key(&vr.name) {
+            self.rt.procs[pid].locals.insert(key, cell);
+        } else {
+            self.rt.globals.insert(key, cell);
+        }
+    }
+
+    fn dotted_key(&mut self, pid: usize, vr: &VarRef) -> String {
+        let mut s = vr.name.clone();
+        if vr.index.is_some() {
+            s.push('[');
+            s.push_str(&self.index_of(pid, vr).to_string());
+            s.push(']');
+        }
+        let mut cur = vr.field.as_deref();
+        while let Some(f) = cur {
+            s.push('.');
+            s.push_str(&f.name);
+            if f.index.is_some() {
+                s.push('[');
+                s.push_str(&self.index_of(pid, f).to_string());
+                s.push(']');
+            }
+            cur = f.field.as_deref();
+        }
+        s
+    }
+
+    /// The array index of a reference (0 for scalars), evaluating `[expr]`.
+    fn index_of(&mut self, pid: usize, vr: &VarRef) -> usize {
+        match &vr.index {
+            Some(e) => self.eval(pid, e).max(0) as usize,
+            None => 0,
+        }
+    }
+
+    // ---- statement effect (`eval` statement cases) ------------------------
+
+    /// Attempt a leaf statement: check executability and, if executable, apply
+    /// its effect. (Send/recv arrive in Stage F; control-flow nodes never reach
+    /// here.)
+    pub fn exec_leaf(&mut self, pid: usize, s: &Stmt) -> Exec {
+        // During a rendezvous handshake only a synchronous receive may run
+        // (`eval_sync`).
+        if self.rvous && !matches!(s, Stmt::Recv { .. }) {
+            return Exec::Blocked;
+        }
+        match s {
+            Stmt::Assign(vr, e) => {
+                let v = self.eval(pid, e) as i32;
+                self.setval(pid, vr, v);
+                Exec::Done
+            }
+            Stmt::Incr(vr) => {
+                let v = self.getval(pid, vr);
+                self.setval(pid, vr, v + 1);
+                Exec::Done
+            }
+            Stmt::Decr(vr) => {
+                let v = self.getval(pid, vr);
+                self.setval(pid, vr, v - 1);
+                Exec::Done
+            }
+            // A bare expression is a guard: executable iff it evaluates nonzero.
+            Stmt::Expr(e) => {
+                if self.eval(pid, e) != 0 {
+                    Exec::Done
+                } else {
+                    Exec::Blocked
+                }
+            }
+            // `else` executability is decided by option selection; reached
+            // directly it always succeeds.
+            Stmt::Else => Exec::Done,
+            Stmt::Print { fmt, args } => {
+                let s = self.interprint(pid, fmt, args);
+                self.out.push_str(&s);
+                Exec::Done
+            }
+            Stmt::Printm(e) => {
+                let v = self.eval(pid, e) as i32;
+                let name = self.mtype_text(pid, e, v);
+                let t = self.tagged(pid, &name);
+                self.out.push_str(&t);
+                Exec::Done
+            }
+            Stmt::Assert(e) => {
+                if self.eval(pid, e) == 0 {
+                    // `spin: file:line, Error: assertion violated` then the text
+                    // of the failed assertion (`run.c` ASSERT case).
+                    let text = render_expr(e);
+                    self.err.get_or_insert_with(|| {
+                        format!(
+                            "spin: {}:{}, Error: assertion violated\n\
+                             spin: text of failed assertion: assert({})\n",
+                            self.fname, self.cur_line, text
+                        )
+                    });
+                }
+                Exec::Done
+            }
+            Stmt::Send { chan, args, sorted } => self.do_send(pid, chan, args, *sorted),
+            Stmt::Recv {
+                chan,
+                args,
+                random,
+                poll,
+            } => self.do_recv(pid, chan, args, *random, *poll),
+            Stmt::SetPriority(who, val) => {
+                let target = self.eval(pid, who) as i32;
+                let prio = self.eval(pid, val);
+                self.set_priority(target, prio);
+                Exec::Done
+            }
+            // No-effect / deferred statements (run, set_priority, …) are
+            // executable; effects beyond the above arrive in later iterations.
+            _ => Exec::Done,
+        }
+    }
+
+    fn get_priority(&self, pid: i32) -> i64 {
+        self.rt
+            .procs
+            .iter()
+            .find(|p| p.pid == pid)
+            .map(|p| p.priority)
+            .unwrap_or(0)
+    }
+
+    fn set_priority(&mut self, pid: i32, prio: i64) {
+        let Some(pidx) = self.rt.procs.iter().position(|p| p.pid == pid) else {
+            return;
+        };
+        let old = self.rt.procs[pidx].priority;
+        self.rt.procs[pidx].priority = prio;
+        self.rt.priority_sum += prio - old;
+        self.out.push_str(&format!(
+            "{:3}: setting priority of proc {} ({}) to {}\n",
+            self.rt.depth, pid, self.rt.procs[pidx].name, prio
+        ));
+    }
+
+    /// `ch ! args`: buffered (async) send. Blocks if the queue is full or the
+    /// channel is rendezvous (rendezvous handshake is a later iteration). Each
+    /// argument is width-masked to its field type. (`a_snd`; sorted send and
+    /// rendezvous are TODO.)
+    fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
+        let q = self.getval(pid, chan);
+        let (full, rendez, fields, users) = match self.rt.channel(q) {
+            Some(c) => (
+                c.is_full(),
+                c.is_rendezvous(),
+                c.fields.clone(),
+                c.field_user_types.clone(),
+            ),
+            None => return Exec::Blocked,
+        };
+        let mut msg = Vec::new();
+        for (i, e) in args.iter().enumerate() {
+            let code = fields.get(i).copied().unwrap_or(spin_sym::INT);
+            if code == spin_sym::STRUCT {
+                if let (Some(user), Expr::Var(vr)) = (users.get(i).and_then(|u| u.as_deref()), e) {
+                    for leaf in self.struct_leaf_refs(user, vr) {
+                        let info = self.sym.resolve(Some(&self.rt.procs[pid].context), &leaf);
+                        let v = self.getval(pid, &leaf);
+                        let code = info.as_ref().map(|r| r.type_code).unwrap_or(spin_sym::INT);
+                        let nbits = info.as_ref().map(|r| r.nbits).unwrap_or(0);
+                        msg.push(spin_sym::cast_val(code, v, nbits).0);
+                    }
+                    continue;
+                }
+            }
+            let v = self.eval(pid, e) as i32;
+            msg.push(spin_sym::cast_val(code, v, 0).0);
+        }
+
+        if rendez {
+            // Offer the message, then look for a matching receiver; withdraw it
+            // if none is ready (`s_snd` + `complete_rendez`).
+            self.rt.channel_mut(q).unwrap().contents = vec![msg];
+            if self.complete_rendez(pid) {
+                Exec::Done
+            } else {
+                self.rt.channel_mut(q).unwrap().contents.clear();
+                Exec::Blocked
+            }
+        } else if full {
+            Exec::Blocked
+        } else {
+            let ch = self.rt.channel_mut(q).unwrap();
+            if sorted {
+                // `sa_snd`: insert keeping the queue sorted by message value.
+                let pos = ch.contents.partition_point(|m| m < &msg);
+                ch.contents.insert(pos, msg);
+            } else {
+                ch.contents.push(msg);
+            }
+            Exec::Done
+        }
+    }
+
+    /// Scan the other processes (from a random start, `Rand()%Priority_Sum`) for
+    /// one whose current statement can synchronously receive the offered message;
+    /// if found, advance that receiver and report success (`complete_rendez`).
+    fn complete_rendez(&mut self, sender: usize) -> bool {
+        let len = self.rt.run_lst.len();
+        if len == 0 {
+            return false;
+        }
+        let mut j = self.rt.rng.rand_mod(self.rt.priority_sum);
+        let mut pos = 0usize;
+        loop {
+            let prio = self.rt.procs[self.rt.run_lst[pos]].priority;
+            if j - prio < 0 {
+                break;
+            }
+            j -= prio;
+            pos = if pos + 1 < len { pos + 1 } else { 0 };
+        }
+        self.rvous = true;
+        let live = self.rt.nproc - self.rt.nstop;
+        let mut found = false;
+        for _ in 0..live {
+            let cand = self.rt.run_lst[pos];
+            if cand != sender && self.provided_allows(cand) {
+                if let Some(pc) = self.rt.procs[cand].pc {
+                    if let Some(e) = self.eval_sub(cand, pc) {
+                        let nxt = self.silent_moves(e);
+                        self.rt.procs[cand].pc = Some(nxt);
+                        found = true;
+                        self.rvous_done = true;
+                        self.rvous_receiver = Some(cand);
+                        break;
+                    }
+                }
+            }
+            pos = if pos + 1 < len { pos + 1 } else { 0 };
+        }
+        self.rvous = false;
+        found
+    }
+
+    /// `ch ? args`: receive. A FIFO receive matches only the head message; a
+    /// random receive (`ch??`) scans for the first matching message. `var` args
+    /// bind, `const`/`eval` args must match. A poll (`ch?[..]`) does not consume.
+    /// (`a_rcv`.)
+    fn do_recv(
+        &mut self,
+        pid: usize,
+        chan: &VarRef,
+        args: &[RecvArg],
+        random: bool,
+        poll: bool,
+    ) -> Exec {
+        let q = self.getval(pid, chan);
+        if q == 0 && chan.name == "STDIN" {
+            self.stdin_blocked = true;
+            return Exec::Blocked;
+        }
+        let contents = match self.rt.channel(q) {
+            // During a rendezvous handshake only a rendezvous channel matches
+            // (`eval_sync`).
+            Some(c) if !c.is_empty() && (!self.rvous || c.is_rendezvous()) => c.contents.clone(),
+            _ => return Exec::Blocked,
+        };
+        // Find the slot to receive from: head only (FIFO) or first match (random).
+        let limit = if random { contents.len() } else { 1 };
+        let mut slot = None;
+        for (i, m) in contents.iter().enumerate().take(limit) {
+            if self.msg_matches(pid, m, args) {
+                slot = Some(i);
+                break;
+            }
+        }
+        let Some(slot) = slot else {
+            return Exec::Blocked;
+        };
+        let msg = contents[slot].clone();
+        // Matched: bind variables and (unless polling) dequeue the slot.
+        let layout = self.recv_layout(q, args);
+        for (i, a) in args.iter().enumerate() {
+            if let RecvArg::Var(vr) = a {
+                let start = layout.get(i).map(|(s, _)| *s).unwrap_or(i);
+                let width = layout.get(i).map(|(_, w)| *w).unwrap_or(1);
+                if width == 1 {
+                    let v = msg.get(start).copied().unwrap_or(0);
+                    self.setval(pid, vr, v);
+                } else if let Some(user) = self.struct_type_for_var(pid, vr) {
+                    let leaves = self.struct_leaf_refs(&user, vr);
+                    for (j, leaf) in leaves.iter().enumerate() {
+                        let v = msg.get(start + j).copied().unwrap_or(0);
+                        self.setval(pid, leaf, v);
+                    }
+                }
+            }
+        }
+        if !poll {
+            self.rt.channel_mut(q).unwrap().contents.remove(slot);
+        }
+        Exec::Done
+    }
+
+    fn recv_ready(&mut self, pid: usize, chan: &VarRef, args: &[RecvArg], random: bool) -> Exec {
+        let q = self.getval(pid, chan);
+        let contents = match self.rt.channel(q) {
+            Some(c) if !c.is_empty() && (!self.rvous || c.is_rendezvous()) => c.contents.clone(),
+            _ => return Exec::Blocked,
+        };
+        let limit = if random { contents.len() } else { 1 };
+        if contents
+            .iter()
+            .take(limit)
+            .any(|m| self.msg_matches(pid, m, args))
+        {
+            Exec::Done
+        } else {
+            Exec::Blocked
+        }
+    }
+
+    /// Does message `msg` match the `const`/`eval` fields of a receive arg list?
+    fn msg_matches(&mut self, pid: usize, msg: &[i32], args: &[RecvArg]) -> bool {
+        let mut off = 0usize;
+        for a in args {
+            let width = match a {
+                RecvArg::Var(vr) => self
+                    .struct_type_for_var(pid, vr)
+                    .map(|u| self.struct_leaf_refs(&u, vr).len())
+                    .unwrap_or(1),
+                _ => 1,
+            };
+            let field = msg.get(off).copied().unwrap_or(0);
+            match a {
+                RecvArg::Const(v) => {
+                    if field != *v as i32 {
+                        return false;
+                    }
+                }
+                RecvArg::Eval(e) => {
+                    if field != self.eval(pid, e) as i32 {
+                        return false;
+                    }
+                }
+                RecvArg::Var(_) => {}
+            }
+            off += width;
+        }
+        true
+    }
+
+    fn recv_layout(&self, q: i32, args: &[RecvArg]) -> Vec<(usize, usize)> {
+        let Some(ch) = self.rt.channel(q) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut off = 0usize;
+        for (i, a) in args.iter().enumerate() {
+            let width = if ch.fields.get(i).copied() == Some(spin_sym::STRUCT) {
+                ch.field_user_types
+                    .get(i)
+                    .and_then(|u| u.as_deref())
+                    .map(|u| self.struct_leaf_count(u))
+                    .unwrap_or(1)
+            } else if let RecvArg::Var(vr) = a {
+                self.struct_type_for_name(vr)
+                    .map(|u| self.struct_leaf_count(&u))
+                    .unwrap_or(1)
+            } else {
+                1
+            };
+            out.push((off, width));
+            off += width;
+        }
+        out
+    }
+
+    fn struct_type_for_var(&self, pid: usize, vr: &VarRef) -> Option<String> {
+        let ctx = &self.rt.procs[pid].context;
+        self.sym
+            .lookup(Some(ctx), &vr.name)
+            .and_then(|s| s.user_type.clone())
+    }
+
+    fn struct_type_for_name(&self, vr: &VarRef) -> Option<String> {
+        self.sym
+            .lookup(None, &vr.name)
+            .and_then(|s| s.user_type.clone())
+    }
+
+    fn struct_leaf_count(&self, user: &str) -> usize {
+        self.sym
+            .struct_def(user)
+            .map(|sd| sd.fields.iter().map(|f| self.field_leaf_count(f)).sum())
+            .unwrap_or(1)
+    }
+
+    fn field_leaf_count(&self, f: &Field) -> usize {
+        if f.type_code == spin_sym::STRUCT {
+            f.user_type
+                .as_deref()
+                .map(|u| self.struct_leaf_count(u))
+                .unwrap_or(1)
+        } else {
+            f.nel.max(1) as usize
+        }
+    }
+
+    fn struct_leaf_refs(&self, user: &str, base: &VarRef) -> Vec<VarRef> {
+        let mut out = Vec::new();
+        if let Some(sd) = self.sym.struct_def(user) {
+            for f in &sd.fields {
+                self.push_field_refs(base, f, &mut out);
+            }
+        }
+        out
+    }
+
+    fn push_field_refs(&self, base: &VarRef, f: &Field, out: &mut Vec<VarRef>) {
+        let child = append_field(base, &f.name);
+        if f.type_code == spin_sym::STRUCT {
+            if let Some(user) = &f.user_type {
+                if let Some(sd) = self.sym.struct_def(user) {
+                    for sf in &sd.fields {
+                        self.push_field_refs(&child, sf, out);
+                    }
+                    return;
+                }
+            }
+        }
+        out.push(child);
+    }
+
+    // ---- printf (`interprint`) -------------------------------------------
+
+    /// Render a `printf` to its output text, including the `dotag` indent
+    /// (`interprint` + `dotag`). Byte-faithful to the oracle.
+    pub fn interprint(&mut self, pid: usize, fmt: &str, args: &[Expr]) -> String {
+        let mut buf = String::new();
+        let chars: Vec<char> = fmt.chars().collect();
+        let mut ai = 0;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            match c {
+                '"' => {} // ignore quote chars
+                '\\' => {
+                    i += 1;
+                    match chars.get(i) {
+                        Some('t') => buf.push('\t'),
+                        Some('n') => buf.push('\n'),
+                        Some(other) => buf.push(*other),
+                        None => {}
+                    }
+                }
+                '%' => {
+                    i += 1;
+                    match chars.get(i) {
+                        Some('%') => buf.push('%'),
+                        Some(spec) => {
+                            let arg = args.get(ai);
+                            let j = arg.map(|e| self.eval(pid, e)).unwrap_or(0);
+                            ai += 1;
+                            match spec {
+                                'c' => buf.push(char::from_u32((j as u32) & 0xff).unwrap_or('\0')),
+                                'd' => buf.push_str(&j.to_string()),
+                                'e' => {
+                                    // `%e` prints the mtype name in the arg's list.
+                                    let name = arg.map(|e| self.mtype_text(pid, e, j as i32));
+                                    buf.push_str(&name.unwrap_or_else(|| j.to_string()));
+                                }
+                                'o' => buf.push_str(&format!("{:o}", j)),
+                                'u' => buf.push_str(&format!("{}", j as u32)),
+                                'x' => buf.push_str(&format!("{:x}", j)),
+                                _ => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                other => buf.push(other),
+            }
+            i += 1;
+        }
+        self.tagged(pid, &buf)
+    }
+
+    /// Prepend the `dotag` indent: `"  "` then `"    "` repeated `pid+1` times.
+    fn tagged(&self, pid: usize, s: &str) -> String {
+        let mut out = String::from("  ");
+        for _ in 0..=self.rt.procs[pid].pid {
+            out.push_str("    ");
+        }
+        out.push_str(s);
+        out
+    }
+
+    /// The mtype list a `%e`/`printm` argument belongs to (so the name can be
+    /// looked up). For an mtype constant it's the constant's list; for a variable
+    /// it's the variable's declared `mtype:list` (resolved in the process's
+    /// context).
+    fn mtype_list_of_arg(&self, pid: usize, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Mtype(name) => self.sym.mtypes.list_of(name).map(String::from),
+            Expr::Var(vr) => {
+                let ctx = &self.rt.procs[pid].context;
+                self.sym.resolve(Some(ctx), vr).and_then(|r| r.mtype_name)
+            }
+            _ => None,
+        }
+    }
+
+    /// Render an mtype value as its name (for `%e`/`printm`), else the number.
+    fn mtype_text(&self, pid: usize, e: &Expr, v: i32) -> String {
+        if let Some(list) = self.mtype_list_of_arg(pid, e) {
+            if let Some(name) = self.sym.mtypes.name_of(&list, v) {
+                return name.to_string();
+            }
+        }
+        // Fall back to searching all lists, then the number.
+        for l in &self.sym.mtypes.lists {
+            if let Some(name) = self.sym.mtypes.name_of(&l.name, v) {
+                return name.to_string();
+            }
+        }
+        v.to_string()
+    }
+
+    // ---- if/do option selection (`eval_sub`'s `Rand()%j`) -----------------
+
+    /// Choose an executable option of an `if`/`do` branch at element `el`,
+    /// returning the chosen option's first element. Uses `Rand()%count` among
+    /// the executable options; `else` is executable only when no other option
+    /// is (`eval_sub`, `run.c:85-218`). Returns `None` if none are executable.
+    pub fn select_option(&mut self, pid: usize, el: usize) -> Option<usize> {
+        let opt_seqs = self.flow.els[el].sub.clone();
+        let mut executable: Vec<usize> = Vec::new(); // option-sequence ids
+        let mut else_opt: Option<SeqId> = None;
+        for &os in &opt_seqs {
+            if self.option_is_else(os) {
+                else_opt = Some(os);
+            } else if self.option_executable(pid, os) {
+                executable.push(os);
+            }
+        }
+        if executable.is_empty() {
+            // only `else` (if present) is executable when nothing else is
+            else_opt.and_then(|os| self.flow.seqs[os].frst)
+        } else {
+            let k = self.rt.rng.rand_mod(executable.len() as i64) as usize;
+            self.flow.seqs[executable[k]].frst
+        }
+    }
+
+    /// Is an option's first element an `else` guard?
+    fn option_is_else(&self, os: SeqId) -> bool {
+        match self.flow.seqs[os].frst {
+            Some(f) => matches!(self.flow.els[f].node, ElNode::Stmt(Stmt::Else)),
+            None => false,
+        }
+    }
+
+    /// Is an option executable? Its first element must be runnable: a true
+    /// guard, or any non-guard statement (which is always at least startable).
+    fn option_executable(&mut self, pid: usize, os: SeqId) -> bool {
+        let Some(f) = self.flow.seqs[os].frst else {
+            return false;
+        };
+        match self.flow.els[f].node.clone() {
+            ElNode::Stmt(Stmt::Expr(e)) => self.eval(pid, &e) != 0,
+            ElNode::Stmt(Stmt::Else) => false, // handled separately
+            // Non-guard leaders (assignment, printf, …) are executable; channel
+            // ops gain their real predicate in Stage F.
+            _ => true,
+        }
+    }
+
+    // ---- navigation (`eval_sub` / `huntele`) ------------------------------
+
+    /// Skip silent elements (`.`, `goto`, `break`, `unless`) from `e` to the
+    /// next real element (`huntele`). `o & ATOM` stops the walk before leaving an
+    /// atomic chain.
+    fn huntele(&self, mut e: usize, o: u32) -> usize {
+        for _ in 0..500 {
+            let g = match &self.flow.els[e].node {
+                ElNode::Goto {
+                    target: Some(t), ..
+                } => *t,
+                ElNode::Goto { target: None, .. } => return e,
+                ElNode::Nop => {
+                    let Some(n) = self.flow.els[e].nxt else {
+                        return e;
+                    };
+                    n
+                }
+                ElNode::Unless => {
+                    let normal = self.flow.els[e].sub[0];
+                    return match self.flow.seqs[normal].frst {
+                        Some(f) => self.huntele(f, o),
+                        None => e,
+                    };
+                }
+                // leaf / branch / seq-wrapper / stop are real stopping points
+                _ => return e,
+            };
+            if (o & ATOM != 0) && (self.flow.els[g].status & ATOM == 0) {
+                return e;
+            }
+            e = g;
+        }
+        e
+    }
+
+    /// Resolve silent elements after a rendezvous receiver advances
+    /// (`silent_moves`): follow `goto`/`.`/`unless` and splice atomic/block
+    /// bodies. Unlike `huntele`, it descends into atomic sequences.
+    fn silent_moves(&self, e: usize) -> usize {
+        match self.flow.els[e].node.clone() {
+            ElNode::Goto {
+                target: Some(t), ..
+            } => t,
+            ElNode::Nop => match self.flow.els[e].nxt {
+                Some(n) => self.silent_moves(n),
+                None => e,
+            },
+            ElNode::Unless => match self.flow.seqs[self.flow.els[e].sub[0]].frst {
+                Some(f) => self.silent_moves(f),
+                None => e,
+            },
+            ElNode::Seq(_) => match self.flow.seqs[self.flow.els[e].sub[0]].frst {
+                Some(f) => self.silent_moves(f),
+                None => e,
+            },
+            _ => e,
+        }
+    }
+
+    /// Execute one step of process `pid` starting at element `e`: resolve
+    /// silent moves / compound nodes and execute the reached leaf, returning the
+    /// next pc, or `None` if blocked (`eval_sub`).
+    fn eval_sub(&mut self, pid: usize, e: usize) -> Option<usize> {
+        match self.flow.els[e].node.clone() {
+            ElNode::Goto { target, .. } => {
+                if self.rvous {
+                    return None;
+                }
+                let t = target?;
+                self.last_step = Some(e);
+                Some(self.huntele(t, self.flow.els[e].status))
+            }
+            ElNode::Unless => {
+                let normal = self.flow.els[e].sub[0];
+                let f = self.flow.seqs[normal].frst?;
+                self.eval_sub(pid, f)
+            }
+            ElNode::Branch(_) => self.eval_branch(pid, e),
+            // atomic/d_step/{}: splice into the body (its last element already
+            // continues to this wrapper's successor via `loose_ends`).
+            ElNode::Seq(_) => {
+                let body = self.flow.els[e].sub[0];
+                let f = self.flow.seqs[body].frst?;
+                self.eval_sub(pid, f)
+            }
+            // `.` join: move to the raw successor (one step).
+            ElNode::Nop => {
+                if self.rvous {
+                    self.flow.els[e].nxt.and_then(|n| self.eval_sub(pid, n))
+                } else {
+                    self.flow.els[e].nxt
+                }
+            }
+            // `@` end state: blocks (the scheduler turns this into termination).
+            ElNode::Stop => None,
+            ElNode::Stmt(s) => {
+                if let Some(g) = self.try_escapes(pid, e) {
+                    return Some(g);
+                }
+                self.cur_line = self.flow.els[e].line;
+                match self.exec_leaf(pid, &s) {
+                    Exec::Done => {
+                        self.last_step = Some(e);
+                        self.flow.els[e].nxt
+                    }
+                    Exec::Blocked => None,
+                }
+            }
+        }
+    }
+
+    /// Try the `unless` escapes attached to element `e`; if one is executable,
+    /// return its continuation (the escape is taken).
+    fn try_escapes(&mut self, pid: usize, e: usize) -> Option<usize> {
+        for es in self.flow.els[e].esc.clone() {
+            if let Some(f) = self.flow.seqs[es].frst {
+                if let Some(g) = self.eval_sub(pid, f) {
+                    return Some(g);
+                }
+            }
+        }
+        None
+    }
+
+    /// Select and execute an `if`/`do` option (`eval_sub`'s `sub` handling): try
+    /// options starting at `Rand()%j` (wrapping); the first executable one wins
+    /// (its first statement is executed here). If none are executable, take
+    /// `else` if present. In a `d_step` the first executable option (k=0) is
+    /// taken deterministically.
+    fn eval_branch(&mut self, pid: usize, e: usize) -> Option<usize> {
+        let opts = self.flow.els[e].sub.clone();
+        let j = opts.len();
+        if j == 0 {
+            return None;
+        }
+        let in_dstep = self.flow.els[e].status & D_ATOM != 0;
+        let k = if in_dstep {
+            0
+        } else {
+            self.rt.rng.rand_mod(j as i64) as usize
+        };
+        let mut has_else: Option<usize> = None;
+        let mut zi = 0usize;
+        let mut i = 0usize;
+        while i < j + k {
+            let os = opts[zi];
+            let frst = self.flow.seqs[os].frst;
+            let is_else = frst
+                .map(|f| matches!(self.flow.els[f].node, ElNode::Stmt(Stmt::Else)))
+                .unwrap_or(false);
+            if is_else {
+                has_else = if self.rvous {
+                    None
+                } else {
+                    frst.and_then(|f| self.flow.els[f].nxt)
+                };
+            } else if i >= k {
+                if let Some(f) = frst {
+                    if let Some(g) = self.eval_sub(pid, f) {
+                        return Some(g);
+                    }
+                }
+            }
+            zi = if zi + 1 < j { zi + 1 } else { 0 };
+            i += 1;
+        }
+        has_else
+    }
+
+    // ---- scheduler (`sched` / `pickproc`) ---------------------------------
+
+    /// Run the simulation to the step bound `cutoff` (`-u`), producing output in
+    /// [`Sim::out`]. Ports `sched`'s main loop (default, non-interactive path).
+    pub fn run(&mut self, cutoff: i32) {
+        // Evaluate non-constant scalar global initializers (e.g. `mtype mutex =
+        // free`), which need the mtype table available only here. Done before
+        // process startup so process-local initializers can read them.
+        if !self.rt.procs.is_empty() {
+            for (name, expr) in self.rt.global_inits.clone() {
+                let v = self.eval(0, &expr) as i32;
+                if let Some(cell) = self.rt.globals.get_mut(&name) {
+                    cell.set(0, v);
+                }
+            }
+        }
+        // Each process starts at `huntele(body.frst)` (`runnable`), and its local
+        // initializers are evaluated in its own context (`setlocals` — e.g.
+        // `byte me = _pid+1`).
+        for i in 0..self.rt.procs.len() {
+            if let Some(pc) = self.rt.procs[i].pc {
+                let h = self.huntele(pc, 0);
+                self.rt.procs[i].pc = Some(h);
+            }
+            self.eval_proc_inits(i);
+        }
+        if self.rt.run_lst.is_empty() {
+            self.wrapup();
+            return;
+        }
+        // The current process is tracked by pid (`x`), not list position, so a
+        // `run` that prepends to the run list doesn't invalidate it.
+        let mut x = self.rt.run_lst[0]; // X_lst = run_lst (head)
+        self.pickproc(&mut x);
+        // `notbeyond` (sched.c): once an L_ATOM boundary is crossed, the atomic
+        // chain ends after the next non-switching step.
+        let mut notbeyond = false;
+
+        let mut guard: u64 = 0;
+        while !self.rt.run_lst.is_empty() {
+            guard += 1;
+            if guard > 50_000_000 {
+                break; // runaway backstop
+            }
+            if cutoff > 0 && self.rt.depth >= cutoff {
+                self.out.push_str("-------------\n");
+                self.out
+                    .push_str(&format!("depth-limit (-u{cutoff} steps) reached\n"));
+                break;
+            }
+            let pidx = x;
+            self.rt.depth += 1;
+            let pc = self.rt.procs[pidx].pc;
+            self.last_step = None;
+            self.rvous_done = false;
+            self.rvous_receiver = None;
+            // `oX = X_lst` — a rendezvous could move the running process; in our
+            // model the sender keeps running, so `oX == pidx` and `x_switched`
+            // is only ever true after a `run` (handled below by `notbeyond`).
+            let result = if self.provided_allows(pidx) {
+                pc.and_then(|p| self.eval_sub(pidx, p))
+            } else {
+                None
+            };
+
+            if self.trace && result.is_some() {
+                let le = self.last_step.or(pc).unwrap_or(0);
+                let el = &self.flow.els[le];
+                eprintln!(
+                    "{:3}: proc {} line {} (state {})",
+                    self.rt.depth, self.rt.procs[pidx].pid, el.line, el.seqno
+                );
+            }
+
+            if let Some(msg) = self.err.take() {
+                // assertion/div-by-zero: emit the error, then wrap up (`wrapup(1)`).
+                self.out.push_str(&msg);
+                break;
+            }
+
+            match result {
+                Some(mut e) => {
+                    // `if (oX != X_lst || (pc->status & (ATOM|D_ATOM)))
+                    //      e = silent_moves(e)` — collapse goto/`.`/atomic-splice
+                    // links after a step taken inside an atomic chain (or after a
+                    // process switch). Outside an atomic, the raw next pc is kept
+                    // and its silent links are executed as individual steps.
+                    let pc_status = pc.map(|p| self.flow.els[p].status).unwrap_or(0);
+                    if self.rvous_done || pc_status & (ATOM | D_ATOM) != 0 {
+                        e = self.silent_moves(e);
+                        notbeyond = false;
+                    }
+                    self.rt.procs[pidx].pc = Some(e);
+                    self.rt.tval = 0;
+                    self.blocked.clear();
+                    let switched_to = self.rvous_receiver.take();
+                    if let Some(rx) = switched_to {
+                        x = rx;
+                    }
+                    // Stay on the same process while inside an atomic chain, until
+                    // the L_ATOM boundary has been crossed (`notbeyond`).
+                    let cur_pc = switched_to.and_then(|rx| self.rt.procs[rx].pc).unwrap_or(e);
+                    let e_status = self.flow.els[cur_pc].status;
+                    if !self.rt.has_priority
+                        && e_status & (ATOM | L_ATOM) != 0
+                        && (!notbeyond || switched_to.is_some())
+                    {
+                        if e_status & L_ATOM != 0 {
+                            notbeyond = true;
+                        }
+                        continue;
+                    }
+                    notbeyond = false;
+                }
+                None => {
+                    self.rt.depth -= 1;
+                    let is_stop = pc
+                        .map(|p| matches!(self.flow.els[p].node, ElNode::Stop))
+                        .unwrap_or(false);
+                    let highest = self.rt.procs[pidx].pid == self.rt.nproc - self.rt.nstop - 1;
+                    let in_dstep = pc
+                        .map(|p| self.flow.els[p].status & D_ATOM != 0)
+                        .unwrap_or(false);
+                    if is_stop && highest {
+                        // Process termination (only the highest live pid may end).
+                        // `procs` holds only live processes, indexed by pid; the
+                        // terminating one is the top of the stack, so pop it (its
+                        // pid is freed and reused on the next `run`).
+                        let pos = self.run_pos(pidx);
+                        self.rt.run_lst.remove(pos);
+                        self.rt.nstop += 1;
+                        self.rt.priority_sum -= self.rt.procs[pidx].priority;
+                        self.rt.procs.pop();
+                        self.rt.tval = 0;
+                        self.blocked.clear();
+                        if self.rt.nproc == self.rt.nstop || self.rt.run_lst.is_empty() {
+                            break;
+                        }
+                        // X_lst = X_lst->nxt ?: run_lst
+                        x = self.rt.run_lst[pos.min(self.rt.run_lst.len() - 1)];
+                    } else if in_dstep {
+                        self.err
+                            .get_or_insert_with(|| "stmnt in d_step blocks".into());
+                        break;
+                    } else if self.p_blocked(pidx) {
+                        // All live processes blocked: timeout, then deadlock. C
+                        // nulls `X_lst` before this `dotag`, so the indent is
+                        // always pid-0 (6 spaces), not the timed-out process's.
+                        if self.rt.tval != 0 {
+                            break;
+                        }
+                        self.out.push_str("      timeout\n");
+                        if self.stdin_blocked {
+                            self.suppress_wrapup = true;
+                            self.rt.nstop = self.rt.nproc;
+                            self.rt.run_lst.clear();
+                            break;
+                        }
+                        self.rt.tval = 1;
+                    }
+                }
+            }
+            if self.rt.run_lst.is_empty() {
+                break;
+            }
+            self.pickproc(&mut x);
+        }
+        self.wrapup();
+    }
+
+    /// Position of process `pid` within the run list.
+    fn run_pos(&self, pid: usize) -> usize {
+        self.rt.run_lst.iter().position(|&p| p == pid).unwrap_or(0)
+    }
+
+    /// Select the next process to run (`pickproc`): with priority features,
+    /// choose a random live start point and scan for the first process that is
+    /// not outranked by an executable higher-priority process. Otherwise use the
+    /// classic weighted random walk by priority.
+    fn pickproc(&mut self, x: &mut usize) {
+        let live = self.rt.nproc - self.rt.nstop;
+        if live <= 1 {
+            *x = self.rt.run_lst[0];
+            return;
+        }
+        if self.rt.has_priority {
+            let mut pos = self.rt.rng.rand_mod(live as i64) as usize;
+            for _ in 0..live {
+                let cand = self.rt.run_lst[pos];
+                if self.x_can_run(cand) {
+                    *x = cand;
+                    return;
+                }
+                pos = if pos + 1 < self.rt.run_lst.len() {
+                    pos + 1
+                } else {
+                    0
+                };
+            }
+            return;
+        }
+        let mut pos = self.run_pos(*x);
+        let mut j = self.rt.rng.rand_mod(self.rt.priority_sum);
+        loop {
+            let prio = self.rt.procs[self.rt.run_lst[pos]].priority;
+            if j - prio < 0 {
+                break;
+            }
+            j -= prio;
+            pos = if pos + 1 < self.rt.run_lst.len() {
+                pos + 1
+            } else {
+                0
+            };
+        }
+        *x = self.rt.run_lst[pos];
+    }
+
+    fn x_can_run(&mut self, pidx: usize) -> bool {
+        if !self.provided_allows(pidx) {
+            return false;
+        }
+        self.pc_highest(pidx)
+    }
+
+    fn pc_highest(&mut self, pidx: usize) -> bool {
+        let target = self.rt.procs[pidx].priority;
+        for cand in self.rt.run_lst.clone() {
+            if self.rt.procs[cand].priority > target && self.enabled_proc(cand) {
+                return false;
+            }
+        }
+        self.enabled_proc(pidx)
+    }
+
+    fn enabled_proc(&mut self, pidx: usize) -> bool {
+        if !self.provided_allows(pidx) {
+            return false;
+        }
+        let Some(pc) = self.rt.procs[pidx].pc else {
+            return false;
+        };
+        self.enabled_el(pidx, pc)
+    }
+
+    fn provided_allows(&mut self, pidx: usize) -> bool {
+        match self.rt.procs[pidx].provided.clone() {
+            Some(e) => self.eval(pidx, &e) != 0,
+            None => true,
+        }
+    }
+
+    fn enabled_el(&mut self, pid: usize, e: usize) -> bool {
+        match self.flow.els[e].node.clone() {
+            ElNode::Goto {
+                target: Some(t), ..
+            } => self.enabled_el(pid, self.huntele(t, self.flow.els[e].status)),
+            ElNode::Goto { target: None, .. } | ElNode::Stop => false,
+            ElNode::Nop => self.flow.els[e]
+                .nxt
+                .is_some_and(|n| self.enabled_el(pid, n)),
+            ElNode::Unless => self.flow.els[e].sub.iter().any(|&s| {
+                self.flow.seqs[s]
+                    .frst
+                    .is_some_and(|f| self.enabled_el(pid, f))
+            }),
+            ElNode::Seq(_) => self.flow.els[e].sub.first().is_some_and(|&s| {
+                self.flow.seqs[s]
+                    .frst
+                    .is_some_and(|f| self.enabled_el(pid, f))
+            }),
+            ElNode::Branch(_) => self.flow.els[e]
+                .sub
+                .clone()
+                .into_iter()
+                .any(|s| self.option_executable(pid, s)),
+            ElNode::Stmt(s) => self.stmt_enabled(pid, &s),
+        }
+    }
+
+    fn stmt_enabled(&mut self, pid: usize, s: &Stmt) -> bool {
+        match s {
+            Stmt::Expr(e) => self.eval_enabled_expr(pid, e) != 0,
+            Stmt::Send { chan, .. } => {
+                let q = self.getval(pid, chan);
+                self.rt
+                    .channel(q)
+                    .is_some_and(|c| c.is_rendezvous() || !c.is_full())
+            }
+            Stmt::Recv {
+                chan, args, random, ..
+            } => {
+                let q = self.getval(pid, chan);
+                let Some(c) = self.rt.channel(q) else {
+                    return false;
+                };
+                if c.is_empty() {
+                    return false;
+                }
+                let contents = c.contents.clone();
+                let limit = if *random { contents.len() } else { 1 };
+                contents
+                    .iter()
+                    .take(limit)
+                    .any(|m| self.msg_matches(pid, m, args))
+            }
+            Stmt::Else => true,
+            _ => true,
+        }
+    }
+
+    fn eval_enabled_expr(&mut self, pid: usize, e: &Expr) -> i64 {
+        match e {
+            Expr::Run { name, .. } => {
+                (self.flow.procs.iter().any(|pe| pe.name == *name) && self.rt.nproc < 255) as i64
+            }
+            Expr::Bin(BinOp::And, l, r) => {
+                (self.eval_enabled_expr(pid, l) != 0 && self.eval_enabled_expr(pid, r) != 0) as i64
+            }
+            Expr::Bin(BinOp::Or, l, r) => {
+                (self.eval_enabled_expr(pid, l) != 0 || self.eval_enabled_expr(pid, r) != 0) as i64
+            }
+            Expr::Cond(c, t, f) => {
+                if self.eval_enabled_expr(pid, c) != 0 {
+                    self.eval_enabled_expr(pid, t)
+                } else {
+                    self.eval_enabled_expr(pid, f)
+                }
+            }
+            _ => self.eval(pid, e),
+        }
+    }
+
+    /// Instantiate a process via `run name(args)` (`enable`/`runnable`): clone
+    /// the proctype's local template, bind parameters from the caller's argument
+    /// values, prepend to the run list (newest-first), and return the new pid (or
+    /// 0 if the process cap of 255 is hit).
+    fn enable(&mut self, caller: usize, name: &str, args: &[Expr], priority: i64) -> i64 {
+        let Some(tn) = self.flow.procs.iter().position(|pe| pe.name == name) else {
+            return 0;
+        };
+        if self.rt.nproc >= 255 {
+            return 0;
+        }
+        // pid = nproc - nstop (`runnable`): freed pids are reused because
+        // processes terminate strictly LIFO, keeping the pid space dense.
+        let pid = self.rt.nproc - self.rt.nstop;
+        let body = self.flow.procs[tn].body;
+        let prio = if priority > 0 {
+            priority
+        } else {
+            self.flow.procs[tn].priority
+        };
+
+        // Evaluate the arguments in the caller's context, then bind to params.
+        let arg_vals: Vec<i32> = args.iter().map(|e| self.eval(caller, e) as i32).collect();
+        let mut locals = self.rt.templates[tn].locals.clone();
+        let params = self.rt.templates[tn].params.clone();
+        for (i, pname) in params.iter().enumerate() {
+            if let (Some(cell), Some(v)) = (locals.get_mut(pname), arg_vals.get(i)) {
+                cell.set(0, *v);
+            }
+        }
+
+        let pc = self.flow.seqs[body].frst.map(|f| self.huntele(f, 0));
+        self.rt.procs.push(Process {
+            name: name.to_string(),
+            context: name.to_string(),
+            tn: tn as i32,
+            pid,
+            priority: prio,
+            provided: self.flow.procs[tn].provided.clone(),
+            pc,
+            body,
+            locals,
+        });
+        self.rt.run_lst.insert(0, pid as usize); // prepend (newest-first)
+        self.rt.nproc += 1;
+        self.rt.priority_sum += prio;
+        // Evaluate local initializers in the new process's context (after params).
+        self.eval_proc_inits(pid as usize);
+        pid as i64 // `run` returns the new pid (`enable`); nonzero in practice
+    }
+
+    /// Evaluate a process's scalar local initializers in its own context and
+    /// store them (`setlocals`; e.g. `byte me = _pid+1`).
+    fn eval_proc_inits(&mut self, pidx: usize) {
+        let tn = self.rt.procs[pidx].tn as usize;
+        let local_channels: Vec<String> = self.rt.procs[pidx]
+            .locals
+            .iter()
+            .filter_map(|(name, cell)| cell.chan_init.as_ref().map(|_| name.clone()))
+            .collect();
+        for name in local_channels {
+            let (ci, empty_slots) = {
+                let Some(cell) = self.rt.procs[pidx].locals.get(&name) else {
+                    continue;
+                };
+                let Some(ci) = cell.chan_init.clone() else {
+                    continue;
+                };
+                let empty_slots = cell
+                    .vals
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| (*v == 0).then_some(i))
+                    .collect::<Vec<_>>();
+                (ci, empty_slots)
+            };
+            for i in empty_slots {
+                let qid = self.rt.make_channel(&ci);
+                if let Some(cell) = self.rt.procs[pidx].locals.get_mut(&name) {
+                    cell.vals[i] = qid;
+                }
+            }
+        }
+        for (name, expr) in self.rt.templates[tn].inits.clone() {
+            let v = self.eval(pidx, &expr) as i32;
+            self.setval(pidx, &VarRef::scalar(name), v);
+        }
+    }
+
+    /// Record `pid` as blocked; return true when every live process is blocked
+    /// (`p_blocked`).
+    fn p_blocked(&mut self, pid: usize) -> bool {
+        self.blocked.insert(self.rt.procs[pid].pid);
+        let live = self.rt.nproc - self.rt.nstop;
+        if self.blocked.len() as i32 >= live {
+            self.blocked.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- end-of-run output (`wrapup` / `dumpglobals`) ---------------------
+
+    /// Emit the end-of-run summary (`wrapup`): if some process is stuck, the
+    /// `#processes:` block (count + globals dump + per-process state lines —
+    /// the state lines need source line numbers, a later iteration), then the
+    /// `N process(es) created` line.
+    fn wrapup(&mut self) {
+        if self.suppress_wrapup {
+            return;
+        }
+        if self.rt.nproc != self.rt.nstop {
+            let live = self.rt.nproc - self.rt.nstop;
+            self.out.push_str(&format!("#processes: {live}\n"));
+            self.dumpglobals();
+            // One `p_talk` state line per live process, in run-list order
+            // (newest-first).
+            for pidx in self.rt.run_lst.clone() {
+                self.state_line(pidx);
+            }
+        }
+        let n = self.rt.nproc;
+        let suffix = if n != 1 { "es" } else { "" };
+        self.out.push_str(&format!("{n} process{suffix} created\n"));
+    }
+
+    /// Emit one process's current-state line (`whoruns` + `p_talk`):
+    /// `{depth:3}:\tproc {pid:2} ({name}:{prio}) {file}:{line} (state {seqno})`,
+    /// plus ` <valid end state>` when the pc is a valid end state.
+    fn state_line(&mut self, pidx: usize) {
+        let p = &self.rt.procs[pidx];
+        let (file, line, seqno, endstate) = match p.pc {
+            Some(pc) => {
+                let e = &self.flow.els[pc];
+                (
+                    e.file.as_deref().unwrap_or(&self.fname),
+                    e.line,
+                    e.seqno,
+                    e.status & ENDSTATE != 0,
+                )
+            }
+            None => (self.fname.as_str(), 0, 0, false),
+        };
+        let mut s = format!(
+            "{:3}:\tproc {:2} ({}:{}) {}:{} (state {})",
+            self.rt.depth, p.pid, p.name, p.priority, file, line, seqno
+        );
+        if endstate {
+            s.push_str(" <valid end state>");
+        }
+        s.push('\n');
+        self.out.push_str(&s);
+    }
+
+    /// Dump global variables (`dumpglobals`): `\t\t<name>[idx] = <value>` per
+    /// scalar/array slot (mtype values as their names), and channel contents.
+    fn dumpglobals(&mut self) {
+        // Snapshot the globals' static facts (declaration order) to avoid
+        // borrowing `self.sym` while writing `self.out`.
+        let globals: Vec<(String, i32, i32, bool, Option<String>)> = self
+            .sym
+            .globals()
+            .map(|s| {
+                (
+                    s.name.clone(),
+                    s.type_code,
+                    s.nel,
+                    s.is_array,
+                    s.mtype_name.clone(),
+                )
+            })
+            .collect();
+        for (name, type_code, nel, is_array, mtype_name) in globals {
+            if type_code == spin_sym::CHAN {
+                // A `chan` (or array of channels): dump each element's queue,
+                // skipping rendezvous channels (`[0]`, which the oracle omits).
+                let Some(cell) = self.rt.globals.get(&name).cloned() else {
+                    continue;
+                };
+                for j in 0..cell.vals.len() {
+                    let disp = if nel > 1 || is_array {
+                        format!("{name}[{j}]")
+                    } else {
+                        name.clone()
+                    };
+                    self.dump_queue(cell.get(j), &disp);
+                }
+                continue;
+            }
+            let cell = match self.rt.globals.get(&name) {
+                Some(c) => c.clone(),
+                None => continue,
+            };
+            for j in 0..(nel.max(1) as usize) {
+                let v = cell.get(j.min(cell.vals.len() - 1));
+                let val = self.value_text(type_code, mtype_name.as_deref(), v);
+                if nel > 1 || is_array {
+                    self.out.push_str(&format!("\t\t{name}[{j}] = {val}\n"));
+                } else {
+                    self.out.push_str(&format!("\t\t{name} = {val}\n"));
+                }
+            }
+        }
+        // Labels referenced via `@label` in LTL formulas become global symbols
+        // (value 0), dumped after the real globals.
+        for lbl in &self.ltl_labels {
+            self.out.push_str(&format!("\t\t{lbl} = 0\n"));
+        }
+    }
+
+    /// Dump one channel's contents: `\t\tqueue <qid> (<disp>): [v,v]…`.
+    /// Rendezvous channels (`nslots == 0`) are omitted, matching the oracle.
+    fn dump_queue(&mut self, qid: i32, disp: &str) {
+        let Some(ch) = self.rt.channel(qid) else {
+            return;
+        };
+        if ch.is_rendezvous() {
+            return;
+        }
+        // Snapshot the channel facts (fields + their mtype lists + contents) to
+        // avoid borrowing while rendering each field.
+        let fields = ch.fields.clone();
+        let field_mtypes = ch.field_mtypes.clone();
+        let contents = ch.contents.clone();
+        let mut line = format!("\t\tqueue {qid} ({disp}): ");
+        for msg in &contents {
+            line.push('[');
+            let cells: Vec<String> = msg
+                .iter()
+                .enumerate()
+                .map(|(j, v)| {
+                    let code = fields.get(j).copied().unwrap_or(spin_sym::INT);
+                    let mt = field_mtypes.get(j).and_then(|m| m.as_deref());
+                    self.value_text(code, mt, *v)
+                })
+                .collect();
+            line.push_str(&cells.join(","));
+            line.push(']');
+        }
+        line.push('\n');
+        self.out.push_str(&line);
+    }
+
+    /// Render a stored value: an mtype value as its name, else the number.
+    fn value_text(&self, type_code: i32, mtype_name: Option<&str>, v: i32) -> String {
+        if type_code == spin_sym::MTYPE {
+            if let Some(list) = mtype_name {
+                if let Some(n) = self.sym.mtypes.name_of(list, v) {
+                    return n.to_string();
+                }
+            }
+        }
+        v.to_string()
+    }
+}
+
+/// Render an expression as `comment()` does for the failed-assertion text:
+/// binary operators fully parenthesized with no surrounding spaces
+/// (`(din==((prev_din+1)%8))`).
+pub(crate) fn render_expr(e: &Expr) -> String {
+    match e {
+        Expr::Const(n) => n.to_string(),
+        Expr::Mtype(name) => name.clone(),
+        Expr::Var(vr) => render_varref(vr),
+        Expr::Bin(op, l, r) => {
+            format!("({}{}{})", render_expr(l), bin_op_text(*op), render_expr(r))
+        }
+        Expr::Un(op, x) => format!("{}({})", un_op_text(*op), render_expr(x)),
+        Expr::Cond(c, t, f) => format!(
+            "(({})->({}):({}))",
+            render_expr(c),
+            render_expr(t),
+            render_expr(f)
+        ),
+        Expr::Timeout => "timeout".into(),
+        Expr::Nonprogress => "np_".into(),
+        Expr::Len(vr) => format!("len({})", render_varref(vr)),
+        Expr::Probe(k, vr) => {
+            let name = match k {
+                ProbeKind::Full => "full",
+                ProbeKind::Nfull => "nfull",
+                ProbeKind::Empty => "empty",
+                ProbeKind::Nempty => "nempty",
+            };
+            format!("{name}({})", render_varref(vr))
+        }
+        Expr::Enabled(x) => format!("enabled({})", render_expr(x)),
+        Expr::PcValue(x) => format!("pc_value({})", render_expr(x)),
+        Expr::GetPriority(x) => format!("get_priority({})", render_expr(x)),
+        // A remote label reference is parenthesized by `comment` (`(p[0]@CS)`).
+        Expr::RemoteLabel { proc, index, label } => match index {
+            Some(i) => format!("({proc}[{}]@{label})", render_expr(i)),
+            None => format!("({proc}@{label})"),
+        },
+        // A receive poll: `chan?[args]` / `chan??[args]`.
+        Expr::Recv { chan, args, random } => {
+            let q = if *random { "??" } else { "?" };
+            let items: Vec<String> = args.iter().map(render_recv_arg).collect();
+            format!("{}{q}[{}]", render_varref(chan), items.join(","))
+        }
+        Expr::Run { name, args, .. } => {
+            let items: Vec<String> = args.iter().map(render_expr).collect();
+            format!("run {name}({})", items.join(","))
+        }
+    }
+}
+
+/// Render a receive-argument (`var` / `eval(e)` / `const`) like `comment`.
+fn render_recv_arg(a: &spin_ast::RecvArg) -> String {
+    match a {
+        spin_ast::RecvArg::Var(vr) => render_varref(vr),
+        spin_ast::RecvArg::Eval(e) => format!("eval({})", render_expr(e)),
+        spin_ast::RecvArg::Const(v) => v.to_string(),
+    }
+}
+
+/// Render a variable reference (`name[index].field`).
+fn render_varref(vr: &VarRef) -> String {
+    let mut s = vr.name.clone();
+    if let Some(idx) = &vr.index {
+        s = format!("{s}[{}]", render_expr(idx));
+    }
+    if let Some(field) = &vr.field {
+        s = format!("{s}.{}", render_varref(field));
+    }
+    s
+}
+
+fn dotted_name(vr: &VarRef) -> String {
+    let mut s = vr.name.clone();
+    let mut cur = vr.field.as_deref();
+    while let Some(f) = cur {
+        s.push('.');
+        s.push_str(&f.name);
+        cur = f.field.as_deref();
+    }
+    s
+}
+
+fn append_field(base: &VarRef, name: &str) -> VarRef {
+    let mut out = base.clone();
+    append_field_inner(&mut out, name);
+    out
+}
+
+fn append_field_inner(vr: &mut VarRef, name: &str) {
+    match vr.field.as_mut() {
+        Some(next) => append_field_inner(next, name),
+        None => vr.field = Some(Box::new(VarRef::scalar(name.to_string()))),
+    }
+}
+
+/// The source text of a binary operator (`comment` spelling).
+fn bin_op_text(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        BinOp::BitAnd => "&",
+        BinOp::BitXor => "^",
+        BinOp::BitOr => "|",
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Gt => ">",
+        BinOp::Lt => "<",
+        BinOp::Ge => ">=",
+        BinOp::Le => "<=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
+        BinOp::Shl => "<<",
+        BinOp::Shr => ">>",
+    }
+}
+
+/// The source text of a unary operator.
+fn un_op_text(op: UnOp) -> &'static str {
+    match op {
+        UnOp::BitNot => "~",
+        UnOp::Neg => "-",
+        UnOp::Not => "!",
+    }
+}

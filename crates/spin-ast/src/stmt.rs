@@ -47,23 +47,26 @@ pub enum Stmt {
     Break,
     /// `goto label`
     Goto(String),
-    /// `label: stmt` (or a bare `label:`, which guards `skip`).
-    Label(String, Option<Box<Stmt>>),
+    /// `label: stmt` (or a bare `label:`, which guards `skip`). The `u32` is the
+    /// source line of the labelled statement itself (which can differ from the
+    /// label's line, e.g. `CS:` on its own line), used for `file:line` output.
+    Label(String, u32, Option<Box<Stmt>>),
     /// A call to an `inline` definition: `name(args)` (classified once the name
     /// is known to be an inline). Expansion/substitution is a later concern.
     InlineCall { name: String, args: Vec<Expr> },
 
     // ---- control flow ----
-    /// `if :: opt1 :: opt2 ... fi` — each option is a sequence.
-    If(Vec<Sequence>),
-    /// `do :: opt1 :: opt2 ... od`.
-    Do(Vec<Sequence>),
-    /// `atomic { ... }`.
-    Atomic(Sequence),
-    /// `d_step { ... }`.
-    DStep(Sequence),
-    /// A bare `{ ... }` sub-sequence (NON_ATOMIC).
-    Block(Sequence),
+    /// `if :: opt1 :: opt2 ... fi` — each option is a sequence. The line is
+    /// the closing `fi`, used as C Spin's lookahead while building options.
+    If(Vec<Sequence>, u32, Option<String>),
+    /// `do :: opt1 :: opt2 ... od`. The line is the closing `od`.
+    Do(Vec<Sequence>, u32, Option<String>),
+    /// `atomic { ... }`. The line is the closing `}`.
+    Atomic(Sequence, u32, Option<String>),
+    /// `d_step { ... }`. The line is the closing `}`.
+    DStep(Sequence, u32, Option<String>),
+    /// A bare `{ ... }` sub-sequence (NON_ATOMIC). The line is the closing `}`.
+    Block(Sequence, u32, Option<String>),
     /// `return expr`.
     Return(Box<Expr>),
     /// `stmt unless stmt` — `escape` interrupts `body`.
@@ -94,11 +97,52 @@ pub enum ForRange {
 /// One element of a sequence: a declaration, a statement, or an `xr`/`xs`
 /// exclusive-channel-access assertion (`step : XU vref_lst`, which has no runtime
 /// effect — `is_send` distinguishes `xs` from `xr`).
+#[derive(Debug, Clone)]
+pub struct Step {
+    /// Source line of the step's first token (1-based, cpp-mapped). Used to emit
+    /// the simulator's `file:line (state N)` lines. `0` means "unknown".
+    pub line: u32,
+    /// Source file of the step's first token after cpp `# line` mapping.
+    pub file: Option<String>,
+    pub kind: StepKind,
+}
+
+/// The content of a [`Step`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+pub enum StepKind {
     Decl(Decl),
     Stmt(Stmt),
     Xu { is_send: bool, chans: Vec<VarRef> },
+}
+
+// Equality ignores `line` so structural comparisons (and tests) are unaffected
+// by source positions.
+impl PartialEq for Step {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+impl Eq for Step {}
+
+impl Step {
+    pub fn new(line: u32, kind: StepKind) -> Self {
+        Step {
+            line,
+            file: None,
+            kind,
+        }
+    }
+    pub fn new_at(line: u32, file: Option<String>, kind: StepKind) -> Self {
+        Step { line, file, kind }
+    }
+    /// A statement step at unknown line (test/construction convenience).
+    pub fn stmt(s: Stmt) -> Self {
+        Step::new(0, StepKind::Stmt(s))
+    }
+    /// A declaration step at unknown line.
+    pub fn decl(d: Decl) -> Self {
+        Step::new(0, StepKind::Decl(d))
+    }
 }
 
 /// A `{ ... }` sequence of steps.

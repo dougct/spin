@@ -1,0 +1,904 @@
+//! Build the control-flow graph from a parsed `Program`, reproducing C
+//! `flow.c`'s element numbering exactly.
+//!
+//! In C, numbering happens at parse time inside `new_el` (`flow.c:297`), driven
+//! by Bison's bottom-up reduction order. We reproduce that order with an AST
+//! walk whose key invariant (validated against `spin -p`) is:
+//!
+//! * `Elcnt` (per-proctype `seqno`) resets to **1** at each proctype body and
+//!   counts up across all nested constructs; `Unique` (global `Seqno`) never
+//!   resets.
+//! * a statement is numbered when first reached; **declarations consume no
+//!   seqno** (their initializers run at process startup).
+//! * for `if`/`do`, the option branches are numbered **first** (in source
+//!   order), then the branch/guard element, then the `.` join target, then —
+//!   for `do` only — the break-target element.
+//! * each body ends with a terminal `@` (`Stop`) element, which is numbered.
+
+use std::collections::{HashMap, HashSet};
+
+use spin_ast::{
+    BinOp, Expr, ForRange, Init, Program, RecvArg, Sequence as AstSeq, Step, StepKind, Stmt, Unit,
+    VarRef,
+};
+
+use crate::model::*;
+
+/// Build the whole-program flow graph.
+pub fn build(prog: &Program) -> FlowGraph {
+    let mut b = Builder {
+        array_lens: collect_array_lens(prog),
+        remote_labels: collect_remote_labels(prog),
+        ..Default::default()
+    };
+    for unit in &prog.0 {
+        match unit {
+            Unit::Proc(p) => {
+                let body = b.build_body(&p.body, p.end_line, p.end_file.clone());
+                let active = match &p.active {
+                    Some(e) => const_or(e, 1),
+                    None => 0,
+                };
+                b.g.procs.push(ProcEntry {
+                    name: p.name.clone(),
+                    kind: ProcKind::Proctype,
+                    body,
+                    active,
+                    priority: if p.priority == 0 { 1 } else { p.priority },
+                    provided: p.provided.as_deref().cloned(),
+                });
+            }
+            Unit::Init(i) => {
+                let body = b.build_body(&i.body, i.end_line, i.end_file.clone());
+                b.g.procs.push(ProcEntry {
+                    name: ":init:".into(),
+                    kind: ProcKind::Init,
+                    body,
+                    active: 1,
+                    priority: if i.priority == 0 { 1 } else { i.priority },
+                    provided: None,
+                });
+            }
+            Unit::Never(n) => {
+                let body = b.build_body(&n.body, n.end_line, n.end_file.clone());
+                b.g.procs.push(ProcEntry {
+                    name: n.name.clone().unwrap_or_else(|| ":never:".into()),
+                    kind: ProcKind::Never,
+                    body,
+                    active: 0,
+                    priority: 1,
+                    provided: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    b.g
+}
+
+/// Fold a literal `active`/priority expression to its value, else `dflt`.
+fn const_or(e: &spin_ast::Expr, dflt: i32) -> i32 {
+    match e {
+        spin_ast::Expr::Const(n) => *n as i32,
+        _ => dflt,
+    }
+}
+
+fn collect_array_lens(prog: &Program) -> HashMap<String, i32> {
+    let mut out = HashMap::new();
+    for unit in &prog.0 {
+        match unit {
+            Unit::Decl(d) => collect_decl_array_lens(d, &mut out),
+            Unit::Proc(p) => {
+                for d in &p.params {
+                    collect_decl_array_lens(d, &mut out);
+                }
+                collect_seq_array_lens(&p.body, &mut out);
+            }
+            Unit::Init(i) => collect_seq_array_lens(&i.body, &mut out),
+            Unit::Never(n) => collect_seq_array_lens(&n.body, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collect_decl_array_lens(d: &spin_ast::Decl, out: &mut HashMap<String, i32>) {
+    for v in &d.vars {
+        if let Some(e) = v.array.as_deref().and_then(fold_const_expr) {
+            out.insert(v.name.clone(), e);
+        }
+    }
+}
+
+fn fold_const_expr(e: &Expr) -> Option<i32> {
+    let Expr::Bin(op, l, r) = e else {
+        return match e {
+            Expr::Const(n) => Some(*n as i32),
+            _ => None,
+        };
+    };
+    let a = fold_const_expr(l)?;
+    let b = fold_const_expr(r)?;
+    Some(match op {
+        BinOp::Add => a + b,
+        BinOp::Sub => a - b,
+        BinOp::Mul => a * b,
+        BinOp::Div if b != 0 => a / b,
+        BinOp::Mod if b != 0 => a % b,
+        BinOp::Shl => a << b,
+        BinOp::Shr => a >> b,
+        BinOp::BitAnd => a & b,
+        BinOp::BitXor => a ^ b,
+        BinOp::BitOr => a | b,
+        _ => return None,
+    })
+}
+
+fn collect_seq_array_lens(seq: &AstSeq, out: &mut HashMap<String, i32>) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => collect_decl_array_lens(d, out),
+            StepKind::Stmt(s) => collect_stmt_array_lens(s, out),
+            StepKind::Xu { .. } => {}
+        }
+    }
+}
+
+fn collect_stmt_array_lens(s: &Stmt, out: &mut HashMap<String, i32>) {
+    match s {
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for seq in opts {
+                collect_seq_array_lens(seq, out);
+            }
+        }
+        Stmt::Atomic(seq, _, _)
+        | Stmt::DStep(seq, _, _)
+        | Stmt::Block(seq, _, _)
+        | Stmt::For { body: seq, .. } => {
+            collect_seq_array_lens(seq, out);
+        }
+        Stmt::Unless { body, escape } => {
+            collect_stmt_array_lens(body, out);
+            collect_stmt_array_lens(escape, out);
+        }
+        Stmt::Label(_, _, Some(inner)) => collect_stmt_array_lens(inner, out),
+        _ => {}
+    }
+}
+
+fn collect_remote_labels(prog: &Program) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for unit in &prog.0 {
+        match unit {
+            Unit::Proc(p) => {
+                for d in &p.params {
+                    collect_decl_remote_labels(d, &mut out);
+                }
+                collect_seq_remote_labels(&p.body, &mut out);
+                if let Some(e) = &p.active {
+                    collect_expr_remote_labels(e, &mut out);
+                }
+                if let Some(e) = &p.provided {
+                    collect_expr_remote_labels(e, &mut out);
+                }
+            }
+            Unit::Init(i) => collect_seq_remote_labels(&i.body, &mut out),
+            Unit::Never(n) => collect_seq_remote_labels(&n.body, &mut out),
+            Unit::Decl(d) => collect_decl_remote_labels(d, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collect_decl_remote_labels(d: &spin_ast::Decl, out: &mut HashSet<String>) {
+    for v in &d.vars {
+        if let Some(e) = &v.array {
+            collect_expr_remote_labels(e, out);
+        }
+        if let Some(init) = &v.init {
+            collect_init_remote_labels(init, out);
+        }
+    }
+}
+
+fn collect_seq_remote_labels(seq: &AstSeq, out: &mut HashSet<String>) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => collect_decl_remote_labels(d, out),
+            StepKind::Stmt(s) => collect_stmt_remote_labels(s, out),
+            StepKind::Xu { chans, .. } => {
+                for ch in chans {
+                    collect_varref_remote_labels(ch, out);
+                }
+            }
+        }
+    }
+}
+
+fn collect_init_remote_labels(init: &Init, out: &mut HashSet<String>) {
+    match init {
+        Init::Scalar(e) => collect_expr_remote_labels(e, out),
+        Init::Chan(ch) => collect_expr_remote_labels(&ch.len, out),
+        Init::Array(_) => {}
+    }
+}
+
+fn collect_stmt_remote_labels(s: &Stmt, out: &mut HashSet<String>) {
+    match s {
+        Stmt::Assign(v, e) => {
+            collect_varref_remote_labels(v, out);
+            collect_expr_remote_labels(e, out);
+        }
+        Stmt::Incr(v) | Stmt::Decr(v) => collect_varref_remote_labels(v, out),
+        Stmt::Send { chan, args, .. } => {
+            collect_varref_remote_labels(chan, out);
+            for e in args {
+                collect_expr_remote_labels(e, out);
+            }
+        }
+        Stmt::Recv { chan, args, .. } => {
+            collect_varref_remote_labels(chan, out);
+            for a in args {
+                collect_recv_arg_remote_labels(a, out);
+            }
+        }
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => {
+            collect_expr_remote_labels(e, out);
+        }
+        Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
+            for e in args {
+                collect_expr_remote_labels(e, out);
+            }
+        }
+        Stmt::SetPriority(a, b) => {
+            collect_expr_remote_labels(a, out);
+            collect_expr_remote_labels(b, out);
+        }
+        Stmt::Label(_, _, Some(inner)) => collect_stmt_remote_labels(inner, out),
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for seq in opts {
+                collect_seq_remote_labels(seq, out);
+            }
+        }
+        Stmt::Atomic(seq, _, _) | Stmt::DStep(seq, _, _) | Stmt::Block(seq, _, _) => {
+            collect_seq_remote_labels(seq, out)
+        }
+        Stmt::Unless { body, escape } => {
+            collect_stmt_remote_labels(body, out);
+            collect_stmt_remote_labels(escape, out);
+        }
+        Stmt::For { var, range, body } => {
+            collect_varref_remote_labels(var, out);
+            collect_seq_remote_labels(body, out);
+            if let ForRange::Range(lo, hi) = range {
+                collect_expr_remote_labels(lo, out);
+                collect_expr_remote_labels(hi, out);
+            }
+        }
+        Stmt::Select { var, from, to } => {
+            collect_varref_remote_labels(var, out);
+            collect_expr_remote_labels(from, out);
+            collect_expr_remote_labels(to, out);
+        }
+        Stmt::Else | Stmt::Break | Stmt::Goto(_) | Stmt::Label(_, _, None) => {}
+    }
+}
+
+fn collect_expr_remote_labels(e: &Expr, out: &mut HashSet<String>) {
+    match e {
+        Expr::Bin(_, l, r) => {
+            collect_expr_remote_labels(l, out);
+            collect_expr_remote_labels(r, out);
+        }
+        Expr::Un(_, e) | Expr::Enabled(e) | Expr::PcValue(e) | Expr::GetPriority(e) => {
+            collect_expr_remote_labels(e, out)
+        }
+        Expr::Cond(c, t, f) => {
+            collect_expr_remote_labels(c, out);
+            collect_expr_remote_labels(t, out);
+            collect_expr_remote_labels(f, out);
+        }
+        Expr::Var(v) | Expr::Len(v) | Expr::Probe(_, v) => collect_varref_remote_labels(v, out),
+        Expr::Run { args, .. } => {
+            for e in args {
+                collect_expr_remote_labels(e, out);
+            }
+        }
+        Expr::Recv { chan, args, .. } => {
+            collect_varref_remote_labels(chan, out);
+            for a in args {
+                collect_recv_arg_remote_labels(a, out);
+            }
+        }
+        Expr::RemoteLabel { index, label, .. } => {
+            out.insert(label.clone());
+            if let Some(i) = index {
+                collect_expr_remote_labels(i, out);
+            }
+        }
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
+    }
+}
+
+fn collect_recv_arg_remote_labels(a: &RecvArg, out: &mut HashSet<String>) {
+    match a {
+        RecvArg::Var(v) => collect_varref_remote_labels(v, out),
+        RecvArg::Eval(e) => collect_expr_remote_labels(e, out),
+        RecvArg::Const(_) => {}
+    }
+}
+
+fn collect_varref_remote_labels(v: &VarRef, out: &mut HashSet<String>) {
+    if let Some(e) = &v.index {
+        collect_expr_remote_labels(e, out);
+    }
+    if let Some(f) = &v.field {
+        collect_varref_remote_labels(f, out);
+    }
+}
+
+#[derive(Default)]
+struct Builder {
+    g: FlowGraph,
+    /// Per-proctype element counter — drives `seqno` (resets to 1 per body).
+    elcnt: i32,
+    /// Global element counter — drives `Seqno` (never resets).
+    unique: i32,
+    /// Global break-label counter (`:b0`, `:b1`, … — `flow.c` `break_id`).
+    break_id: i32,
+    /// Active break-target labels (innermost loop last).
+    breaks: Vec<String>,
+    /// Label name → element, for the current proctype.
+    labels: HashMap<String, ElId>,
+    /// Source line of the step currently being built (stamped onto new elements).
+    cur_line: u32,
+    cur_file: Option<String>,
+    /// Source line of the step *following* the current one in its sequence — the
+    /// line C's parser lookahead gives to an `if`/`do` join target (`.`).
+    next_line: u32,
+    next_file: Option<String>,
+    /// Constant array lengths, used to lower `for (i in array)` like `flow.c`.
+    array_lens: HashMap<String, i32>,
+    /// Labels referenced through `P@L`; labels on gotos need a visible skip
+    /// state so the remote reference can observe that control point.
+    remote_labels: HashSet<String>,
+    for_temp: i32,
+}
+
+impl Builder {
+    /// Allocate a numbered element (`new_el`: `seqno=Elcnt++`, `Seqno=Unique++`).
+    fn new_el(&mut self, node: ElNode) -> ElId {
+        let s = self.elcnt;
+        let g = self.unique;
+        self.elcnt += 1;
+        self.unique += 1;
+        self.g
+            .add_el(node, s, g, self.cur_line, self.cur_file.clone())
+    }
+
+    /// Append `el` to the end of `seq`, linking the previous last's `nxt`.
+    fn append(&mut self, seq: &mut Sequence, el: ElId) {
+        match seq.last {
+            None => seq.frst = Some(el),
+            Some(l) => self.g.els[l].nxt = Some(el),
+        }
+        seq.last = Some(el);
+    }
+
+    /// Build a proctype/init/never body: reset `Elcnt`, build the steps, append
+    /// the terminal `@`, freeze the sequence, then resolve goto/break targets.
+    fn build_body(&mut self, steps: &AstSeq, end_line: u32, end_file: Option<String>) -> SeqId {
+        self.elcnt = 1; // open_seq(top): reset per-proctype counter
+        self.labels.clear();
+        let start = self.g.els.len();
+
+        // The body's last `if`/`do` join target and the terminal `@` carry the
+        // closing `}`'s line (C's lookahead).
+        self.next_line = end_line;
+        self.next_file = end_file.clone();
+        let mut seq = self.build_seq(steps);
+
+        // Terminal end state (`add_seq(Stop)`); `runnable` marks it ENDSTATE.
+        self.cur_line = end_line;
+        self.cur_file = end_file;
+        let stop = self.new_el(ElNode::Stop);
+        self.append(&mut seq, stop);
+        self.g.els[stop].status |= ENDSTATE;
+
+        seq.maxel = self.elcnt;
+        seq.extent = seq.last;
+
+        self.resolve_gotos(start);
+        self.loose_ends(start);
+        self.g.add_seq(seq)
+    }
+
+    /// Wire each `atomic`/`d_step`/`{...}` wrapper's body so its last element
+    /// continues to the wrapper's successor (C does this lazily in `eval_sub`/
+    /// `silent_moves` via `g->nxt = e->nxt`; we precompute it since the graph is
+    /// immutable at run time).
+    fn loose_ends(&mut self, start: usize) {
+        for i in start..self.g.els.len() {
+            if let ElNode::Seq(_) = self.g.els[i].node {
+                let cont = self.g.els[i].nxt;
+                let body = self.g.els[i].sub[0];
+                if let Some(last) = self.g.seqs[body].last {
+                    if self.g.els[last].nxt.is_none() {
+                        self.g.els[last].nxt = cont;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Build a fresh sequence from `steps` (a nested `open_seq(0)`).
+    fn build_seq(&mut self, steps: &AstSeq) -> Sequence {
+        let mut seq = Sequence::default();
+        let saved_next = self.next_line;
+        let saved_next_file = self.next_file.clone();
+        for (i, step) in steps.0.iter().enumerate() {
+            // The next step's line is what C's lookahead stamps on join targets;
+            // for the last step keep the enclosing context's `next_line`.
+            self.next_line = steps.0.get(i + 1).map(|s| s.line).unwrap_or(saved_next);
+            self.next_file = steps
+                .0
+                .get(i + 1)
+                .and_then(|s| s.file.clone())
+                .or_else(|| saved_next_file.clone());
+            self.build_step(step, &mut seq);
+        }
+        self.next_line = saved_next;
+        self.next_file = saved_next_file;
+        seq
+    }
+
+    fn build_seq_with_next(
+        &mut self,
+        steps: &AstSeq,
+        next_line: u32,
+        next_file: Option<String>,
+    ) -> Sequence {
+        let saved_next = self.next_line;
+        let saved_next_file = self.next_file.clone();
+        self.next_line = next_line;
+        self.next_file = next_file;
+        let seq = self.build_seq(steps);
+        self.next_line = saved_next;
+        self.next_file = saved_next_file;
+        seq
+    }
+
+    /// Build one step into `seq`. Declarations and `xr`/`xs` produce no element.
+    fn build_step(&mut self, step: &Step, seq: &mut Sequence) {
+        self.cur_line = step.line;
+        self.cur_file = step.file.clone();
+        match &step.kind {
+            StepKind::Decl(_) | StepKind::Xu { .. } => {}
+            StepKind::Stmt(s) => {
+                self.build_stmt(s, seq);
+            }
+        }
+    }
+
+    /// Build a statement into `seq`, returning the element a label/goto should
+    /// target (the "entry"), if any.
+    fn build_stmt(&mut self, s: &Stmt, seq: &mut Sequence) -> Option<ElId> {
+        match s {
+            Stmt::If(opts, end_line, end_file) => {
+                Some(self.build_branch(BranchKind::If, opts, *end_line, end_file.clone(), seq))
+            }
+            Stmt::Do(opts, end_line, end_file) => {
+                Some(self.build_branch(BranchKind::Do, opts, *end_line, end_file.clone(), seq))
+            }
+
+            // `atomic`/`d_step`/`{...}` bodies are numbered first, then a single
+            // wrapper element (mirrors `new_el(ATOMIC/D_STEP/NON_ATOMIC)`).
+            Stmt::Atomic(body, end_line, end_file) => Some(self.build_wrapper(
+                SeqKind::Atomic,
+                body,
+                *end_line,
+                end_file.clone(),
+                ATOM,
+                seq,
+            )),
+            Stmt::DStep(body, end_line, end_file) => Some(self.build_wrapper(
+                SeqKind::DStep,
+                body,
+                *end_line,
+                end_file.clone(),
+                ATOM | D_ATOM,
+                seq,
+            )),
+            Stmt::Block(body, end_line, end_file) => {
+                Some(self.build_wrapper(SeqKind::Block, body, *end_line, end_file.clone(), 0, seq))
+            }
+
+            Stmt::Break => {
+                let label = self.breaks.last().cloned().unwrap_or_default();
+                let e = self.new_el(ElNode::Goto {
+                    label,
+                    target: None,
+                });
+                self.append(seq, e);
+                Some(e)
+            }
+            Stmt::Goto(label) => {
+                let e = self.new_el(ElNode::Goto {
+                    label: label.clone(),
+                    target: None,
+                });
+                self.append(seq, e);
+                Some(e)
+            }
+            Stmt::Label(name, inner_line, inner) => {
+                let entry = match inner {
+                    Some(inner) => {
+                        // The labelled statement keeps its own source line (the
+                        // label may sit on a separate line — C's `colons` numbers
+                        // the inner node, not the colon).
+                        if *inner_line != 0 {
+                            self.cur_line = *inner_line;
+                        }
+                        if self.remote_labels.contains(name)
+                            && matches!(inner.as_ref(), Stmt::Goto(_))
+                        {
+                            let e = self.new_el(ElNode::Stmt(skip_stmt()));
+                            self.append(seq, e);
+                            self.build_stmt(inner, seq);
+                            Some(e)
+                        } else {
+                            self.build_stmt(inner, seq)
+                        }
+                    }
+                    None => {
+                        // A bare label guards a `skip`.
+                        let e = self.new_el(ElNode::Stmt(skip_stmt()));
+                        self.append(seq, e);
+                        Some(e)
+                    }
+                };
+                if let Some(e) = entry {
+                    self.labels.insert(name.clone(), e);
+                    // `end…` labels mark a valid end state (`has_lab(e,2)`).
+                    if name.starts_with("end") {
+                        self.g.els[e].status |= ENDSTATE;
+                    }
+                }
+                entry
+            }
+
+            Stmt::Unless { body, escape } => Some(self.build_unless(body, escape, seq)),
+
+            // `for (v : lo..hi) BODY` expands to a counting do-loop (`for_setup`
+            // + `for_body`); `for (v in ...)` needs the symbol table (array size
+            // / channel rotation) and is completed with the simulator (Stage E).
+            Stmt::For { var, range, body } => match range {
+                ForRange::Range(lo, hi) => Some(self.build_for_range(var, lo, hi, body, seq)),
+                ForRange::In(src) => Some(self.build_for_in(var, src, body, seq)),
+            },
+
+            // `select (v : lo..hi)` → `v=lo; do :: v<hi -> v++ :: break od`
+            // (`sel_index`; integer selects are already expanded to `if` by the
+            // lexer, so this only covers non-integer bounds).
+            Stmt::Select { var, from, to } => Some(self.build_select(var, from, to, seq)),
+
+            // Every other statement is a single leaf element.
+            other => {
+                let e = self.new_el(ElNode::Stmt(other.clone()));
+                self.append(seq, e);
+                Some(e)
+            }
+        }
+    }
+
+    /// Build an `if`/`do` and return the guard element (`if_seq`).
+    fn build_branch(
+        &mut self,
+        kind: BranchKind,
+        opts: &[AstSeq],
+        end_line: u32,
+        end_file: Option<String>,
+        seq: &mut Sequence,
+    ) -> ElId {
+        // The guard carries the `if`/`do`'s own line; the join target carries the
+        // *next* statement's line (C's parser lookahead). Building the options
+        // moves both counters, so capture them up front.
+        let line = self.cur_line;
+        let file = self.cur_file.clone();
+        let next = self.next_line;
+        let next_file = self.next_file.clone();
+        // `do` registers a break label before its options so inner `break`s can
+        // target it; the break-target element is created afterward.
+        if kind == BranchKind::Do {
+            let label = format!(":b{}", self.break_id);
+            self.break_id += 1;
+            self.breaks.push(label);
+        }
+
+        // Options numbered first, in source order.
+        let opt_seqs: Vec<SeqId> = opts
+            .iter()
+            .map(|o| {
+                let s = self.build_seq_with_next(o, end_line, end_file.clone());
+                self.g.add_seq(s)
+            })
+            .collect();
+
+        // Guard (the `if`/`do` line), then `.` join target (the next line).
+        self.cur_line = line;
+        self.cur_file = file;
+        let guard = self.new_el(ElNode::Branch(kind));
+        self.g.els[guard].sub = opt_seqs.clone();
+        self.cur_line = next;
+        self.cur_file = next_file;
+        let target = self.new_el(ElNode::Nop);
+
+        // Each option branch flows to the join target when it completes.
+        for &os in &opt_seqs {
+            if let Some(last) = self.g.seqs[os].last {
+                self.g.els[last].nxt = Some(target);
+            }
+        }
+
+        match kind {
+            BranchKind::If => {
+                self.append(seq, guard);
+                self.append(seq, target);
+            }
+            BranchKind::Do => {
+                // Loop-back target first (so it links to the guard), then a fresh
+                // break-target element, then guard + break-target into the seq.
+                self.append(seq, target); // target -> nxt = guard (loop back)
+                let brk = self.new_el(ElNode::Nop);
+                let label = self.breaks.pop().unwrap();
+                self.labels.insert(label, brk);
+                self.append(seq, guard);
+                self.append(seq, brk);
+            }
+        }
+        guard
+    }
+
+    /// Build an `unless` (`unless_seq`): the normal and escape operand sequences
+    /// are numbered first, then the guard, then the `.` join target; the escape
+    /// is wired into each normal-sequence element's `esc`. Returns the guard.
+    fn build_unless(&mut self, body: &Stmt, escape: &Stmt, seq: &mut Sequence) -> ElId {
+        let normal = self.build_operand_seq(body);
+        let esc = self.build_operand_seq(escape);
+
+        let guard = self.new_el(ElNode::Unless);
+        self.g.els[guard].sub = vec![normal, esc];
+        let target = self.new_el(ElNode::Nop);
+
+        // Both sequences flow to the join target when they complete.
+        for &s in &[normal, esc] {
+            if let Some(last) = self.g.seqs[s].last {
+                self.g.els[last].nxt = Some(target);
+            }
+        }
+        // Attach the escape to every element of the normal sequence.
+        self.attach_escape(normal, esc);
+
+        self.append(seq, guard);
+        self.append(seq, target);
+        guard
+    }
+
+    /// Build an `unless` operand as a sequence: a `{...}` block uses its inner
+    /// sequence directly (no wrapper element, per `do_unless`); any other
+    /// statement becomes a one-element sequence.
+    fn build_operand_seq(&mut self, s: &Stmt) -> SeqId {
+        let mut seq = match s {
+            Stmt::Block(inner, end_line, end_file) => {
+                self.build_seq_with_next(inner, *end_line, end_file.clone())
+            }
+            other => {
+                let mut seq = Sequence::default();
+                self.build_stmt(other, &mut seq);
+                seq
+            }
+        };
+        seq.extent = seq.last; // freeze the original end for escape attachment
+        self.g.add_seq(seq)
+    }
+
+    /// Wire escape sequence `esc` into every element of normal sequence `normal`
+    /// (and recursively into their `sub` options), in LIFO order
+    /// (`attach_escape`/`escape_el`). Walks `frst..=extent` so it does not run
+    /// past the join target appended later.
+    fn attach_escape(&mut self, normal: SeqId, esc: SeqId) {
+        let extent = self.g.seqs[normal].extent;
+        let mut cur = self.g.seqs[normal].frst;
+        while let Some(f) = cur {
+            if !self.g.els[f].esc.contains(&esc) {
+                self.g.els[f].esc.insert(0, esc);
+                for s in self.g.els[f].sub.clone() {
+                    self.attach_escape(s, esc);
+                }
+            }
+            if Some(f) == extent {
+                break;
+            }
+            cur = self.g.els[f].nxt;
+        }
+    }
+
+    /// Expand `for (var : lo..hi) BODY` into `var=lo; do :: var<=hi -> BODY;
+    /// var++ :: else -> break od` (`for_setup` + `for_body`).
+    fn build_for_range(
+        &mut self,
+        var: &VarRef,
+        lo: &Expr,
+        hi: &Expr,
+        body: &AstSeq,
+        seq: &mut Sequence,
+    ) -> ElId {
+        // var = lo
+        let init = Stmt::Assign(var.clone(), Box::new(lo.clone()));
+        let entry = self.build_stmt(&init, seq).unwrap();
+
+        // option 1: guard `var <= hi`, then BODY, then `var++`
+        let guard = Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::Le,
+            Box::new(Expr::Var(var.clone())),
+            Box::new(hi.clone()),
+        )));
+        let mut opt1 = vec![Step::stmt(guard)];
+        opt1.extend(body.0.iter().cloned());
+        opt1.push(Step::stmt(Stmt::Incr(var.clone())));
+        // option 2: else -> break
+        let opt2 = vec![Step::stmt(Stmt::Else), Step::stmt(Stmt::Break)];
+
+        self.build_branch(
+            BranchKind::Do,
+            &[AstSeq(opt1), AstSeq(opt2)],
+            self.next_line,
+            self.next_file.clone(),
+            seq,
+        );
+        entry
+    }
+
+    fn build_for_in(
+        &mut self,
+        var: &VarRef,
+        src: &VarRef,
+        body: &AstSeq,
+        seq: &mut Sequence,
+    ) -> ElId {
+        if var.field.is_none() {
+            if let Some(nel) = self.array_lens.get(&src.name).copied() {
+                return self.build_for_range(
+                    var,
+                    &Expr::Const(0),
+                    &Expr::Const((nel - 1).max(0) as i64),
+                    body,
+                    seq,
+                );
+            }
+        }
+
+        let tmp = VarRef::scalar(format!("_f0r_t3mp{}", self.for_temp));
+        self.for_temp += 1;
+        let init = Stmt::Assign(tmp.clone(), Box::new(Expr::Const(0)));
+        let entry = self.build_stmt(&init, seq).unwrap();
+
+        let guard = Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::Lt,
+            Box::new(Expr::Var(tmp.clone())),
+            Box::new(Expr::Len(src.clone())),
+        )));
+        let mut opt1 = vec![
+            Step::stmt(guard),
+            Step::stmt(Stmt::Recv {
+                chan: src.clone(),
+                args: vec![RecvArg::Var(var.clone())],
+                random: false,
+                poll: false,
+            }),
+            Step::stmt(Stmt::Send {
+                chan: src.clone(),
+                args: vec![Expr::Var(var.clone())],
+                sorted: false,
+            }),
+        ];
+        opt1.extend(body.0.iter().cloned());
+        opt1.push(Step::stmt(Stmt::Incr(tmp)));
+        let opt2 = vec![Step::stmt(Stmt::Else), Step::stmt(Stmt::Break)];
+        self.build_branch(
+            BranchKind::Do,
+            &[AstSeq(opt1), AstSeq(opt2)],
+            self.next_line,
+            self.next_file.clone(),
+            seq,
+        );
+        entry
+    }
+
+    /// Expand `select (var : lo..hi)` into `var=lo; do :: var<hi -> var++ ::
+    /// break od` (`sel_index`: a `<` guard and a non-deterministic break, no
+    /// loop body and no `else`).
+    fn build_select(&mut self, var: &VarRef, from: &Expr, to: &Expr, seq: &mut Sequence) -> ElId {
+        let init = Stmt::Assign(var.clone(), Box::new(from.clone()));
+        let entry = self.build_stmt(&init, seq).unwrap();
+
+        let guard = Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::Lt,
+            Box::new(Expr::Var(var.clone())),
+            Box::new(to.clone()),
+        )));
+        let opt1 = vec![Step::stmt(guard), Step::stmt(Stmt::Incr(var.clone()))];
+        let opt2 = vec![Step::stmt(Stmt::Break)];
+
+        let guard_el = self.build_branch(
+            BranchKind::Do,
+            &[AstSeq(opt1), AstSeq(opt2)],
+            self.next_line,
+            self.next_file.clone(),
+            seq,
+        );
+        // `for_body(..., with_else=0)` numbers the body before the break, but
+        // links the break option first in the DO option list.
+        self.g.els[guard_el].sub.swap(0, 1);
+        entry
+    }
+
+    /// Build an `atomic`/`d_step`/`{...}` block: number the body first (as its
+    /// own sequence), OR `bits` (`ATOM`/`D_ATOM`) into every body element
+    /// (`walk_atomic`), then create the wrapper element (`new_el`) and append it.
+    /// Returns the wrapper (the entry; a label on the block targets it).
+    fn build_wrapper(
+        &mut self,
+        kind: SeqKind,
+        body: &AstSeq,
+        end_line: u32,
+        end_file: Option<String>,
+        bits: u32,
+        seq: &mut Sequence,
+    ) -> ElId {
+        let start = self.g.els.len();
+        let wrapper_line = self.cur_line;
+        let wrapper_file = self.cur_file.clone();
+        let body_seq = self.build_seq_with_next(body, end_line, end_file);
+        if bits != 0 {
+            for el in self.g.els.iter_mut().skip(start) {
+                el.status |= bits;
+            }
+        }
+        // `make_atomic`: the last body element ends the atomic chain — clear
+        // ATOM, set L_ATOM (atomicity boundary).
+        if bits & ATOM != 0 {
+            if let Some(last) = body_seq.last {
+                self.g.els[last].status &= !ATOM;
+                self.g.els[last].status |= L_ATOM;
+            }
+        }
+        let body_id = self.g.add_seq(body_seq);
+        self.cur_line = wrapper_line;
+        self.cur_file = wrapper_file;
+        let wrapper = self.new_el(ElNode::Seq(kind));
+        self.g.els[wrapper].sub = vec![body_id];
+        self.append(seq, wrapper);
+        wrapper
+    }
+
+    /// Resolve `goto`/`break` targets for elements `start..` against the labels
+    /// collected while building the current proctype (`fix_dest`).
+    fn resolve_gotos(&mut self, start: usize) {
+        let labels = self.labels.clone();
+        for el in self.g.els.iter_mut().skip(start) {
+            if let ElNode::Goto { label, target } = &mut el.node {
+                if target.is_none() {
+                    *target = labels.get(label).copied();
+                }
+            }
+        }
+    }
+}
+
+/// A `skip` statement (`true` guard), used for bare labels.
+fn skip_stmt() -> Stmt {
+    Stmt::Expr(Box::new(spin_ast::Expr::Const(1)))
+}

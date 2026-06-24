@@ -44,6 +44,21 @@ REGISTRY = [
     ("TAIL", "pangen2.h", "Tail"),
 ]
 
+# (rust_const_name, c_file, start_line, end_line) — a run of consecutive
+# *unconditional, no-arg* `fprintf(fd_X, "literal")` calls lifted into a Rust
+# slice (deep-review S1), so every literal byte in panh/panc/pant is checked
+# against Src/ by `--check`/`--selftest`. Lines in the range that are not such an
+# fprintf (blanks, comments) are skipped; a conversion spec other than `%%` is a
+# hard error (that line carries a substitution and must stay Rust code).
+FPRINTF_RUNS = [
+    ("PANH_BFS", "pangen2.c", 251, 316),
+]
+
+# Note: no end-anchor — several source lines carry a trailing `/* ... */` comment
+# after the `);` (e.g. pangen2.c:274,277,282). The greedy `(.*)` still stops at the
+# real closing `");` because these comments contain no `");`.
+FPRINTF = re.compile(r'^\s*fprintf\(fd_\w+,\s*"(.*)"\);')
+
 ARRAY_DECL = re.compile(r"static\s+const\s+char\s*\*\s*(\w+)\s*\[\s*\]")
 # Bare preprocessor directives inside an array select which entries the C compiler
 # actually puts in the array. Across all pangen*.h the conditionals are only
@@ -205,6 +220,55 @@ def extract_array(path, array_name):
     raise ValueError(f"{path}: array {array_name} not closed")
 
 
+def decode_fprintf(fmt, where):
+    """Decode a C `fprintf` format string (no varargs): `\\n`->newline,
+    `\\t`->tab, `\\"`->quote, `\\\\`->backslash, `%%`->`%`. A bare `%x` (a real
+    conversion) is an error -- such a line is a substitution, not fixed text."""
+    out = []
+    i = 0
+    n = len(fmt)
+    while i < n:
+        c = fmt[i]
+        if c == "\\":
+            nxt = fmt[i + 1]
+            dec = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}.get(nxt)
+            if dec is None:
+                raise ValueError(f"{where}: unsupported escape \\{nxt}")
+            out.append(dec)
+            i += 2
+        elif c == "%":
+            if i + 1 < n and fmt[i + 1] == "%":
+                out.append("%")
+                i += 2
+            else:
+                raise ValueError(f"{where}: conversion spec in a fixed fprintf run")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def extract_fprintf_run(path, start, end):
+    """Lift a run of unconditional no-arg `fprintf(fd_X, "...")` (lines
+    start..end inclusive, 1-based) into output lines. Each fprintf's decoded text
+    is split on newlines (every call ends in `\\n`, so the trailing empty drops)."""
+    with open(path, "r", encoding="ascii") as f:
+        lines = f.readlines()
+    entries = []
+    for idx in range(start - 1, end):
+        m = FPRINTF.match(lines[idx])
+        if not m:
+            continue  # blank / comment / non-fprintf line
+        decoded = decode_fprintf(m.group(1), f"{path}:{idx+1}")
+        parts = decoded.split("\n")
+        if parts and parts[-1] == "":
+            parts.pop()
+        entries.extend(parts)
+    if not entries:
+        raise ValueError(f"{path}:{start}-{end}: no fprintf lines found")
+    return entries
+
+
 def discover_arrays(path):
     """All `(name, line_no)` array declarations in a header."""
     out = []
@@ -256,6 +320,17 @@ def render():
         for e in entries:
             parts.append(f'    "{rust_escape(e)}",\n')
         parts.append("];\n")
+    for const_name, cfile, start, end in FPRINTF_RUNS:
+        path = os.path.join(ROOT, "Src", cfile)
+        entries = extract_fprintf_run(path, start, end)
+        parts.append(
+            f"\n/// `fprintf` run from `Src/{cfile}:{start}-{end}` "
+            f"({len(entries)} lines).\n"
+        )
+        parts.append(f"pub const {const_name}: &[&str] = &[\n")
+        for e in entries:
+            parts.append(f'    "{rust_escape(e)}",\n')
+        parts.append("];\n")
     return "".join(parts)
 
 
@@ -281,6 +356,18 @@ def selftest():
             except Exception as e:  # noqa: BLE001 -- report and continue
                 sys.stderr.write(f"FAIL {h}:{line} {name}: {e}\n")
                 rc = 1
+
+    # S1: every registered fprintf run must extract cleanly.
+    for const_name, cfile, start, end in FPRINTF_RUNS:
+        path = os.path.join(ROOT, "Src", cfile)
+        try:
+            n = extract_fprintf_run(path, start, end)
+            if not n:
+                sys.stderr.write(f"FAIL {cfile}:{start}-{end} {const_name}: 0 lines\n")
+                rc = 1
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"FAIL {cfile}:{start}-{end} {const_name}: {e}\n")
+            rc = 1
 
     # R2 targeted: a `/* ... */`-commented entry must NOT be transcribed.
     head0 = extract_array(os.path.join(ROOT, "Src", "pangen3.h"), "Head0")

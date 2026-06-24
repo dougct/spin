@@ -12,6 +12,22 @@ pub struct Buffers {
     pub tp: Vec<u8>, // pan.p — fd_tp
 }
 
+/// Emit each fixed template line followed by `\n` (no `%d`/`%%` substitution —
+/// the lines are already decoded). Used for the inline-`fprintf` blocks lifted
+/// from `Src/pangen2.c` into `templates.rs` (deep-review S1).
+pub fn emit_lines(buf: &mut Vec<u8>, lines: &[&str]) {
+    for line in lines {
+        buf.extend_from_slice(line.as_bytes());
+        buf.push(b'\n');
+    }
+}
+
+/// `#define <name>\t<n>\n` — the common conditional-flag emit (deep-review S3).
+pub fn define(buf: &mut Vec<u8>, name: &str, n: i32) {
+    use std::io::Write;
+    writeln!(buf, "#define {name}\t{n}").unwrap();
+}
+
 /// Port of C `ntimes(fd, n, m, c[])` (`Src/pangen1.c:486-493`):
 ///
 /// ```c

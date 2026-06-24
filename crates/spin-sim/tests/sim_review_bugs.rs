@@ -36,3 +36,47 @@ fn rendezvous_inside_d_step_completes() {
     );
     assert_eq!(out, "      got 5\n2 processes created\n");
 }
+
+// Bug 4: receiving a struct message into a GLOBAL struct must update the global
+// fields (the receive must resolve the struct type even when it is not a local).
+#[test]
+fn receive_into_global_struct() {
+    let out = run(
+        "gstruct.pml",
+        "typedef T { byte a; byte b };\nchan c = [1] of { T };\nT g;\n\
+         active proctype snd() { T m; m.a = 3; m.b = 4; c!m }\n\
+         init { c?g; printf(\"g.a=%d g.b=%d\\n\", g.a, g.b) }\n",
+    );
+    assert_eq!(out, "          g.a=3 g.b=4\n2 processes created\n");
+}
+
+// Bug 6: a struct containing an array field sent/received over a channel must
+// round-trip every leaf (the array elements too), not desync the layout.
+#[test]
+fn struct_with_array_field_over_channel() {
+    let out = run(
+        "sarr.pml",
+        "typedef T { byte arr[2]; byte x };\nchan c = [1] of { T };\n\
+         active proctype snd() { T m; m.arr[0]=1; m.arr[1]=2; m.x=3; c!m }\n\
+         init { T g; c?g; printf(\"%d %d %d\\n\", g.arr[0], g.arr[1], g.x) }\n",
+    );
+    assert_eq!(out, "          1 2 3\n2 processes created\n");
+}
+
+// Bug 5: a struct message with an `mtype` field must render that field by name
+// in the queue dump (`[green,7]`, not `[2,7]`).
+#[test]
+fn struct_mtype_field_renders_in_queue_dump() {
+    let out = run(
+        "smt.pml",
+        "mtype = { red, green };\ntypedef T { mtype col; byte n };\nchan c = [1] of { T };\n\
+         active proctype P() { T m; m.col = green; m.n = 7; c!m; (false) }\n\
+         init { (false) }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 2\n\t\tqueue 1 (c): [green,7]\n  3:\tproc  1 \
+         (:init::1) smt.pml:5 (state 1)\n  3:\tproc  0 (P:1) smt.pml:4 (state 4)\n\
+         2 processes created\n"
+    );
+}

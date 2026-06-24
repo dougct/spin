@@ -798,6 +798,8 @@ impl<'a> Sim<'a> {
     }
 
     fn field_leaf_count(&self, f: &Field) -> usize {
+        // A scalar array field flattens to one cell per element; a struct field
+        // contributes its leaves once (C `Cnt_flds` ignores struct-array `nel`).
         if f.type_code == spin_sym::STRUCT {
             f.user_type
                 .as_deref()
@@ -821,6 +823,8 @@ impl<'a> Sim<'a> {
     fn push_field_refs(&self, base: &VarRef, f: &Field, out: &mut Vec<VarRef>) {
         let child = append_field(base, &f.name);
         if f.type_code == spin_sym::STRUCT {
+            // A struct field contributes its leaves once (matching
+            // `field_leaf_count`; C does not flatten struct-array `nel`).
             if let Some(user) = &f.user_type {
                 if let Some(sd) = self.sym.struct_def(user) {
                     for sf in &sd.fields {
@@ -829,8 +833,62 @@ impl<'a> Sim<'a> {
                     return;
                 }
             }
+            out.push(child);
+        } else if f.nel > 1 {
+            // A scalar array field flattens to one ref per element.
+            for e in 0..f.nel {
+                out.push(index_leaf(&child, e as i64));
+            }
+        } else {
+            out.push(child);
         }
-        out.push(child);
+    }
+
+    /// Per-message-cell `(type_code, mtype-list)` layout for a channel, flattening
+    /// each declared struct field into its leaves so a dumped message's cells line
+    /// up with the right type (e.g. an `mtype` leaf renders by name, not number).
+    fn chan_field_layout(&self, qid: i32) -> Vec<(i32, Option<String>)> {
+        let Some(ch) = self.rt.channel(qid) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, &code) in ch.fields.iter().enumerate() {
+            if code == spin_sym::STRUCT {
+                if let Some(user) = ch.field_user_types.get(i).and_then(|u| u.as_deref()) {
+                    if let Some(sd) = self.sym.struct_def(user) {
+                        for f in &sd.fields {
+                            self.push_field_leaf_types(f, &mut out);
+                        }
+                        continue;
+                    }
+                }
+            }
+            out.push((code, ch.field_mtypes.get(i).and_then(|m| m.clone())));
+        }
+        out
+    }
+
+    fn push_field_leaf_types(&self, f: &Field, out: &mut Vec<(i32, Option<String>)>) {
+        if f.type_code == spin_sym::STRUCT {
+            if let Some(user) = &f.user_type {
+                if let Some(sd) = self.sym.struct_def(user) {
+                    for sf in &sd.fields {
+                        self.push_field_leaf_types(sf, out);
+                    }
+                    return;
+                }
+            }
+            out.push((f.type_code, None));
+        } else {
+            let mt = if f.type_code == spin_sym::MTYPE {
+                f.mtype_name.clone()
+            } else {
+                None
+            };
+            for _ in 0..f.nel.max(1) {
+                out.push((f.type_code, mt.clone()));
+            }
+        }
     }
 
     // ---- printf (`interprint`) -------------------------------------------
@@ -1708,11 +1766,10 @@ impl<'a> Sim<'a> {
         if ch.is_rendezvous() {
             return;
         }
-        // Snapshot the channel facts (fields + their mtype lists + contents) to
-        // avoid borrowing while rendering each field.
-        let fields = ch.fields.clone();
-        let field_mtypes = ch.field_mtypes.clone();
+        // Snapshot the contents and the flattened per-cell layout (struct fields
+        // expanded into leaves) to avoid borrowing while rendering each cell.
         let contents = ch.contents.clone();
+        let layout = self.chan_field_layout(qid);
         let mut line = format!("\t\tqueue {qid} ({disp}): ");
         for msg in &contents {
             line.push('[');
@@ -1720,8 +1777,10 @@ impl<'a> Sim<'a> {
                 .iter()
                 .enumerate()
                 .map(|(j, v)| {
-                    let code = fields.get(j).copied().unwrap_or(spin_sym::INT);
-                    let mt = field_mtypes.get(j).and_then(|m| m.as_deref());
+                    let (code, mt) = layout
+                        .get(j)
+                        .map(|(c, m)| (*c, m.as_deref()))
+                        .unwrap_or((spin_sym::INT, None));
                     self.value_text(code, mt, *v)
                 })
                 .collect();
@@ -1820,6 +1879,18 @@ fn render_varref(vr: &VarRef) -> String {
 fn append_field(base: &VarRef, name: &str) -> VarRef {
     let mut out = base.clone();
     append_field_inner(&mut out, name);
+    out
+}
+
+/// Set the array index on the deepest node of `vr`'s field chain (used to address
+/// the `e`-th element of an array field, e.g. `base.arr[e]`).
+fn index_leaf(vr: &VarRef, idx: i64) -> VarRef {
+    let mut out = vr.clone();
+    let mut cur = &mut out;
+    while cur.field.is_some() {
+        cur = cur.field.as_mut().unwrap();
+    }
+    cur.index = Some(Box::new(spin_ast::Expr::Const(idx)));
     out
 }
 

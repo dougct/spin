@@ -252,3 +252,50 @@ fn response_pattern_claim_exact() {
         "never  {    /* [](p -> <>q) */\nT0_init:\n\tdo\n\t:: (((! ((p))) || ((q)))) -> goto accept_S20\n\t:: (1) -> goto T0_S27\n\tod;\naccept_S20:\n\tdo\n\t:: (((! ((p))) || ((q)))) -> goto T0_init\n\t:: (1) -> goto T0_S27\n\tod;\naccept_S27:\n\tdo\n\t:: ((q)) -> goto T0_init\n\t:: (1) -> goto T0_S27\n\tod;\nT0_S27:\n\tdo\n\t:: ((q)) -> goto accept_S20\n\t:: (1) -> goto T0_S27\n\t:: ((q)) -> goto accept_S27\n\tod;\n}\n"
     );
 }
+
+// ===========================================================================
+// C-edge exact claim pins (formerly ltl_c_edge_extra2.rs): p V q, X (p U q).
+// ===========================================================================
+#[test]
+fn release_claim_exact() {
+    let nc = translate("p V q").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* p V q */\n\
+         accept_init:\n\
+         T0_init:\n\
+         \tdo\n\
+         \t:: ((q)) -> goto T0_init\n\
+         \t:: atomic { ((p) && (q)) -> assert(!((p) && (q))) }\n\
+         \tod;\n\
+         accept_all:\n\
+         \tskip\n\
+         }\n"
+    );
+}
+
+#[test]
+fn next_until_claim_exact() {
+    let nc = translate("X (p U q)").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* X (p U q) */\n\
+         T0_init:\n\
+         \tdo\n\
+         \t:: (1) -> goto accept_S2\n\
+         \tod;\n\
+         accept_S2:\n\
+         \tdo\n\
+         \t:: atomic { ((q)) -> assert(!((q))) }\n\
+         \t:: ((p)) -> goto T0_S2\n\
+         \tod;\n\
+         T0_S2:\n\
+         \tdo\n\
+         \t:: atomic { ((q)) -> assert(!((q))) }\n\
+         \t:: ((p)) -> goto T0_S2\n\
+         \tod;\n\
+         accept_all:\n\
+         \tskip\n\
+         }\n"
+    );
+}

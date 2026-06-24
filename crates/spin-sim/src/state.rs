@@ -241,7 +241,6 @@ impl Runtime {
     /// Create global cells (and channels) for one global declaration.
     fn add_decl_globals(&mut self, d: &Decl) {
         let (code, _user) = type_code_of(&d.typ);
-        let mtype_list = mtype_list_of(&d.typ);
         for v in &d.vars {
             let nel = array_len(v.array.as_deref());
             let nbits = v.width.unwrap_or(0) as i32;
@@ -249,7 +248,7 @@ impl Runtime {
 
             match &v.init {
                 Some(Init::Scalar(e)) => {
-                    if let Some(n) = const_fold(e) {
+                    if let Some(n) = spin_ast::fold_const(e) {
                         cell.set(0, n);
                     } else {
                         // mtype names / expressions: evaluated at run start.
@@ -269,7 +268,6 @@ impl Runtime {
                 }
                 None => {}
             }
-            let _ = mtype_list; // recorded on the symbol table; cell keeps the code
             self.globals.insert(v.name.clone(), cell);
         }
     }
@@ -277,7 +275,7 @@ impl Runtime {
     /// Allocate a channel from a `[len] of { fields }` initializer; returns its
     /// 1-based qid.
     pub(crate) fn make_channel(&mut self, ci: &ChanInit) -> i32 {
-        let nslots = const_fold(&ci.len).unwrap_or(0);
+        let nslots = spin_ast::fold_const(&ci.len).unwrap_or(0);
         let mut fields = Vec::new();
         let mut field_user_types = Vec::new();
         let mut field_mtypes = Vec::new();
@@ -446,11 +444,13 @@ fn add_decl_cells(d: &Decl, out: &mut HashMap<String, Cell>) {
         let mut cell = Cell::new(code, nbits, nel);
         match &v.init {
             Some(Init::Scalar(e)) => {
-                if let Some(n) = const_fold(e) {
+                if let Some(n) = spin_ast::fold_const(e) {
                     cell.set(0, n);
                 }
             }
-            // Local channels are also created lazily on first access.
+            // Unlike globals, local channels are materialized eagerly at
+            // process startup (`eval_proc_inits`, mirroring C `setlocals`); the
+            // initializer is stashed here and consumed there.
             Some(Init::Chan(ci)) => cell.chan_init = Some(ci.clone()),
             _ => {}
         }
@@ -461,7 +461,7 @@ fn add_decl_cells(d: &Decl, out: &mut HashMap<String, Cell>) {
 /// Fold a literal array length; default 1 (sized later when non-literal).
 fn array_len(arr: Option<&Expr>) -> i32 {
     match arr {
-        Some(e) => const_fold(e).unwrap_or(1),
+        Some(e) => spin_ast::fold_const(e).unwrap_or(1),
         None => 1,
     }
 }
@@ -471,32 +471,6 @@ fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
     match ts {
         TypeSpec::Builtin { code, subtype } if *code == MTYPE => {
             Some(subtype.clone().unwrap_or_else(|| "_unnamed_".into()))
-        }
-        _ => None,
-    }
-}
-
-/// Fold a constant expression to its value (only literals for now; full
-/// evaluation arrives with the interpreter).
-fn const_fold(e: &Expr) -> Option<i32> {
-    match e {
-        Expr::Const(n) => Some(*n as i32),
-        Expr::Bin(op, l, r) => {
-            let a = const_fold(l)?;
-            let b = const_fold(r)?;
-            Some(match op {
-                spin_ast::BinOp::Add => a + b,
-                spin_ast::BinOp::Sub => a - b,
-                spin_ast::BinOp::Mul => a * b,
-                spin_ast::BinOp::Div if b != 0 => a / b,
-                spin_ast::BinOp::Mod if b != 0 => a % b,
-                spin_ast::BinOp::Shl => a << b,
-                spin_ast::BinOp::Shr => a >> b,
-                spin_ast::BinOp::BitAnd => a & b,
-                spin_ast::BinOp::BitXor => a ^ b,
-                spin_ast::BinOp::BitOr => a | b,
-                _ => return None,
-            })
         }
         _ => None,
     }

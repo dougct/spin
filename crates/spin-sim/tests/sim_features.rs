@@ -119,6 +119,22 @@ fn increment_array_element() {
     assert_eq!(out, "      7\n1 process created\n");
 }
 
+#[test]
+fn out_of_bounds_index_reports_error() {
+    // C `in_bound`: an out-of-range write is suppressed and a read yields 0,
+    // each emitting the two-line indexing diagnostic (here twice: write + read).
+    let out = run(
+        "oob.pml",
+        "byte a[3];\ninit { a[5] = 9; printf(\"got %d\\n\", a[5]); printf(\"a0=%d\\n\", a[0]) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: indexing a[5] - size is 3\nspin: oob.pml:2, Error: indexing array 'a'\n\
+         spin: indexing a[5] - size is 3\nspin: oob.pml:2, Error: indexing array 'a'\n\
+         \u{20}     got 0\n      a0=0\n1 process created\n"
+    );
+}
+
 // ---- channels -------------------------------------------------------------
 
 #[test]

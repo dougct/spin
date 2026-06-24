@@ -42,37 +42,23 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
     for step in seq.0.drain(..) {
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
-                if let Some(def) = defs.get(&name) {
-                    if depth < 200 {
-                        let mut body = def.body.clone();
-                        let map: HashMap<String, Expr> = def
-                            .params
-                            .iter()
-                            .cloned()
-                            .zip(args.iter().cloned())
-                            .collect();
-                        subst_seq(&mut body, &map);
-                        expand_seq(&mut body, defs, depth + 1);
-                        // C expands `name(...)` to `{ body }` — the inline's
-                        // braces become a NON_ATOMIC block wrapper element.
+                match expand_inline_call(&name, &args, defs, depth) {
+                    // The wrapper Step carries the inline's *opening* line/file.
+                    Some(block) => {
+                        let def = &defs[&name];
                         out.push(Step {
                             line: def.start_line,
                             file: def.start_file.clone(),
-                            kind: StepKind::Stmt(Stmt::Block(
-                                body,
-                                def.end_line,
-                                def.end_file.clone(),
-                            )),
+                            kind: StepKind::Stmt(block),
                         });
-                        continue;
                     }
+                    // Unknown inline / recursion cap: keep the call as a no-op.
+                    None => out.push(Step {
+                        line: step.line,
+                        file: step.file,
+                        kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
+                    }),
                 }
-                // Unknown inline / recursion cap: keep as a no-op.
-                out.push(Step {
-                    line: step.line,
-                    file: step.file,
-                    kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
-                });
             }
             StepKind::Stmt(mut s) => {
                 expand_stmt(&mut s, defs, depth);
@@ -109,27 +95,46 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, depth: u32) {
             expand_stmt(escape, defs, depth);
         }
         Stmt::Label(_, _, Some(inner)) => {
+            // A labelled inline call expands in place (the label keeps its own
+            // line); the block replaces the call so the label still targets it.
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
-                if let Some(def) = defs.get(name) {
-                    if depth < 200 {
-                        let mut body = def.body.clone();
-                        let map: HashMap<String, Expr> = def
-                            .params
-                            .iter()
-                            .cloned()
-                            .zip(args.iter().cloned())
-                            .collect();
-                        subst_seq(&mut body, &map);
-                        expand_seq(&mut body, defs, depth + 1);
-                        **inner = Stmt::Block(body, def.end_line, def.end_file.clone());
-                        return;
-                    }
+                if let Some(block) = expand_inline_call(name, args, defs, depth) {
+                    **inner = block;
+                    return;
                 }
             }
             expand_stmt(inner, defs, depth)
         }
         _ => {}
     }
+}
+
+/// Expand one inline call to its `{ body }` block: clone the definition body,
+/// substitute parameters with the call arguments, then recursively expand any
+/// nested inlines. Returns `None` for an unknown inline or when the recursion
+/// cap is hit (the caller then leaves the call untouched). The returned block
+/// carries the inline's closing-brace line/file (`flow` uses it as the lookahead
+/// line for a trailing `do`/`if` join target).
+fn expand_inline_call(
+    name: &str,
+    args: &[Expr],
+    defs: &HashMap<String, InlineDef>,
+    depth: u32,
+) -> Option<Stmt> {
+    let def = defs.get(name)?;
+    if depth >= 200 {
+        return None;
+    }
+    let mut body = def.body.clone();
+    let map: HashMap<String, Expr> = def
+        .params
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .collect();
+    subst_seq(&mut body, &map);
+    expand_seq(&mut body, defs, depth + 1);
+    Some(Stmt::Block(body, def.end_line, def.end_file.clone()))
 }
 
 // ---- parameter substitution ------------------------------------------------

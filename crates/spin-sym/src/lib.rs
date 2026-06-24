@@ -277,36 +277,11 @@ fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
         // built, once expression evaluation is available.)
         if let Some(arr) = &v.array {
             sym.is_array = true;
-            if let Some(n) = const_fold(arr) {
+            if let Some(n) = spin_ast::fold_const(arr) {
                 sym.nel = n;
             }
         }
         out.push(sym);
-    }
-}
-
-fn const_fold(e: &spin_ast::Expr) -> Option<i32> {
-    use spin_ast::BinOp;
-    match e {
-        spin_ast::Expr::Const(n) => Some(*n as i32),
-        spin_ast::Expr::Bin(op, l, r) => {
-            let a = const_fold(l)?;
-            let b = const_fold(r)?;
-            Some(match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div if b != 0 => a / b,
-                BinOp::Mod if b != 0 => a % b,
-                BinOp::Shl => a << b,
-                BinOp::Shr => a >> b,
-                BinOp::BitAnd => a & b,
-                BinOp::BitXor => a ^ b,
-                BinOp::BitOr => a | b,
-                _ => return None,
-            })
-        }
-        _ => None,
     }
 }
 

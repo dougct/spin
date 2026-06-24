@@ -183,8 +183,10 @@ impl<'a> Sim<'a> {
             BinOp::Lt => (a < b) as i64,
             BinOp::Ge => (a >= b) as i64,
             BinOp::Le => (a <= b) as i64,
-            BinOp::Shl => a << b,
-            BinOp::Shr => a >> b,
+            // `wrapping_*` matches `<<`/`>>` for in-range counts but, unlike
+            // `<<`/`>>`, never panics on a pathological (negative/oversized) RHS.
+            BinOp::Shl => a.wrapping_shl(b as u32),
+            BinOp::Shr => a.wrapping_shr(b as u32),
             BinOp::And | BinOp::Or => unreachable!(),
         }
     }
@@ -206,14 +208,21 @@ impl<'a> Sim<'a> {
             }
             return 0;
         }
-        let idx = self.index_of(pid, vr);
+        let idx = match self.var_slot_count(pid, vr) {
+            // Out-of-bounds read reports the indexing error and yields 0.
+            Some(nel) => match self.check_index(pid, vr, nel) {
+                Some(i) => i,
+                None => return 0,
+            },
+            None => 0,
+        };
         self.ensure_chan(pid, &vr.name, idx);
         let proc = &self.rt.procs[pid];
         if let Some(cell) = proc.locals.get(&vr.name) {
-            return cell.get(idx.min(cell.vals.len() - 1));
+            return cell.get(idx);
         }
         if let Some(cell) = self.rt.globals.get(&vr.name) {
-            return cell.get(idx.min(cell.vals.len() - 1));
+            return cell.get(idx);
         }
         if let Some(v) = self.sym.mtypes.value_of(&vr.name) {
             return v;
@@ -254,7 +263,6 @@ impl<'a> Sim<'a> {
             }
             return;
         }
-        let idx = self.index_of(pid, vr);
         if vr.name == "_priority" {
             let old = self.rt.procs[pid].priority;
             self.rt.priority_sum += v as i64 - old;
@@ -269,15 +277,21 @@ impl<'a> Sim<'a> {
                 .locals
                 .insert(vr.name.clone(), crate::Cell::new(spin_sym::INT, 0, 1));
         }
+        let idx = match self.var_slot_count(pid, vr) {
+            // Out-of-bounds write reports the indexing error and is suppressed.
+            Some(nel) => match self.check_index(pid, vr, nel) {
+                Some(i) => i,
+                None => return,
+            },
+            None => return,
+        };
         let proc = &mut self.rt.procs[pid];
         let (type_code, truncated, masked) = if let Some(cell) = proc.locals.get_mut(&vr.name) {
-            let i = idx.min(cell.vals.len() - 1);
-            let t = cell.set(i, v);
-            (cell.type_code, t, cell.vals[i])
+            let t = cell.set(idx, v);
+            (cell.type_code, t, cell.vals[idx])
         } else if let Some(cell) = self.rt.globals.get_mut(&vr.name) {
-            let i = idx.min(cell.vals.len() - 1);
-            let t = cell.set(i, v);
-            (cell.type_code, t, cell.vals[i])
+            let t = cell.set(idx, v);
+            (cell.type_code, t, cell.vals[idx])
         } else {
             return;
         };
@@ -376,6 +390,39 @@ impl<'a> Sim<'a> {
             Some(e) => self.eval(pid, e).max(0) as usize,
             None => 0,
         }
+    }
+
+    /// Slot count of the stored variable `vr` names (local shadows global), or
+    /// `None` if it is not a stored variable (an mtype constant, `_pid`, …).
+    fn var_slot_count(&self, pid: usize, vr: &VarRef) -> Option<usize> {
+        self.rt.procs[pid]
+            .locals
+            .get(&vr.name)
+            .or_else(|| self.rt.globals.get(&vr.name))
+            .map(|c| c.vals.len())
+    }
+
+    /// Bounds-check an indexed access against an `nel`-slot variable (`in_bound`),
+    /// evaluating the index exactly once. An unindexed reference yields `Some(0)`.
+    /// An out-of-range index emits the oracle's two-line indexing error and
+    /// returns `None` (callers read 0 / suppress the write).
+    fn check_index(&mut self, pid: usize, vr: &VarRef, nel: usize) -> Option<usize> {
+        let Some(e) = vr.index.as_deref() else {
+            return Some(0);
+        };
+        let raw = self.eval(pid, e);
+        if raw < 0 || raw as usize >= nel {
+            self.out.push_str(&format!(
+                "spin: indexing {}[{}] - size is {}\n",
+                vr.name, raw, nel
+            ));
+            self.out.push_str(&format!(
+                "spin: {}:{}, Error: indexing array '{}'\n",
+                self.fname, self.cur_line, vr.name
+            ));
+            return None;
+        }
+        Some(raw as usize)
     }
 
     // ---- statement effect (`eval` statement cases) ------------------------
@@ -484,10 +531,12 @@ impl<'a> Sim<'a> {
         ));
     }
 
-    /// `ch ! args`: buffered (async) send. Blocks if the queue is full or the
-    /// channel is rendezvous (rendezvous handshake is a later iteration). Each
-    /// argument is width-masked to its field type. (`a_snd`; sorted send and
-    /// rendezvous are TODO.)
+    /// `ch ! args` / `ch !! args`: send. Each argument is width-masked to its
+    /// field type, then the message is delivered by one of three paths
+    /// (`a_snd`/`sa_snd`/`s_snd`): a rendezvous channel offers the message and
+    /// completes a handshake (blocking if no receiver is ready), a sorted send
+    /// (`!!`) inserts keeping the queue ordered, and a plain send appends FIFO
+    /// (blocking if the queue is full).
     fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
         let q = self.getval(pid, chan);
         let (full, rendez, fields, users) = match self.rt.channel(q) {
@@ -551,6 +600,8 @@ impl<'a> Sim<'a> {
         if len == 0 {
             return false;
         }
+        // The scan starts at the run-list head (C `X_lst = run_lst`) and walks
+        // forward applying the weighted `Rand()%Priority_Sum` offset.
         let mut j = self.rt.rng.rand_mod(self.rt.priority_sum);
         let mut pos = 0usize;
         loop {
@@ -1130,7 +1181,16 @@ impl<'a> Sim<'a> {
         while !self.rt.run_lst.is_empty() {
             guard += 1;
             if guard > 50_000_000 {
-                break; // runaway backstop
+                // Defensive backstop against a non-terminating scheduler loop;
+                // the `-u` cutoff bounds normal runs, so this should never fire.
+                if self.trace {
+                    eprintln!(
+                        "spin-rs: scheduler backstop hit at depth {} — possible \
+                         non-terminating run (output may be truncated)",
+                        self.rt.depth
+                    );
+                }
+                break;
             }
             if cutoff > 0 && self.rt.depth >= cutoff {
                 self.out.push_str("-------------\n");
@@ -1746,17 +1806,6 @@ fn render_varref(vr: &VarRef) -> String {
     }
     if let Some(field) = &vr.field {
         s = format!("{s}.{}", render_varref(field));
-    }
-    s
-}
-
-fn dotted_name(vr: &VarRef) -> String {
-    let mut s = vr.name.clone();
-    let mut cur = vr.field.as_deref();
-    while let Some(f) = cur {
-        s.push('.');
-        s.push_str(&f.name);
-        cur = f.field.as_deref();
     }
     s
 }

@@ -76,12 +76,9 @@ pub fn build(prog: &Program) -> FlowGraph {
     b.g
 }
 
-/// Fold a literal `active`/priority expression to its value, else `dflt`.
+/// Fold a constant `active`/priority expression to its value, else `dflt`.
 fn const_or(e: &spin_ast::Expr, dflt: i32) -> i32 {
-    match e {
-        spin_ast::Expr::Const(n) => *n as i32,
-        _ => dflt,
-    }
+    spin_ast::fold_const(e).unwrap_or(dflt)
 }
 
 fn collect_array_lens(prog: &Program) -> HashMap<String, i32> {
@@ -105,34 +102,10 @@ fn collect_array_lens(prog: &Program) -> HashMap<String, i32> {
 
 fn collect_decl_array_lens(d: &spin_ast::Decl, out: &mut HashMap<String, i32>) {
     for v in &d.vars {
-        if let Some(e) = v.array.as_deref().and_then(fold_const_expr) {
+        if let Some(e) = v.array.as_deref().and_then(spin_ast::fold_const) {
             out.insert(v.name.clone(), e);
         }
     }
-}
-
-fn fold_const_expr(e: &Expr) -> Option<i32> {
-    let Expr::Bin(op, l, r) = e else {
-        return match e {
-            Expr::Const(n) => Some(*n as i32),
-            _ => None,
-        };
-    };
-    let a = fold_const_expr(l)?;
-    let b = fold_const_expr(r)?;
-    Some(match op {
-        BinOp::Add => a + b,
-        BinOp::Sub => a - b,
-        BinOp::Mul => a * b,
-        BinOp::Div if b != 0 => a / b,
-        BinOp::Mod if b != 0 => a % b,
-        BinOp::Shl => a << b,
-        BinOp::Shr => a >> b,
-        BinOp::BitAnd => a & b,
-        BinOp::BitXor => a ^ b,
-        BinOp::BitOr => a | b,
-        _ => return None,
-    })
 }
 
 fn collect_seq_array_lens(seq: &AstSeq, out: &mut HashMap<String, i32>) {
@@ -364,6 +337,8 @@ struct Builder {
     /// Labels referenced through `P@L`; labels on gotos need a visible skip
     /// state so the remote reference can observe that control point.
     remote_labels: HashSet<String>,
+    /// Counter for synthetic `_f0r_t3mpN` locals introduced when lowering
+    /// `for (x in chan)`; the simulator's `setval` recognizes the same prefix.
     for_temp: i32,
 }
 

@@ -127,3 +127,33 @@ impl VarRef {
         }
     }
 }
+
+/// Fold a compile-time-constant expression to its `i32` value, or `None` if it
+/// references anything non-constant. Used for array sizes, `active [n]` counts,
+/// channel lengths, and literal initializers (cpp has already substituted
+/// `#define`d names, so `N*N`-style sizes arrive as `Bin` nodes of constants).
+/// Deliberately limited to the integer/bitwise operators — not a general
+/// evaluator.
+pub fn fold_const(e: &Expr) -> Option<i32> {
+    match e {
+        Expr::Const(n) => Some(*n as i32),
+        Expr::Bin(op, l, r) => {
+            let a = fold_const(l)?;
+            let b = fold_const(r)?;
+            Some(match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div if b != 0 => a / b,
+                BinOp::Mod if b != 0 => a % b,
+                BinOp::Shl => a << b,
+                BinOp::Shr => a >> b,
+                BinOp::BitAnd => a & b,
+                BinOp::BitXor => a ^ b,
+                BinOp::BitOr => a | b,
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}

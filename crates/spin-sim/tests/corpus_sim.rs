@@ -1,10 +1,9 @@
 //! Simulation corpus gate: `spin_sim::simulate` vs `spin -n1 -u200` over every
-//! model, byte-for-byte. All output *formats* (printf, timeout, depth-limit,
-//! assertion errors, the `#processes` block with globals/queue dumps and
-//! `file:line (state N)` lines) are reproduced, and multi-process scheduling
-//! interleaving matches the oracle (validated step-for-step on ex_3c). Remaining
-//! failures need features still in progress (rendezvous-choice fidelity, struct
-//! runtime, `for..in`). A ratchet — raise FLOOR as coverage grows.
+//! model, byte-for-byte. All 78 corpus models match exactly — output formats
+//! (printf, timeout, depth-limit, assertion errors, the `#processes` block with
+//! globals/queue dumps and `file:line (state N)` lines), multi-process
+//! scheduling interleaving, channel/rendezvous behavior, and struct/`for..in`
+//! runtime. `FLOOR` is a ratchet that fails the build if coverage ever regresses.
 
 use std::fs;
 use std::path::Path;

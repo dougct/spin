@@ -213,6 +213,13 @@ impl Lexer {
                         self.pos += 1; // consume '*'
                         nl |= self.skip_block_comment()?;
                     }
+                    // A stray `*/` outside a comment is silently swallowed: C
+                    // `case '*': if (follow('/')) { in_comment = 0; goto again; }`
+                    // (spinlex.c:1693). A lone `*` (multiplication) is unaffected —
+                    // it falls through to `Char('*')` below.
+                    Some('*') if self.peek(0) == Some('/') => {
+                        self.pos += 1; // consume '/'
+                    }
                     // `#` preprocessor line. In pp_mode, return it verbatim as a
                     // Preproc token; otherwise skip it (honouring gcc line markers).
                     Some('#') => {

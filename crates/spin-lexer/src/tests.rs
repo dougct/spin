@@ -328,3 +328,15 @@ fn integer_literal_truncates_to_i32() {
     assert_eq!(toks("2147483648"), [Tok::Const(-2147483648)]);
     assert_eq!(toks("255"), [Tok::Const(255)]); // ordinary values unchanged
 }
+
+#[test]
+fn stray_close_comment_is_swallowed() {
+    // A `*/` with no open comment is silently consumed (spinlex.c:1693): the
+    // oracle pretty-prints `init { */ skip }` as just `init { 1 }`.
+    assert_eq!(
+        toks("init { */ skip }"),
+        [Tok::Init, Tok::Char('{'), Tok::Const(1), Tok::Char('}')]
+    );
+    // A lone `*` (multiplication) is unaffected.
+    assert_eq!(toks("a * b"), [name("a"), Tok::Char('*'), name("b")]);
+}

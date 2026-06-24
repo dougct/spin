@@ -52,6 +52,11 @@ fn fmt_line(buf: &mut Vec<u8>, line: &str, i: i32) {
                     k += 2;
                     continue;
                 }
+                // Any other `%x` (or a trailing lone `%`) is passed through
+                // verbatim. This is defensive only: across all of `Src/pangen*.h`
+                // the sole specifiers are `%d` and `%%` (verified — see the module
+                // doc), so this branch is unreachable for real templates, where C
+                // `fprintf` with an unmatched conversion would be UB anyway.
                 _ => {}
             }
         }

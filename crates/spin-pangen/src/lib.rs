@@ -2,10 +2,14 @@
 //! (`Src/pangen1-7.c`, driven by `gensrc()` at `Src/pangen2.c:207`).
 //!
 //! `spin -a model.pml` emits six files — `pan.c`, `pan.h`, `pan.m`, `pan.t`,
-//! `pan.b`, `pan.p` — plus the captured stdout/stderr (`gen.txt`). This crate
-//! reproduces all seven **byte-for-byte** against the frozen oracle goldens in
-//! `tests/golden/<model>/`. See `plans/spin-rust-migration-phase8.md` for the
-//! full section-by-section map and the staged TDD sequence.
+//! `pan.b`, `pan.p` — plus the captured stdout/stderr (`gen.txt`). The crate's
+//! **goal** is to reproduce all seven **byte-for-byte** against the frozen oracle
+//! goldens in `tests/golden/<model>/`, built up incrementally (see
+//! `plans/spin-rust-migration-phase8.md` for the section map and staged TDD
+//! sequence). **Current coverage:** `pan.p` 78/78 and the empty-`gen.txt` case
+//! 61/78 are byte-exact end-to-end; the `pan.h` H1-H4 and `pan.c` C1-C6 *heads*
+//! are byte-exact as golden prefixes; the rest of each file is still being filled
+//! in (the per-file `FLOOR_*` in `tests/corpus_gen.rs` track exact-match status).
 //!
 //! Design decisions enforced here (plan §0.6):
 //!   * **D1** — buffers are `Vec<u8>`, not `String`: `gensrc` writes the source
@@ -24,7 +28,8 @@ mod panh;
 mod templates;
 mod walk;
 
-/// The seven artifacts of `spin -a`, each byte-identical to the oracle golden.
+/// The seven artifacts of `spin -a`. Each is intended to be byte-identical to the
+/// oracle golden; coverage is being filled in step by step (see the crate docs).
 ///
 /// `pan_p` is a pure template (invariant across all 78 corpus models); the other
 /// five `pan_*` buffers are model-specific. `gen_txt` is the captured

@@ -27,6 +27,14 @@ step() { printf '\n=== %s ===\n' "$1"; }
 pass() { printf '  [PASS] %s\n' "$1"; }
 bad()  { printf '  [FAIL] %s\n' "$1"; fail=1; }
 
+# The template source-drift guard (spin-pangen templates_guard.rs runs
+# tools/transcribe_templates.py --check/--selftest) skips gracefully when python3
+# is absent. In this canonical lane that would be a silent no-op, so warn loudly
+# (batch-1 review R7). The byte-exact corpus gate still protects the output.
+if ! command -v python3 >/dev/null 2>&1; then
+    printf '  [WARN] python3 not found -> template source-drift guard is INACTIVE\n'
+fi
+
 step "1/4 rustfmt --check"
 if cargo fmt --all -- --check >"$LOG/fmt.log" 2>&1; then
     pass "formatting clean"

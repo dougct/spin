@@ -88,6 +88,9 @@ pub struct Tl {
     max_red: i32,
     lab_cnt: i32,
     red_cnt: i32,
+    /// Sticky flag for C's `Fatal("too many Untils")` (`tl_trans.c:197`): set when
+    /// a single tableau state accumulates 63 red (Until-acceptance) labels.
+    too_many_untils: bool,
     // Büchi state (tl_buchi.c)
     never: Vec<State>,
     hitsall: bool,
@@ -160,6 +163,7 @@ impl Tl {
             max_red: 0,
             lab_cnt: 0,
             red_cnt: 0,
+            too_many_untils: false,
             never: Vec::new(),
             hitsall: false,
             tcnt: 0,
@@ -1458,6 +1462,15 @@ impl Tl {
             }
             let other = self.nodes_set[i].other.clone();
             if self.has_clause(0, &other, n) {
+                // C `Fatal("too many Untils")` (`tl_trans.c:197`): the per-state
+                // red-label array is `unsigned char isred[64]`, so >= 63 reds on
+                // one state overflows. Surface it as a translation error.
+                // (Unreachable by the corpus/fuzzer — the GPVW tableau spreads
+                // Until obligations across states; pathological formulas blow up
+                // combinatorially before concentrating 63 reds on one state.)
+                if self.nodes_set[i].isred.len() >= 63 {
+                    self.too_many_untils = true;
+                }
                 let rc = self.red_cnt as u8;
                 self.nodes_set[i].isred.push(rc);
                 self.lab_cnt += 1;
@@ -2341,6 +2354,10 @@ pub fn translate(formula: &str) -> Result<String, String> {
     t.uform = formula.to_string();
     let p = t.parse(formula)?;
     t.trans(p);
+    if t.too_many_untils {
+        // C `Fatal`s during liveness; we discard the (now-irrelevant) output.
+        return Err("too many Untils".into());
+    }
     Ok(t.out)
 }
 

@@ -128,6 +128,13 @@ fn rejects_malformed() {
     }
 }
 
+// Note: `translate` also returns `Err("too many Untils")` to mirror C's
+// `Fatal` (`tl_trans.c:197`) when one tableau state accumulates 63 red labels.
+// That path has no test here because it is not corpus- or fuzzer-reachable: the
+// GPVW tableau spreads Until obligations across many states, and pathological
+// formulas blow the oracle up combinatorially before 63 reds land on one state.
+// It is a defensive parity guard, not a behavior the gates can exercise.
+
 /// Parenthesised boolean-only expressions are atomic predicates: `(p && q)` is a
 /// single proposition, distinct from the conjunction `p && q`.
 #[test]

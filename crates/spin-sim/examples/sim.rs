@@ -1,0 +1,29 @@
+//! Differential-fuzz helper: read a ProMeLa model from argv[1] (a file path),
+//! simulate it with `spin_sim::simulate` (seed 1, cutoff 200) using the file's
+//! basename as the model name, and print the result to stdout — byte-for-byte
+//! comparable with `spin-oracle -n1 -u200 <model>`.
+//!
+//! This mirrors `crates/spin-ltl/examples/ltl.rs`: a thin CLI shim over a public
+//! API so `tools/oracle/sim_fuzz.sh` can diff the port against the C oracle.
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let path = args.next().expect("usage: sim <model.pml> [name]");
+    let src = std::fs::read_to_string(&path).expect("read model");
+    // The oracle is invoked with a bare filename in the fuzzer's temp CWD, so the
+    // `<file>:<line>` paths it prints use the basename. Match that here.
+    let name = args.next().unwrap_or_else(|| {
+        std::path::Path::new(&path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&path)
+            .to_string()
+    });
+    let prog = match spin_parser::parse_program(&src) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PARSE_ERROR: {e}");
+            std::process::exit(2);
+        }
+    };
+    print!("{}", spin_sim::simulate(&prog, 1, 200, &name));
+}

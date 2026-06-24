@@ -40,6 +40,8 @@ REGISTRY = [
     ("PRE0", "pangen2.h", "Pre0"),
     ("PREAMBLE", "pangen2.h", "Preamble"),
     ("SEPARATE", "pangen2.h", "Separate"),
+    # pan.t Tail (Stage E / 8.E0).
+    ("TAIL", "pangen2.h", "Tail"),
 ]
 
 ARRAY_DECL = re.compile(r"static\s+const\s+char\s*\*\s*(\w+)\s*\[\s*\]")

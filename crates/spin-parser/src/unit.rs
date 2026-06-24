@@ -163,6 +163,13 @@ impl Parser {
             self.decl_lst()?
         };
         self.expect_char(')')?;
+        // spin.y:138: `if (has_ini) fatal("initializer in parameter list")`.
+        if params
+            .iter()
+            .any(|d| d.vars.iter().any(|v| v.init.is_some()))
+        {
+            return Err("initializer in parameter list".to_string());
+        }
         let priority = self.opt_priority()?;
         let provided = self.opt_enabler()?;
         let (body, end_line, end_file) = self.body_end_loc()?;
@@ -247,14 +254,19 @@ impl Parser {
         Ok(Mtype { name, names })
     }
 
-    /// `nlst : NAME (','? NAME)*` — the mtype name list (commas are optional).
+    /// `nlst : NAME (','? NAME)*` — the mtype name list (commas optional). At
+    /// least one name is required (`spin.y:1014`: base production is `nlst : NAME`),
+    /// so `mtype = { }` is a syntax error.
     fn nlst(&mut self) -> Result<Vec<String>, String> {
-        let mut names = Vec::new();
-        while matches!(self.peek(), Tok::Name(_)) {
-            names.push(self.name()?);
+        let mut names = vec![self.name()?];
+        loop {
             if *self.peek() == Tok::Char(',') {
                 self.bump();
             }
+            if !matches!(self.peek(), Tok::Name(_)) {
+                break;
+            }
+            names.push(self.name()?);
         }
         Ok(names)
     }

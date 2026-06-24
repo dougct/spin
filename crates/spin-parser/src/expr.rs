@@ -306,11 +306,14 @@ impl Parser {
         out.push(self.recv_arg()?);
         loop {
             match self.peek() {
-                // typed message: tag(f1, f2, ...)
+                // typed message: tag(f1, f2, ...). `rarg '(' rargs ')'` is a
+                // COMPLETE rargs (spin.y:998) — it cannot be followed by `, more`,
+                // so `ch?tag(x),y` is a syntax error. Return rather than loop.
                 Tok::Char('(') => {
                     self.bump();
                     out.extend(self.recv_args()?);
                     self.expect_char(')')?;
+                    return Ok(out);
                 }
                 Tok::Char(',') => {
                     self.bump();

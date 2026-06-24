@@ -1042,3 +1042,54 @@ fn expr_precedence_ladder_pins_key_pairs() {
         (BitOr, _, Expr::Bin(BitAnd, _, _))
     ));
 }
+
+// ---- grammar over-acceptance rejections (Phase 4 review) ----
+
+#[test]
+fn recv_poll_requires_closing_gt() {
+    use crate::parse_stmt;
+    assert!(parse_stmt("ch ? < x >").is_ok());
+    assert!(parse_stmt("ch ? < x").is_err()); // B3: missing '>'
+}
+
+#[test]
+fn if_do_options_must_be_nonempty() {
+    use crate::parse_stmt;
+    assert!(parse_stmt("if :: skip fi").is_ok());
+    assert!(parse_stmt("if :: fi").is_err()); // B8p2
+    assert!(parse_stmt("do :: :: break od").is_err()); // B8p2
+                                                       // an empty block body stays legal (only options are restricted)
+    assert!(parse_stmt("atomic { skip }").is_ok());
+}
+
+#[test]
+fn recv_typed_group_rejects_trailing_comma() {
+    use crate::parse_stmt;
+    assert!(parse_stmt("ch ? tag(x, y)").is_ok());
+    assert!(parse_stmt("ch ? a, b").is_ok());
+    assert!(parse_stmt("ch ? tag(x), y").is_err()); // B11p2
+}
+
+#[test]
+fn mtype_value_list_must_be_nonempty() {
+    use crate::parse_unit;
+    assert!(parse_unit("mtype = { a }").is_ok());
+    assert!(parse_unit("mtype = { a, b }").is_ok());
+    assert!(parse_unit("mtype = { a b }").is_ok()); // commas optional
+    assert!(parse_unit("mtype = { }").is_err()); // N1p1
+}
+
+#[test]
+fn printm_rejects_arbitrary_expressions() {
+    use crate::parse_stmt;
+    assert!(parse_stmt("printm(x)").is_ok());
+    assert!(parse_stmt("printm(3)").is_ok());
+    assert!(parse_stmt("printm(1 + 2)").is_err()); // N3p1
+}
+
+#[test]
+fn proctype_params_reject_initializers() {
+    use crate::parse_unit;
+    assert!(parse_unit("proctype P(int x) { skip }").is_ok());
+    assert!(parse_unit("proctype P(int x = 5) { skip }").is_err()); // N4p1
+}

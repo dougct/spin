@@ -158,9 +158,17 @@ impl Parser {
             }
             Tok::Print => self.print_stmt(),
             Tok::Printm => {
+                // `PRINTM '(' varref ')'` or `PRINTM '(' CONST ')'` only
+                // (spin.y:683-684) — an mtype name lexes to a leaf here. An
+                // arbitrary expression like `printm(1+2)` is a C syntax error.
                 self.bump();
                 self.expect_char('(')?;
                 let e = self.expr(0)?;
+                if !matches!(e, Expr::Var(_) | Expr::Const(_) | Expr::Mtype(_)) {
+                    return Err(format!(
+                        "printm expects a variable or constant, found {e:?}"
+                    ));
+                }
                 self.expect_char(')')?;
                 Ok(Stmt::Printm(Box::new(e)))
             }
@@ -259,7 +267,15 @@ impl Parser {
         let mut opts = Vec::new();
         while *self.peek() == Tok::Sep {
             self.bump(); // ::
-            opts.push(self.sequence()?);
+            let seq = self.sequence()?;
+            // Every `::` arm must contain at least one step (spin.y:766: an
+            // `option` is `SEP sequence`, and `sequence` is non-empty) — so
+            // `if :: fi` and `do :: :: break od` are syntax errors. (Empty `{ }`
+            // bodies are parsed by `body`, not here, so they stay legal.)
+            if seq.0.is_empty() {
+                return Err(format!("empty option sequence, found {:?}", self.peek()));
+            }
+            opts.push(seq);
         }
         if opts.is_empty() {
             return Err(format!("expected '::' option, found {:?}", self.peek()));
@@ -414,8 +430,9 @@ impl Parser {
             self.bump();
         }
         let args = self.recv_args()?;
-        if poll && *self.peek() == Tok::Gt {
-            self.bump();
+        if poll {
+            // `varref ? < rargs >` — the closing `>` is mandatory (spin.y:693).
+            self.expect_tok(Tok::Gt)?;
         }
         Ok(Stmt::Recv {
             chan,

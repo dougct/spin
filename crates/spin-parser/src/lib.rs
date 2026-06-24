@@ -195,6 +195,17 @@ impl Parser {
         }
     }
 
+    /// Consume a specific token, erroring (rather than silently skipping) if the
+    /// next token is something else.
+    fn expect_tok(&mut self, t: Tok) -> Result<(), String> {
+        if *self.peek() == t {
+            self.bump();
+            Ok(())
+        } else {
+            Err(format!("expected {t:?}, found {:?}", self.peek()))
+        }
+    }
+
     fn expect_eof(&mut self) -> Result<(), String> {
         if *self.peek() == Tok::Eof {
             Ok(())

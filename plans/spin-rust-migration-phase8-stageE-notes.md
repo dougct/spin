@@ -76,3 +76,55 @@ A new `pant_section.rs` (mirroring panh_section/panc_section): once the walker
 emits a full pan.t/pan.m/pan.b for a model, compare byte-exact (these files are
 *not* prefixes — they're whole-file). Ratchet `corpus_gen.rs` `FLOOR_PAN_T/M/B`
 from 0 as models pass, starting with hello.
+
+---
+
+## hello walker — exact byte spec (fully derived; ready to code)
+
+Verified by reading every renderer. `putproc(p)` for `:init:` (tn=0, maxel=3,
+nr_rdy=1) emits, in order:
+
+**pan.t** (fd_tt), prologue already known (PEG block + `void settable(void){…` +
+`trans = emalloc((nr_rdy+1)*sizeof(Trans **))`):
+- `\n\t/* proctype 0: :init: */\n\n\ttrans[0] = (Trans **) emalloc(3*sizeof(Trans *));\n\n`
+- per element via `put_el`→`case_cache` (non-merge, non-cache path):
+  - printf: `\ttrans[0][1]\t= settr(0,0,2,3,0,"printf('passed first test!\\n')", 0, 2, 0);\n`
+  - end @: `\ttrans[0][2]\t= settr(1,0,0,4,4,"-end-", 0, 3500, 0);\n`
+- np_ demon (`tt_predef_np`): the fixed `/* np_ demon: */ … settr(9997…)/9998/9999`
+  block (uses `_NP_`/`_T5`/`_T2` symbols — no fd_th `#define` needed for pan.t).
+- `}\n\n` then `ntimes(fd_tt,0,1,TAIL)`.
+
+settr args = `settr(Seqno, atom&ATOM, st(=next seqno or 0), forw(=uniq), back, "comment", glob, tpe0, tpe1)`:
+- `Seqno` = `Element.global`; `st` = `nxt? flow.el(nxt).seqno : 0`.
+- `forw` = `uniq` (starts 3; `case_cache` does `uniq++` when emitting the pan.m case).
+- `back` = `bupcase` (0 if `!any_undo` and no dead-bups, else = forw).
+- `comment` = `comment_node(node, in_settr=1)` (printf→`printf('…\\n')`, @→`-end-`).
+- `glob` = `(status&I_GLOB)?1:has_global(node)` (0 for hello).
+- `tpe0,tpe1` = `Tpe(node)` since put_seq Tt0=2: `valTpe` → default 2, `@`→7·DELTA=3500.
+
+**pan.m** (fd_tm): prologue (`#define rand…switch(t->forw){` + generic case 0/1/2,
+`uniq=3`) already known; then `\n\t\t /* PROC :init: */\n`; per element
+(`case_cache`): `\tcase <forw>: // STATE <seqno> - <file>:<ln> - [<comment_node(0)>] (0:0:<nr_bup> - 1)\n\t\t` + (not 'r'/claim) `IfNotBlocked\n\t\t` + `reached[0][<seqno>] = 1;\n\t\t` + `<putstmnt(node)>;\n\t\t` + `_m = <getweight>; goto P999; /* <YZcnt> */\n`. Then `tm_predef_np` (`case _T5/_T2`) + `#undef rand\n\t}\n\n`.
+- `putstmnt(PRINT)` = `Printf(<raw quoted fmt>)`; `putstmnt(@)` = `if (!delproc(1, II)) continue` (Bailout, GenCode off). `getweight` = 3 for both (default).
+
+**pan.b** (fd_tb): prologue (`switch(t->back){…case 0: goto R999;`); then
+`\n\t\t /* PROC :init: */\n`; per element `case_cache` tail:
+- printf (no undo, `dobackward` returns 0): `;\n\t\t` + `;` + `\n\t\t`.
+- end @ (`dobackward` emits): `\n\tcase 4: // STATE 2\n\t\t` + `;\n\t\t` + `undostmnt(@)`=`p_restor(II);\n\t\t` + then `;\n\t\t` + `;` + `\n\t\t` + `goto R999;\n`.
+- close: `\t}\n\n`.
+
+**8.F0 merge side-table:** a `MergeFacts` keyed by `ElId` with `merge_in`/
+`merge_start`/`merge`/`merge_mark`. No-op for hello: `merge_in=1` (reachable),
+others 0. The walker reads it; `case_cache` line 1690 treats `merge_in==0` (with
+merger on) as unreachable. Honor D7b (pathfinder `has_provided`→merger=0).
+
+**Helpers to port (hello subset; grow later):** `valTpe` (@→3500/default 2),
+`getweight` (default 3), `nr_bup` (→0), `has_global` (→0), `any_undo`(@→true),
+`Bailout` (GenCode off → `continue`). `comment_node` extends `comment.rs::comwork`
+to statement/element nodes (PRINT, `@`, `.`/GOTO/BREAK, ASGN, send/recv…).
+`putstmnt` is the NEW pan.m executable-C renderer (separate from comment).
+
+**Safety for non-hello models:** the walker must **bail to empty** pan.t/m/b on any
+unsupported element kind (never panic — `corpus_gen` unwraps `generate` over all 78);
+`FLOOR_PAN_T/M/B` stay 0 until each model passes. Register `TAIL` only together with
+this consumer (else dead-code fails clippy).

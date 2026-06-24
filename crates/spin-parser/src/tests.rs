@@ -990,3 +990,55 @@ fn trace_and_notrace_units() {
     };
     assert!(notrace);
 }
+
+// ---- LTL operator precedence (spin.y: []/<>/X/! are %prec NEG, tightest) ----
+
+#[test]
+fn ltl_unary_temporal_binds_tighter_than_binary() {
+    use crate::parse_ltl;
+    use spin_ast::{Ltl, LtlBin, LtlUn};
+    // `[] p U q` is `([] p) U q`, NOT `[] (p U q)` (oracle: `([] (p)) U (q)`).
+    assert!(matches!(parse_ltl("[] p U q").unwrap(),
+        Ltl::Bin(LtlBin::Until, a, _) if matches!(&*a, Ltl::Un(LtlUn::Always, _))));
+    // `<> p V q` is `(<> p) V q`.
+    assert!(matches!(parse_ltl("<> p V q").unwrap(),
+        Ltl::Bin(LtlBin::Release, a, _) if matches!(&*a, Ltl::Un(LtlUn::Eventually, _))));
+    // `X p U q` is `(X p) U q` (guards the already-tight Next path).
+    assert!(matches!(parse_ltl("X p U q").unwrap(),
+        Ltl::Bin(LtlBin::Until, a, _) if matches!(&*a, Ltl::Un(LtlUn::Next, _))));
+    // `[] p || q` is `([] p) || q`.
+    assert!(matches!(parse_ltl("[] p || q").unwrap(),
+        Ltl::Bin(LtlBin::Or, a, _) if matches!(&*a, Ltl::Un(LtlUn::Always, _))));
+    // nested unary: `<> <> p U q` is `((<> <> p) U q)`.
+    assert!(matches!(parse_ltl("<> <> p U q").unwrap(),
+        Ltl::Bin(LtlBin::Until, a, _)
+            if matches!(&*a, Ltl::Un(LtlUn::Eventually, b)
+                if matches!(&**b, Ltl::Un(LtlUn::Eventually, _)))));
+    // control: explicit parens keep grouping — `[] (p U q)` stays grouped.
+    assert!(matches!(parse_ltl("[] (p U q)").unwrap(),
+        Ltl::Un(LtlUn::Always, a) if matches!(&*a, Ltl::Bin(LtlBin::Until, _, _))));
+}
+
+#[test]
+fn expr_precedence_ladder_pins_key_pairs() {
+    // Insurance net for the ProMeLa (non-LTL) precedence table (spin.y:79-97):
+    // each tighter operator must nest inside the looser one.
+    use spin_ast::BinOp::*;
+    let bin = |s: &str| match parse_expr(s).unwrap() {
+        Expr::Bin(op, l, r) => (op, *l, *r),
+        other => panic!("expected Bin, got {other:?}"),
+    };
+    // `*` tighter than `+`:  a + b * c  =>  a + (b*c)
+    assert!(matches!(bin("a + b * c"), (Add, _, Expr::Bin(Mul, _, _))));
+    // comparison tighter than `&&`:  a && b < c  =>  a && (b<c)
+    assert!(matches!(bin("a && b < c"), (And, _, Expr::Bin(Lt, _, _))));
+    // `==` tighter than `&&`, looser than `<`:  a < b == c  =>  (a<b) == c
+    assert!(matches!(bin("a < b == c"), (Eq, Expr::Bin(Lt, _, _), _)));
+    // shifts tighter than comparison:  a < b << c  =>  a < (b<<c)
+    assert!(matches!(bin("a < b << c"), (Lt, _, Expr::Bin(Shl, _, _))));
+    // `&` tighter than `|`:  a | b & c  =>  a | (b&c)
+    assert!(matches!(
+        bin("a | b & c"),
+        (BitOr, _, Expr::Bin(BitAnd, _, _))
+    ));
+}

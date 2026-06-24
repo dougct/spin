@@ -23,10 +23,13 @@ impl Parser {
         self.led_loop(lhs, min_bp)
     }
 
-    /// Parse an LTL formula (Pratt), with the `spin.y` precedence ladder:
-    /// `->`/`<->` (loosest) < `||` < `&&` < `[]`/`<>` < `U`/`W`/`V` < `X` < `!`
-    /// < ProMeLa expression leaves. Leaves use [`Parser::expr`] with a binding
-    /// floor of 21 so `||`/`&&` stay at the LTL level (bp 10/20 in `bin_op`).
+    /// Parse an LTL formula (Pratt), with the `spin.y` precedence ladder
+    /// (loosest → tightest): `->`/`<->` < `||` < `&&` < `U`/`W`/`V` <
+    /// `[]`/`<>`/`X`/`!` < ProMeLa expression leaves. The unary temporal/`!`
+    /// operators all reduce with `%prec NEG` (`spin.y:892-894`), i.e. they bind
+    /// *tighter* than the binary `U`/`V`/`W`, so `[] p U q` is `([] p) U q`.
+    /// Leaves use [`Parser::expr`] with a binding floor of 21 so `||`/`&&` stay at
+    /// the LTL level (bp 10/20 in `bin_op`).
     pub(crate) fn ltl_bp(&mut self, min_bp: u8) -> Result<spin_ast::Ltl, String> {
         use spin_ast::LtlBin::*;
         let mut lhs = self.ltl_factor()?;
@@ -70,6 +73,11 @@ impl Parser {
     /// parenthesized sub-formula, or a ProMeLa-expression leaf.
     fn ltl_factor(&mut self) -> Result<spin_ast::Ltl, String> {
         use spin_ast::{Ltl, LtlUn};
+        // `[]`/`<>`/`X`/`!` are all `%prec NEG` (tightest), binding tighter than
+        // the binary `U`/`V`/`W` (lbp 5). Parsing the operand at a floor above 5
+        // stops it from absorbing a following `U`/`V`/`W`, so `[] p U q` parses as
+        // `([] p) U q` (matches the C oracle).
+        const LTL_UNARY_BP: u8 = 7;
         let un = |s: &mut Self, op: LtlUn, bp: u8| -> Result<Ltl, String> {
             s.bump();
             let o = s.ltl_bp(bp)?;
@@ -82,9 +90,9 @@ impl Parser {
                 let o = self.ltl_factor()?;
                 Ok(Ltl::Un(LtlUn::Not, Box::new(o)))
             }
-            Tok::Always => un(self, LtlUn::Always, 4),
-            Tok::Eventually => un(self, LtlUn::Eventually, 4),
-            Tok::Next => un(self, LtlUn::Next, 6),
+            Tok::Always => un(self, LtlUn::Always, LTL_UNARY_BP),
+            Tok::Eventually => un(self, LtlUn::Eventually, LTL_UNARY_BP),
+            Tok::Next => un(self, LtlUn::Next, LTL_UNARY_BP),
             Tok::Char('(') => {
                 self.bump();
                 let f = self.ltl_bp(0)?;

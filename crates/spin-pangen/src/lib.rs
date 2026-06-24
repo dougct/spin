@@ -20,6 +20,7 @@
 //!     `gensrc()`; byte-identity depends on C's exact interleaving and on shared
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
+mod comment;
 mod emit;
 mod facts;
 mod gentxt;

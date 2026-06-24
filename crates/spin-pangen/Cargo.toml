@@ -9,8 +9,10 @@ spin-ast = { path = "../spin-ast" }
 spin-sym = { path = "../spin-sym" }
 spin-flow = { path = "../spin-flow" }
 spin-ltl = { path = "../spin-ltl" }
+# `generate` parses each `ltl { }` formula (raw text in the AST) into an
+# expr-leaf tree for the gen.txt echo via `spin_parser::parse_ltl`.
+spin-parser = { path = "../spin-parser" }
 
 [dev-dependencies]
-# Tests parse + preprocess corpus models before handing the AST to `generate`.
-spin-parser = { path = "../spin-parser" }
+# Tests preprocess corpus models before handing the source to the parser.
 spin-lexer = { path = "../spin-lexer" }

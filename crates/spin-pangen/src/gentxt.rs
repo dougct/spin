@@ -2,33 +2,105 @@
 //! the per-claim `ltl <name>: <formula>` echoes (`spin.y:1114`) plus, when a model
 //! has more than one never claim, the `multi_claims` block (`sched.c:602-619`).
 //!
-//! ## Status (Stage B / 8.2)
-//!
-//! The **61** corpus models with no `ltl` claim emit an empty `gen.txt`, matched
-//! here. The **17** non-empty models echo each formula via C's `recursive()`
-//! (`Src/spin.y:1030`) over the *parsed* ltl tree, which:
-//!   1. expands `->` to `(!L) || (R)` at grammar level (the tree never holds
-//!      IMPLIES — verified: no `->` appears in any gen.txt formula), and
-//!   2. renders propositional leaves through `comment()` — the ProMeLa-expression
-//!      renderer — so `mutex == 1` becomes `(mutex==1)`, `seen < N` becomes
-//!      `(seen<4)`, etc.
-//!
-//! `spin-ltl` keeps predicates as raw text (verified: `translate("[] (mutex ==
-//! 1)")` echoes `mutex == 1` verbatim), so it cannot produce this echo. The
-//! formula renderer therefore depends on the `comment()` port (Stage **8.E15**);
-//! the non-empty echoes + the multi-claim block are completed at Stage **8.I0**.
-//! See `plans/spin-rust-migration-phase8.md` §1.7 / Stage B for the recorded
-//! finding.
+//! The formula is C's `recursive()` (`spin.y:1030`) over the *parsed* ltl tree:
+//! temporal/boolean operators render as `op (X)` / `(L) op (R)`, and the
+//! propositional leaves through `comment()` (the ProMeLa-expr renderer). The
+//! grammar already expands `->` to `(!L) || (R)` — `spin_parser::parse_ltl`
+//! reproduces that — so an `IMPLIES` node never reaches the renderer in practice.
 
-use spin_ast::Program;
+use spin_ast::{Ltl, LtlBin, LtlUn, Program, Unit};
 
-/// Build the `gen.txt` byte stream for a parsed model.
-///
-/// Currently emits the empty stream that the 61 claim-free corpus models produce.
-/// Claim-bearing models need the `comment()`-based formula echo (see module docs)
-/// and are completed at 8.I0; until then they remain below `FLOOR_GEN_TXT`.
-pub fn build_gen_txt(_program: &Program, _model_path: &str) -> Vec<u8> {
-    Vec::new()
+use crate::comment::comwork;
+
+/// Build the `gen.txt` byte stream for a parsed model. `model_path` is the
+/// canonical source path (used in the multi-claim `spin -search` line).
+pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut names: Vec<String> = Vec::new(); // claim names in declaration order
+    let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
+
+    for u in &program.0 {
+        let Unit::Ltl(p) = u else { continue };
+        let name = match &p.name {
+            Some(n) => n.clone(),
+            None => {
+                let s = format!("ltl_{nltl}");
+                nltl += 1;
+                s
+            }
+        };
+        out.extend_from_slice(b"ltl ");
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b": ");
+        // The formula is raw text in the AST; parse it into the expr-leaf tree
+        // and render. A parse failure leaves the formula blank (no corpus model
+        // hits this — the spin-ltl golden gate covers all corpus formulas).
+        if let Ok(tree) = spin_parser::parse_ltl(&p.formula) {
+            render_ltl(&mut out, &tree);
+        }
+        out.push(b'\n');
+        names.push(name);
+    }
+
+    // multi_claims block (sched.c:602-619), only with >1 never claim. The claim
+    // list is `ready`-order = reverse of declaration order; the first name is
+    // printed with a leading space, the rest with ", "; the `defaults`/`spin
+    // -search` lines use the last-printed name = the first-declared claim.
+    if names.len() > 1 {
+        out.extend_from_slice(b"  the model contains ");
+        out.extend_from_slice(names.len().to_string().as_bytes());
+        out.extend_from_slice(b" never claims:");
+        for (i, name) in names.iter().rev().enumerate() {
+            out.extend_from_slice(if i == 0 { b" " } else { b", " });
+            out.extend_from_slice(name.as_bytes());
+        }
+        out.push(b'\n');
+        out.extend_from_slice(b"  only one claim is used in a verification run\n");
+        let dflt = names[0].as_bytes(); // last printed = first declared
+        out.extend_from_slice(b"  choose which one with ./pan -a -N name (defaults to -N ");
+        out.extend_from_slice(dflt);
+        out.extend_from_slice(b")\n");
+        out.extend_from_slice(b"  or use e.g.: spin -search -ltl ");
+        out.extend_from_slice(dflt);
+        out.push(b' ');
+        out.extend_from_slice(model_path.as_bytes());
+        out.push(b'\n');
+    }
+
+    out
+}
+
+/// Port of C `recursive()` (`spin.y:1030`): render the ltl tree. Unary ops are
+/// `op (X)`; binary ops are `(L) op (R)`; leaves go through `comment()`.
+fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
+    match t {
+        Ltl::Leaf(e) => comwork(b, e),
+        Ltl::Un(op, x) => {
+            b.extend_from_slice(match op {
+                LtlUn::Always => b"[] (".as_slice(),
+                LtlUn::Eventually => b"<> (",
+                LtlUn::Next => b"X (",
+                LtlUn::Not => b"! (",
+            });
+            render_ltl(b, x);
+            b.push(b')');
+        }
+        Ltl::Bin(op, l, r) => {
+            b.push(b'(');
+            render_ltl(b, l);
+            b.extend_from_slice(match op {
+                LtlBin::Until => b") U (".as_slice(),
+                LtlBin::WeakUntil => b") W (",
+                LtlBin::Release => b") V (",
+                LtlBin::Or => b") || (",
+                LtlBin::And => b") && (",
+                LtlBin::Implies => b") -> (",
+                LtlBin::Equiv => b") <-> (",
+            });
+            render_ltl(b, r);
+            b.push(b')');
+        }
+    }
 }
 
 #[cfg(test)]

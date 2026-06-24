@@ -18,9 +18,12 @@ const FLOOR_PAN_T: usize = 0;
 const FLOOR_PAN_M: usize = 0;
 const FLOOR_PAN_B: usize = 0;
 const FLOOR_PAN_P: usize = 78;
-// 61/78 models have no `ltl` claim -> empty gen.txt. The 17 non-empty echoes
-// need the comment() formula renderer (Stage 8.E15) and land at 8.I0.
-const FLOOR_GEN_TXT: usize = 61;
+// 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
+// patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains
+// `!R& X(...)` (a bitwise `&` with a temporal `X` operand — malformed), and the
+// oracle echoes it with a leaked token id (`(!(R)&337)`). `spin_parser::parse_ltl`
+// correctly rejects the malformed formula, so we do not reproduce the bug.
+const FLOOR_GEN_TXT: usize = 77;
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))

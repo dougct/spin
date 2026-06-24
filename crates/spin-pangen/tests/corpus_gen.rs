@@ -18,7 +18,9 @@ const FLOOR_PAN_T: usize = 0;
 const FLOOR_PAN_M: usize = 0;
 const FLOOR_PAN_B: usize = 0;
 const FLOOR_PAN_P: usize = 78;
-const FLOOR_GEN_TXT: usize = 0;
+// 61/78 models have no `ltl` claim -> empty gen.txt. The 17 non-empty echoes
+// need the comment() formula renderer (Stage 8.E15) and land at 8.I0.
+const FLOOR_GEN_TXT: usize = 61;
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))

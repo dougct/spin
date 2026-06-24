@@ -17,6 +17,7 @@
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
 mod emit;
+mod gentxt;
 mod templates;
 
 /// The seven artifacts of `spin -a`, each byte-identical to the oracle golden.
@@ -60,13 +61,18 @@ impl std::error::Error for Error {}
 /// plan §0.6 D5), so the differential harness must pass the same absolute path.
 ///
 /// The body is filled in incrementally across the Phase-8 step sequence; for now
-/// only `pan.p` (the model-invariant BFS_PAR boilerplate) is emitted.
-pub fn generate(_program: &spin_ast::Program, _model_path: &str) -> Result<GeneratedPan, Error> {
+/// `pan.p` (the model-invariant BFS_PAR boilerplate) and the empty-`gen.txt` case
+/// are emitted.
+pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
     let mut bufs = emit::Buffers::default();
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models
     // (plan §1.6). C: a single `ntimes(fd_th, 0, 1, pan_par)` (Src/pangen2.c:761).
     emit::ntimes(&mut bufs.tp, 0, 1, templates::PAN_PAR);
+
+    // gen.txt — captured stdout: empty for the 61 claim-free models; the 17
+    // claim-bearing echoes land at 8.I0 (they need the comment() renderer).
+    let gen_txt = gentxt::build_gen_txt(program, model_path);
 
     // Move each fd buffer into its artifact, in the C fd order. The other five
     // are still empty; their emitters land in later steps.
@@ -77,7 +83,7 @@ pub fn generate(_program: &spin_ast::Program, _model_path: &str) -> Result<Gener
         pan_m: bufs.tm,
         pan_b: bufs.tb,
         pan_p: bufs.tp,
-        gen_txt: Vec::new(),
+        gen_txt,
     })
 }
 

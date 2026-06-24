@@ -362,14 +362,28 @@ generator logic in the same commit.**
 - **8.1c** transcription guard (`tools/transcribe_templates.py` + a unit test that
   re-derives ported consts from `Src/pangen*.h`). *Commit:* template guard.
 
-### Stage B — gen.txt (cheapest end-to-end win)
+### Stage B — gen.txt (partial: 61 empty now; 17 echoes deferred to 8.I0)
 - **8.2** produce `gen.txt`: empty for 61 models; `ltl <name>: <formula>\n` per
   claim (decl order, `spin.y:1114`); `multi_claims` block when `nclaims>1`
   (`sched.c:602-619`) — **the claim list is `ready`-order = reverse of the ltl
   declaration order, leading space before the first name, `, ` thereafter (review2 —
   MINOR-1; see §1.7)**. *Test:* `corpus_gen::gen_txt_matches` ratchet — 61 empty +
-  single-ltl, then multi-claim (leader → `p3, p2, p1, p0`, patterns). *Commit:*
-  gen.txt byte-exact.
+  single-ltl, then multi-claim (leader → `p3, p2, p1, p0`, patterns).
+  > **FINDING (impl 2026-06-24) — the 17 non-empty echoes are NOT a Stage-B "cheap
+  > win"; they depend on Stage E's `comment()` renderer.** The echoed formula is C's
+  > `recursive()` (`spin.y:1030`) over the *parsed* ltl tree, which (a) expands `->`
+  > to `(!L) || (R)` at grammar level (verified: no `->` ever appears in a gen.txt
+  > formula) and (b) renders propositional **leaves through `comment()`** — e.g.
+  > `mutex == 1` → `(mutex==1)`, `seen < N` → `(seen<4)`, with type-dependent
+  > parenthesization (binary exprs get parens, bare var/array/remote refs do not).
+  > `spin-ltl` keeps predicates as **raw text** (verified: `translate("[] (mutex ==
+  > 1)")` echoes `mutex == 1` verbatim, and its tree leaves are un-normalized), so it
+  > **cannot** produce this echo. **Done at 8.2:** the empty-`gen.txt` path (61/78,
+  > `FLOOR_GEN_TXT=61`) + the `gentxt::build_gen_txt` seam. **Deferred to 8.I0** (after
+  > the `comment()` port at **8.E15**): the per-claim echo + `multi_claims` block →
+  > `FLOOR_GEN_TXT` to 78. The block itself is formula-independent (names/path only)
+  > and can be written at 8.I0 alongside the formula renderer. Unnamed `ltl`s get
+  > auto-names (`mobile1.pml` → `ltl_0`, `spin.y` `optname2`).
 
 ### Stage C — pan.h preamble & feature flags
 - **8.3** pan.h **H1-H4** (`gensrc` prologue pangen2.c:223-459): fixed guard…`S_F_MAP`

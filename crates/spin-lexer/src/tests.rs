@@ -340,3 +340,24 @@ fn stray_close_comment_is_swallowed() {
     // A lone `*` (multiplication) is unaffected.
     assert_eq!(toks("a * b"), [name("a"), Tok::Char('*'), name("b")]);
 }
+
+#[test]
+fn comment_runs_string_dollar_and_char_consumers() {
+    // C keeps tokenizing inside a comment (in_comment), so the string/$/char
+    // consumers still run there. Each case is oracle-anchored (`spin -pp`):
+    // 1) an unterminated `"` in a comment is an error, not silently skipped.
+    assert!(lex("init { /* \"unterminated\n */ skip }").is_err());
+    // 2) a `*/` inside a quoted string is string text; the comment continues to
+    //    the real `*/` (oracle accepts -> `1`).
+    assert_eq!(
+        toks("init { /* \"a*/b\" */ skip }"),
+        [Tok::Init, Tok::Char('{'), Tok::Const(1), Tok::Char('}')]
+    );
+    // 3) a `'` consumes the body char + the close-position char (no fatal inside a
+    //    comment), so `'*/` eats the `*/` and the comment runs to EOF, swallowing
+    //    `skip }` (oracle emits only `init {`).
+    assert_eq!(toks("init { /* x '*/ skip }"), [Tok::Init, Tok::Char('{')]);
+    // 4) an unterminated `$...` ltl-string in a comment is an error
+    //    (reproduces the mobile1/mobile2 `$ spin -a ...`-in-comment goldens).
+    assert!(lex("init { /* $ spin -a x\n */ skip }").is_err());
+}

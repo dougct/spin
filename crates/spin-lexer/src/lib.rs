@@ -404,9 +404,16 @@ impl Lexer {
     }
 
     /// Skip up to and including the closing `*/` (counting newlines). Returns
-    /// whether a newline was crossed. NB: C processes `$` (an ltl-string) even
-    /// inside comments — its `ltl definition not terminated` fatal is not
-    /// comment-guarded — so an unterminated `$...` in a comment is an error here too.
+    /// whether a newline was crossed.
+    ///
+    /// C has no dedicated comment scanner: `/*` sets `in_comment` and `lex()` keeps
+    /// tokenizing, discarding the tokens (`ValToken`/`SymToken` `goto again`) until
+    /// a standalone `*` `/` clears it (spinlex.c:68-80,1547-1572,1689-1695). So the
+    /// string (`"`), ltl-string (`$`), and char-literal (`'`) consumers all still
+    /// run inside a comment and can swallow a `*/` or fatal — we mirror that by
+    /// running the same consumers and dropping their results. The one twist is the
+    /// char literal's `!in_comment` exception (spinlex.c:1570): a missing close
+    /// quote does NOT fatal inside a comment.
     fn skip_block_comment(&mut self) -> Result<bool, String> {
         let mut nl = false;
         while let Some(c) = self.getchar() {
@@ -416,9 +423,14 @@ impl Lexer {
                     nl = true;
                 }
                 '*' if self.eat('/') => return Ok(nl),
+                // A string runs to its closing `"` (a `*/` inside it is text); an
+                // unterminated string fatals just as it does outside a comment.
+                '"' => {
+                    self.read_string('"')?;
+                }
                 '$' => {
                     // ltl-string: read up to the closing `$` (notdollar stops at
-                    // `$` or newline); a newline before `$` is an error.
+                    // `$` or newline); a newline/EOF before `$` is an error.
                     let mut yytext = String::from("\"");
                     loop {
                         match self.getchar() {
@@ -431,6 +443,16 @@ impl Lexer {
                             Some(ch) => yytext.push(ch),
                         }
                     }
+                }
+                // Char literal, with C's `!in_comment` exception: consume the body
+                // char (and a `\`-escape's char), then one more char for the close
+                // position WITHOUT fataling if it is not `'` — so e.g. `'*/` eats
+                // the `*/` and the comment continues past it.
+                '\'' => {
+                    if self.getchar() == Some('\\') {
+                        self.getchar();
+                    }
+                    self.getchar();
                 }
                 _ => {}
             }

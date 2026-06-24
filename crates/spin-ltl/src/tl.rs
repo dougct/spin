@@ -831,6 +831,9 @@ const PREC: [&[i16]; 2] = [&[U_OPER, V_OPER], &[OR, AND, IMPLIES, EQUIV]];
 impl Tl {
     /// Parse an LTL formula into a normalized node tree (root NodeId), or an error.
     pub fn parse(&mut self, input: &str) -> Result<NodeId, String> {
+        // `tl_main.c::tl_balanced` runs before the parser; reject unbalanced
+        // parentheses up front (matches the oracle's accept/reject decision).
+        crate::lexer::balanced(input)?;
         self.toks = lex(input)?;
         self.tidx = 0;
         self.cur = Tok::Eof;

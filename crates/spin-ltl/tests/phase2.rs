@@ -113,14 +113,17 @@ fn deterministic() {
     }
 }
 
-/// Malformed formulas are rejected (not panicked on).
-///
-/// Note: unbalanced parens like `(p` are NOT rejected here — `is_predicate`
-/// tolerates them (reads to EOF as the predicate `p`). The oracle rejects them
-/// via `tl_balanced()` (tl_main.c), which the CLI layer (Phase 9) should port.
+/// Malformed formulas are rejected (not panicked on), including unbalanced
+/// parentheses — rejected via the ported `tl_balanced` (`tl_main.c`), matching
+/// the oracle's accept/reject decision. (The exact error *message* text, e.g.
+/// the oracle's `tl_spin: parentheses not balanced` banner, is a CLI/Phase 9
+/// concern; the string API only contracts `Err`.)
 #[test]
 fn rejects_malformed() {
-    for bad in ["", "   ", "p q", "p U", "p)", "&& p", "p ->"] {
+    for bad in [
+        "", "   ", "p q", "p U", "p)", "&& p", "p ->", // pre-existing
+        "(p", "((p)", "(p && q", "[]p)", // unbalanced parens (tl_balanced)
+    ] {
         assert!(translate(bad).is_err(), "should reject: {bad:?}");
     }
 }

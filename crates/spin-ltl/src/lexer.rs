@@ -278,12 +278,69 @@ impl Lexer {
     }
 }
 
+/// Port of `tl_main.c::tl_balanced`: a pre-parse check that parentheses balance,
+/// with C's quote exception — a paren flanked by matching `"`/`'` on *both* sides
+/// (`"("`, `')'`, …) is a literal inside a predicate, not a grouping paren, and is
+/// skipped. Runs before lexing/parsing (as in C), so unbalanced formulas are
+/// rejected the same way the oracle rejects them. The error *message text* is not
+/// matched here (the oracle's `tl_spin: …^` banner is a CLI/Phase 9 concern).
+pub fn balanced(uform: &str) -> Result<(), String> {
+    let b = uform.as_bytes();
+    let mut k: i32 = 0;
+    for i in 0..b.len() {
+        let c = b[i];
+        if c != b'(' && c != b')' {
+            continue;
+        }
+        // C reads `uform[i+1]` unconditionally; past the end it sees the NUL
+        // terminator, so the quote exception simply never fires at the last char.
+        if i > 0 {
+            let prev = b[i - 1];
+            let next = b.get(i + 1).copied().unwrap_or(0);
+            if (prev == b'"' && next == b'"') || (prev == b'\'' && next == b'\'') {
+                continue;
+            }
+        }
+        k += if c == b'(' { 1 } else { -1 };
+    }
+    if k != 0 {
+        Err("parentheses not balanced".into())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn id(s: &str) -> Tok {
         Tok::Ident(s.to_string())
+    }
+
+    #[test]
+    fn balanced_accepts_balanced() {
+        for f in ["p", "(p U q)", "[]<>(p && q)", "((a) || (b))", ""] {
+            assert!(balanced(f).is_ok(), "should be balanced: {f:?}");
+        }
+    }
+
+    #[test]
+    fn balanced_rejects_unbalanced() {
+        for f in ["(p", "p)", "((p)", "(p && q", "[]p)", "(((", ")"] {
+            assert!(balanced(f).is_err(), "should be unbalanced: {f:?}");
+        }
+    }
+
+    #[test]
+    fn balanced_quote_exception() {
+        // A paren flanked by matching quotes is literal predicate text and is
+        // not counted (C `tl_balanced` quote exception).
+        assert!(balanced("a\"(\"b").is_ok());
+        assert!(balanced("a'('b").is_ok());
+        assert!(balanced("a\")\"b").is_ok());
+        // Mismatched/one-sided quotes do not trigger the exception.
+        assert!(balanced("a\"(b").is_err());
     }
 
     #[test]

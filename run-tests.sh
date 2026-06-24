@@ -57,6 +57,8 @@ cargo test -p spin-sim --test corpus_sim -- --nocapture 2>&1 \
     | grep -oE "sim corpus: [0-9]+/[0-9]+ match" | sed 's/^/    /'
 cargo test -p spin-pp --test corpus_pp 2>&1 \
     | grep -qE "test result: ok" && echo "    pp corpus: pretty-print matches oracle"
+cargo test -p spin-pangen --test corpus_gen -- --nocapture 2>&1 \
+    | grep -oE "gen corpus (pan\.[a-z]|gen\.txt): [0-9]+/[0-9]+ match" | sed 's/^/    /'
 
 step "4/4 LTL fuzzer (random formulas, oracle differential)"
 if [ "$FUZZ_N" = 0 ]; then

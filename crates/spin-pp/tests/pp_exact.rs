@@ -10,7 +10,7 @@
 use spin_pp::pretty_print;
 
 fn pp(src: &str) -> String {
-    pretty_print(src).expect("pretty_print")
+    pretty_print(src)
 }
 
 #[test]

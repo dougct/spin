@@ -8,13 +8,19 @@
 //! [`spin_lexer`], not the parser or symbol table. Validated byte-for-byte
 //! against the oracle over the corpus (`tests/corpus_pp.rs`).
 
-#![allow(dead_code)]
-
 use spin_lexer::{Lexer, Tok};
 use spin_lexer::{BIT, BYTE, CHAN, INT, MTYPE, SHORT, UNSIGNED, XR, XS};
 
-/// Reformat ProMeLa source the way `spin -pp` does.
-pub fn pretty_print(src: &str) -> Result<String, String> {
+/// yacc token ids that `blip` has no spelling case for, so the oracle prints
+/// `<id?>` (`Src/y.tab.h:33,36`). A non-expanding `select(i:a..b)` and a bare
+/// `1 .. 2` both reach `blip`'s default arm and print these.
+const C_SELECT_TOKEN_ID: i32 = 289;
+const C_DOTDOT_TOKEN_ID: i32 = 292;
+
+/// Reformat ProMeLa source the way `spin -pp` does. Lexer errors are emitted as
+/// part of the returned oracle text (the C path prints them to stdout/stderr), so
+/// there is no error case to surface to the caller.
+pub fn pretty_print(src: &str) -> String {
     Pp::default().run(src)
 }
 
@@ -29,7 +35,7 @@ struct Pp {
 }
 
 impl Pp {
-    fn run(&mut self, src: &str) -> Result<String, String> {
+    fn run(&mut self, src: &str) -> String {
         let mut lx = Lexer::new(src);
         lx.pp_mode = true;
         let mut last = Tok::Eof;
@@ -41,7 +47,7 @@ impl Pp {
                 Err(msg) => {
                     self.out
                         .push_str(&format!("spin: nofilename:{}, Error: {msg}\n", lx.line()));
-                    return Ok(std::mem::take(&mut self.out));
+                    return std::mem::take(&mut self.out);
                 }
             };
             let c = t.tok;
@@ -49,13 +55,17 @@ impl Pp {
                 break;
             }
 
-            // `if`/`do` raise indent below; a non-`::` token right after means a
-            // c_code-style `if` with no options — undo the raise.
+            // `if`/`do` optimistically raise indent (below); if the very next
+            // token is not `::` (an option separator), this was a c_code-style
+            // guard with no options, so undo the raise (mirrors reprosrc.c:322).
+            // A `#` line does not reset `last` (the Preproc branch `continue`s
+            // without updating it), so the rollback still sees the pre-`#`
+            // `if`/`do`.
             if (last == Tok::If || last == Tok::Do) && c != Tok::Sep {
                 self.indent -= 1;
             }
 
-            // tokens that always begin a fresh line
+            // tokens that always begin a fresh line (reprosrc.c:325-330)
             if matches!(
                 c,
                 Tok::CDecl | Tok::CState | Tok::CTrack | Tok::Sep | Tok::Do | Tok::If
@@ -64,7 +74,8 @@ impl Pp {
                 self.purge();
             }
 
-            // `{` begins a line unless it follows a construct that keeps it inline
+            // `{` begins a line unless it follows a construct that keeps it
+            // inline (reprosrc.c:332-337)
             if c == Tok::Char('{')
                 && !matches!(
                     last,
@@ -81,6 +92,7 @@ impl Pp {
             }
 
             // `#` directive line: flush, print verbatim at column 0, continue
+            // (reprosrc.c:339-348)
             if let Tok::Preproc(s) = &c {
                 let oi = self.indent;
                 self.purge();
@@ -88,26 +100,33 @@ impl Pp {
                 self.indent = 0;
                 self.purge();
                 self.indent = oi;
-                last = c;
+                // Do NOT set `last = c` here (mirrors reprosrc.c:347's `continue`,
+                // which bypasses `lastc = c`): the first real token after the `#`
+                // line(s) must still see the pre-`#` `if`/`do` for the rollback
+                // (B1).
                 continue;
             }
 
+            // inter-token spacing (reprosrc.c:350-368)
             if !self.buf.is_empty() && space_between(&last, &c) {
                 self.buf.push(' ');
             }
 
+            // close a block: flush the line, then outdent (reprosrc.c:370-373)
             if matches!(c, Tok::Char('}') | Tok::Od | Tok::Fi) {
                 self.purge();
                 self.indent -= 1;
             }
 
-            self.blip(&c);
+            self.blip(&c); // emit the token's text (reprosrc.c:374)
 
+            // open a block: flush, then indent (reprosrc.c:376-379)
             if matches!(c, Tok::Char('{') | Tok::Do | Tok::If) {
                 self.purge();
                 self.indent += 1;
             }
 
+            // end-of-line tokens: flush the line (reprosrc.c:381-384)
             if matches!(c, Tok::Char('}') | Tok::Break | Tok::Semi | Tok::Else)
                 || (c == Tok::Char(':') && matches!(last, Tok::Name(_)))
             {
@@ -116,12 +135,12 @@ impl Pp {
             last = c;
         }
         self.purge();
-        Ok(std::mem::take(&mut self.out))
+        std::mem::take(&mut self.out)
     }
 
-    /// 3 spaces per indent level (`doindent`).
-    fn indent(&mut self) {
-        for _ in 0..self.indent {
+    /// Emit `n` indent levels (3 spaces each) — `doindent`.
+    fn indent_n(&mut self, n: i32) {
+        for _ in 0..n {
             self.out.push_str("   ");
         }
     }
@@ -133,13 +152,16 @@ impl Pp {
             return;
         }
         if !self.buf.ends_with(':') {
-            if self.buf.starts_with("::") {
-                self.indent -= 1;
-                self.indent();
-                self.indent += 1;
+            // `::` option lines outdent by one. C `purge` does
+            // `indent--; doindent(); indent++` — net-zero to `indent` — so compute
+            // the effective level instead of mutating `self.indent` (S1; the C
+            // net-zero equivalence: do not "simplify" this back to a mutation).
+            let n = if self.buf.starts_with("::") {
+                self.indent - 1
             } else {
-                self.indent();
-            }
+                self.indent
+            };
+            self.indent_n(n);
         }
         let line = std::mem::take(&mut self.buf);
         self.out.push_str(&line);
@@ -159,8 +181,12 @@ impl Pp {
     }
 }
 
-/// True when a space should separate `last` and `c` (the `pretty_print`
-/// adjacency rules; the empty-buffer guard is applied by the caller).
+/// True when a space should separate `last` and `c` — the `pretty_print`
+/// adjacency rules (`reprosrc.c:350-368`); the empty-buffer guard is applied by
+/// the caller. `Snd`/`Rcv` are C's `SND`/`RCV` (so `Snd` covers both send `!` and
+/// boolean `!`, `Rcv` both receive `?` and the conditional `?`). C's raw
+/// `'!'`/`'#'`/`'?'` clauses are intentionally absent here: the lexer never emits
+/// those bare chars to the formatter (see the module-level scope notes).
 fn space_between(last: &Tok, c: &Tok) -> bool {
     use Tok::*;
     // no space *before* these
@@ -271,7 +297,8 @@ fn tok_text(t: &Tok) -> String {
         SetP => "set_priority",
         Show => "show",
         Timeout => "(timeout)",
-        // C maps both trace/notrace to the TRACE token -> "trace".
+        // C maps both trace/notrace to the single TRACE token -> "trace"
+        // (reprosrc.c:278, case TRACE); do not "fix" this to print "notrace".
         Trace | Notrace => "trace",
         Typedef => "typedef",
         Unless => "unless",
@@ -279,10 +306,10 @@ fn tok_text(t: &Tok) -> String {
         Asgn => "=",
         Arrow => "->",
         Sep => "::",
-        // `blip` has no case for these, so the oracle prints `<token-number?>`
-        // (the yacc token id). `select` reaches here only when not expanded.
-        DotDot => "<292?>",
-        Select => "<289?>",
+        // `blip` has no case for these, so the oracle prints `<token-id?>` (the
+        // yacc token id). `select` reaches here only when not expanded.
+        DotDot => return format!("<{C_DOTDOT_TOKEN_ID}?>"),
+        Select => return format!("<{C_SELECT_TOKEN_ID}?>"),
         Incr => "++",
         Decr => "--",
         Eq => "==",
@@ -323,7 +350,7 @@ mod tests {
     fn hello() {
         let src = "init {\n\tprintf(\"passed first test!\\n\")\n}\n";
         assert_eq!(
-            pretty_print(src).unwrap(),
+            pretty_print(src),
             "init\n{\n   printf( \"passed first test!\\n\" ) \n}\n"
         );
     }
@@ -335,7 +362,7 @@ mod tests {
         // capture of `spin -pp` on this input.
         let src = "init { (\n#define X 1\ntimeout ) }\n";
         assert_eq!(
-            pretty_print(src).unwrap(),
+            pretty_print(src),
             "init\n{\n   (\n#define X 1\n   ( (timeout) ) ) \n}\n"
         );
     }
@@ -358,22 +385,47 @@ init
    run P( 2 ) 
 }
 ";
-        assert_eq!(pretty_print(src).unwrap(), expected);
+        assert_eq!(pretty_print(src), expected);
     }
 
     #[test]
     fn preproc_lines_and_char_consts_preserved() {
         // `#` lines kept verbatim at column 0; char consts become their code.
         let src = "#define N 3\nbyte c = 'a';\n";
-        assert_eq!(pretty_print(src).unwrap(), "#define N 3\nbyte c = 97;\n");
+        assert_eq!(pretty_print(src), "#define N 3\nbyte c = 97;\n");
     }
 
     #[test]
     fn timeout_is_parenthesised() {
-        // a bare `timeout` is rewritten to `( (timeout) )` (no space after `::`)
+        // a bare `timeout` is rewritten to `( (timeout) )` (no space after `::`);
+        // exact oracle bytes (note the trailing space after `od`).
         let src = "init { do\n:: timeout -> break\nod }\n";
-        assert!(pretty_print(src)
-            .unwrap()
-            .contains("::( (timeout) )->break"));
+        assert_eq!(
+            pretty_print(src),
+            "init\n{\n   do\n   ::( (timeout) )->break\n   od \n}\n"
+        );
+    }
+
+    #[test]
+    fn preproc_after_if_rolls_back_indent() {
+        // B1: a `#` line between `if` and the next non-`::` token must not reset
+        // `last`, so the c_code-style rollback still fires and `x = 1` lands at
+        // column 0 (exact oracle bytes; note the trailing space after `fi`).
+        let src = "init {\n  if\n#define X 1\n  x = 1\n  fi\n}\n";
+        assert_eq!(
+            pretty_print(src),
+            "init\n{\n   if\n#define X 1\nx = 1\nfi \n}\n"
+        );
+    }
+
+    #[test]
+    fn preproc_after_if_then_sep_no_rollback() {
+        // Guard against over-correcting: when the token after the `#` line IS
+        // `::`, the rollback must not fire (exact oracle bytes).
+        let src = "init {\n  if\n#define X 1\n  :: x = 1\n  fi\n}\n";
+        assert_eq!(
+            pretty_print(src),
+            "init\n{\n   if\n#define X 1\n:: x = 1\nfi \n}\n"
+        );
     }
 }

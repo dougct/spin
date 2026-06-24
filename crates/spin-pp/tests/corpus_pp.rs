@@ -28,12 +28,30 @@ fn pretty_print_matches_oracle_ratchet() {
         };
         total += 1;
         let model = format!("{}/{rel}", root());
-        let golden = fs::read_to_string(format!("{gdir}/{hash}.pp")).unwrap_or_default();
-        let src = fs::read_to_string(Path::new(&model)).unwrap_or_default();
-        if spin_pp::pretty_print(&src).unwrap_or_default() == golden {
+        let golden = fs::read_to_string(format!("{gdir}/{hash}.pp"))
+            .unwrap_or_else(|e| panic!("read golden {hash}.pp: {e}"));
+        let src = fs::read_to_string(Path::new(&model))
+            .unwrap_or_else(|e| panic!("read model {model}: {e}"));
+        let got = spin_pp::pretty_print(&src);
+        if got == golden {
             ok += 1;
+        } else if let Some((n, (g, e))) = got
+            .lines()
+            .zip(golden.lines())
+            .enumerate()
+            .find(|(_, (g, e))| g != e)
+        {
+            eprintln!("MISMATCH {rel} line {}: got {g:?} want {e:?}", n + 1);
+        } else {
+            eprintln!(
+                "MISMATCH {rel}: line count {} vs golden {}",
+                got.lines().count(),
+                golden.lines().count()
+            );
         }
     }
     eprintln!("pp corpus: {ok}/{total} match");
-    assert!(ok >= FLOOR, "pp coverage regressed: {ok} < floor {FLOOR}");
+    // Exact gate: every indexed model must match, and the corpus must not shrink.
+    assert!(total >= FLOOR, "pp corpus shrank: {total} < {FLOOR}");
+    assert_eq!(ok, total, "pp corpus not exact: {ok}/{total} match");
 }

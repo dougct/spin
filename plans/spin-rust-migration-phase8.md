@@ -27,6 +27,15 @@
 | banner line 1 | **1 distinct across all 78** | version is a fixed `const`; **no `__DATE__`/`__TIME__`/timestamp anywhere** |
 | only host/path-varying text | absolute source path + version const | caller passes the same abs path the diff harness uses (as in Phase 7) |
 
+> **Validation applied (2026-06-24).** An independent adversarial review
+> (`plans/spin-rust-migration-phase8-validation.md`; verdict *sound with noted
+> fixes* — 0 Critical / 3 Major / 7 Minor / 4 Nit) reproduced **every** empirical
+> anchor exactly and confirmed all 41 template citations, and surfaced fixes now
+> folded in below — chiefly: merging is **always-on and NOT flag-gateable** (D7),
+> `has_provided → merger=0` for pathfinder.pml (D7b), the `putcode` citation
+> correction (dstep.c:205-312), and several anchor nits. See that report for the
+> full finding list with evidence.
+
 ---
 
 ## 0. Scope reality (read first)
@@ -38,7 +47,7 @@
 ```
 parse (spin.y) → loose_ends() → chanaccess()
   → ana_src(dataflow, merger)   [Src/pangen5.c:713 — FSM analysis & statement merging]
-  → sched()                     [Src/sched.c:619]
+  → sched()                     [Src/sched.c:622]
        └─ if (analyze) gensrc(); [Src/sched.c:651 → Src/pangen2.c:207]
           multi_claims();        [Src/sched.c:602-619 — only stdout besides ltl lines]
 ```
@@ -46,7 +55,10 @@ parse (spin.y) → loose_ends() → chanaccess()
 Core entry point: **`gensrc()`** (`Src/pangen2.c:207`), preceded by **`ana_src()`**
 (`Src/pangen5.c:713`), which annotates the `spin-flow` `Element`/`Sequence` graph
 with data-flow (`dead`/`use`) info and performs **statement merging** that
-materially changes the emitted transition tables. `gensrc` opens five files at
+materially changes the emitted transition tables. (`ana_src` is guarded —
+`main.c:1188-1196` runs it only when `!s_trail && (dataflow||merger) &&
+(!replay||has_code)`; with the defaults on it always runs for `-a`, but keep the
+guard in the Rust structure for when `-S`/replay land — Validation gap 2.) `gensrc` opens five files at
 `Src/pangen2.c:214-218`, creates `pan.p` at `Src/pangen2.c:756-762`, and closes
 `pan.c` after `t_id_lkup` + end marker at `Src/pangen2.c:764-770`. `gen.txt` is the
 captured stdout/stderr (`tools/oracle/capture_golden.sh:33-35`), **not** a pangen
@@ -108,13 +120,19 @@ global/local classification (`I_GLOB`, `AllGlobal`, `Tpe`/`EPT` op-class tags fo
 `settr`'s tpe0/tpe1). These live in `pangen5.c` (`FSM_ANA`/`FSM_MERGER`/`ana_stmnt`/
 `ana_var`) and `pangen2.c` (`Tpe`/`cnt_seq`/`typ_seq`). They are **codegen-only**, so
 they belong in `spin-pangen` (or a shared `spin-flow::ana` module) — **not**
-retro-fit into the simulator.
+retro-fit into the simulator. Note `spin-flow`'s `Element` exposes no
+`dead`/`use`/merge fields today, so this needs **either** adding per-element
+analysis state to `spin-flow` **or** (preferred, to keep `spin-flow` stable) a
+side-table keyed by `ElId` inside `spin-pangen` (Validation gap 3).
 
 ### 0.6 Decisions
 
-- **D1 — Buffer type is `Vec<u8>`, not `String`.** pan.m embeds printf strings (and
-  `%c`/escape/path bytes) that are not guaranteed UTF-8; byte-exactness demands raw
-  bytes. Append via ASCII-only helpers. *(Adopted from codex over Opus's `String`.)*
+- **D1 — Buffer type is `Vec<u8>`, not `String`.** Defensive: C emits the source
+  *path* byte-by-byte (`fprintf("%c", oFname->name[i])`, `pangen2.c:226-234`), and
+  future models could carry non-ASCII literals. (Every *current* golden pan.* is
+  pure ASCII — Validation M1 — so `String` would suffice for the corpus today;
+  `Vec<u8>` removes a latent UTF-8 hazard for ~free.) Append via ASCII-only helpers.
+  *(Adopted from codex.)*
 - **D2 — API:** `generate(program: &spin_ast::Program, model_path: &str) ->
   Result<GeneratedPan, Error>` returning `GeneratedPan { pan_c, pan_h, pan_m, pan_t,
   pan_b, pan_p, gen_txt: Vec<u8> }`. `generate` owns the internal pipeline
@@ -137,11 +155,26 @@ retro-fit into the simulator.
   distinct banner across all 78, no timestamp**.
 - **D6 — Host width is explicit.** `WS`/`G_long`/`G_int` come from C `sizeof`
   (`Src/pangen1.c:85`, `Src/pangen2.c:237-238`); the 64-bit-Linux goldens are
-  **8 / 8 / 4** (`hello.pml/pan.h:7-8,146`). Emit as named consts; document that a
-  cross-arch run needs regenerated goldens.
-- **D7 — `merger=1` and `dataflow=1` are ON** (corpus captured with default flags;
-  some pan.h carry `#define MERGED 1`). Statement merging must be reproduced to match
-  pan.m/.t/.b. `-o3` would disable it — not our case.
+  **8 / 8 / 4** (`hello.pml/pan.h:7-8,146`). `typ2c`/`put_ptype` also key off
+  `sizeof(long)*8` (`pangen1.c:1279`) for bitfield widths — a fourth host-width
+  input (Validation N4). Emit all as named consts; a cross-arch run needs
+  regenerated goldens.
+- **D7 — `merger=1`/`dataflow=1` are ON by default (`main.c:55`) and merging is
+  NOT flag-gateable for byte-identity.** `#define MERGED 1` is emitted
+  *unconditionally* whenever `merger` is on (`pangen2.c:414-415`), so **77/78
+  goldens carry it** (all but pathfinder — see D7b). The merge/flow-lowering pass
+  must therefore be **always-on** (a no-op-capable pass) and land **in or before**
+  Stage E: you cannot turn it off for "simple" models without deleting their
+  `#define MERGED 1` line and changing their transition shape. Even the smallest
+  non-trivial models renumber — ex_1a's pan.m jumps STATE 1→5, ex_4 jumps 22→26;
+  only hello and p95.1 are contiguous. (Validation Major-1.)
+- **D7b — `has_provided` forces `merger=0` (pathfinder.pml).** `main.c:1188-1190`:
+  `if (has_provided && merger) merger = 0;`. The sole corpus model with a `provided`
+  clause is **pathfinder.pml** — therefore the **only** `merger=0` model and the
+  **only `pan.h` without `#define MERGED`**. Compute `has_provided`, set
+  `merger=0`, suppress `#define MERGED`, and skip merging for it; use pathfinder.pml
+  as the dedicated test of this path. (`rtos1.pml`'s "provided" is only a comment —
+  genuine count is 1.) (Validation Major-2.)
 - **D8 — `separate=0`** (no `-S`); `eventmap`/`EVENT_TRACE`, `unless` (0 models),
   `c_code`/`c_expr` (0 models) are **deferred** — but port **branch stubs** so the
   Rust structure stays 1:1 with C and the dead branches are obvious.
@@ -168,9 +201,9 @@ calculator,test_mtype,patterns,leader}.pml/*`. *(Re-open each C block before por
 | H4 | `S_F_MAP` typedef | pangen2.c:457-459 | — | hello/pan.h:129-133 |
 | H5 | per-proctype `_nstatesN`/`minseqN`/`maxseqN`/`_endstateN` | putproc pangen2.c:996-1007 | flow min/max/last | test_mtype/pan.h:135-148 |
 | H6 | `T_ID`/`_T5`/`_T2` | pangen2.c:637-648; tm_predef_np:165-181 | — | hello/pan.h:143-145 |
-| H7 | per-proctype P-structs `typedef struct Pn{…}` + `Air n` | genheader pangen1.c:127-131; put_ptype:990-1048 | sym locals | hello/pan.h:160-179; locals test_mtype/pan.h:167-208 |
+| H7 | per-proctype P-structs `typedef struct Pn{…}` + `Air n` | genheader pangen1.c:127-131; put_ptype pangen1.c:990-1048 | sym locals | hello/pan.h:160-179; locals test_mtype/pan.h:167-208 |
 | H8 | multi-claim `Pclaim`/`NCLAIMS` wrapper struct | genheader pangen1.c:133-175 | — | patterns/pan.h:1039-1051 |
-| H9 | core `Trans`/state-vector/trace types | genheader pangen1.c:194-242 | `Head0`,`Header`,`Header0`,`Head1` | hello/pan.h:193-240 |
+| H9 | core `Trans`/state-vector/trace types | genheader pangen1.c:194-242 | `Head0`,`Header`,`Header0`,`Head1` | hello/pan.h: `Trans`@193, `_Stack`@293, `State`@340-377 (spans past 240) |
 | H10 | queue structs + prototypes | genaddqueue pangen1.c:1370-1423,1592-1604 | `Proto` | patterns/pan.h:1361,1383,1675 |
 | H11 | move-file macros + `NTRANS` | pangen2.c:655-668,689 | — | patterns/pan.h:1269-1271,1687 |
 | H12 | final decls / end guard | pangen2.c:741-750 | `Head1` | tail of every pan.h |
@@ -219,7 +252,7 @@ calculator,test_mtype,patterns,leader}.pml/*`. *(Re-open each C block before por
 |---|---|---|---|
 | M1 | `#define rand pan_rand`/pthread/VERBOSE + switch prologue + generic cases (if-empty/goto-skip/else) | pangen2.c:551-593 | hello/pan.m:1-20 |
 | M2 | per-proctype `/* PROC name */` + per-element `case K: // STATE n - file:line - [text] (tpe)` + `IfNotBlocked` + `reached[..]=1;` + `putstmnt(...)` + `_m=3; goto P999;` | putproc:1009-1025, case_cache:1680-1873, doforward:1528-1578 → putstmnt:2389 | hello/pan.m:22-32; send calculator/pan.m:23-38 |
-| M3 | atomic/d_step wrapper cases | put_sub:1187-1283; putcode `Src/dstep.c:262-402` | atomic/d_step models |
+| M3 | atomic/d_step wrapper cases | put_sub:1187-1283; putcode `Src/dstep.c:205-312` | atomic/d_step models |
 | M4 | merge-chain forward bodies | case_cache:1783-1827; FSM merger pangen5.c | patterns/pan.m |
 | M5 | `np_` predef cases + `#undef rand` + closing `}` | tm_predef_np:165-181; pangen2.c:651-652 | hello/pan.m:33-38 |
 
@@ -330,7 +363,7 @@ generator logic in the same commit.**
 > Use the smallest model exercising each kind. Where a kind needs the `"txt"` field,
 > port the matching `comment`/`comwork` case **in the same step**.
 
-- **8.E0 walker scaffold:** `putproc`(2967→967), `put_seq`(1994), `put_el`/
+- **8.E0 walker scaffold:** `putproc`(967), `put_seq`(1994), `put_el`/
   `case_cache`/`doforward`/`dobackward`(1527-1700), `/* PROC */` headers,
   settable/forward/backward switch open+close (536-600,649-653), `uniq` counter.
   Frame only (no bodies) for one trivial proctype. *Test:* hello pan.t skeleton +
@@ -347,11 +380,11 @@ generator logic in the same commit.**
 | 8.E7 | `.`/BREAK/GOTO/`@` stop (case 0/1 dispatch) | putstmnt:3288-3308; put_el generic 1877-1936 | loops | — |
 | 8.E8 | if/do options: `put_sub`, `T->nxt=settr`, dead-link `#if 0` | put_seq:2018-2071; put_sub:1187 | ex_4 | — |
 | 8.E9 | RUN/SET_P/GET_P/`provided`/priority | putstmnt:2433-2471; genaddproc 274-309; active 147-161,675-685 | leader, priorities, mobile1 | — |
-| 8.E10 | send `'s'` (`qsend`,m_loss,q_full,sorted,rendezvous boq) | putstmnt:~2510-2608 *(reconfirm span)* | calculator | calculator/pan.m:23-38 |
-| 8.E11 | recv `'r'`+poll `'R'` (random, poll-no-side-effect, `_`, `eval`, XU, `Q_has`) + undo (pangen4.c:61-154) | putstmnt:~2609-3109 | calculator, wordcount, leader | **must test D3 shape** (`FOUND_DIVERGENCES.md`) |
+| 8.E10 | send `'s'` (`qsend`,m_loss,q_full,sorted,rendezvous boq) | putstmnt `'s'`@2567 | calculator | calculator/pan.m:23-38 |
+| 8.E11 | recv `'r'`+poll `'R'` (random, poll-no-side-effect, `_`, `eval`, XU, `Q_has`) + undo (pangen4.c:61-154) | putstmnt `'r'`@2671 / `'R'`@3039 | calculator, wordcount, leader | **must test D3 shape** (`FOUND_DIVERGENCES.md`) |
 | 8.E12 | LEN/FULL/EMPTY/NFULL/NEMPTY (+`q_R/S_check` when has_xu) | putstmnt:2508-2565 | ltl_example | — |
 | 8.E13 | remote `'p'`/`'q'`, PC_VAL, ENABLED, NONPROGRESS, GET/SET_P, TIMEOUT | putstmnt:2422-2506, ~3238 | bakery, diskhead (`@CS`) | — |
-| 8.E14 | atomic/d_step status (`ATOM`/`L_ATOM`/`D_ATOM`, `IfNotBlocked` suppression, `patch_atomic` 2092-2118, `mark_seq` 2121-2138, `put_escp` 1165-1183, `putcode` dstep.c:262-402) | put_sub/put_seq | atomic/d_step models (33/1) | generated C must compile |
+| 8.E14 | atomic/d_step status (`ATOM`/`L_ATOM`/`D_ATOM`, `IfNotBlocked` suppression, `patch_atomic` 2092-2118, `mark_seq` 2121-2138, `put_escp` 1165-1183, `putcode` dstep.c:205-312) | put_sub/put_seq | atomic/d_step models (33/1) | generated C must compile |
 - **8.E15 `comment`/`comwork` parity sweep:** full switch (`pangen3.c:286-538`) +
   `sr_mesg`/`symbolic` (mtype names) so all `"txt"`/`// STATE` strings are exact.
   Sub-steps mirror E1-E14.
@@ -369,11 +402,14 @@ generator logic in the same commit.**
   the merged shape + `#define MERGED 1`. **Attack via an internal FSM-state debug
   dump** compared to pan.m case order before full `patterns.pml`. *Test:* a merged-
   golden model; diff full pan.m/.t. *Commit:* merger parity.
-> **Sequencing (key de-risk):** the 4 trivial-merge models — **hello, p95.1, ex_1a,
-> ex_4** — have ~no merge chains, so Stage E reaches them **without** F. Nail E1-E7
-> on those first; **gate merging behind the `merger` flag** so simple models can't
-> regress; then land F and re-attack do-loop/chan/atomic models. If a Stage E diff
-> fails only on merged models, defer that model to the ratchet and revisit post-F.
+> **Sequencing (corrected — Validation Major-1):** merging is **NOT flag-gateable**
+> (D7) — `#define MERGED 1` is unconditional and even ex_1a/ex_4 renumber
+> (STATE 1→5, 22→26). Implement the merge/flow-lowering as an **always-on,
+> no-op-capable** pass and land it **in or before** Stage E. Exercise it first as a
+> **no-op** on the contiguous models (hello, p95.1), then validate the light
+> renumbering on ex_1a/ex_4, before the heavier do-loop/chan/atomic models. Do
+> **not** promise Stage E reaches any model "without F." The sole `merger=0` path
+> (pathfinder.pml, D7b) is the exception that skips merging and the `#define`.
 
 ### Stage G — pan.c gen* sections (parallelizable — independent contiguous regions)
 | Step | Section | C source | Template |
@@ -431,9 +467,14 @@ Two new gates, added **without** editing the oracle/goldens/MANIFEST:
    PAN_B}` consts, each `assert!(ok >= FLOOR)`, raised as coverage grows. Report via
    `eprintln!("gen corpus pan.X: K/78 match")`.
 2. **Shell file gate** — extend `tools/oracle/diff_run.sh` (today its `gen` mode
-   diffs only pan.c, line :28) with a **`gen-all`** mode that diffs gen.txt + all six
-   pan.* against the golden dir, plus `gen-file:<name>`/`SPIN_GEN_FILE=pan.m` for
-   focused debugging; extend `diff_all.sh` usage to accept `gen-all`.
+   diffs only pan.c, line :28, and discards stdout) with a **`gen-all`** mode that
+   diffs gen.txt + all six pan.* against the golden dir, plus
+   `gen-file:<name>`/`SPIN_GEN_FILE=pan.m` for focused debugging; extend
+   `diff_all.sh` to accept `gen-all`. **Mechanics (Validation M5):** capture the
+   candidate's stdout+stderr to compare against `gen.txt` (mirror
+   `capture_golden.sh:34` `> gen.txt 2>&1`) and `rm -f pan.pre _spin_nvr.tmp` after
+   each run (capture removes both, line :35) so transient files don't pollute the
+   diff.
 3. **Verdict gate** — Stage J (`diff_gen_compile.sh` + `compile_verifier.rs`
    `#[ignore]`), runnable via `cargo test -- --ignored`; promoted in `run-tests.sh`
    only when stable (it compiles 78 C files).
@@ -441,7 +482,7 @@ Two new gates, added **without** editing the oracle/goldens/MANIFEST:
 **`run-tests.sh`** (append under the "headline corpus gates" block, ~lines 55-59):
 ```sh
 cargo test -p spin-pangen --test corpus_gen -- --nocapture 2>&1 \
-  | grep -oE "gen corpus pan\.[a-z]: [0-9]+/[0-9]+ match" | sed 's/^/    /'
+  | grep -oE "gen corpus (pan\.[a-z]|gen\.txt): [0-9]+/[0-9]+ match" | sed 's/^/    /'
 ```
 Keep the verdict gate behind `--ignored` (CI runs it separately, like master Step
 8.7/10.2). Do **not** make `run-tests.sh` `cc` all 78 by default until Step 8.J1 is
@@ -450,8 +491,9 @@ stable.
 **Ratchet path** (feature counts: chan 42, mtype 26, atomic 33, ltl 18, typedef 3,
 d_step 1, unless 0, c_code 0):
 1. `pan.p` (78) + `gen.txt` (78) — Stages A/B.
-2. 6 files for the **4 trivial models** (hello, p95.1, ex_1a, ex_4) — Stages C-E, **no
-   merging**.
+2. 6 files for hello + p95.1 (contiguous STATE numbering — the always-on merge pass
+   runs as a no-op here), then ex_1a + ex_4 (light renumbering) — Stages C-E with
+   the merge/flow-lowering landed. *(Not "no merging" — Validation Major-1.)*
 3. + single-proctype no-chan (bakery, ex_3a/b/c, life, loops…) — ASGN/assert/guard/
    goto/do (E + F merging).
 4. + chan (42) — send/recv/poll/len-full (E10-E12).
@@ -464,9 +506,14 @@ d_step 1, unless 0, c_code 0):
 
 - **Hardest sub-area: Stage E + F (transition tables under merging)** — pan.m/.t/.b
   are the most model-specific (78/77/73 distinct); merging makes case numbers, STATE
-  comments, and `#if 0` dead-links non-obvious. *First attack:* trivial-merge models
-  first, gate merging behind `merger`, build an internal FSM-state debug dump, cross-
-  check `// STATE N` against Phase-7's `(state N)` (shared `seqno`).
+  comments, and `#if 0` dead-links non-obvious. *First attack:* implement the
+  merge/flow-lowering as an **always-on no-op-capable** pass (D7 — it is NOT
+  flag-gateable); validate it as a no-op on hello/p95.1, then on ex_1a/ex_4's
+  renumbering, before heavier models; build an internal FSM-state debug dump;
+  cross-check `// STATE N` against Phase-7's `(state N)` — they share `seqno`, and
+  the **78/78 sim gate already proves that numbering correct for every corpus
+  model**, so this risk is lower for the corpus than its raw distinct-file size
+  suggests (Validation gap 4).
 - **Ordering-sensitive emission (D3).** Five fds written interleaved in `gensrc`/
   `putproc`/`put_el`; order *within* each file is load-bearing, and shared counters
   (`uniq`/`Unique`/`Pid_nr`/`multi_oval`/source skip lists) must advance in C's
@@ -480,7 +527,9 @@ d_step 1, unless 0, c_code 0):
   `Element` positions D3 implicates — add D3-shaped section tests before ratcheting
   receive-heavy models.
 - **Else/IO diagnostic (D4).** If `spin -a` emits the "dubious else with i/o"
-  diagnostic for a model, it lands in `gen.txt` — capture it.
+  diagnostic for a model, it lands in `gen.txt` — capture it. (Verified absent in
+  the current corpus — Validation gap 6 — so it is not a gate risk today; a future
+  model addition could surface it.)
 - **Abs path & version (D5), host width (D6).** Only host/path-varying text; caller
   passes the canonical abs path; version is a const; widths are 8/8/4. Document
   goldens must be regenerated on relocation/cross-arch. Don't commit normalized
@@ -518,7 +567,8 @@ Rough calendar (single engineer, from codex): ~8-12 weeks; merger+multi-claim is
 biggest single block (~2-3 weeks).
 
 **Recommended order:** 8.0 → 8.1 (pan.p win) → 8.2 (gen.txt win) → 8.3-8.8 (pan.h/.c
-frame) → **8.E0 + E1-E7 on the 4 trivial models** → 8.F1/8.F2 → finish E8-E16 on
+frame) → **8.E0 + a minimal always-on merge/flow-lowering pass + E1-E7, no-op on
+hello/p95.1 then renumbering ex_1a/ex_4** → finish E8-E16 + 8.F1/8.F2 refinements on
 do-loop/chan/atomic → Stage G (parallel) → 8.H1 → 8.I → 8.J. Ratchet FLOORs up every
 step.
 
@@ -561,7 +611,7 @@ differed, this plan chose:
 | Stage structure | named Stages 0/A/B/C/D/E(E0-E16)/F/G/H/I/J | Opus |
 | Per-kind step table + smallest-model exemplars | merged; enriched with codex golden-line anchors (e.g. calculator/pan.m:23-38) | both |
 | Template array table | complete `name@line` listing | codex |
-| Merger sequencing | trivial-merge models first + gate behind `merger` flag | Opus |
+| Merger sequencing | always-on no-op-capable pass in/before Stage E (NOT flag-gated — Validation Major-1); pathfinder.pml is the sole `merger=0` path (D7b) | Opus + validation |
 | Merger attack | internal FSM-state debug dump before patterns.pml | codex |
 | Gates | rust `corpus_gen.rs` ratchet **+** `diff_run.sh gen-all` extension **+** verdict gate | Opus + codex |
 | Empirical anchors | pan.p invariant, version const, distinct-file counts, ./pan determinism — **all independently re-verified here** | Opus (verified) |

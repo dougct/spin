@@ -14,6 +14,35 @@ fn name(s: &str) -> Tok {
     Tok::Name(s.to_string())
 }
 
+/// Lex `src` in `pp_mode` (the `spin -pp` path), dropping the trailing `Eof`.
+fn pp_toks(src: &str) -> Vec<Tok> {
+    let mut lx = Lexer::new(src);
+    lx.pp_mode = true;
+    let mut out = Vec::new();
+    loop {
+        let (t, _) = lx.pull().unwrap();
+        if t.tok == Tok::Eof {
+            break;
+        }
+        out.push(t.tok);
+    }
+    out
+}
+
+#[test]
+fn timeout_wraps_after_preproc_line_in_pp_mode() {
+    // A `#` line between `(` and `timeout` must NOT suppress the
+    // `timeout` -> `( timeout )` rewrite: after the directive `last_tok` is
+    // `Preproc`, not `(` (C sets `last_token = PREPROC`), so the oracle (and now
+    // the port) wraps it as `( timeout )`.
+    let t = pp_toks("init { (\n#define X 1\ntimeout ) }\n");
+    let i = t.iter().position(|x| matches!(x, Tok::Preproc(_))).unwrap();
+    assert_eq!(
+        &t[i + 1..i + 4],
+        &[Tok::Char('('), Tok::Timeout, Tok::Char(')')]
+    );
+}
+
 #[test]
 fn keywords_and_types() {
     assert_eq!(toks("proctype"), [Tok::Proctype]);

@@ -329,6 +329,18 @@ mod tests {
     }
 
     #[test]
+    fn timeout_wraps_after_preproc_line() {
+        // A `#` line between `(` and `timeout` must not suppress the
+        // `timeout` -> `( timeout )` rewrite (lexer B1). Byte-for-byte oracle
+        // capture of `spin -pp` on this input.
+        let src = "init { (\n#define X 1\ntimeout ) }\n";
+        assert_eq!(
+            pretty_print(src).unwrap(),
+            "init\n{\n   (\n#define X 1\n   ( (timeout) ) ) \n}\n"
+        );
+    }
+
+    #[test]
     fn proctype_if_with_indent_and_spacing() {
         let src = "byte x = 1;\nproctype P(byte a) {\n  if\n  :: x > 0 -> x++\n  :: else -> x = 0\n  fi\n}\ninit { run P(2) }\n";
         let expected = "\

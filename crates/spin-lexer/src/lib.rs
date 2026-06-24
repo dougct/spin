@@ -147,6 +147,24 @@ impl Lexer {
         Ok(self.pull()?.0)
     }
 
+    /// Finalize a freshly-scanned token: build the [`Token`] (carrying the current
+    /// `file`) and record it as `last_tok`. C `lex()` sets `last_token` on every
+    /// return *except* the raw `EOF`, and the `timeout`-after-`(` rewrite keys off
+    /// it — so every fresh-token return in [`Self::pull`] goes through here
+    /// (notably the `pp_mode` `#` path, which previously skipped the update). `nl`
+    /// (a preceding-newline was seen) is threaded through unchanged.
+    fn emit(&mut self, tok: Tok, line: u32, nl: bool) -> (Token, bool) {
+        self.last_tok = tok.clone();
+        (
+            Token {
+                tok,
+                line,
+                file: self.file.clone(),
+            },
+            nl,
+        )
+    }
+
     /// Like [`Self::next_tok`] but also reports whether at least one newline was
     /// skipped before the token. The parser uses that flag to drive automatic
     /// semicolon insertion (a newline between statements becomes a `SEMI`).
@@ -196,14 +214,12 @@ impl Lexer {
                         if self.pp_mode {
                             let line = self.line;
                             let text = self.read_hash_line_text();
-                            return Ok((
-                                Token {
-                                    tok: Tok::Preproc(text),
-                                    line,
-                                    file: self.file.clone(),
-                                },
-                                nl,
-                            ));
+                            // Via `emit` so `last_tok` becomes `Preproc` (C sets
+                            // `last_token = PREPROC`). Previously this bypassed the
+                            // update, so a `#` line between `(` and `timeout` left
+                            // `last_tok == '('` and wrongly suppressed the
+                            // `timeout`->`( timeout )` rewrite (B1).
+                            return Ok(self.emit(Tok::Preproc(text), line, nl));
                         }
                         nl |= self.skip_hash_line();
                     }
@@ -233,25 +249,10 @@ impl Lexer {
                     line,
                     file: self.file.clone(),
                 });
-                self.last_tok = Tok::Char('(');
-                return Ok((
-                    Token {
-                        tok: Tok::Char('('),
-                        line,
-                        file: self.file.clone(),
-                    },
-                    nl,
-                ));
+                // C sets `last_token = '('` here (the returned `(`), not `timeout`.
+                return Ok(self.emit(Tok::Char('('), line, nl));
             }
-            self.last_tok = tok.clone();
-            return Ok((
-                Token {
-                    tok,
-                    line,
-                    file: self.file.clone(),
-                },
-                nl,
-            ));
+            return Ok(self.emit(tok, line, nl));
         }
     }
 

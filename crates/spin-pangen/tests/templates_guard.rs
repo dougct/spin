@@ -1,0 +1,40 @@
+//! Guard: the committed `src/templates.rs` must match what
+//! `tools/transcribe_templates.py` re-extracts from `Src/pangen*.h`. This catches
+//! silent drift between the ported template consts and the frozen C source even
+//! if the goldens predate that source (plan §2, Step 8.1c). The byte-exact corpus
+//! gate already checks templates against the *goldens*; this checks them against
+//! the *source* arrays. Skips gracefully when python3 is unavailable.
+
+use std::path::Path;
+use std::process::Command;
+
+fn root() -> String {
+    format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn templates_match_pangen_headers() {
+    let root = root();
+    let tool = format!("{root}/tools/transcribe_templates.py");
+    if !Path::new(&tool).exists() {
+        eprintln!("skipping: no {tool}");
+        return;
+    }
+    let out = match Command::new("python3")
+        .arg(&tool)
+        .arg("--check")
+        .current_dir(&root)
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("skipping: python3 unavailable: {e}");
+            return;
+        }
+    };
+    assert!(
+        out.status.success(),
+        "templates.rs is stale vs Src/pangen*.h; run tools/transcribe_templates.py\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

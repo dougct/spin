@@ -91,3 +91,15 @@ fn const_expr_array_bound_folds() {
     );
     assert_eq!(out, "      v=7\n1 process created\n");
 }
+
+// S1p1 (integration): inline parameter substitution reaches the `for` loop var
+// AND its range bounds (previously the loop var was never substituted).
+#[test]
+fn inline_for_substitutes_var_and_range() {
+    let out = run(
+        "inlfor.pml",
+        "inline loop3(v, lo, hi) { for (v : lo .. hi) { printf(\"n=%d\\n\", v) } }\n\
+         init { byte i; loop3(i, 1, 3) }\n",
+    );
+    assert_eq!(out, "      n=1\n      n=2\n      n=3\n1 process created\n");
+}

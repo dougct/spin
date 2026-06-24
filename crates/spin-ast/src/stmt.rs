@@ -115,8 +115,8 @@ pub enum StepKind {
     Xu { is_send: bool, chans: Vec<VarRef> },
 }
 
-// Equality ignores `line` so structural comparisons (and tests) are unaffected
-// by source positions.
+// Equality ignores the source location (`line` and `file`) so structural
+// comparisons (and tests) are unaffected by source positions.
 impl PartialEq for Step {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind

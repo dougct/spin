@@ -251,8 +251,12 @@ impl Parser {
     /// receive-poll `?[args]` / `??[args]`.
     fn name_or_recv_poll(&mut self) -> Result<Expr, String> {
         let chan = self.cmpnd()?;
-        // remote label reference `proc[index]@label`
-        if *self.peek() == Tok::Char('@') {
+        // Remote label reference `PNAME[index]@label` — `spin.y:866-871` allows
+        // `@` only after a `PNAME`/`PNAME[expr]`, never a compound `a.b@L`, so
+        // reject a `.field` LHS (B10p2). We do NOT also gate on the name being a
+        // declared proctype: `parse_ltl` (used for LTL bodies) is context-free and
+        // has no symbol table, so `P@label` inside an `ltl {}` must still parse.
+        if *self.peek() == Tok::Char('@') && chan.field.is_none() {
             self.bump();
             let label = self.name()?;
             return Ok(Expr::RemoteLabel {

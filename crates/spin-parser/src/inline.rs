@@ -192,10 +192,21 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
                 subst_seq(o, map);
             }
         }
-        Stmt::Atomic(b, _, _)
-        | Stmt::DStep(b, _, _)
-        | Stmt::Block(b, _, _)
-        | Stmt::For { body: b, .. } => subst_seq(b, map),
+        Stmt::Atomic(b, _, _) | Stmt::DStep(b, _, _) | Stmt::Block(b, _, _) => subst_seq(b, map),
+        // `for (var : lo .. hi)` / `for (var in src)` — substitute the loop var,
+        // the range, and the body together (S1p1: previously split across the
+        // match and a trailing `if let`, and the loop var was never substituted).
+        Stmt::For { var, range, body } => {
+            subst_varref(var, map);
+            match range {
+                ForRange::In(vr) => subst_varref(vr, map),
+                ForRange::Range(lo, hi) => {
+                    subst_expr(lo, map);
+                    subst_expr(hi, map);
+                }
+            }
+            subst_seq(body, map);
+        }
         Stmt::Unless { body, escape } => {
             subst_stmt(body, map);
             subst_stmt(escape, map);
@@ -207,21 +218,6 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
             subst_expr(to, map);
         }
         _ => {}
-    }
-    // `for (var in chan)` etc. have their range referencing a var.
-    if let Stmt::For {
-        range: ForRange::In(vr),
-        ..
-    } = s
-    {
-        subst_varref(vr, map);
-    } else if let Stmt::For {
-        range: ForRange::Range(lo, hi),
-        ..
-    } = s
-    {
-        subst_expr(lo, map);
-        subst_expr(hi, map);
     }
 }
 

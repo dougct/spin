@@ -1157,3 +1157,21 @@ fn fold_const_wraps_and_handles_unary() {
     // div/mod by zero -> None (not a panic)
     assert_eq!(fold_const(&Expr::Bin(BinOp::Div, k(5), k(0))), None);
 }
+
+// ---- remote-label gating (B10p2): `@` only after a bare proc name ----
+
+#[test]
+fn remote_label_rejects_compound_lhs() {
+    use crate::parse_expr;
+    // `P@L` (bare name) is a remote-label ref...
+    assert!(matches!(
+        parse_expr("P@L").unwrap(),
+        Expr::RemoteLabel { .. }
+    ));
+    assert!(matches!(
+        parse_expr("P[2]@L").unwrap(),
+        Expr::RemoteLabel { .. }
+    ));
+    // ...but `a.b@L` is not (the `@` has no bare PNAME) -> parse error.
+    assert!(parse_expr("a.b@L").is_err());
+}

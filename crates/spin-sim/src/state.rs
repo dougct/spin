@@ -187,10 +187,20 @@ impl Runtime {
         rt.templates = flow
             .procs
             .iter()
-            .map(|pe| ProcTemplate {
-                locals: local_cells(prog, &pe.name, pe.kind),
-                params: proc_params(prog, &pe.name, pe.kind),
-                inits: proc_local_inits(prog, &pe.name, pe.kind),
+            .map(|pe| {
+                let mut locals = local_cells(prog, &pe.name, pe.kind);
+                // Synthetic `for (x in …)` counter temps introduced by flow
+                // lowering: register them as plain INT locals.
+                for name in &pe.synth_locals {
+                    locals
+                        .entry(name.clone())
+                        .or_insert_with(|| Cell::new(spin_sym::INT, 0, 1));
+                }
+                ProcTemplate {
+                    locals,
+                    params: proc_params(prog, &pe.name, pe.kind),
+                    inits: proc_local_inits(prog, &pe.name, pe.kind),
+                }
             })
             .collect();
 
@@ -505,11 +515,7 @@ fn stmt_has_priority(s: &Stmt) -> bool {
         Stmt::Assign(v, e) => v.name == "_priority" || expr_has_priority(e),
         Stmt::Incr(v) | Stmt::Decr(v) => v.name == "_priority",
         Stmt::Send { args, .. } => args.iter().any(expr_has_priority),
-        Stmt::Recv { args, .. } => args.iter().any(|a| match a {
-            spin_ast::RecvArg::Eval(e) => expr_has_priority(e),
-            spin_ast::RecvArg::Var(v) => v.name == "_priority",
-            spin_ast::RecvArg::Const(_) => false,
-        }),
+        Stmt::Recv { args, .. } => args.iter().any(recvarg_has_priority),
         Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_has_priority(e),
         Stmt::Print { args, .. } => args.iter().any(expr_has_priority),
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
@@ -535,12 +541,17 @@ fn expr_has_priority(e: &Expr) -> bool {
         Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) => expr_has_priority(x),
         Expr::Cond(c, t, f) => expr_has_priority(c) || expr_has_priority(t) || expr_has_priority(f),
         Expr::Len(v) | Expr::Probe(_, v) => v.name == "_priority",
-        Expr::Recv { args, .. } => args.iter().any(|a| match a {
-            spin_ast::RecvArg::Eval(e) => expr_has_priority(e),
-            spin_ast::RecvArg::Var(v) => v.name == "_priority",
-            spin_ast::RecvArg::Const(_) => false,
-        }),
+        Expr::Recv { args, .. } => args.iter().any(recvarg_has_priority),
         Expr::RemoteLabel { index, .. } => index.as_deref().is_some_and(expr_has_priority),
         _ => false,
+    }
+}
+
+/// Does a receive argument read/bind `_priority`? (`?<…>`/`?` arg form.)
+fn recvarg_has_priority(a: &spin_ast::RecvArg) -> bool {
+    match a {
+        spin_ast::RecvArg::Eval(e) => expr_has_priority(e),
+        spin_ast::RecvArg::Var(v) => v.name == "_priority",
+        spin_ast::RecvArg::Const(_) => false,
     }
 }

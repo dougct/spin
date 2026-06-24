@@ -278,7 +278,15 @@ mod tests {
             .flow
             .els
             .iter()
-            .position(|e| matches!(e.node, spin_flow::ElNode::Branch(spin_flow::BranchKind::If)))
+            .position(|e| {
+                matches!(
+                    e.node,
+                    spin_flow::ElNode::Branch {
+                        kind: spin_flow::BranchKind::If,
+                        ..
+                    }
+                )
+            })
             .unwrap();
         let chosen = s.select_option(0, branch).unwrap();
         // option index 1 is `x = 2`; execute it and check.
@@ -337,7 +345,15 @@ mod tests {
             .flow
             .els
             .iter()
-            .position(|e| matches!(e.node, spin_flow::ElNode::Branch(spin_flow::BranchKind::If)))
+            .position(|e| {
+                matches!(
+                    e.node,
+                    spin_flow::ElNode::Branch {
+                        kind: spin_flow::BranchKind::If,
+                        ..
+                    }
+                )
+            })
             .unwrap();
         // x is 0, so the guard `x>0` fails and `else` is chosen: the chosen
         // option's first element is the `else` node, and its successor is `x=7`.

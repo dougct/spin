@@ -34,6 +34,7 @@ pub fn build(prog: &Program) -> FlowGraph {
     for unit in &prog.0 {
         match unit {
             Unit::Proc(p) => {
+                let t0 = b.for_temp;
                 let body = b.build_body(&p.body, p.end_line, p.end_file.clone());
                 let active = match &p.active {
                     Some(e) => const_or(e, 1),
@@ -46,9 +47,11 @@ pub fn build(prog: &Program) -> FlowGraph {
                     active,
                     priority: if p.priority == 0 { 1 } else { p.priority },
                     provided: p.provided.as_deref().cloned(),
+                    synth_locals: synth_local_names(t0, b.for_temp),
                 });
             }
             Unit::Init(i) => {
+                let t0 = b.for_temp;
                 let body = b.build_body(&i.body, i.end_line, i.end_file.clone());
                 b.g.procs.push(ProcEntry {
                     name: ":init:".into(),
@@ -57,9 +60,11 @@ pub fn build(prog: &Program) -> FlowGraph {
                     active: 1,
                     priority: if i.priority == 0 { 1 } else { i.priority },
                     provided: None,
+                    synth_locals: synth_local_names(t0, b.for_temp),
                 });
             }
             Unit::Never(n) => {
+                let t0 = b.for_temp;
                 let body = b.build_body(&n.body, n.end_line, n.end_file.clone());
                 b.g.procs.push(ProcEntry {
                     name: n.name.clone().unwrap_or_else(|| ":never:".into()),
@@ -68,6 +73,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     active: 0,
                     priority: 1,
                     provided: None,
+                    synth_locals: synth_local_names(t0, b.for_temp),
                 });
             }
             _ => {}
@@ -79,6 +85,17 @@ pub fn build(prog: &Program) -> FlowGraph {
 /// Fold a constant `active`/priority expression to its value, else `dflt`.
 fn const_or(e: &spin_ast::Expr, dflt: i32) -> i32 {
     spin_ast::fold_const(e).unwrap_or(dflt)
+}
+
+/// Canonical name of the `for (x in …)` counter temp numbered `n`.
+fn for_temp_name(n: i32) -> String {
+    format!("_f0r_t3mp{n}")
+}
+
+/// Names of the synthetic locals created while building one body — the
+/// `for (x in …)` counter temps allocated in `[t0, t1)`.
+fn synth_local_names(t0: i32, t1: i32) -> Vec<String> {
+    (t0..t1).map(for_temp_name).collect()
 }
 
 fn collect_array_lens(prog: &Program) -> HashMap<String, i32> {
@@ -338,7 +355,8 @@ struct Builder {
     /// state so the remote reference can observe that control point.
     remote_labels: HashSet<String>,
     /// Counter for synthetic `_f0r_t3mpN` locals introduced when lowering
-    /// `for (x in chan)`; the simulator's `setval` recognizes the same prefix.
+    /// `for (x in chan)`; the names are recorded on each `ProcEntry`
+    /// (`synth_locals`) so the runtime can register them as INT locals.
     for_temp: i32,
 }
 
@@ -396,9 +414,8 @@ impl Builder {
     /// immutable at run time).
     fn loose_ends(&mut self, start: usize) {
         for i in start..self.g.els.len() {
-            if let ElNode::Seq(_) = self.g.els[i].node {
+            if let ElNode::Seq { body, .. } = self.g.els[i].node {
                 let cont = self.g.els[i].nxt;
-                let body = self.g.els[i].sub[0];
                 if let Some(last) = self.g.seqs[body].last {
                     if self.g.els[last].nxt.is_none() {
                         self.g.els[last].nxt = cont;
@@ -604,8 +621,10 @@ impl Builder {
         // Guard (the `if`/`do` line), then `.` join target (the next line).
         self.cur_line = line;
         self.cur_file = file;
-        let guard = self.new_el(ElNode::Branch(kind));
-        self.g.els[guard].sub = opt_seqs.clone();
+        let guard = self.new_el(ElNode::Branch {
+            kind,
+            options: opt_seqs.clone(),
+        });
         self.cur_line = next;
         self.cur_file = next_file;
         let target = self.new_el(ElNode::Nop);
@@ -643,8 +662,10 @@ impl Builder {
         let normal = self.build_operand_seq(body);
         let esc = self.build_operand_seq(escape);
 
-        let guard = self.new_el(ElNode::Unless);
-        self.g.els[guard].sub = vec![normal, esc];
+        let guard = self.new_el(ElNode::Unless {
+            normal,
+            escape: esc,
+        });
         let target = self.new_el(ElNode::Nop);
 
         // Both sequences flow to the join target when they complete.
@@ -680,7 +701,7 @@ impl Builder {
     }
 
     /// Wire escape sequence `esc` into every element of normal sequence `normal`
-    /// (and recursively into their `sub` options), in LIFO order
+    /// (and recursively into their child subsequences), in LIFO order
     /// (`attach_escape`/`escape_el`). Walks `frst..=extent` so it does not run
     /// past the join target appended later.
     fn attach_escape(&mut self, normal: SeqId, esc: SeqId) {
@@ -689,7 +710,7 @@ impl Builder {
         while let Some(f) = cur {
             if !self.g.els[f].esc.contains(&esc) {
                 self.g.els[f].esc.insert(0, esc);
-                for s in self.g.els[f].sub.clone() {
+                for s in crate::model::child_seqs(&self.g.els[f].node) {
                     self.attach_escape(s, esc);
                 }
             }
@@ -755,7 +776,7 @@ impl Builder {
             }
         }
 
-        let tmp = VarRef::scalar(format!("_f0r_t3mp{}", self.for_temp));
+        let tmp = VarRef::scalar(for_temp_name(self.for_temp));
         self.for_temp += 1;
         let init = Stmt::Assign(tmp.clone(), Box::new(Expr::Const(0)));
         let entry = self.build_stmt(&init, seq).unwrap();
@@ -816,7 +837,9 @@ impl Builder {
         );
         // `for_body(..., with_else=0)` numbers the body before the break, but
         // links the break option first in the DO option list.
-        self.g.els[guard_el].sub.swap(0, 1);
+        if let ElNode::Branch { options, .. } = &mut self.g.els[guard_el].node {
+            options.swap(0, 1);
+        }
         entry
     }
 
@@ -853,8 +876,10 @@ impl Builder {
         let body_id = self.g.add_seq(body_seq);
         self.cur_line = wrapper_line;
         self.cur_file = wrapper_file;
-        let wrapper = self.new_el(ElNode::Seq(kind));
-        self.g.els[wrapper].sub = vec![body_id];
+        let wrapper = self.new_el(ElNode::Seq {
+            kind,
+            body: body_id,
+        });
         self.append(seq, wrapper);
         wrapper
     }

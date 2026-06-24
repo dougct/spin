@@ -269,14 +269,6 @@ impl<'a> Sim<'a> {
             self.rt.procs[pid].priority = v as i64;
             return;
         }
-        if vr.name.starts_with("_f0r_t3mp") && !self.rt.procs[pid].locals.contains_key(&vr.name) {
-            self.rt
-                .procs
-                .get_mut(pid)
-                .unwrap()
-                .locals
-                .insert(vr.name.clone(), crate::Cell::new(spin_sym::INT, 0, 1));
-        }
         let idx = match self.var_slot_count(pid, vr) {
             // Out-of-bounds write reports the indexing error and is suppressed.
             Some(nel) => match self.check_index(pid, vr, nel) {
@@ -537,17 +529,18 @@ impl<'a> Sim<'a> {
     /// completes a handshake (blocking if no receiver is ready), a sorted send
     /// (`!!`) inserts keeping the queue ordered, and a plain send appends FIFO
     /// (blocking if the queue is full).
-    fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
-        let q = self.getval(pid, chan);
-        let (full, rendez, fields, users) = match self.rt.channel(q) {
-            Some(c) => (
-                c.is_full(),
-                c.is_rendezvous(),
-                c.fields.clone(),
-                c.field_user_types.clone(),
-            ),
-            None => return Exec::Blocked,
-        };
+    /// Flatten a send's arguments into one row of width-masked field values,
+    /// matching the channel's declared layout. A `STRUCT` field whose argument is
+    /// a struct variable expands to that struct's scalar leaves (each masked to
+    /// its own type); every other argument is evaluated and masked to its field
+    /// type. Evaluation order (and thus RNG/side-effect order) is left-to-right.
+    fn build_message(
+        &mut self,
+        pid: usize,
+        fields: &[i32],
+        users: &[Option<String>],
+        args: &[Expr],
+    ) -> Vec<i32> {
         let mut msg = Vec::new();
         for (i, e) in args.iter().enumerate() {
             let code = fields.get(i).copied().unwrap_or(spin_sym::INT);
@@ -566,6 +559,21 @@ impl<'a> Sim<'a> {
             let v = self.eval(pid, e) as i32;
             msg.push(spin_sym::cast_val(code, v, 0).0);
         }
+        msg
+    }
+
+    fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
+        let q = self.getval(pid, chan);
+        let (full, rendez, fields, users) = match self.rt.channel(q) {
+            Some(c) => (
+                c.is_full(),
+                c.is_rendezvous(),
+                c.fields.clone(),
+                c.field_user_types.clone(),
+            ),
+            None => return Exec::Blocked,
+        };
+        let msg = self.build_message(pid, &fields, &users, args);
 
         if rendez {
             // Offer the message, then look for a matching receiver; withdraw it
@@ -927,7 +935,10 @@ impl<'a> Sim<'a> {
     /// the executable options; `else` is executable only when no other option
     /// is (`eval_sub`, `run.c:85-218`). Returns `None` if none are executable.
     pub fn select_option(&mut self, pid: usize, el: usize) -> Option<usize> {
-        let opt_seqs = self.flow.els[el].sub.clone();
+        let opt_seqs = match &self.flow.els[el].node {
+            ElNode::Branch { options, .. } => options.clone(),
+            _ => return None,
+        };
         let mut executable: Vec<usize> = Vec::new(); // option-sequence ids
         let mut else_opt: Option<SeqId> = None;
         for &os in &opt_seqs {
@@ -987,9 +998,8 @@ impl<'a> Sim<'a> {
                     };
                     n
                 }
-                ElNode::Unless => {
-                    let normal = self.flow.els[e].sub[0];
-                    return match self.flow.seqs[normal].frst {
+                ElNode::Unless { normal, .. } => {
+                    return match self.flow.seqs[*normal].frst {
                         Some(f) => self.huntele(f, o),
                         None => e,
                     };
@@ -1017,11 +1027,11 @@ impl<'a> Sim<'a> {
                 Some(n) => self.silent_moves(n),
                 None => e,
             },
-            ElNode::Unless => match self.flow.seqs[self.flow.els[e].sub[0]].frst {
+            ElNode::Unless { normal, .. } => match self.flow.seqs[normal].frst {
                 Some(f) => self.silent_moves(f),
                 None => e,
             },
-            ElNode::Seq(_) => match self.flow.seqs[self.flow.els[e].sub[0]].frst {
+            ElNode::Seq { body, .. } => match self.flow.seqs[body].frst {
                 Some(f) => self.silent_moves(f),
                 None => e,
             },
@@ -1042,16 +1052,14 @@ impl<'a> Sim<'a> {
                 self.last_step = Some(e);
                 Some(self.huntele(t, self.flow.els[e].status))
             }
-            ElNode::Unless => {
-                let normal = self.flow.els[e].sub[0];
+            ElNode::Unless { normal, .. } => {
                 let f = self.flow.seqs[normal].frst?;
                 self.eval_sub(pid, f)
             }
-            ElNode::Branch(_) => self.eval_branch(pid, e),
+            ElNode::Branch { .. } => self.eval_branch(pid, e),
             // atomic/d_step/{}: splice into the body (its last element already
             // continues to this wrapper's successor via `loose_ends`).
-            ElNode::Seq(_) => {
-                let body = self.flow.els[e].sub[0];
+            ElNode::Seq { body, .. } => {
                 let f = self.flow.seqs[body].frst?;
                 self.eval_sub(pid, f)
             }
@@ -1100,7 +1108,10 @@ impl<'a> Sim<'a> {
     /// `else` if present. In a `d_step` the first executable option (k=0) is
     /// taken deterministically.
     fn eval_branch(&mut self, pid: usize, e: usize) -> Option<usize> {
-        let opts = self.flow.els[e].sub.clone();
+        let opts = match &self.flow.els[e].node {
+            ElNode::Branch { options, .. } => options.clone(),
+            _ => return None,
+        };
         let j = opts.len();
         if j == 0 {
             return None;
@@ -1409,21 +1420,17 @@ impl<'a> Sim<'a> {
             ElNode::Nop => self.flow.els[e]
                 .nxt
                 .is_some_and(|n| self.enabled_el(pid, n)),
-            ElNode::Unless => self.flow.els[e].sub.iter().any(|&s| {
+            ElNode::Unless { normal, escape } => [normal, escape].into_iter().any(|s| {
                 self.flow.seqs[s]
                     .frst
                     .is_some_and(|f| self.enabled_el(pid, f))
             }),
-            ElNode::Seq(_) => self.flow.els[e].sub.first().is_some_and(|&s| {
-                self.flow.seqs[s]
-                    .frst
-                    .is_some_and(|f| self.enabled_el(pid, f))
-            }),
-            ElNode::Branch(_) => self.flow.els[e]
-                .sub
-                .clone()
-                .into_iter()
-                .any(|s| self.option_executable(pid, s)),
+            ElNode::Seq { body, .. } => self.flow.seqs[body]
+                .frst
+                .is_some_and(|f| self.enabled_el(pid, f)),
+            ElNode::Branch { options, .. } => {
+                options.into_iter().any(|s| self.option_executable(pid, s))
+            }
             ElNode::Stmt(s) => self.stmt_enabled(pid, &s),
         }
     }

@@ -3,9 +3,9 @@
 //!
 //! The simulator's program counter is an [`ElId`] into [`FlowGraph::els`]. Each
 //! [`Element`] carries its per-proctype `seqno` (the `(state N)` the oracle
-//! prints), its control-flow successor `nxt`, the option subsequences `sub`
-//! (for `if`/`do`), the escape subsequences `esc` (for `unless`), and the
-//! atomic/end status bits.
+//! prints) and its control-flow successor `nxt`; the option/operand/body
+//! subsequences live in the [`ElNode`] variant itself (`Branch`/`Unless`/`Seq`),
+//! the escape subsequences `esc` (for `unless`), and the atomic/end status bits.
 
 use spin_ast::Stmt;
 
@@ -32,22 +32,36 @@ pub enum ElNode {
     /// A leaf statement to execute: assignment, send/recv, an expression guard,
     /// `assert`, `printf`, `else`, etc.
     Stmt(Stmt),
-    /// An `if`/`do` selection point. Its option branches are in [`Element::sub`].
-    Branch(BranchKind),
-    /// An `unless` guard. `sub[0]` is the normal sequence, `sub[1]` the escape;
-    /// the escape is also wired into each normal-sequence element's `esc`.
-    Unless,
+    /// An `if`/`do` selection point with its option branches.
+    Branch {
+        kind: BranchKind,
+        options: Vec<SeqId>,
+    },
+    /// An `unless` guard: `normal` is the main sequence, `escape` the handler.
+    /// The escape is also wired into each normal-sequence element's `esc`.
+    Unless { normal: SeqId, escape: SeqId },
     /// A synthetic `.` join/target element (the oracle renders it `.(goto)`).
     /// Created for `if`/`do` joins and `do` loop-backs; flows to `nxt`.
     Nop,
     /// A `goto`/`break`, by label. `target` is filled in by the label-fixup pass.
     Goto { label: String, target: Option<ElId> },
-    /// An `atomic`/`d_step`/`{...}` wrapper element (`ATOMIC`/`D_STEP`/
-    /// `NON_ATOMIC`). Its body sequence is `sub[0]`; entering it splices into the
-    /// body. The body elements carry the `ATOM`/`D_ATOM` status bits.
-    Seq(SeqKind),
+    /// An `atomic`/`d_step`/`{...}` wrapper around `body` (`ATOMIC`/`D_STEP`/
+    /// `NON_ATOMIC`); entering it splices into the body. The body elements carry
+    /// the `ATOM`/`D_ATOM` status bits.
+    Seq { kind: SeqKind, body: SeqId },
     /// The terminal `@` end state. Reaching it terminates the process.
     Stop,
+}
+
+/// The subsequences a node owns — option branches, `unless` operands, or a
+/// wrapper body — for generic traversals (e.g. `unless` escape attachment).
+pub(crate) fn child_seqs(node: &ElNode) -> Vec<SeqId> {
+    match node {
+        ElNode::Branch { options, .. } => options.clone(),
+        ElNode::Unless { normal, escape } => vec![*normal, *escape],
+        ElNode::Seq { body, .. } => vec![*body],
+        _ => Vec::new(),
+    }
 }
 
 /// Which kind of sequence-wrapper an [`ElNode::Seq`] is.
@@ -82,8 +96,6 @@ pub struct Element {
     pub file: Option<String>,
     /// `ATOM`/`L_ATOM`/`D_ATOM`/`ENDSTATE` bits.
     pub status: u32,
-    /// `if`/`do` option subsequences.
-    pub sub: Vec<SeqId>,
     /// `unless` escape subsequences (LIFO).
     pub esc: Vec<SeqId>,
     /// Control-flow successor in program order.
@@ -99,7 +111,6 @@ impl Element {
             line,
             file,
             status: 0,
-            sub: Vec::new(),
             esc: Vec::new(),
             nxt: None,
         }
@@ -140,6 +151,9 @@ pub struct ProcEntry {
     pub priority: i64,
     /// `provided (expr)` enabler.
     pub provided: Option<spin_ast::Expr>,
+    /// Synthetic local variables this proctype's lowering introduced (the
+    /// `for (x in …)` counter temps); the runtime registers them as INT locals.
+    pub synth_locals: Vec<String>,
 }
 
 /// The whole-program control-flow graph: element + sequence arenas plus the

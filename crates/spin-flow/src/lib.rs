@@ -53,7 +53,13 @@ mod tests {
         let nums: Vec<i32> = g.els.iter().map(|e| e.seqno).collect();
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         // Element 6 (index 5) is the IF branch; 7 (index 6) is the `.` join.
-        assert!(matches!(g.els[5].node, ElNode::Branch(BranchKind::If)));
+        assert!(matches!(
+            g.els[5].node,
+            ElNode::Branch {
+                kind: BranchKind::If,
+                ..
+            }
+        ));
         assert!(matches!(g.els[6].node, ElNode::Nop));
     }
 
@@ -67,7 +73,13 @@ mod tests {
         let nums: Vec<i32> = g.els.iter().map(|e| e.seqno).collect();
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
         // Element 5 (index 4) = DO branch, 6 = loop-back `.`, 7 = break target.
-        assert!(matches!(g.els[4].node, ElNode::Branch(BranchKind::Do)));
+        assert!(matches!(
+            g.els[4].node,
+            ElNode::Branch {
+                kind: BranchKind::Do,
+                ..
+            }
+        ));
         // The break (index 3) targets the break-target element (index 6).
         if let ElNode::Goto { label, target } = &g.els[3].node {
             assert_eq!(label, ":b0");
@@ -87,7 +99,13 @@ mod tests {
         let nums: Vec<i32> = g.els.iter().map(|e| e.seqno).collect();
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6]);
         // Element seqno 4 (index 3) is the atomic wrapper; body elements carry ATOM.
-        assert!(matches!(g.els[3].node, ElNode::Seq(SeqKind::Atomic)));
+        assert!(matches!(
+            g.els[3].node,
+            ElNode::Seq {
+                kind: SeqKind::Atomic,
+                ..
+            }
+        ));
         assert_ne!(g.els[1].status & ATOM, 0); // x=2 is inside the atomic
                                                // x=3 is the LAST atomic element: ATOM is cleared and L_ATOM set
                                                // (atomicity boundary, `make_atomic`).
@@ -106,8 +124,8 @@ mod tests {
         );
         let nums: Vec<i32> = g.els.iter().map(|e| e.seqno).collect();
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        assert!(matches!(g.els[5].node, ElNode::Unless)); // seqno 6
-                                                          // The escape sequence is attached to the normal body's elements (x=2,x=3).
+        assert!(matches!(g.els[5].node, ElNode::Unless { .. })); // seqno 6
+                                                                 // The escape sequence is attached to the normal body's elements (x=2,x=3).
         assert!(!g.els[1].esc.is_empty());
         assert!(!g.els[2].esc.is_empty());
     }
@@ -122,7 +140,13 @@ mod tests {
         );
         let nums: Vec<i32> = g.els.iter().map(|e| e.seqno).collect();
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-        assert!(matches!(g.els[6].node, ElNode::Branch(BranchKind::Do))); // seqno 7
+        assert!(matches!(
+            g.els[6].node,
+            ElNode::Branch {
+                kind: BranchKind::Do,
+                ..
+            }
+        )); // seqno 7
     }
 
     #[test]

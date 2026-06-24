@@ -314,3 +314,17 @@ fn select_expands_only_with_isalnum_name() {
     assert_eq!(toks("select(ab : 1 .. 3)")[0], Tok::If);
     assert_eq!(toks("select(a_b : 1 .. 3)")[0], Tok::Select);
 }
+
+#[test]
+fn getchar_skips_nul_bytes() {
+    // C `Getchar()` ignores NUL chars, so `a\0b` tokenizes as `ab` (spinlex.c:112).
+    assert_eq!(toks("a\0b"), [name("ab")]);
+}
+
+#[test]
+fn integer_literal_truncates_to_i32() {
+    // C stores `(int) strtol(...)`, so 2^31 wraps negative (oracle: 2147483648
+    // pretty-prints as -2147483648).
+    assert_eq!(toks("2147483648"), [Tok::Const(-2147483648)]);
+    assert_eq!(toks("255"), [Tok::Const(255)]); // ordinary values unchanged
+}

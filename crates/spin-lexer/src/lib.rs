@@ -123,11 +123,16 @@ impl Lexer {
 
     // ---- low-level char access (Getchar/Ungetch/peek) ----
     fn getchar(&mut self) -> Option<char> {
-        let c = self.chars.get(self.pos).copied();
-        if c.is_some() {
-            self.pos += 1;
+        // C `Getchar()` loops while `c == 0` ("ignore null chars", spinlex.c:112).
+        loop {
+            let c = self.chars.get(self.pos).copied();
+            if c.is_some() {
+                self.pos += 1;
+            }
+            if c != Some('\0') {
+                return c;
+            }
         }
-        c
     }
     fn peek(&self, off: usize) -> Option<char> {
         self.chars.get(self.pos + off).copied()
@@ -509,6 +514,12 @@ impl Lexer {
     fn read_word(&mut self, first: char) -> String {
         let mut s = String::from(first);
         while let Some(c) = self.peek(0) {
+            if c == '\0' {
+                // C `getword` consumes via `Getchar`, which skips NUL chars, so a
+                // NUL inside an identifier is invisible (`a\0b` -> `ab`).
+                self.pos += 1;
+                continue;
+            }
             if c.is_ascii_alphanumeric() || c == '_' {
                 s.push(c);
                 self.pos += 1;
@@ -531,7 +542,12 @@ impl Lexer {
                 break;
             }
         }
-        Tok::Const(s.parse::<i64>().unwrap_or(0))
+        // C parses with `strtol` then stores `(int) nr` (32-bit), so a literal in
+        // 2^31..2^63 wraps (e.g. 2147483648 -> -2147483648). Truncate to match.
+        // TODO(spinlex.c:1582): the over-`long` out-of-range diagnostic
+        // ("value out of range: '...' read as '-1'") is deferred — no corpus/cpp
+        // literal reaches even 7 digits, so this path is unexercised.
+        Tok::Const(s.parse::<i64>().unwrap_or(0) as i32 as i64)
     }
 
     /// Read a `"..."` / `$...$` body up to `term` (`notquote`: a literal newline

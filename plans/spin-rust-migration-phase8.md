@@ -413,8 +413,26 @@ generator logic in the same commit.**
 - **8.8** pan.c **C9** src tables: `dumpsrc`/`dumpskip` (`pangen3.c:163-257`) →
   `src_lnN[]`/`src_fileN[]` (the `S_F_MAP {"abs/path",from,upto}`)/`reachedN[]`/
   `src_all`/`flref`. **This is where the abs path + per-element line numbers land**;
-  watch the `%4d`-ish field width and `\n\t` wrapping every ~8 entries. *Test:*
+  watch the `%3d, ` field width (`putnr`) and `\n\t` wrapping every 8 entries. *Test:*
   hello, ex_4, peterson. *Commit:* src/reached tables.
+  > **FINDING (impl 2026-06-24) — C9 cannot land as a clean pan.c prefix extension
+  > before the Stage E walker; the `reachedN[]` arrays are walker-coupled via
+  > `putskip`.** `src_lnN[]`/`src_fileN[]` ARE computable now from spin-flow
+  > (`Element.seqno`/`line`/`file`; verified: hello → `src_ln0 = {0,2,3,0}`,
+  > maxel=3). But `reachedN[]` (`dumpskip`) is the set of states that "need not be
+  > reached", and `putskip` is called **only from the element walker / d_step**
+  > (`pangen2.c:1193,1904,1910,1926,2034,3293`; `dstep.c:382`) for sub-sequence
+  > entry states, do/if join states, atomic boundaries, `@`-stop, etc. **65/78
+  > goldens carry a non-zero `reachedN[]` entry**, so the array is not defaultable
+  > to all-zero. Because src_ln/src_file/reached are interleaved per proctype in the
+  > file, C9 can't be split to land src_ln/src_file alone without regressing the
+  > pan.c prefix (it would drop from 78/78 to the ~13 all-zero-`reached` models).
+  > **Therefore 8.8 is resequenced after the Stage E walker** (which produces
+  > `putskip`/`unskip` naturally), or needs a standalone `putskip` analysis ported
+  > first. The pan.c head (8.6) stays the prefix boundary until then. *(Same class
+  > of finding as gen.txt's §Stage B note: a "Stage D" item is actually Stage-E
+  > coupled.)* `code_lookup` (gencodetable) is invariant for the no-c_code corpus
+  > (1 distinct/78). C7 (8.7) follows C9 in file order, so it is likewise gated.
 
 ### Stage E — transition tables (the core: `put_seq`/`putstmnt`)
 > Hardest stage. Build the per-element walker once, then add **one statement kind

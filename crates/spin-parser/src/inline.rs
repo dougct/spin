@@ -290,17 +290,23 @@ fn subst_expr(e: &mut Expr, map: &HashMap<String, Expr>) {
 
 /// Substitute a parameter name appearing as (part of) an lvalue reference. If the
 /// reference's leading name is a parameter whose argument is itself a variable
-/// reference, splice the argument's name/index/field in (preserving any trailing
-/// index/field of the original reference).
+/// reference, splice the whole argument in and re-attach the original reference's
+/// trailing `[index]`/`.field` at the *deepest* node of the argument's chain —
+/// reproducing C's textual substitution, where `f(a.b)` with a body `x.y`
+/// expands to `a.b.y` (not `a.b`).
 fn subst_varref(vr: &mut VarRef, map: &HashMap<String, Expr>) {
     if let Some(Expr::Var(arg)) = map.get(&vr.name) {
         let orig_index = vr.index.take();
         let orig_field = vr.field.take();
-        vr.name = arg.name.clone();
-        // The argument's own index/field take precedence; otherwise keep the
-        // reference's.
-        vr.index = arg.index.clone().or(orig_index);
-        vr.field = arg.field.clone().or(orig_field);
+        let mut spliced = arg.clone();
+        let tail = deepest_ref(&mut spliced);
+        // The deepest node has no `.field` by construction; carry over the
+        // original suffix (keep the argument's own index if it already has one).
+        if tail.index.is_none() {
+            tail.index = orig_index;
+        }
+        tail.field = orig_field;
+        *vr = spliced;
     }
     if let Some(i) = &mut vr.index {
         subst_expr(i, map);
@@ -308,4 +314,13 @@ fn subst_varref(vr: &mut VarRef, map: &HashMap<String, Expr>) {
     if let Some(f) = &mut vr.field {
         subst_varref(f, map);
     }
+}
+
+/// The deepest node of a varref's `.field` chain (the one whose `field` is None).
+fn deepest_ref(vr: &mut VarRef) -> &mut VarRef {
+    let mut cur = vr;
+    while cur.field.is_some() {
+        cur = cur.field.as_mut().unwrap();
+    }
+    cur
 }

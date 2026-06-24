@@ -17,7 +17,9 @@ pub const LABEL: i32 = 277;
 /// Predefined name (`_pid`, `_last`, …) — `spin.h:242`.
 pub const PREDEF: i32 = 3;
 
-/// Human-readable type name (`sym.c::sputtype`, trimmed). Used in diagnostics.
+/// Human-readable type name for diagnostics. This is intentionally *not* C's
+/// padded `sputtype` output (`sym.c:498`, e.g. `"bit   "`); do not use it for
+/// byte-for-byte oracle formatting.
 pub fn type_name(code: i32) -> &'static str {
     match code {
         UNSIGNED => "unsigned",
@@ -50,7 +52,11 @@ pub fn cast_val(code: i32, v: i32, nbits: i32) -> (i32, bool) {
         BIT => v & 1,
         UNSIGNED => {
             // C: `v & (~0u >> (32 - w))` — the low `w` bits, unsigned. `setptype`
-            // guarantees 0 < w < 32, so the shift is well-defined.
+            // and `norm_nbits` guarantee `1 <= w <= 32`, so the shift is
+            // well-defined (`w == 32` → `>> 0`). C's `cast_val(UNSIGNED, _, 0)` is
+            // `fatal("cannot happen")`; we never reach it because the width is
+            // normalized to 16 before any symbol is built.
+            debug_assert!((1..=32).contains(&nbits), "cast_val unsigned w={nbits}");
             let w = nbits as u32;
             (v as u32 & (u32::MAX >> (32 - w))) as i32
         }
@@ -97,5 +103,9 @@ mod tests {
         assert_eq!(cast_val(UNSIGNED, 0b101, 3), (0b101, false));
         // 31-bit unsigned width edge.
         assert_eq!(cast_val(UNSIGNED, i32::MAX, 31), (i32::MAX, false));
+        // 16-bit unsigned (the bare-`unsigned` default): oracle `70000 & 0xFFFF`.
+        assert_eq!(cast_val(UNSIGNED, 70000, 16), (4464, true));
+        // 32-bit unsigned (`>> 0`) keeps the full value.
+        assert_eq!(cast_val(UNSIGNED, -1, 32), (-1, false));
     }
 }

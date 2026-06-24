@@ -10,7 +10,9 @@
 //! Scope model (matching C's `lookup`, `sym.c:85`): a name declared inside a
 //! proctype has that proctype as its `context`; globals have `context == None`.
 //! A reference resolves to a same-context symbol first, then falls back to a
-//! global of the same name — exactly the two-pass lookup the C does.
+//! global of the same name. C's `lookup` also keys on `owner`/block scope
+//! (`bscp`); that finer block-level scoping is not yet modeled (no corpus model
+//! needs it — see `collect_locals`).
 
 #![allow(dead_code)]
 
@@ -19,7 +21,7 @@ mod types;
 pub use structs::*;
 pub use types::*;
 
-use spin_ast::{Decl, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarRef, Vis};
+use spin_ast::{Decl, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarDecl, VarRef, Vis};
 
 /// A symbol-table entry — a faithful subset of C's `Symbol` (`spin.h:53`).
 ///
@@ -65,8 +67,9 @@ impl Symbol {
 }
 
 /// One `mtype` declaration list (named, or the default `_unnamed_`). Members are
-/// stored in value order; C Spin prepends each declaration group's names, so
-/// `mtype = {red, green, blue}` gives `blue=1`, `green=2`, `red=3`.
+/// stored in value order (`members[0]` has value 1). Each parsed declaration
+/// group is appended in reverse source order, so `mtype = {red, green, blue}`
+/// gives `blue=1`, `green=2`, `red=3` (matching `setmtype`/`ismtype`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MtypeList {
     pub name: String,
@@ -82,7 +85,7 @@ pub struct MtypeTable {
 }
 
 impl MtypeTable {
-    const UNNAMED: &'static str = "_unnamed_";
+    pub(crate) const UNNAMED: &'static str = "_unnamed_";
 
     /// Append one declaration group to the list `name` (default `_unnamed_`),
     /// creating it if needed. Each group is reversed before appending, matching
@@ -116,6 +119,9 @@ impl MtypeTable {
     /// The name of the mtype constant with value `v` in list `list_name`
     /// (`sym.c::which_mtype_val`, scoped to one list for `%e`/dumps).
     pub fn name_of(&self, list_name: &str, v: i32) -> Option<&str> {
+        if v <= 0 {
+            return None; // a valid mtype value is >= 1
+        }
         let list = self.lists.iter().find(|l| l.name == list_name)?;
         list.members.get((v - 1) as usize).map(String::as_str)
     }
@@ -231,13 +237,22 @@ impl SymbolTable {
     }
 
     /// All globals in declaration order, excluding mtype constants and proctype
-    /// names — the set `dumpglobals` prints.
+    /// names — the set `dumpglobals` prints. An mtype *variable* (`mtype x;`) is
+    /// kept; only mtype *constants* are excluded (C: `type == MTYPE && ismtype`,
+    /// `vars.c:255`).
     pub fn globals(&self) -> impl Iterator<Item = &Symbol> {
-        self.syms.iter().filter(|s| {
+        // Precompute the constant-name set once (was O(symbols × mtype members)).
+        let mtype_consts: std::collections::HashSet<&str> = self
+            .mtypes
+            .lists
+            .iter()
+            .flat_map(|l| l.members.iter().map(String::as_str))
+            .collect();
+        self.syms.iter().filter(move |s| {
             s.context.is_none()
                 && s.type_code != PROCTYPE
                 && s.type_code != PREDEF
-                && self.mtypes.value_of(&s.name).is_none()
+                && !mtype_consts.contains(s.name.as_str())
         })
     }
 }
@@ -251,36 +266,81 @@ pub(crate) fn type_code_of(ts: &TypeSpec) -> (i32, Option<String>) {
 }
 
 /// The `mtype` list name carried by a type spec, if it is an `mtype` type
-/// (`mtype` → the default list, `mtype:foo` → `foo`).
-fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
+/// (`mtype` → the default list, `mtype:foo` → `foo`). Shared by both symbol and
+/// struct-field lowering so the `_unnamed_` default lives in one place (R4/N1).
+pub(crate) fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
     match ts {
-        TypeSpec::Builtin { code, subtype } if *code == MTYPE => {
-            Some(subtype.clone().unwrap_or_else(|| "_unnamed_".to_string()))
-        }
+        TypeSpec::Builtin { code, subtype } if *code == MTYPE => Some(
+            subtype
+                .clone()
+                .unwrap_or_else(|| MtypeTable::UNNAMED.to_string()),
+        ),
         _ => None,
+    }
+}
+
+/// The static type facts of one declared variable or struct field. Derived once
+/// by [`lower_var`] so the symbol path (`add_decl`) and the field path
+/// (`lower_fields`) cannot drift — this is the single home of the `UNSIGNED`
+/// width default (B1) and array-bound folding (B2).
+pub(crate) struct VarFacts {
+    pub type_code: i32,
+    pub user_type: Option<String>,
+    pub mtype_name: Option<String>,
+    pub nbits: i32,
+    pub nel: i32,
+    pub is_array: bool,
+}
+
+/// Normalize a declaration's bit-width. A bare `unsigned` (no `:N`, or `:0`)
+/// defaults to 16 bits, matching C `setptype` (`sym.c:269-275`); every other type
+/// keeps its declared width (0 when unspecified — only `UNSIGNED` consults it).
+/// The parser already rewrites a bare `unsigned` to 16 (`validate_decl_shape`),
+/// so this is a self-sufficient backstop: spin-sym never yields a 0-width unsigned
+/// regardless of how a `VarDecl` was built. C *fatals* on an out-of-range unsigned
+/// width; emitting that diagnostic is out of spin-sym's scope (and unexercised).
+fn norm_nbits(type_code: i32, width: Option<i64>) -> i32 {
+    match width {
+        Some(w) if w != 0 => w as i32,
+        _ if type_code == UNSIGNED => 16,
+        _ => 0,
+    }
+}
+
+/// Lower one declared variable/field to its [`VarFacts`] — the single source of
+/// truth shared by symbol and struct-field lowering.
+pub(crate) fn lower_var(ts: &TypeSpec, v: &VarDecl) -> VarFacts {
+    let (type_code, user_type) = type_code_of(ts);
+    // Array bound is a constant expression, folded via `spin_ast::fold_const` (so
+    // `N*N`-style bounds work after cpp substitution); a non-foldable bound leaves
+    // `nel = 1` until runtime sizing exists.
+    let nel = v
+        .array
+        .as_deref()
+        .and_then(spin_ast::fold_const)
+        .unwrap_or(1);
+    VarFacts {
+        type_code,
+        user_type, // `Some` only for a `User`/STRUCT type (see `type_code_of`)
+        mtype_name: mtype_list_of(ts),
+        nbits: norm_nbits(type_code, v.width),
+        nel,
+        is_array: v.array.is_some(),
     }
 }
 
 /// Lower one `Decl` into symbols under `context`, appending them to `out`.
 fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
-    let (code, user_type) = type_code_of(&d.typ);
-    let mtype_name = mtype_list_of(&d.typ);
     for v in &d.vars {
-        let mut sym = Symbol::new(v.name.clone(), code);
+        let f = lower_var(&d.typ, v);
+        let mut sym = Symbol::new(v.name.clone(), f.type_code);
         sym.context = context.map(str::to_string);
-        sym.user_type = user_type.clone();
-        sym.mtype_name = mtype_name.clone();
+        sym.user_type = f.user_type;
+        sym.mtype_name = f.mtype_name;
         sym.vis = d.vis;
-        sym.nbits = v.width.unwrap_or(0) as i32;
-        // Array length is a constant expression; fold the common literal form.
-        // (Arrays with non-literal bounds are sized when the runtime store is
-        // built, once expression evaluation is available.)
-        if let Some(arr) = &v.array {
-            sym.is_array = true;
-            if let Some(n) = spin_ast::fold_const(arr) {
-                sym.nel = n;
-            }
-        }
+        sym.nbits = f.nbits;
+        sym.nel = f.nel;
+        sym.is_array = f.is_array;
         out.push(sym);
     }
 }
@@ -394,6 +454,7 @@ pub fn build(prog: &Program) -> SymbolTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spin_ast::{TypeSpec, VarDecl};
     use spin_parser::parse_program;
 
     fn table_for(src: &str) -> SymbolTable {
@@ -524,10 +585,71 @@ mod tests {
     }
 
     #[test]
+    fn bare_unsigned_normalizes_to_width_16() {
+        // B1: a bare `unsigned` defaults to 16 bits (C `setptype`) — end to end
+        // (parser pre-normalizes) for both a top-level symbol and a struct field.
+        let t = table_for("unsigned y;\ntypedef U { unsigned u; }\nU v;\ninit { skip }\n");
+        assert_eq!(t.lookup(None, "y").unwrap().nbits, 16);
+        assert_eq!(t.struct_def("U").unwrap().fields[0].nbits, 16);
+        // An explicit width is preserved.
+        let t2 = table_for("unsigned w:3;\ninit { skip }\n");
+        assert_eq!(t2.lookup(None, "w").unwrap().nbits, 3);
+        // Backstop: lowering a width-None UNSIGNED directly (bypassing the parser)
+        // still yields 16, so spin-sym never produces a 0-width unsigned.
+        let v = VarDecl {
+            name: "x".into(),
+            width: None,
+            array: None,
+            init: None,
+        };
+        let f = lower_var(
+            &TypeSpec::Builtin {
+                code: UNSIGNED,
+                subtype: None,
+            },
+            &v,
+        );
+        assert_eq!(f.nbits, 16);
+    }
+
+    #[test]
+    fn typedef_field_array_size_folds() {
+        // B2: struct-field array bounds fold like top-level arrays (`2*3 == 6`),
+        // not just literal constants (mirrors `array_length_recorded`).
+        let t = table_for("typedef T { byte a[2*3]; }\nT v;\ninit { skip }\n");
+        let f = &t.struct_def("T").unwrap().fields[0];
+        assert_eq!(f.nel, 6);
+        assert!(f.is_array);
+    }
+
+    #[test]
     fn mtype_typed_variable_records_list() {
         let t = table_for("mtype = { a, b }\nmtype x;\ninit { skip }\n");
         let x = t.lookup(None, "x").unwrap();
         assert_eq!(x.type_code, MTYPE);
         assert_eq!(x.mtype_name.as_deref(), Some("_unnamed_"));
+    }
+
+    #[test]
+    fn name_of_rejects_nonpositive_values() {
+        // N2: a valid mtype value is >= 1; non-positive must be None (not an
+        // accidental `None` from a huge wrapped index).
+        let mt = table_for("mtype = { a, b }\ninit { skip }\n").mtypes;
+        assert_eq!(mt.name_of("_unnamed_", 1), Some("b")); // reverse: b=1, a=2
+        assert_eq!(mt.name_of("_unnamed_", 0), None);
+        assert_eq!(mt.name_of("_unnamed_", -1), None);
+        assert_eq!(mt.name_of("_unnamed_", 99), None); // out of range
+    }
+
+    #[test]
+    fn globals_include_mtype_variable_but_not_constant() {
+        // N3: an mtype *variable* (`mtype x;`) is a printable global; mtype
+        // *constants* (`a`, `b`) are excluded from the globals dump.
+        let t = table_for("mtype = { a, b }\nmtype x;\nbyte g;\ninit { skip }\n");
+        let names: Vec<_> = t.globals().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"x"), "mtype variable x should be a global");
+        assert!(names.contains(&"g"));
+        assert!(!names.contains(&"a"), "mtype constant a must be excluded");
+        assert!(!names.contains(&"b"), "mtype constant b must be excluded");
     }
 }

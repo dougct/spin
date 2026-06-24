@@ -8,7 +8,7 @@
 
 use spin_ast::Decl;
 
-use crate::{type_code_of, STRUCT};
+use crate::lower_var;
 
 /// One field of a struct, with the same type facts as a [`crate::Symbol`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,44 +36,20 @@ pub struct StructDef {
 pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
     let mut fields = Vec::new();
     for d in decls {
-        let (code, user_type) = type_code_of(&d.typ);
         for v in &d.vars {
-            let mut nel = 1;
-            let is_array = v.array.is_some();
-            if let Some(arr) = &v.array {
-                if let spin_ast::Expr::Const(n) = arr.as_ref() {
-                    nel = *n as i32;
-                }
-            }
-            let mtype_name = if code == crate::MTYPE {
-                // A bare `mtype` field belongs to the default list; a typed
-                // `mtype:foo` field carries its list as the type's subtype.
-                Some(mtype_subtype(&d.typ).unwrap_or("_unnamed_").to_string())
-            } else {
-                None
-            };
+            // Same lowering as top-level symbols, so fields and symbols can't
+            // drift (B1 `unsigned` width default + B2 array-bound folding).
+            let f = lower_var(&d.typ, v);
             fields.push(Field {
                 name: v.name.clone(),
-                type_code: code,
-                nbits: v.width.unwrap_or(0) as i32,
-                nel,
-                is_array,
-                user_type: if code == STRUCT {
-                    user_type.clone()
-                } else {
-                    None
-                },
-                mtype_name,
+                type_code: f.type_code,
+                nbits: f.nbits,
+                nel: f.nel,
+                is_array: f.is_array,
+                user_type: f.user_type,
+                mtype_name: f.mtype_name,
             });
         }
     }
     fields
-}
-
-/// The `:name` subtype of an `mtype` type spec, if any.
-fn mtype_subtype(ts: &spin_ast::TypeSpec) -> Option<&str> {
-    match ts {
-        spin_ast::TypeSpec::Builtin { subtype, .. } => subtype.as_deref(),
-        spin_ast::TypeSpec::User(_) => None,
-    }
 }

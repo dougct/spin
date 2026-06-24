@@ -128,3 +128,36 @@ to statement/element nodes (PRINT, `@`, `.`/GOTO/BREAK, ASGN, send/recv…).
 unsupported element kind (never panic — `corpus_gen` unwraps `generate` over all 78);
 `FLOOR_PAN_T/M/B` stay 0 until each model passes. Register `TAIL` only together with
 this consumer (else dead-code fails clippy).
+
+---
+
+## Stage E reach WITHOUT the merger (finding, 2026-06-24)
+
+~15 corpus models have **contiguous** pan.m STATE numbering (no merge renumbering),
+so the no-op 8.F0 merge pass suffices to byte-match them — Stage E can reach all of
+these before 8.F1/8.F2 are needed (correcting the earlier "only hello/p95.1"):
+`hello, p94, p95.1, p95.2, p96.1, p96.2, p97.1, p97.2, p99, p101, p116, p117, p320,
+peterson, rtos1` (heuristic: unique STATE set == 1..max; multi-proctype ones need
+spot-checking). So 8.E1+ statement kinds **do** grow coverage now.
+
+## 8.E1 — the non-terse `putstmnt` expr renderer (the next foundation)
+
+The next models need `ASGN`, `'c'` guards, and `RUN`. Their pan.m `putstmnt` output
+is **executable C with runtime refs** — `now.<g>` / `((Pn *)_this)-><l>` — i.e. the
+NON-terse branch of `putname` (`pangen2.c:3331`, the `if (!terse …)` block I skipped
+for `comment()`). That renderer (`putstmnt`, `pangen2.c:2389-3315`) is the 8.E1
+foundation; `comment_node` already covers the human-readable side.
+
+Concrete next targets (simplest contiguous, from their goldens):
+- **p96.1 / p94**: `'c'` guard `(state == 1)` → comment `((state==1))`, putstmnt
+  `if (!((now.state==1))) continue`; `ASGN` `state = state+1` → bup +
+  `now.state = (now.state+1)` + `undostmnt` restore from `trpt->bup.oval`; `RUN`
+  `run A()` → comment `(run A())`, putstmnt `addproc(...)`.
+- ASGN needs `nr_bup`=1 + the `(trpt+1)->bup.oval = now.x;` doforward backup
+  (pangen2.c:1537-1577 / 3139-3189) and the `undostmnt` ASGN restore (pangen4.c).
+- `'c'` guard: `IfNotBlocked` is suppressed for some; check `if (!(cond)) continue`
+  shape per put_el's generic vs non-generic routing (`'c'` with const 1 → generic
+  case 1; otherwise non_generic).
+
+Order: 8.E1 (CONST/NAME/`now.`-refs + `'c'`), 8.E3 (ASGN+bup+undo), then RUN
+(needs genaddproc/addproc, larger). Target p96.1/p94/p95.2 first.

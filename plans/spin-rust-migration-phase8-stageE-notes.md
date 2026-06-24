@@ -268,13 +268,31 @@ Scope/limitations (unexercised by in-scope merge models): multi-edge states
 (branches), escapes, `has_lab`/`CHECK2` (labels/remote refs), struct-field symbol
 identity in `ana_var` — all noted in the module docs.
 
-## NOT YET — 8.F2: the merge-chain emission (walker), for LOCAL-var chains (p95.2, …)
+## DONE (2026-06-24): 8.F2 — merge-chain emission (walker). **pan.t/m/b 5 → 6**
 
-The consumer in `pangen2.c`: `case_cache` merge loop (follow `merge_start`/`merge`
-via `e->nxt`/`goto`, emit each merged step's `doforward` with `/* merge: … */` +
-`reached[][]`), `lastfirst` + `dobackward` over the chain (reverse), `doforward`'s
-`dead` reset loop (`multi_oval`/`check_needed`/`grab_ints(nrhops)` →
-`bup.ovals[i]`), `nrhops`/`nr_bup` merged header `(start:merge:nrbup - in)`,
-`ungrab_ints`, the `merge_mark` stubs + the `/* m: a -> start,merge */ reached%d[]`
-settr tail. Traced end-to-end for p95.2 (guard dead-1 `state`, merged asgn dead-2
-`state`, `grab_ints(3)`, header `(3:0:3 - 1)`).
+`pant.rs` `case_cache` rewritten to consume the `fsm.rs` facts:
+- merged backup state (`multi_oval`/`multi_needed`/`multi_undo`) moved into `PutCtx`
+  (shared by the ASGN renderer and the walker's dead loop): `begin_case`,
+  `check_needed` (`grab_ints(nrhops)`), `bup_target` (`bup.ovals[i]`/`bup.oval`),
+  `bup_restore_suffix` (` = trpt->bup.ovals[i]`), `name_ref`.
+- `doforward` = `putstmnt` + the dead-var loop (`/* dead N: var */`, special-1 backup
+  + zero, special-2 zero), tracking `YZ`/`CnT` in a per-case `Bup`.
+- merge loop: walk `merge_start`/`merge` via `nxt`/`goto`, `/* merge: … (m,seq,tgt) */`
+  + `reached[][]` + `doforward(f)`, bump `merge_mark` (a `HashMap<ElId,i32>` so the
+  merged-away step becomes a `settr(0,0,0,0,0,…)` stub when its own `put_el` runs).
+- `lastfirst` + `dobackward` emit the chain's undo (reversed), `CnT` LIFO restores
+  from `YZ`, `ungrab_ints`, the merged pan.b `case`.
+- `nrhops`/`nr_bup(dead)` → merged header `(start:merge:nrbup - in)`; `put_el` settr
+  `j` = `merge_start`/`merge`/`a` + the `/* m: a -> start,merge */ reached%d[]` tail.
+
+**p95.2 byte-exact** end-to-end (the local-var merge: guard dead-1 `state`, merged
+asgn dead-2 `state`, `grab_ints(3)`, header `(3:0:3 - 1)`, `bup.ovals[0/1]`,
+reversed restores). The 5 non-merged models unchanged. `FLOOR_PAN_T/M/B` 5 → 6.
+23 lib tests + corpus/section/template gates green; clippy/fmt clean.
+
+## NEXT (Stage E remainder, toward more models)
+
+Branch routing (`if`/`do` → multi-edge `put_seq`, the generic `case 0/1/2` paths,
+`putskip`), `goto`/`.`/`break` generic routing, `atomic`/`d_step` (`put_sub`),
+channel send/recv (E10-E12), then `ccache` (duplicate-case sharing) and the pan.c
+C9 src tables (8.8/8.7) which the walker's `putsrc`/`reached` feed.

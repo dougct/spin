@@ -9,21 +9,51 @@
 //! time; the walker **bails to empty** (emitting nothing) on any element kind it
 //! cannot yet render (see [`node_supported`]), so unfinished models stay at their
 //! `FLOOR_PAN_*` and never panic. Supported today: leaf statements (`printf`,
-//! `'c'` guards incl. `run`, `else`-free `ASGN`) and the `@` end state — enough for
-//! the non-merged leaf models (hello, p94, p95.1, p96.1, p96.2). Branches, atomic,
-//! goto, channel ops, and *local-var* merge chains (the FSM merger, 8.F1/8.F2)
-//! still bail.
+//! `'c'` guards incl. `run`, `ASGN`) and the `@` end state, **including local-var
+//! `(cond) -> stmt` merge chains** (the FSM merger via [`crate::fsm`]: the
+//! `merge`/`dead` facts drive `case_cache`'s merge loop, `doforward`'s dead-var
+//! resets, and `lastfirst`/`dobackward`). Enough for hello, p94, p95.1, p95.2,
+//! p96.1, p96.2. Branches, atomic, `goto`, and channel ops still bail.
+
+use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, Stmt};
-use spin_flow::{ElId, ElNode, FlowGraph};
+use spin_flow::{ElId, ElNode, FlowGraph, ATOM, L_ATOM};
 use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
-use crate::fsm::MergeFacts;
+use crate::fsm::{DeadVar, MergeFacts};
 use crate::globals::ProcMeta;
 use crate::putstmnt::PutCtx;
 use crate::templates::TAIL;
+
+/// Per-merged-case backward-move bookkeeping (`YZ[]`/`CnT[]`/`YZcnt`/`didcase` in
+/// `Src/pangen2.c`): the stack of dead-after-read locals to restore on backtrack,
+/// the per-chain-step count of those, the current chain step, and whether the
+/// pan.b `case` header has been written yet.
+#[derive(Default)]
+struct Bup {
+    /// `YZ[]`: dead-after-read local names, restored LIFO in `dobackward`.
+    yz: Vec<String>,
+    /// `CnT[]`: how many `yz` pushes each chain step made (indexed by `yzcnt`).
+    cnt: Vec<i32>,
+    /// `YZcnt`: the current chain step.
+    yzcnt: i32,
+    /// `didcase`: has the pan.b `case` label been emitted for this case?
+    didcase: bool,
+}
+
+impl Bup {
+    /// `CnT[i]` — grown with zeros on demand (i is always >= 0 when accessed).
+    fn cnt(&mut self, i: i32) -> &mut i32 {
+        let i = i as usize;
+        while self.cnt.len() <= i {
+            self.cnt.push(0);
+        }
+        &mut self.cnt[i]
+    }
+}
 
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
 /// is not yet supported.
@@ -40,6 +70,9 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
 
     prologue(b, facts.nr_rdy);
     let mut uniq = 3;
+    // `merge_mark` is set while emitting a merge chain and read when the merged-away
+    // step's own `put_el` turns it into a stub (so it must persist across elements).
+    let mut marks: HashMap<ElId, i32> = HashMap::new();
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
     // declaration order, so walk it reversed. tn = the declaration index.
@@ -48,7 +81,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         let all_global = p.provided.is_some();
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta);
         putproc(
-            b, &g, &merge, &mut ctx, p.body, &p.name, tn as i32, &mut uniq,
+            b, &g, &merge, &mut marks, &mut ctx, p.body, &p.name, tn as i32, &mut uniq,
         );
     }
 
@@ -101,6 +134,7 @@ fn putproc(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
+    marks: &mut HashMap<ElId, i32>,
     ctx: &mut PutCtx,
     body: usize,
     name: &str,
@@ -119,15 +153,17 @@ fn putproc(
     // have bailed above, so every element reachable here is a leaf.
     let mut cur = g.seq(body).frst;
     while let Some(eid) = cur {
-        put_el(b, g, merge, ctx, eid, tn, uniq);
+        put_el(b, g, merge, marks, ctx, eid, tn, uniq);
         cur = g.el(eid).nxt;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn put_el(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
+    marks: &mut HashMap<ElId, i32>,
     ctx: &mut PutCtx,
     eid: ElId,
     tn: i32,
@@ -135,7 +171,7 @@ fn put_el(
 ) {
     let e = g.el(eid);
     let a = e.nxt.map(|n| g.el(n).seqno).unwrap_or(0); // next state seqno
-    if case_cache(b, g, merge, ctx, eid, a, tn, uniq) {
+    if case_cache(b, g, merge, marks, ctx, eid, a, tn, uniq) {
         return; // unreachable merge-chain state: full stub settr already emitted
     }
 
@@ -146,7 +182,18 @@ fn put_el(
     comment_node(&mut b.tt, &e.node);
     b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
     let (tpe0, tpe1) = (valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
-    b.tt.extend_from_slice(format!("{tpe0}, {tpe1});\n").as_bytes());
+    b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
+
+    // `/* m: a -> merge_start, merge */` + the `reached%d[a]` line when a merge
+    // redirects the next state away from `a` (pangen2.c:1958-1962).
+    let m = merge.get(eid);
+    if (m.merge_start != 0 && m.merge_start != a) || (m.merge != 0 && m.merge != a) {
+        b.tt.extend_from_slice(
+            format!(" /* m: {a} -> {},{} */\n", m.merge_start, m.merge).as_bytes(),
+        );
+        b.tt.extend_from_slice(format!("\treached{tn}[{a}] = 1;").as_bytes());
+    }
+    b.tt.extend_from_slice(b"\n");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -154,6 +201,7 @@ fn case_cache(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
+    marks: &mut HashMap<ElId, i32>,
     ctx: &mut PutCtx,
     eid: ElId,
     a: i32,
@@ -162,14 +210,13 @@ fn case_cache(
 ) -> bool {
     let e = g.el(eid);
     let m = merge.get(eid);
-    let casenr = *uniq;
-    let mark = e.status & 2; // ATOM
+    let mut mark = e.status & ATOM;
     let file = e.file.as_deref().unwrap_or("-");
+    let merge_mark = marks.get(&eid).copied().unwrap_or(0);
 
-    // Nominally-unreachable merge-chain state (pangen2.c:1689-1708). The supported
-    // kinds (printf/@) are never '.'/GOTO, so this is the generic stub branch. In
-    // the no-op merge pass `merge_in` is always 1, so this is never taken yet.
-    if m.merge_mark > 0 || (merge.merger && m.merge_in == 0) {
+    // Nominally-unreachable merge-chain state (pangen2.c:1689-1708): a step merged
+    // into its predecessor's case (`merge_mark`) or otherwise unreachable.
+    if merge_mark > 0 || (merge.merger && m.merge_in == 0) {
         b.tt.extend_from_slice(
             format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
         );
@@ -178,9 +225,16 @@ fn case_cache(
         return true;
     }
 
+    let casenr = *uniq;
     b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
 
-    // pan.m case header (non-cache path).
+    // pan.m case header. A merged step's backup count is the chain total (nrhops).
+    let in_chain = m.merge != 0 || m.merge_start != 0;
+    let nrbups = if in_chain {
+        nrhops(g, merge, eid)
+    } else {
+        nr_bup(&e.node, &m.dead)
+    };
     b.tm.extend_from_slice(
         format!(
             "\tcase {casenr}: // STATE {} - {file}:{} - [",
@@ -190,7 +244,6 @@ fn case_cache(
     );
     *uniq += 1;
     comment_node(&mut b.tm, &e.node);
-    let nrbups = nr_bup(&e.node);
     b.tm.extend_from_slice(
         format!(
             "] ({}:{}:{nrbups} - {})\n\t\t",
@@ -201,29 +254,241 @@ fn case_cache(
     if !is_recv(&e.node) {
         b.tm.extend_from_slice(b"IfNotBlocked\n\t\t");
     }
-    b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
-    // doforward: putstmnt + ";\n\t\t".
-    putstmnt(&mut b.tm, ctx, &e.node);
-    b.tm.extend_from_slice(b";\n\t\t");
-    b.tm.extend_from_slice(format!("_m = {}; goto P999; /* 0 */\n", getweight(&e.node)).as_bytes());
 
-    // dobackward + the trailing pan.b bookkeeping.
-    let mut bupcase = 0;
-    if any_undo(&e.node) {
-        b.tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {}\n\t\t", e.seqno).as_bytes());
-        b.tb.extend_from_slice(b";\n\t\t");
-        undostmnt(&mut b.tb, ctx, &e.node);
-        b.tb.extend_from_slice(b";\n\t\t;\n\t\tgoto R999;\n");
-        bupcase = casenr;
+    ctx.begin_case(nrbups);
+    let mut bup = Bup::default();
+
+    b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
+    doforward(&mut b.tm, g, merge, ctx, &mut bup, eid);
+
+    // Merge loop: walk the chain to `ntarget`, folding each step's forward move
+    // into this case (pangen2.c:1808-1835).
+    let ntarget = if m.merge_start != 0 {
+        m.merge_start
     } else {
-        b.tb.extend_from_slice(b";\n\t\t;\n\t\t");
+        m.merge
+    };
+    if ntarget != 0 {
+        let mut f = eid;
+        loop {
+            f = match next_el(g, f) {
+                Some(n) => n,
+                None => break,
+            };
+            let fe = g.el(f);
+            if fe.seqno == ntarget {
+                break;
+            }
+            let fm = merge.get(f);
+            if fm.merge == 0 && fm.merge_single == 0 {
+                b.tm.extend_from_slice(
+                    format!("/* stop at bad hop {}, {ntarget} */\n\t\t", fe.seqno).as_bytes(),
+                );
+                break;
+            }
+            b.tm.extend_from_slice(b"/* merge: ");
+            comment_node(&mut b.tm, &fe.node);
+            b.tm.extend_from_slice(
+                format!("({}, {}, {ntarget}) */\n\t\t", fm.merge, fe.seqno).as_bytes(),
+            );
+            b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", fe.seqno).as_bytes());
+            bup.yzcnt += 1;
+            mark = fe.status & (ATOM | L_ATOM); // last step wins
+            doforward(&mut b.tm, g, merge, ctx, &mut bup, f);
+            if merge.get(f).merge_in == 1 {
+                *marks.entry(f).or_insert(0) += 1;
+            }
+        }
     }
 
-    // settr opening (case_cache 1870): settr(Seqno, mark, j, casenr, bupcase, "
+    b.tm.extend_from_slice(
+        format!(
+            "_m = {}; goto P999; /* {} */\n",
+            getweight(&e.node),
+            bup.yzcnt
+        )
+        .as_bytes(),
+    );
+
+    // pan.b: the merged steps' undo (reversed) then the original step's.
+    if ntarget != 0 {
+        lastfirst(&mut b.tb, g, merge, ctx, &mut bup, ntarget, eid, casenr);
+    }
+    dobackward(&mut b.tb, g, ctx, &mut bup, eid, casenr);
+    b.tb.extend_from_slice(b";\n\t\t");
+    if in_chain {
+        if !bup.didcase {
+            b.tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {}", e.seqno).as_bytes());
+            bup.didcase = true;
+        } else {
+            b.tb.extend_from_slice(b";");
+        }
+    } else {
+        b.tb.extend_from_slice(b";");
+    }
+    b.tb.extend_from_slice(b"\n\t\t");
+    let mu = ctx.take_multi_undo();
+    if mu != 0 {
+        b.tb.extend_from_slice(format!("ungrab_ints(trpt->bup.ovals, {mu});\n\t\t").as_bytes());
+    }
+    let mut bupcase = 0;
+    if bup.didcase {
+        b.tb.extend_from_slice(b"goto R999;\n");
+        bupcase = casenr;
+    }
+
+    // settr opening (case_cache 1870): the next-state arg `j` is the merge target
+    // when this step starts/joins a chain, else the plain successor `a`.
+    let j = if m.merge_start != 0 {
+        m.merge_start
+    } else if m.merge != 0 {
+        m.merge
+    } else {
+        a
+    };
     b.tt.extend_from_slice(
-        format!("settr({},{mark},{a},{casenr},{bupcase},\"", e.global).as_bytes(),
+        format!("settr({},{mark},{j},{casenr},{bupcase},\"", e.global).as_bytes(),
     );
     false
+}
+
+/// The forward successor's element id: a `goto`'s target, else `nxt` (`None` at the
+/// end). Used to walk a merge chain.
+fn next_el(g: &FlowGraph, eid: ElId) -> Option<ElId> {
+    match &g.el(eid).node {
+        ElNode::Goto {
+            target: Some(t), ..
+        } => Some(*t),
+        _ => g.el(eid).nxt,
+    }
+}
+
+/// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`) followed by
+/// the dead-variable reset loop (back up dead-after-read locals, zero dead locals).
+fn doforward(
+    tm: &mut Vec<u8>,
+    g: &FlowGraph,
+    merge: &MergeFacts,
+    ctx: &mut PutCtx,
+    bup: &mut Bup,
+    eid: ElId,
+) {
+    let node = g.el(eid).node.clone();
+    putstmnt(tm, ctx, &node);
+    // deadvar is on, has_code is off for the corpus: emit the dead-var resets.
+    let dead: Vec<DeadVar> = merge.get(eid).dead.clone();
+    for u in &dead {
+        tm.extend_from_slice(b";\n\t\t");
+        tm.extend_from_slice(b"if (TstOnly) return 1; /* TT */\n");
+        tm.extend_from_slice(format!("\t\t/* dead {}: {} */  ", u.special, u.name).as_bytes());
+        match u.special {
+            // dead after write: zero it (the lvalue was already backed up).
+            2 => {
+                tm.extend_from_slice(b"\n#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
+                ctx.name_ref(tm, &u.name, " = 0");
+            }
+            // dead after read: back up the old value, then zero it.
+            1 => {
+                *bup.cnt(bup.yzcnt) += 1;
+                ctx.bup_target(tm);
+                ctx.name_ref(tm, &u.name, ";\n");
+                tm.extend_from_slice(b"#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
+                ctx.name_ref(tm, &u.name, " = 0");
+                bup.yz.push(u.name.clone());
+            }
+            _ => {}
+        }
+    }
+    tm.extend_from_slice(b";\n\t\t");
+}
+
+/// `lastfirst` (pangen2.c:1618): undo the merged steps in reverse chain order
+/// before the original step, so backtracking restores values last-written-first.
+#[allow(clippy::too_many_arguments)]
+fn lastfirst(
+    tb: &mut Vec<u8>,
+    g: &FlowGraph,
+    merge: &MergeFacts,
+    ctx: &mut PutCtx,
+    bup: &mut Bup,
+    stopat: i32,
+    fin: ElId,
+    casenr: i32,
+) {
+    let Some(f) = next_el(g, fin) else { return };
+    let fm = merge.get(f);
+    if g.el(f).seqno == stopat || (fm.merge == 0 && fm.merge_single == 0) {
+        return;
+    }
+    lastfirst(tb, g, merge, ctx, bup, stopat, f, casenr);
+    dobackward(tb, g, ctx, bup, f, casenr);
+}
+
+/// `dobackward` (pangen2.c:1581): emit one step's backward move — restore any
+/// dead-after-read locals it backed up, then `undostmnt`. Returns whether a case
+/// body was emitted.
+fn dobackward(
+    tb: &mut Vec<u8>,
+    g: &FlowGraph,
+    ctx: &mut PutCtx,
+    bup: &mut Bup,
+    eid: ElId,
+    casenr: i32,
+) -> bool {
+    let node = g.el(eid).node.clone();
+    let seqno = g.el(eid).seqno;
+    if !any_undo(&node) && *bup.cnt(bup.yzcnt) == 0 {
+        bup.yzcnt -= 1;
+        return false;
+    }
+    if !bup.didcase {
+        tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {seqno}\n\t\t").as_bytes());
+        bup.didcase = true;
+    }
+    // Undo the dead-variable resets this step added (LIFO).
+    while *bup.cnt(bup.yzcnt) > 0 {
+        *bup.cnt(bup.yzcnt) -= 1;
+        let name = bup.yz.pop().expect("YZ underflow in dobackward");
+        tb.extend_from_slice(format!(";\n\t/* {} */\t", bup.yz.len()).as_bytes());
+        ctx.name_ref(tb, &name, "");
+        ctx.bup_restore_suffix(tb);
+    }
+    // ntyp != '.' : emit the statement's own undo.
+    if !matches!(node, ElNode::Nop) {
+        tb.extend_from_slice(b";\n\t\t");
+        undostmnt(tb, ctx, &node);
+    }
+    bup.yzcnt -= 1;
+    true
+}
+
+/// `nrhops` (pangen2.c:1476): total backups over the merge chain from `e` to its
+/// `merge_start`/`merge` target.
+fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
+    let m = merge.get(eid);
+    let stopat = if m.merge_start != 0 {
+        m.merge_start
+    } else {
+        m.merge
+    };
+    let mut cnt = 0;
+    let mut f = eid;
+    loop {
+        cnt += nr_bup(&g.el(f).node, &merge.get(f).dead);
+        f = match next_el(g, f) {
+            Some(n) => n,
+            None => break,
+        };
+        let fm = merge.get(f);
+        let fseq = g.el(f).seqno;
+        if fm.merge == 0 && fm.merge_single == 0 && fseq != stopat {
+            break; // bad hop (cannot happen for a well-formed chain)
+        }
+        if fseq == stopat {
+            break;
+        }
+    }
+    cnt
 }
 
 /// `tm_predef_np`/`tt_predef_np` (pangen2.c:165-195). The `#define _T5/_T2` go to
@@ -414,14 +679,16 @@ fn getweight(_node: &ElNode) -> i32 {
     3
 }
 
-/// `nr_bup` (pangen2.c:1436): the number of value backups a step needs. An ASGN
-/// backs up its old lvalue (1); recv/dead-var backups land with the merger/recv
-/// stages, so for the supported non-merged kinds it is 1 for ASGN, else 0.
-fn nr_bup(node: &ElNode) -> i32 {
-    match node {
-        ElNode::Stmt(Stmt::Assign(..)) => 1,
-        _ => 0,
+/// `nr_bup` (pangen2.c:1436): the number of value backups a step needs — its own
+/// lvalue backup (1 for an ASGN) plus one per dead-variable reset. (`good_dead`
+/// already excluded the `x = 0` special-2 case from `dead`, so each entry counts.)
+fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
+    let mut nr = 0;
+    if matches!(node, ElNode::Stmt(Stmt::Assign(..))) {
+        nr += 1;
     }
+    nr += dead.len() as i32;
+    nr
 }
 
 fn is_recv(node: &ElNode) -> bool {

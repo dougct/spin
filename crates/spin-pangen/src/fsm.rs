@@ -65,24 +65,15 @@ pub(crate) struct ElFacts {
     pub merge: i32,
     /// `merge_start`: a blocking guard that opens a merge chain (its target).
     pub merge_start: i32,
-    /// `merge_single`: an isolated eligible step (a one-step chain). Consumed by
-    /// the merge-chain emission in 8.F2 (the walker reads `merge`/`merge_start`).
-    #[allow(dead_code)]
+    /// `merge_single`: an isolated eligible step (a one-step chain).
     pub merge_single: i32,
     /// `merge_in`: the incoming-edge count of the step's state (1 for the start).
     pub merge_in: i32,
-    /// `merge_mark`: set during *emission* (the walker), not analysis — kept here
-    /// so the walker can read it; starts 0.
-    pub merge_mark: i32,
-    /// Locals that die at this step (`e->dead`), with `special` 1/2. Consumed by
-    /// `doforward`'s dead-var reset loop in 8.F2.
-    #[allow(dead_code)]
+    /// Locals that die at this step (`e->dead`), with `special` 1/2.
     pub dead: Vec<DeadVar>,
 }
 
-/// A dead local to reset after the step (`FSM_use` moved to `e->dead`). Consumed
-/// by the walker's `doforward` dead-reset loop in 8.F2.
-#[allow(dead_code)]
+/// A dead local to reset after the step (`FSM_use` moved to `e->dead`).
 #[derive(Clone)]
 pub(crate) struct DeadVar {
     pub name: String,

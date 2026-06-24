@@ -47,6 +47,16 @@ pub(crate) struct PutCtx<'a> {
     meta: &'a ProcMeta,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
+    /// C global `multi_oval`: the next `bup.ovals[]` slot (1-based; 0 = use the
+    /// scalar `bup.oval`). Shared between the ASGN renderer and the walker's
+    /// dead-variable loop in a merged case.
+    multi_oval: i32,
+    /// C global `multi_needed`: the `grab_ints(n)` size to emit before the first
+    /// `bup.ovals[]` write (deferred until after the edge condition).
+    multi_needed: i32,
+    /// C global `multi_undo`: how many `bup.ovals[]` slots to `ungrab_ints` on the
+    /// backward move (set by [`PutCtx::check_needed`]).
+    multi_undo: i32,
 }
 
 impl<'a> PutCtx<'a> {
@@ -66,6 +76,75 @@ impl<'a> PutCtx<'a> {
             all_global,
             meta,
             nocast: false,
+            multi_oval: 0,
+            multi_needed: 0,
+            multi_undo: 0,
+        }
+    }
+
+    /// `case_cache` per-case setup (pangen2.c:1746): a merged case with more than
+    /// one backup uses the `bup.ovals[]` array (allocated lazily by `check_needed`);
+    /// otherwise the scalar `bup.oval`.
+    pub(crate) fn begin_case(&mut self, nrbups: i32) {
+        if nrbups > 1 {
+            self.multi_oval = 1;
+            self.multi_needed = nrbups;
+        } else {
+            self.multi_oval = 0;
+            self.multi_needed = 0;
+        }
+    }
+
+    /// `check_needed` (pangen2.c:1516): emit the deferred `grab_ints(n)` once, just
+    /// before the first `bup.ovals[]` write, and arm `multi_undo`.
+    pub(crate) fn check_needed(&mut self, b: &mut Vec<u8>) {
+        if self.multi_needed != 0 {
+            write!(
+                b,
+                "(trpt+1)->bup.ovals = grab_ints({});\n\t\t",
+                self.multi_needed
+            )
+            .unwrap();
+            self.multi_undo = self.multi_needed;
+            self.multi_needed = 0;
+        }
+    }
+
+    /// `multi_undo` — how many `bup.ovals[]` slots the backward move must release;
+    /// taking it resets the counter (the walker calls this once per case).
+    pub(crate) fn take_multi_undo(&mut self) -> i32 {
+        let n = self.multi_undo;
+        self.multi_undo = 0;
+        n
+    }
+
+    /// Render a local variable reference `((Pn *)_this)->name` + `suff`, no cast —
+    /// the form `doforward`'s dead-variable resets use (`putname` directly).
+    pub(crate) fn name_ref(&mut self, b: &mut Vec<u8>, name: &str, suff: &str) {
+        let vr = VarRef::scalar(name);
+        self.name(b, "", &vr, suff);
+    }
+
+    /// `(trpt+1)->bup.ovals[i] = ` (merged) or `(trpt+1)->bup.oval = ` (scalar),
+    /// advancing `multi_oval`. Used by `doforward`'s dead-after-read backup.
+    pub(crate) fn bup_target(&mut self, b: &mut Vec<u8>) {
+        if self.multi_oval != 0 {
+            self.check_needed(b);
+            write!(b, "(trpt+1)->bup.ovals[{}] = ", self.multi_oval - 1).unwrap();
+            self.multi_oval += 1;
+        } else {
+            b.extend_from_slice(b"(trpt+1)->bup.oval = ");
+        }
+    }
+
+    /// ` = trpt->bup.oval` (scalar) or ` = trpt->bup.ovals[i]` (merged), consuming
+    /// one `multi_oval` slot. The restore suffix shared by `undostmnt` ASGN and the
+    /// dead-after-read undo.
+    pub(crate) fn bup_restore_suffix(&mut self, b: &mut Vec<u8>) {
+        b.extend_from_slice(b" = trpt->bup.oval");
+        if self.multi_oval > 0 {
+            self.multi_oval -= 1;
+            write!(b, "s[{}]", self.multi_oval - 1).unwrap();
         }
     }
 
@@ -269,15 +348,15 @@ impl<'a> PutCtx<'a> {
         }
     }
 
-    /// `case ASGN` (pangen2.c:3139) in the simple `multi_oval == 0` shape: a single
-    /// `bup.oval` backup, the assignment, then the `VAR_RANGES` `logval`. The
-    /// merger's multi-backup (`bup.ovals[i]`) variant lands with 8.F1/8.F2.
+    /// `case ASGN` (pangen2.c:3139): back up the old lvalue (scalar `bup.oval`, or
+    /// `bup.ovals[i]` in a merged case), do the assignment, then the `VAR_RANGES`
+    /// `logval`.
     fn asgn(&mut self, b: &mut Vec<u8>, lhs: &VarRef, rhs: &Expr) {
         if self.tst_only {
             b.extend_from_slice(b"if (TstOnly) return 1; /* T3 */\n\t\t");
         }
         // Backup the old lvalue (read form, so the cast applies).
-        b.extend_from_slice(b"(trpt+1)->bup.oval = ");
+        self.bup_target(b);
         self.read_var(b, lhs);
         b.extend_from_slice(b";\n\t\t");
         // The assignment itself: lvalue (no cast) = rvalue.
@@ -302,12 +381,12 @@ impl<'a> PutCtx<'a> {
     /// them.
     pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
         match s {
-            // Simple ASGN restore: `<lvalue> = trpt->bup.oval` (multi_oval == 0).
+            // ASGN restore: `<lvalue> = trpt->bup.oval[s[i]]` (consumes one slot).
             Stmt::Assign(lhs, _) => {
                 self.nocast = true;
                 self.read_var(b, lhs);
                 self.nocast = false;
-                b.extend_from_slice(b" = trpt->bup.oval");
+                self.bup_restore_suffix(b);
             }
             // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
             // `run`/`@` the guard expression contains (pangen4.c:170).

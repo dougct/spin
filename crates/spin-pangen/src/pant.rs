@@ -7,9 +7,12 @@
 //! These three files share the `uniq` case counter and the per-element `Seqno`
 //! (plan D3), so one walk emits all three. Coverage grows one statement kind at a
 //! time; the walker **bails to empty** (emitting nothing) on any element kind it
-//! cannot yet render, so unfinished models stay at `FLOOR_PAN_* = 0` and never
-//! panic. Currently supported: `printf` (no args) and the `@` end state — enough
-//! for `hello.pml`.
+//! cannot yet render (see [`node_supported`]), so unfinished models stay at their
+//! `FLOOR_PAN_*` and never panic. Supported today: leaf statements (`printf`,
+//! `'c'` guards incl. `run`, `else`-free `ASGN`) and the `@` end state — enough for
+//! the non-merged leaf models (hello, p94, p95.1, p96.1, p96.2). Branches, atomic,
+//! goto, channel ops, and *local-var* merge chains (the FSM merger, 8.F1/8.F2)
+//! still bail.
 
 use spin_ast::{Expr, Program, Stmt};
 use spin_flow::{ElId, ElNode, FlowGraph};
@@ -17,6 +20,7 @@ use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
+use crate::globals::ProcMeta;
 use crate::merge::MergeFacts;
 use crate::putstmnt::PutCtx;
 use crate::templates::TAIL;
@@ -29,6 +33,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         return; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
     let merge = MergeFacts::analyze(&g, facts.merger);
+    let meta = ProcMeta::build(program, &g);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
@@ -39,8 +44,11 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     // C iterates the `ready` list (reverse declaration order); g.procs is in
     // declaration order, so walk it reversed. tn = the declaration index.
     for (tn, p) in g.procs.iter().enumerate().rev() {
+        // `AllGlobal`: a `provided` clause makes every transition global-marked.
+        let all_global = p.provided.is_some();
+        let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta);
         putproc(
-            b, &g, &merge, syms, tst_only, p.body, &p.name, tn as i32, &mut uniq,
+            b, &g, &merge, &mut ctx, p.body, &p.name, tn as i32, &mut uniq,
         );
     }
 
@@ -52,11 +60,39 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     ntimes(&mut b.tt, 0, 1, TAIL);
 }
 
+/// Which element kinds the (non-merger) linear walker can emit byte-exactly: leaf
+/// statements whose every sub-expression the renderer handles, plus the `@` end
+/// state. Branches/atomic/unless/goto and channel ops still bail (they need the
+/// merger or generic routing), keeping the corpus ratchet honest.
 fn node_supported(node: &ElNode) -> bool {
     match node {
-        ElNode::Stmt(Stmt::Print { args, .. }) => args.is_empty(),
+        ElNode::Stmt(s) => stmt_supported(s),
         ElNode::Stop => true,
         _ => false,
+    }
+}
+
+fn stmt_supported(s: &Stmt) -> bool {
+    match s {
+        Stmt::Expr(e) => expr_supported(e),
+        Stmt::Assign(_, rhs) => expr_supported(rhs),
+        Stmt::Print { args, .. } => args.iter().all(expr_supported),
+        Stmt::Printm(e) => expr_supported(e),
+        _ => false,
+    }
+}
+
+fn expr_supported(e: &Expr) -> bool {
+    match e {
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Var(_) | Expr::Timeout | Expr::Nonprogress => true,
+        Expr::Bin(_, l, r) => expr_supported(l) && expr_supported(r),
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expr_supported(x)
+        }
+        Expr::Cond(c, t, f) => expr_supported(c) && expr_supported(t) && expr_supported(f),
+        Expr::Run { args, .. } => args.iter().all(expr_supported),
+        // Channel ops / remote refs land with their own stages.
+        Expr::Len(_) | Expr::Probe(..) | Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
     }
 }
 
@@ -65,8 +101,7 @@ fn putproc(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
-    syms: &SymbolTable,
-    tst_only: bool,
+    ctx: &mut PutCtx,
     body: usize,
     name: &str,
     tn: i32,
@@ -80,15 +115,11 @@ fn putproc(
     b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
     b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
 
-    // The per-proctype executable-C renderer: classifies vars and emits `now.x` /
-    // `((Pn *)_this)->x` for this proctype (`Pid_nr = tn`, `context = name`).
-    let mut ctx = PutCtx::new(syms, tn, Some(name), tst_only);
-
     // Linear walk (frst -> nxt). Branch/atomic elements are unsupported and would
     // have bailed above, so every element reachable here is a leaf.
     let mut cur = g.seq(body).frst;
     while let Some(eid) = cur {
-        put_el(b, g, merge, &mut ctx, eid, tn, uniq);
+        put_el(b, g, merge, ctx, eid, tn, uniq);
         cur = g.el(eid).nxt;
     }
 }
@@ -108,8 +139,10 @@ fn put_el(
         return; // unreachable merge-chain state: full stub settr already emitted
     }
 
-    // settr tail (put_el 1938-1956): comment, glob, tpe.
-    let glob = 0; // has_global == 0 for the supported kinds
+    // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
+    // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
+    // supported leaf kinds, so it reduces to has_global here.
+    let glob = ctx.has_global(&e.node) as i32;
     comment_node(&mut b.tt, &e.node);
     b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
     let (tpe0, tpe1) = (valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
@@ -344,10 +377,28 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
 }
 
 /// `any_undo` (pangen4.c:208) — does the backward move need a case? `@` always
-/// undoes (`p_restor`); ASGN restores its old value; printf/else/goto do not. `'c'`
-/// guards undo only when they contain `run` (deferred to the RUN stage).
+/// undoes (`p_restor`); ASGN restores its old value; a `'c'` guard undoes only
+/// when it contains a `run` (`any_oper(lft, RUN)`); printf/else/goto do not.
 fn any_undo(node: &ElNode) -> bool {
-    matches!(node, ElNode::Stop | ElNode::Stmt(Stmt::Assign(..)))
+    match node {
+        ElNode::Stop => true,
+        ElNode::Stmt(Stmt::Assign(..)) => true,
+        ElNode::Stmt(Stmt::Expr(e)) => expr_has_run(e),
+        _ => false,
+    }
+}
+
+/// `any_oper(now, RUN)` (pangen4.c:218) restricted to the run operator.
+fn expr_has_run(e: &Expr) -> bool {
+    match e {
+        Expr::Run { .. } => true,
+        Expr::Bin(_, l, r) => expr_has_run(l) || expr_has_run(r),
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expr_has_run(x)
+        }
+        Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
+        _ => false,
+    }
 }
 
 /// `valTpe` (pangen2.c) — the settr type tag. `@` -> 7*DELTA, else local (2).
@@ -363,9 +414,14 @@ fn getweight(_node: &ElNode) -> i32 {
     3
 }
 
-/// `nr_bup` (pangen2.c:1436): backups for the supported kinds is 0.
-fn nr_bup(_node: &ElNode) -> i32 {
-    0
+/// `nr_bup` (pangen2.c:1436): the number of value backups a step needs. An ASGN
+/// backs up its old lvalue (1); recv/dead-var backups land with the merger/recv
+/// stages, so for the supported non-merged kinds it is 1 for ASGN, else 0.
+fn nr_bup(node: &ElNode) -> i32 {
+    match node {
+        ElNode::Stmt(Stmt::Assign(..)) => 1,
+        _ => 0,
+    }
 }
 
 fn is_recv(node: &ElNode) -> bool {

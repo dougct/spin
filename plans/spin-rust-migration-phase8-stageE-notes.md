@@ -221,8 +221,39 @@ Pinned fragments (from `tests/golden/p95.2.pml/`): guard
 `((P0 *)_this)->state = ((P0 *)_this)->set`, read-cast `((int)((P0 *)_this)->state)`,
 logval `logval("A:state", …)`, settr txts `((state==1))`/`state = set`/`(run A(1,3))`.
 
-**NOT YET (the merger, 8.F1/8.F2 — the gate to coverage > 2):** the `ana_src`
-data-flow (`dead`/`use` → `e->dead`, `grab_ints`, `multi_oval` → `bup.ovals[i]`),
-the FSM merger (`(cond)->stmt` chains → one renumbered case), `nr_bup`/the pan.m
-`(start:merge:nrbup - in)` header counts, and RUN (`addproc` + `fproc`/`Npars`).
-Those assemble the fragments above into whole byte-matching pan.t/m/b.
+## DONE (2026-06-24): 8.G1 — non-merger Stage E completion (corpus 2 → 5)
+
+**KEY FINDING (corrects the earlier note again):** `(cond) -> stmt` chains over
+**global** variables do **NOT** merge — `eligible`/`canfill_in` reject statements
+where `has_global` is true, and `FSM_ANA` skips globals (`!u->var->context`). So
+**p94 / p96.1 / p96.2** (global `state`/`bool`s) emit as **separate** cases (verified
+in their goldens: `(0:0:0 - 1)` / `(0:0:1 - 1)`, `merge_start = merge = 0`, no `dead`
+lines). Only chains over **local** vars/params merge — so far just **p95.2** (params
+`state`/`set`). The merger is therefore NOT the gate to the next coverage; finishing
+Stage E's non-merger machinery is, and it is the merger's shared prerequisite.
+
+Landed (`crates/spin-pangen/src/globals.rs` + walker wiring):
+- `has_global` (pangen2.c:2267) → the `settr` `g` flag (was hardcoded 0). NAME
+  global iff resolved `context==None`; binary/asgn/'c'→recurse; enabled/timeout/
+  pc_value/get_priority/np_→1; `@`/const→0; RUN→`proc_is_safe`==0 (vestigial
+  `unsafe`, only set for global-referencing local inits — unexercised).
+- `ProcMeta`: `fproc(name)` (decl index) + `Npars` (max param count) for `run`.
+- `putstmnt` RUN → `addproc(II, prio, fproc, args…, 0-pad to Npars)`; `undostmnt`
+  `'c'`→`check_proc` (`;\n\t\tdelproc(0, now._nr_pr-1)` per `run`).
+- `nr_bup(ASGN)=1`; `any_undo` += `'c'`-with-run; `node_supported` widened to
+  leaf statements whose sub-exprs the renderer handles (branches/atomic/goto/chan
+  still bail).
+
+**FLOOR_PAN_T/M/B raised 2 → 5** (hello, p94, p95.1, p96.1, p96.2). pan.p 78,
+gen.txt 77, all green; clippy/fmt clean.
+
+## NOT YET — the FSM merger (8.F1/8.F2), for LOCAL-var chains (p95.2, …)
+
+Port `Src/pangen5.c` (`ana_seq`/`FSM_EDGE`/`ana_stmnt`/`ana_var` → per-edge
+read/write `Val[]`; `FSM_ANA` dead-var dataflow → per-element `dead` (special 1/2);
+`FSM_MERGER` → `merge`/`merge_start`/`merge_single`/`merge_in`) plus the consumer in
+`pangen2.c` (`case_cache` merge loop via `merge_start`/`merge` + `lastfirst`,
+`doforward`'s `dead` loop with `multi_oval`/`grab_ints`/`bup.ovals[i]`, `nrhops`,
+`ungrab_ints`, the `merge_mark` stubs + the `/* m: a -> start,merge */ reached%d[]`
+lines). Traced end-to-end for p95.2 (guard dead-1 `state`, merged asgn dead-2
+`state`, `grab_ints(3)`, header `(3:0:3 - 1)`).

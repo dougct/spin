@@ -22,13 +22,15 @@
 use std::io::Write;
 
 use spin_ast::{Expr, Stmt, UnOp, VarRef, Vis};
+use spin_flow::ElNode;
 use spin_sym::{SymbolTable, CHAN, SHORT};
 
 use crate::comment::binop;
+use crate::globals::{self, ProcMeta};
 
 /// Per-element rendering context — the C globals `Pid_nr`/`context`/`nocast` plus
-/// the `has_enabled || has_priority` flag, bundled so the renderer is a plain
-/// value rather than a pile of `static`s.
+/// the `has_enabled || has_priority` flag and the model's run metadata, bundled so
+/// the renderer is a plain value rather than a pile of `static`s.
 pub(crate) struct PutCtx<'a> {
     syms: &'a SymbolTable,
     /// `Pid_nr` — the current proctype's index; drives `((P%d *)_this)`.
@@ -39,6 +41,10 @@ pub(crate) struct PutCtx<'a> {
     /// `has_enabled || has_priority` — gates the `if (TstOnly) return 1` guards a
     /// few statement kinds emit before mutating state.
     tst_only: bool,
+    /// `AllGlobal` (`provided` clause) — forces every transition's `has_global`.
+    all_global: bool,
+    /// Proctype index/`Npars` facts for `run` (`addproc`).
+    meta: &'a ProcMeta,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
 }
@@ -49,12 +55,16 @@ impl<'a> PutCtx<'a> {
         pid: i32,
         ctx: Option<&'a str>,
         tst_only: bool,
+        all_global: bool,
+        meta: &'a ProcMeta,
     ) -> Self {
         PutCtx {
             syms,
             pid,
             ctx,
             tst_only,
+            all_global,
+            meta,
             nocast: false,
         }
     }
@@ -63,6 +73,11 @@ impl<'a> PutCtx<'a> {
     /// `if (TstOnly) return ...` guard (`pangen2.c`).
     pub(crate) fn tst_only(&self) -> bool {
         self.tst_only
+    }
+
+    /// `has_global(e->n)` for this element in this proctype — the `settr` `g` flag.
+    pub(crate) fn has_global(&self, node: &ElNode) -> bool {
+        globals::has_global_node(self.syms, self.ctx, self.all_global, node)
     }
 
     /// `putstmnt` — render an expression as executable C (`pangen2.c:2398`).
@@ -124,14 +139,29 @@ impl<'a> PutCtx<'a> {
                 self.expr(b, x);
                 b.push(b')');
             }
-            // Channel ops, `run`, and remote refs render with later stages; the
-            // walker's node_supported gate keeps them out of the executable path
-            // for now, so reaching here is a wiring bug, not a model feature.
-            Expr::Len(_)
-            | Expr::Probe(..)
-            | Expr::Recv { .. }
-            | Expr::Run { .. }
-            | Expr::RemoteLabel { .. } => {
+            // `run name(args)` -> `addproc(II, prio, fproc, args..., 0-pad)`
+            // (pangen2.c:2443). prio defaults to 1; the argument list is padded
+            // with zeros to `Npars`.
+            Expr::Run {
+                name,
+                args,
+                priority,
+            } => {
+                let prio = if *priority > 0 { *priority as i32 } else { 1 };
+                write!(b, "addproc(II, {prio}, {}", self.meta.fproc(name)).unwrap();
+                for a in args {
+                    b.extend_from_slice(b", ");
+                    self.expr(b, a);
+                }
+                for _ in (args.len() as i32)..self.meta.npars() {
+                    b.extend_from_slice(b", 0");
+                }
+                b.push(b')');
+            }
+            // Channel ops and remote refs render with later stages; the walker's
+            // node_supported gate keeps them out of the executable path for now, so
+            // reaching here is a wiring bug, not a model feature.
+            Expr::Len(_) | Expr::Probe(..) | Expr::Recv { .. } | Expr::RemoteLabel { .. } => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
         }
@@ -271,12 +301,46 @@ impl<'a> PutCtx<'a> {
     /// guard-without-run have `any_undo == 0`, so dobackward never calls this for
     /// them.
     pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
-        // Simple ASGN restore: `<lvalue> = trpt->bup.oval` (multi_oval == 0).
-        if let Stmt::Assign(lhs, _) = s {
-            self.nocast = true;
-            self.read_var(b, lhs);
-            self.nocast = false;
-            b.extend_from_slice(b" = trpt->bup.oval");
+        match s {
+            // Simple ASGN restore: `<lvalue> = trpt->bup.oval` (multi_oval == 0).
+            Stmt::Assign(lhs, _) => {
+                self.nocast = true;
+                self.read_var(b, lhs);
+                self.nocast = false;
+                b.extend_from_slice(b" = trpt->bup.oval");
+            }
+            // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
+            // `run`/`@` the guard expression contains (pangen4.c:170).
+            Stmt::Expr(e) => self.check_proc(b, e),
+            _ => {}
+        }
+    }
+
+    /// `check_proc` (pangen4.c:230): walk an expression, undoing each `run` it
+    /// contains with `;\n\t\tdelproc(0, now._nr_pr-1)` (the inverse of `addproc`).
+    fn check_proc(&mut self, b: &mut Vec<u8>, e: &Expr) {
+        if let Expr::Run { .. } = e {
+            b.extend_from_slice(b";\n\t\tdelproc(0, now._nr_pr-1)");
+        }
+        match e {
+            Expr::Bin(_, l, r) => {
+                self.check_proc(b, l);
+                self.check_proc(b, r);
+            }
+            Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+                self.check_proc(b, x)
+            }
+            Expr::Cond(c, t, f) => {
+                self.check_proc(b, c);
+                self.check_proc(b, t);
+                self.check_proc(b, f);
+            }
+            Expr::Run { args, .. } => {
+                for a in args {
+                    self.check_proc(b, a);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -336,7 +400,9 @@ mod tests {
     fn render<F: FnOnce(&mut PutCtx, &mut Vec<u8>)>(src: &str, f: F) -> String {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
-        let mut ctx = PutCtx::new(&syms, 0, Some("A"), false);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
         let mut b = Vec::new();
         f(&mut ctx, &mut b);
         String::from_utf8(b).unwrap()
@@ -425,6 +491,7 @@ mod tests {
         let prog = parse(P95_2);
         let syms = spin_sym::build(&prog);
         let g: FlowGraph = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
         // A is declared first → proctype index 0.
         let (tn, p) = g
             .procs
@@ -432,7 +499,7 @@ mod tests {
             .enumerate()
             .find(|(_, p)| p.name == "A")
             .expect("proctype A");
-        let mut ctx = PutCtx::new(&syms, tn as i32, Some(&p.name), false);
+        let mut ctx = PutCtx::new(&syms, tn as i32, Some(&p.name), false, false, &meta);
 
         let mut guard = None;
         let mut assign = None;
@@ -471,7 +538,9 @@ mod tests {
         let src = "byte g; short h;\ninit { g = 1; h = 2 }\n";
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
-        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false);
+        let gr = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &gr);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
         let mut b = Vec::new();
         ctx.expr(&mut b, &Expr::Var(var("g")));
         assert_eq!(String::from_utf8(b).unwrap(), "((int)now.g)");
@@ -486,7 +555,9 @@ mod tests {
         let src = "byte a[3]; byte i;\ninit { a[0] = 1 }\n";
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
-        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false);
+        let gr = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &gr);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
 
         let const_ref = VarRef {
             name: "a".into(),

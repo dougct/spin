@@ -1,7 +1,76 @@
-#![allow(dead_code)]
+//! `spin-pangen` — the verifier generator: a Rust port of Spin's `spin -a`
+//! (`Src/pangen1-7.c`, driven by `gensrc()` at `Src/pangen2.c:207`).
+//!
+//! `spin -a model.pml` emits six files — `pan.c`, `pan.h`, `pan.m`, `pan.t`,
+//! `pan.b`, `pan.p` — plus the captured stdout/stderr (`gen.txt`). This crate
+//! reproduces all seven **byte-for-byte** against the frozen oracle goldens in
+//! `tests/golden/<model>/`. See `plans/spin-rust-migration-phase8.md` for the
+//! full section-by-section map and the staged TDD sequence.
+//!
+//! Design decisions enforced here (plan §0.6):
+//!   * **D1** — buffers are `Vec<u8>`, not `String`: `gensrc` writes the source
+//!     path byte-by-byte and future models could carry non-ASCII literals.
+//!   * **D2** — `generate(program, model_path) -> Result<GeneratedPan, Error>`
+//!     owns the internal pipeline (`sym::build` → `flow::build` → `ana_src`).
+//!   * **D3** — the six buffers are filled in the *same statement order* as
+//!     `gensrc()`; byte-identity depends on C's exact interleaving and on shared
+//!     counters advancing in order, so emits are never reordered to "tidy".
+
+/// The seven artifacts of `spin -a`, each byte-identical to the oracle golden.
+///
+/// `pan_p` is a pure template (invariant across all 78 corpus models); the other
+/// five `pan_*` buffers are model-specific. `gen_txt` is the captured
+/// stdout/stderr (`ltl` lines + the multi-claim block), not a `pangen` file.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GeneratedPan {
+    pub pan_c: Vec<u8>,
+    pub pan_h: Vec<u8>,
+    pub pan_m: Vec<u8>,
+    pub pan_t: Vec<u8>,
+    pub pan_b: Vec<u8>,
+    pub pan_p: Vec<u8>,
+    pub gen_txt: Vec<u8>,
+}
+
+/// Generation failure. Currently only raised for model features the generator
+/// does not yet support (plan §0.6 D8 defers `-S`/`unless`/`c_code`); the corpus
+/// exercises none of these, so a corpus model never errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// A feature present in the model is not yet supported by the generator.
+    Unsupported(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Unsupported(what) => write!(f, "spin -a: unsupported feature: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Run the full `spin -a` pipeline over a parsed model and return all seven
+/// artifacts. `model_path` is the source path the oracle was invoked with (it is
+/// embedded verbatim in the pan.c/.h banners and the pan.m `// STATE` comments —
+/// plan §0.6 D5), so the differential harness must pass the same absolute path.
+///
+/// The body is filled in incrementally across the Phase-8 step sequence; this
+/// skeleton returns empty artifacts so downstream wiring (CLI, corpus gate) can
+/// land first.
+pub fn generate(_program: &spin_ast::Program, _model_path: &str) -> Result<GeneratedPan, Error> {
+    Ok(GeneratedPan::default())
+}
 
 #[cfg(test)]
 mod smoke {
+    use super::*;
+
     #[test]
-    fn it_builds() {}
+    fn empty_program_yields_default_artifacts() {
+        let prog = spin_ast::Program(Vec::new());
+        let pan = generate(&prog, "/tmp/model.pml").expect("generate");
+        assert_eq!(pan, GeneratedPan::default());
+    }
 }

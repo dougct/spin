@@ -1,6 +1,7 @@
 //! Declaration parsing — `spin.y`'s `one_decl` (393) and friends. Handles the
-//! `vis TYPE osubt var_list` form with built-in types; `vis UNAME var_list` and
-//! `mtype = {...}` need the symbol table and are a later batch.
+//! `vis TYPE osubt var_list` form (built-in types) and the `vis UNAME var_list`
+//! form (typedef'd type names classified via the symbol table). The `mtype =
+//! {...}` value list is parsed as a top-level unit (`unit.rs`), not here.
 
 use spin_ast::{BinOp, ChanInit, Decl, Expr, Init, TypeSpec, UnOp, VarDecl, Vis};
 use spin_lexer::{Tok, MTYPE, UNSIGNED};

@@ -1,10 +1,10 @@
 //! Top-level program units — `spin.y`'s `program`/`units`/`unit` (102-128) and
 //! `proc`/`init`/`claim`/`utype` (129-293).
 //!
-//! Scope: proctypes, `init`, `never` claims, `typedef`s, and global declarations.
-//! Deferred (need `ltl_mode` lexing, the symbol table, or embedded-C capture):
-//! `ltl { }` properties, `trace`/`notrace` event assertions, `inline`
-//! definitions, and `c_code`/`c_state` units.
+//! Scope: proctypes, `init`, `never` claims, `typedef`s, `mtype` value lists,
+//! `inline` definitions, `ltl { }` properties, `trace`/`notrace` event
+//! assertions, and global declarations. Only `c_code`/`c_state` embedded-C
+//! units remain unmodelled.
 
 use crate::{Decl, Expr, Sequence};
 

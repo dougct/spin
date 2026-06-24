@@ -1,10 +1,11 @@
 //! Statement & sequence AST — `spin.y`'s `stmnt`/`Stmnt`/`Special` (572-753) and
 //! `body`/`sequence`/`step` (352-377).
 //!
-//! This batch covers the *linear* statements (assignment, send/receive, the
-//! print/assert family, guards, labels, goto/break) and the sequence model.
-//! Control flow (`if`/`do`/`atomic`/`d_step`/`unless`/`for`/`select`/`return`),
-//! inline calls, and embedded C are added in the next batch.
+//! Covers the linear statements (assignment, send/receive, the print/assert
+//! family, guards, labels, goto/break), control flow (`if`/`do`/`atomic`/
+//! `d_step`/`unless`/`for`/`select`/`return`), and inline calls, plus the
+//! sequence model. Embedded-C statements (`c_code`/`c_expr`) are not yet
+//! modelled.
 
 use crate::{Decl, Expr, RecvArg, VarRef};
 
@@ -47,10 +48,14 @@ pub enum Stmt {
     Break,
     /// `goto label`
     Goto(String),
-    /// `label: stmt` (or a bare `label:`, which guards `skip`). The `u32` is the
+    /// `label: stmt` (or a bare `label:`, which guards `skip`). `body_line` is the
     /// source line of the labelled statement itself (which can differ from the
     /// label's line, e.g. `CS:` on its own line), used for `file:line` output.
-    Label(String, u32, Option<Box<Stmt>>),
+    Label {
+        name: String,
+        body_line: u32,
+        body: Option<Box<Stmt>>,
+    },
     /// A call to an `inline` definition: `name(args)` (classified once the name
     /// is known to be an inline). Expansion/substitution is a later concern.
     InlineCall { name: String, args: Vec<Expr> },

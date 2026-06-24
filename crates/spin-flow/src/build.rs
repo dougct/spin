@@ -152,7 +152,9 @@ fn collect_stmt_array_lens(s: &Stmt, out: &mut HashMap<String, i32>) {
             collect_stmt_array_lens(body, out);
             collect_stmt_array_lens(escape, out);
         }
-        Stmt::Label(_, _, Some(inner)) => collect_stmt_array_lens(inner, out),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_array_lens(inner, out),
         _ => {}
     }
 }
@@ -246,7 +248,9 @@ fn collect_stmt_remote_labels(s: &Stmt, out: &mut HashSet<String>) {
             collect_expr_remote_labels(a, out);
             collect_expr_remote_labels(b, out);
         }
-        Stmt::Label(_, _, Some(inner)) => collect_stmt_remote_labels(inner, out),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_remote_labels(inner, out),
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             for seq in opts {
                 collect_seq_remote_labels(seq, out);
@@ -272,7 +276,7 @@ fn collect_stmt_remote_labels(s: &Stmt, out: &mut HashSet<String>) {
             collect_expr_remote_labels(from, out);
             collect_expr_remote_labels(to, out);
         }
-        Stmt::Else | Stmt::Break | Stmt::Goto(_) | Stmt::Label(_, _, None) => {}
+        Stmt::Else | Stmt::Break | Stmt::Goto(_) | Stmt::Label { body: None, .. } => {}
     }
 }
 
@@ -524,7 +528,11 @@ impl Builder {
                 self.append(seq, e);
                 Some(e)
             }
-            Stmt::Label(name, inner_line, inner) => {
+            Stmt::Label {
+                name,
+                body_line: inner_line,
+                body: inner,
+            } => {
                 let entry = match inner {
                     Some(inner) => {
                         // The labelled statement keeps its own source line (the

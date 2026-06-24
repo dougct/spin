@@ -94,7 +94,9 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, depth: u32) {
             expand_stmt(body, defs, depth);
             expand_stmt(escape, defs, depth);
         }
-        Stmt::Label(_, _, Some(inner)) => {
+        Stmt::Label {
+            body: Some(inner), ..
+        } => {
             // A labelled inline call expands in place (the label keeps its own
             // line); the block replaces the call so the label still targets it.
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
@@ -211,7 +213,9 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
             subst_stmt(body, map);
             subst_stmt(escape, map);
         }
-        Stmt::Label(_, _, Some(inner)) => subst_stmt(inner, map),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => subst_stmt(inner, map),
         Stmt::Select { var, from, to } => {
             subst_varref(var, map);
             subst_expr(from, map);

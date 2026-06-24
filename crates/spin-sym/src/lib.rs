@@ -317,7 +317,9 @@ fn collect_stmt_locals(out: &mut Vec<Symbol>, context: &str, s: &Stmt) {
             collect_stmt_locals(out, context, body);
             collect_stmt_locals(out, context, escape);
         }
-        Stmt::Label(_, _, Some(inner)) => collect_stmt_locals(out, context, inner),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_locals(out, context, inner),
         _ => {}
     }
 }

@@ -501,11 +501,11 @@ fn guards_else_break_goto_label() {
     // label with a statement
     assert_eq!(
         s("again: x = 1"),
-        Stmt::Label(
-            "again".into(),
-            1,
-            Some(Box::new(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))))
-        )
+        Stmt::Label {
+            name: "again".into(),
+            body_line: 1,
+            body: Some(Box::new(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))))
+        }
     );
 }
 

@@ -1,10 +1,10 @@
 //! Declaration AST — `spin.y`'s `one_decl`/`var_list`/`ivar`/`vardcl`/`ch_init`
 //! (362-537) and `basetype`/`typ_list` (931-950).
 //!
-//! Scope: the `vis TYPE osubt var_list` form with built-in types. The `vis UNAME
-//! var_list` (user-typedef) and `mtype = {...}` forms are symbol-table-coupled and
-//! handled in a later batch; `TypeSpec::User` already models a typedef'd type for
-//! when classification arrives.
+//! Scope: the `vis TYPE osubt var_list` form (built-in types) and the `vis
+//! UNAME var_list` form (a typedef'd type, classified via the symbol table and
+//! modelled by `TypeSpec::User`). The `mtype = {...}` value list is a top-level
+//! unit (`ast/unit.rs`), not a variable declaration.
 
 use crate::Expr;
 

@@ -1,6 +1,8 @@
 //! Unit & program parsing — `spin.y`'s `program`/`unit` and `proc`/`init`/
-//! `claim`/`utype`. Bodies use explicit step separators (ASI is a later batch),
-//! so whole-model parsing of real source awaits the lexer feedback loop.
+//! `claim`/`utype`, plus `mtype`, `inline`, `ltl`, and `trace`/`notrace` units.
+//! With automatic semicolon insertion wired up (see `lib.rs`), whole
+//! real-source models parse directly; only embedded-C (`c_code`/`c_state`)
+//! units remain unmodelled.
 
 use spin_ast::{
     Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program, TraceDecl, Typedef, Unit,

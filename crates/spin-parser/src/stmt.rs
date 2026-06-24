@@ -1,10 +1,11 @@
 //! Statement & sequence parsing — `spin.y`'s `stmnt`/`Stmnt`/`Special` and
-//! `sequence`/`step`/`body`. This batch handles linear statements; control flow
-//! is the next batch.
+//! `sequence`/`step`/`body`. Covers both linear statements and control flow
+//! (`if`/`do`/`atomic`/`d_step`/`unless`/`for`/`select`, labels, inline calls).
 //!
-//! Sequences here use *explicit* separators (`;` or `->`); automatic semicolon
-//! insertion (a lexer/parser-state feedback, needed to parse real source) is
-//! wired in a later batch — until then unit tests separate steps explicitly.
+//! Sequences accept explicit `;`/`->` separators as well as the lexer's
+//! synthesised `SEMI` (automatic semicolon insertion, see `lib.rs`), so real
+//! source parses directly. Embedded-C statements (`c_code`/`c_expr`) are not
+//! yet modelled.
 
 use spin_ast::{Expr, ForRange, Sequence, Step, StepKind, Stmt, VarRef};
 use spin_lexer::Tok;
@@ -148,7 +149,11 @@ impl Parser {
             } else {
                 Some(Box::new(self.stmt()?))
             };
-            return Ok(Stmt::Label(name, inner_line, body));
+            return Ok(Stmt::Label {
+                name,
+                body_line: inner_line,
+                body,
+            });
         }
 
         match self.peek().clone() {

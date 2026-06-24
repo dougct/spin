@@ -374,7 +374,9 @@ fn collect_stmt_inits(s: &Stmt, out: &mut Vec<(String, Expr)>) {
             collect_stmt_inits(body, out);
             collect_stmt_inits(escape, out);
         }
-        Stmt::Label(_, _, Some(inner)) => collect_stmt_inits(inner, out),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_inits(inner, out),
         _ => {}
     }
 }
@@ -440,7 +442,9 @@ fn collect_stmt_decl_cells(s: &Stmt, out: &mut HashMap<String, Cell>) {
             collect_stmt_decl_cells(body, out);
             collect_stmt_decl_cells(escape, out);
         }
-        Stmt::Label(_, _, Some(inner)) => collect_stmt_decl_cells(inner, out),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_decl_cells(inner, out),
         _ => {}
     }
 }
@@ -526,7 +530,7 @@ fn stmt_has_priority(s: &Stmt) -> bool {
         | Stmt::Block(seq, _, _)
         | Stmt::For { body: seq, .. } => seq.0.iter().any(step_has_priority),
         Stmt::Unless { body, escape } => stmt_has_priority(body) || stmt_has_priority(escape),
-        Stmt::Label(_, _, inner) => inner.as_deref().is_some_and(stmt_has_priority),
+        Stmt::Label { body, .. } => body.as_deref().is_some_and(stmt_has_priority),
         Stmt::Select { from, to, .. } => expr_has_priority(from) || expr_has_priority(to),
         _ => false,
     }

@@ -1,7 +1,7 @@
 //! Expression parsing — a Pratt parser whose binding powers reproduce `spin.y`'s
-//! `%left/%right` precedence table (lines 79-97). Only the non-LTL operators
-//! appear at expression level (the LTL operators `IMPLIES/EQUIV/ALWAYS/...` are
-//! handled in `ltl_mode`, a later batch).
+//! `%left/%right` precedence table (lines 79-97). The LTL temporal operators
+//! (`IMPLIES/EQUIV/ALWAYS/EVENTUALLY/UNTIL/...`) have their own Pratt routines
+//! (`parse_ltl`/`ltl_*`, below), invoked lazily on `ltl {}` formula text.
 //!
 //! Binding powers (looser → tighter), matching the table order:
 //! `||` < `&&` < `|` < `^` < `&` < `== !=` < `> < >= <=` < `<< >>` < `+ -` <

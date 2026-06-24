@@ -276,3 +276,12 @@ fn small_program_token_stream() {
         ]
     );
 }
+
+#[test]
+fn select_expands_only_with_isalnum_name() {
+    // `select (v : lo .. hi)` expands to an `if` when the variable name is
+    // `isalnum` (C `isalnum`, excluding `_`); a name containing `_` does NOT
+    // expand — matching the oracle, which leaves it as a raw `select` token.
+    assert_eq!(toks("select(ab : 1 .. 3)")[0], Tok::If);
+    assert_eq!(toks("select(a_b : 1 .. 3)")[0], Tok::Select);
+}

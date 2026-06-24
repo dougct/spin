@@ -14,8 +14,8 @@
 //! * **Automatic semicolon insertion.** `lex()` synthesises `SEMI` at some
 //!   newlines based on parser state (`in_seq`/`last_token`/`par_cnt`). Newlines
 //!   here only advance the line counter.
-//! * **`inline`/`select` expansion** and the `timeout`→`(timeout)` rewrite —
-//!   parser/inline-state driven.
+//! * **`inline` expansion** — parser/inline-state driven (the call-site body
+//!   splice happens in Phase 4).
 //! * **Embedded-C blocks** (`c_code`/`c_decl`/`c_expr`/`c_state`/`c_track`). The
 //!   scanner emits the keyword token ([`Tok::CCode`] etc.); the `{ ... }` body is
 //!   captured **by the parser**, whose grammar action calls `prep_inline`
@@ -26,6 +26,11 @@
 //!   this scanner then *skips* the residual `#` lines and honours `# <n> "file"`
 //!   line markers in the cpp output.
 //!
+//! Implemented here as lexer-time rewrites (they are pure scanner behavior in
+//! `spinlex.c`): `select (v : lo .. hi)` expansion, the `timeout`→`( timeout )`
+//! rewrite (suppressed right after a `(`), the `'c'`→char-code rewrite, and
+//! deferring an `ltl { ... }` block's body to the parser (`DEFER_LTL`).
+//!
 //! Because the oracle has no token dump, the lexer is validated *transitively*:
 //! `preprocess` + [`lex`] over the whole corpus (see `tests/corpus_lex.rs`), and
 //! end-to-end via the Phase-6 pretty-print differential. The unit tests here pin
@@ -35,6 +40,19 @@ pub mod preprocess;
 pub mod token;
 pub use preprocess::{preprocess, preprocess_with};
 pub use token::*;
+
+/// Character class a [`Lexer::scan_field`] field must satisfy. `Alnum` is C's
+/// `isalnum` (NOT `isalnum_`): the `select` *variable* deliberately rejects `_`,
+/// matching `spinlex.c` (`select(a_b:..)` does not expand) — do not add `_`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanClass {
+    /// Any character (used to skip fixed delimiters like `(` and `..`).
+    Any,
+    /// `isalnum` — ASCII letters/digits, excluding `_`.
+    Alnum,
+    /// ASCII digits only (the numeric range bounds).
+    Digit,
+}
 
 /// Tokenise a ProMeLa fragment (non-LTL mode). Convenience wrapper over
 /// [`Lexer`]; see the module docs for what is and isn't handled.
@@ -272,7 +290,7 @@ impl Lexer {
     fn scan_field(
         &mut self,
         stop: char,
-        tst: u8,
+        tst: ScanClass,
         mut out: Option<&mut String>,
         eaten: &mut String,
     ) -> bool {
@@ -293,9 +311,9 @@ impl Lexer {
                 continue;
             }
             let ok = match tst {
-                1 => c.is_ascii_alphanumeric(),
-                2 => c.is_ascii_digit(),
-                _ => true,
+                ScanClass::Alnum => c.is_ascii_alphanumeric(),
+                ScanClass::Digit => c.is_ascii_digit(),
+                ScanClass::Any => true,
             };
             if !ok {
                 return false;
@@ -318,11 +336,11 @@ impl Lexer {
         let mut name = String::new();
         let mut from = String::new();
         let mut upto = String::new();
-        let ok = self.scan_field('(', 0, None, &mut eaten)
-            && self.scan_field(':', 1, Some(&mut name), &mut eaten)
-            && self.scan_field('.', 2, Some(&mut from), &mut eaten)
-            && self.scan_field('.', 0, None, &mut eaten)
-            && self.scan_field(')', 2, Some(&mut upto), &mut eaten);
+        let ok = self.scan_field('(', ScanClass::Any, None, &mut eaten)
+            && self.scan_field(':', ScanClass::Alnum, Some(&mut name), &mut eaten)
+            && self.scan_field('.', ScanClass::Digit, Some(&mut from), &mut eaten)
+            && self.scan_field('.', ScanClass::Any, None, &mut eaten)
+            && self.scan_field(')', ScanClass::Digit, Some(&mut upto), &mut eaten);
         if !ok {
             self.push_back_str(&eaten);
             return false;
@@ -443,6 +461,11 @@ impl Lexer {
                 self.line = num;
                 if let Some(file) = parts.next() {
                     let path = file.trim_matches('"');
+                    // Canonicalize deliberately: the oracle prints the *absolute*
+                    // path in simulator state lines (`sim.rs` `file:line (state N)`),
+                    // and `corpus_sim` canonicalizes the model path to compare. This
+                    // is what makes `Token.file` match the oracle — do not "restore"
+                    // raw filename text, it would break `corpus_sim`.
                     self.file = Some(
                         std::fs::canonicalize(path)
                             .map(|p| p.to_string_lossy().into_owned())

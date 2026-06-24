@@ -14,8 +14,6 @@
 //! (`bscp`); that finer block-level scoping is not yet modeled (no corpus model
 //! needs it — see `collect_locals`).
 
-#![allow(dead_code)]
-
 mod structs;
 mod types;
 pub use structs::*;
@@ -89,7 +87,9 @@ impl MtypeTable {
 
     /// Append one declaration group to the list `name` (default `_unnamed_`),
     /// creating it if needed. Each group is reversed before appending, matching
-    /// `setmtype`'s value assignment.
+    /// `setmtype`'s value assignment. A member name already present is skipped, so
+    /// no duplicate value slot is created — C shares the first occurrence's Symbol
+    /// (`sym.c:436-444`), so `name_of` must never map two values to one name (B4).
     pub fn add(&mut self, name: Option<&str>, members: &[String]) {
         let list_name = name.unwrap_or(Self::UNNAMED);
         let list = match self.lists.iter_mut().find(|l| l.name == list_name) {
@@ -102,13 +102,25 @@ impl MtypeTable {
                 self.lists.last_mut().unwrap()
             }
         };
-        list.members.extend(members.iter().rev().cloned());
+        for m in members.iter().rev() {
+            if !list.members.contains(m) {
+                list.members.push(m.clone());
+            }
+        }
+        // C `setmtype` fatals when a list exceeds 255 entries (`sym.c:447-449`);
+        // spin-sym has no diagnostic sink, so this records the limit in debug.
+        debug_assert!(
+            list.members.len() <= 255,
+            "mtype list exceeds 255 (C fatals)"
+        );
     }
 
-    /// The 1-based value of an mtype constant, searching all lists
-    /// (`sym.c::ismtype`). `None` if the name is not an mtype constant.
+    /// The 1-based value of an mtype constant (`sym.c::ismtype`). `None` if not an
+    /// mtype constant. Lists are searched **newest-first** (C head-prepends to
+    /// `Mtypes`, `sym.c:388-403`), so a name shared across lists resolves to the
+    /// newest list (B6). Corpus lists have disjoint names, so order is moot there.
     pub fn value_of(&self, name: &str) -> Option<i32> {
-        for list in &self.lists {
+        for list in self.lists.iter().rev() {
             if let Some(i) = list.members.iter().position(|m| m == name) {
                 return Some(i as i32 + 1);
             }
@@ -127,9 +139,11 @@ impl MtypeTable {
     }
 
     /// The list name an mtype constant belongs to (`sym.c::which_mtype`).
+    /// Newest-first on overlap, mirroring `value_of` (B6).
     pub fn list_of(&self, name: &str) -> Option<&str> {
         self.lists
             .iter()
+            .rev()
             .find(|l| l.members.iter().any(|m| m == name))
             .map(|l| l.name.as_str())
     }
@@ -153,6 +167,38 @@ pub struct RefInfo {
     pub type_code: i32,
     pub nbits: i32,
     pub mtype_name: Option<String>,
+}
+
+/// The type facts of one node in a varref chain — a [`Symbol`] at the base or a
+/// [`Field`] after each `.field` step. Lets `resolve` walk `a.b.c` carrying one
+/// borrow instead of four parallel scalar args (S3).
+struct TypeFacts<'a> {
+    type_code: i32,
+    nbits: i32,
+    user_type: Option<&'a str>,
+    mtype_name: Option<&'a str>,
+}
+
+impl<'a> From<&'a Symbol> for TypeFacts<'a> {
+    fn from(s: &'a Symbol) -> Self {
+        TypeFacts {
+            type_code: s.type_code,
+            nbits: s.nbits,
+            user_type: s.user_type.as_deref(),
+            mtype_name: s.mtype_name.as_deref(),
+        }
+    }
+}
+
+impl<'a> From<&'a Field> for TypeFacts<'a> {
+    fn from(f: &'a Field) -> Self {
+        TypeFacts {
+            type_code: f.type_code,
+            nbits: f.nbits,
+            user_type: f.user_type.as_deref(),
+            mtype_name: f.mtype_name.as_deref(),
+        }
+    }
 }
 
 impl SymbolTable {
@@ -194,46 +240,19 @@ impl SymbolTable {
     /// `context`, walking `.field` chains through struct definitions (`a.b.c`).
     /// `None` if the base name is undeclared or a field does not exist.
     pub fn resolve(&self, context: Option<&str>, vr: &VarRef) -> Option<RefInfo> {
-        let base = self.lookup(context, &vr.name)?;
-        self.resolve_chain(
-            base.type_code,
-            base.user_type.as_deref(),
-            base.nbits,
-            base.mtype_name.as_deref(),
-            vr.field.as_deref(),
-        )
-    }
-
-    /// Walk one `.field` link at a time. The current node's type is given by the
-    /// four scalar args; `field` is the remaining reference (or `None` at the
-    /// leaf).
-    fn resolve_chain(
-        &self,
-        type_code: i32,
-        user_type: Option<&str>,
-        nbits: i32,
-        mtype_name: Option<&str>,
-        field: Option<&VarRef>,
-    ) -> Option<RefInfo> {
-        match field {
-            None => Some(RefInfo {
-                type_code,
-                nbits,
-                mtype_name: mtype_name.map(str::to_string),
-            }),
-            Some(f) => {
-                // To take a `.field`, the current node must be a struct.
-                let sd = self.struct_def(user_type?)?;
-                let fld = sd.fields.iter().find(|x| x.name == f.name)?;
-                self.resolve_chain(
-                    fld.type_code,
-                    fld.user_type.as_deref(),
-                    fld.nbits,
-                    fld.mtype_name.as_deref(),
-                    f.field.as_deref(),
-                )
-            }
+        let mut cur: TypeFacts = self.lookup(context, &vr.name)?.into();
+        let mut field = vr.field.as_deref();
+        while let Some(f) = field {
+            // To take a `.field`, the current node must be a struct.
+            let sd = self.struct_def(cur.user_type?)?;
+            cur = sd.fields.iter().find(|x| x.name == f.name)?.into();
+            field = f.field.as_deref();
         }
+        Some(RefInfo {
+            type_code: cur.type_code,
+            nbits: cur.nbits,
+            mtype_name: cur.mtype_name.map(str::to_string),
+        })
     }
 
     /// All globals in declaration order, excluding mtype constants and proctype
@@ -346,9 +365,12 @@ fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
 }
 
 /// Collect declarations nested anywhere in a `Sequence` as locals of `context`,
-/// recursing through control-flow statements. (C registers a proctype's locals
-/// regardless of block nesting; per-block shadowing via `bscp` is not exercised
-/// by the corpus and is left for if it ever surfaces.)
+/// recursing through control-flow statements. C registers a proctype's locals
+/// regardless of block nesting; **block-level shadowing via `bscp`
+/// (`sym.c:84-145`) is a known unsupported subset** — two same-named locals in
+/// disjoint blocks flatten to one context and resolve to the first by declaration
+/// order. No corpus model needs the distinction (B5; pinned by the
+/// `block_scope_is_flattened_documented` test).
 fn collect_locals(out: &mut Vec<Symbol>, context: &str, seq: &Sequence) {
     for step in &seq.0 {
         match &step.kind {
@@ -409,14 +431,23 @@ pub fn build(prog: &Program) -> SymbolTable {
         }
     }
 
-    // Register each mtype constant as an MTYPE symbol (global), in order.
-    let lists = table.mtypes.lists.clone();
-    for list in &lists {
-        for member in &list.members {
-            let mut sym = Symbol::new(member.clone(), MTYPE);
-            sym.mtype_name = Some(list.name.clone());
-            table.insert(sym);
-        }
+    // Register each mtype constant as an MTYPE symbol (global), in declaration
+    // order. Build the symbols from a borrow of the lists, then insert — avoids
+    // deep-cloning the whole table just to dodge the borrow (S2).
+    let mtype_syms: Vec<Symbol> = table
+        .mtypes
+        .lists
+        .iter()
+        .flat_map(|list| {
+            list.members.iter().map(move |member| {
+                let mut sym = Symbol::new(member.clone(), MTYPE);
+                sym.mtype_name = Some(list.name.clone());
+                sym
+            })
+        })
+        .collect();
+    for sym in mtype_syms {
+        table.insert(sym);
     }
 
     // Pass 3: declarations, proctype/typedef names, and every process's locals.
@@ -620,6 +651,64 @@ mod tests {
         let f = &t.struct_def("T").unwrap().fields[0];
         assert_eq!(f.nel, 6);
         assert!(f.is_array);
+    }
+
+    #[test]
+    fn overlapping_named_mtype_lists_pick_newest() {
+        // B6: on a name shared by two lists, C searches newest-first.
+        let mut mt = MtypeTable::default();
+        mt.add(Some("a"), &["x".into()]); // older
+        mt.add(Some("b"), &["x".into()]); // newer
+        assert_eq!(mt.list_of("x"), Some("b"));
+        assert_eq!(mt.value_of("x"), Some(1)); // x is the sole member of each
+    }
+
+    #[test]
+    fn duplicate_mtype_name_dedups_to_one_slot() {
+        // B4: a duplicate name must not occupy a second value slot, so name_of
+        // never maps two values back to the same name.
+        let mut mt = MtypeTable::default();
+        mt.add(None, &["a".into(), "b".into(), "a".into()]);
+        assert_eq!(mt.lists[0].members.len(), 2); // [a, b] after dedup
+        let v = mt.value_of("a").unwrap();
+        assert_eq!(mt.name_of("_unnamed_", v), Some("a"));
+        let slots_for_a = (1..=mt.lists[0].members.len() as i32)
+            .filter(|&i| mt.name_of("_unnamed_", i) == Some("a"))
+            .count();
+        assert_eq!(slots_for_a, 1);
+    }
+
+    #[test]
+    fn block_scope_is_flattened_documented() {
+        // KNOWN LIMITATION (B5): block scopes flatten to one proctype context, so
+        // two same-named locals in disjoint `if` options collapse to the first by
+        // declaration order. C disambiguates via `bscp` (`sym.c:84-145`); we don't
+        // model it (unexercised by the corpus). This pins current behavior so a
+        // future scope engine has a red anchor.
+        let t = table_for(
+            "proctype P() {\n  if\n  :: byte v = 1; v > 0 -> skip\n  :: byte v = 2; v > 0 -> skip\n  fi\n}\ninit { skip }\n",
+        );
+        let v = t.lookup(Some("P"), "v").unwrap();
+        assert_eq!(v.type_code, BYTE);
+        assert_eq!(v.context.as_deref(), Some("P"));
+    }
+
+    #[test]
+    fn nested_struct_field_resolves_three_deep() {
+        // S3: the iterative resolve walks `a.b.c` through nested typedefs.
+        let t = table_for(
+            "typedef Inner { int n; }\ntypedef Outer { Inner mid; }\nOuter a;\ninit { skip }\n",
+        );
+        let abc = VarRef {
+            name: "a".into(),
+            index: None,
+            field: Some(Box::new(VarRef {
+                name: "mid".into(),
+                index: None,
+                field: Some(Box::new(VarRef::scalar("n"))),
+            })),
+        };
+        assert_eq!(t.resolve(None, &abc).unwrap().type_code, INT);
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod merge;
 mod panc;
 mod panh;
 mod pant;
+mod putstmnt;
 mod templates;
 mod walk;
 
@@ -81,6 +82,11 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // Per-model analysis flags that drive the pan.h feature `#define`s.
     let facts = facts::ModelFacts::analyze(program);
 
+    // The static symbol table (typed/scoped names + mtype numbering); the Stage E
+    // walker uses it to classify each variable reference (global `now.x` vs local
+    // `((Pn *)_this)->x`) in the pan.m/pan.b executable C.
+    let syms = spin_sym::build(program);
+
     // pan.h H1-H4 — gensrc prologue (guard, macros, feature flags, S_F_MAP).
     // Sections H5+ (per-proctype states, P-structs, …) land in later steps.
     panh::preamble(&mut bufs.th, &facts, model_path);
@@ -91,7 +97,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
 
     // pan.t/pan.m/pan.b — the transition-table walker (Stage E). Emits nothing
     // for models with not-yet-supported statement kinds.
-    pant::emit_tables(&mut bufs, &facts, program);
+    pant::emit_tables(&mut bufs, &facts, &syms, program);
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models
     // (plan §1.6). C: a single `ntimes(fd_th, 0, 1, pan_par)` (Src/pangen2.c:761).

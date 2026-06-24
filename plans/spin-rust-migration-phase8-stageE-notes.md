@@ -191,3 +191,38 @@ expr-renderer (+ spin-sym var classification) → 8.E3 ASGN bup/undo + 8.F1 data
 (`dead`/`use`) → 8.F2 merger, validated together on p95.2/p94/p96.1 (the smallest
 merged models). Until then, 8.E1/E3 renderers can only be unit-tested against
 golden fragments, not whole models.
+
+## DONE (2026-06-24): 8.E1 + 8.E3 renderers — standalone, unit-tested (option 2)
+
+`crates/spin-pangen/src/putstmnt.rs` — the executable-C renderer (`PutCtx`),
+distinct from terse `comwork`. Implemented, wired into the `pant.rs` walker
+(delegation), unit-tested against p95.2 golden *fragments*. **Corpus unchanged at
+pan.t/m/b = 2/78** (node_supported left at printf-no-arg | `@`, so the new arms are
+exercised only by the unit tests — they are statically reachable from the walker's
+`stmt`/`undostmnt` calls, so no dead-code).
+
+Covered (C anchors in `Src/pangen2.c` / `pangen4.c`):
+- `putname` (3331) non-terse: `now.x` (global) vs `((Pn *)_this)->x` (local, via
+  `spin_sym::lookup`), `((int)…)` read cast iff `Sym_typ < SHORT` & `!nocast`,
+  const-index `[k]` vs `[ Index(idx, nel) ]`, `.field` recursion, `hidden`/`_`.
+- `putstmnt` expr switch: CONST (`%d` as i32), mtype const → number, NAME, `cat1`
+  binary `(L op R)` (shares `comment::binop`), `cat3` unary ` !(x)`/` -(x)`/` ~(x)`,
+  `?:`, `timeout`→`((trpt->tau)&1)`, `np_`, `enabled`/`pc_value`/`get_priority`.
+  Channel ops / `run` / remote → `unreachable!` (walker bails; land with E10+/RUN).
+- `'c'` guard → `if (!(<expr>))\n\t\t\tcontinue`; `else`; simple (multi_oval==0)
+  `ASGN` = `bup.oval` backup + `lvalue = rvalue` + `VAR_RANGES logval("ctx:name", …)`;
+  `printf` (now via the renderer).
+- `undostmnt` ASGN → `<lvalue> = trpt->bup.oval`; `comment_node` extended with the
+  `'c'` double-paren (`((state==1))`), ASGN (`state = set`), run-guard
+  (`(run A(1,3))`) forms; `any_undo` extended for ASGN.
+
+Pinned fragments (from `tests/golden/p95.2.pml/`): guard
+`if (!((((int)((P0 *)_this)->state)==1)))`, asgn core
+`((P0 *)_this)->state = ((P0 *)_this)->set`, read-cast `((int)((P0 *)_this)->state)`,
+logval `logval("A:state", …)`, settr txts `((state==1))`/`state = set`/`(run A(1,3))`.
+
+**NOT YET (the merger, 8.F1/8.F2 — the gate to coverage > 2):** the `ana_src`
+data-flow (`dead`/`use` → `e->dead`, `grab_ints`, `multi_oval` → `bup.ovals[i]`),
+the FSM merger (`(cond)->stmt` chains → one renumbered case), `nr_bup`/the pan.m
+`(start:merge:nrbup - in)` header counts, and RUN (`addproc` + `fproc`/`Npars`).
+Those assemble the fragments above into whole byte-matching pan.t/m/b.

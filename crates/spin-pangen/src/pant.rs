@@ -11,22 +11,27 @@
 //! panic. Currently supported: `printf` (no args) and the `@` end state — enough
 //! for `hello.pml`.
 
-use spin_ast::{Program, Stmt};
+use spin_ast::{Expr, Program, Stmt};
 use spin_flow::{ElId, ElNode, FlowGraph};
+use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
 use crate::merge::MergeFacts;
+use crate::putstmnt::PutCtx;
 use crate::templates::TAIL;
 
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
 /// is not yet supported.
-pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, program: &Program) {
+pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, program: &Program) {
     let g = spin_flow::build(program);
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
     let merge = MergeFacts::analyze(&g, facts.merger);
+    // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
+    // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
+    let tst_only = facts.has_enabled || facts.has_priority > 0;
 
     prologue(b, facts.nr_rdy);
     let mut uniq = 3;
@@ -34,7 +39,9 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, program: &Program) {
     // C iterates the `ready` list (reverse declaration order); g.procs is in
     // declaration order, so walk it reversed. tn = the declaration index.
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        putproc(b, &g, &merge, p.body, &p.name, tn as i32, &mut uniq);
+        putproc(
+            b, &g, &merge, syms, tst_only, p.body, &p.name, tn as i32, &mut uniq,
+        );
     }
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
@@ -53,10 +60,13 @@ fn node_supported(node: &ElNode) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn putproc(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
+    syms: &SymbolTable,
+    tst_only: bool,
     body: usize,
     name: &str,
     tn: i32,
@@ -70,19 +80,31 @@ fn putproc(
     b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
     b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
 
+    // The per-proctype executable-C renderer: classifies vars and emits `now.x` /
+    // `((Pn *)_this)->x` for this proctype (`Pid_nr = tn`, `context = name`).
+    let mut ctx = PutCtx::new(syms, tn, Some(name), tst_only);
+
     // Linear walk (frst -> nxt). Branch/atomic elements are unsupported and would
     // have bailed above, so every element reachable here is a leaf.
     let mut cur = g.seq(body).frst;
     while let Some(eid) = cur {
-        put_el(b, g, merge, eid, tn, uniq);
+        put_el(b, g, merge, &mut ctx, eid, tn, uniq);
         cur = g.el(eid).nxt;
     }
 }
 
-fn put_el(b: &mut Buffers, g: &FlowGraph, merge: &MergeFacts, eid: ElId, tn: i32, uniq: &mut i32) {
+fn put_el(
+    b: &mut Buffers,
+    g: &FlowGraph,
+    merge: &MergeFacts,
+    ctx: &mut PutCtx,
+    eid: ElId,
+    tn: i32,
+    uniq: &mut i32,
+) {
     let e = g.el(eid);
     let a = e.nxt.map(|n| g.el(n).seqno).unwrap_or(0); // next state seqno
-    if case_cache(b, g, merge, eid, a, tn, uniq) {
+    if case_cache(b, g, merge, ctx, eid, a, tn, uniq) {
         return; // unreachable merge-chain state: full stub settr already emitted
     }
 
@@ -94,10 +116,12 @@ fn put_el(b: &mut Buffers, g: &FlowGraph, merge: &MergeFacts, eid: ElId, tn: i32
     b.tt.extend_from_slice(format!("{tpe0}, {tpe1});\n").as_bytes());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn case_cache(
     b: &mut Buffers,
     g: &FlowGraph,
     merge: &MergeFacts,
+    ctx: &mut PutCtx,
     eid: ElId,
     a: i32,
     tn: i32,
@@ -146,7 +170,7 @@ fn case_cache(
     }
     b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
     // doforward: putstmnt + ";\n\t\t".
-    putstmnt(&mut b.tm, &e.node);
+    putstmnt(&mut b.tm, ctx, &e.node);
     b.tm.extend_from_slice(b";\n\t\t");
     b.tm.extend_from_slice(format!("_m = {}; goto P999; /* 0 */\n", getweight(&e.node)).as_bytes());
 
@@ -155,7 +179,7 @@ fn case_cache(
     if any_undo(&e.node) {
         b.tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {}\n\t\t", e.seqno).as_bytes());
         b.tb.extend_from_slice(b";\n\t\t");
-        undostmnt(&mut b.tb, &e.node);
+        undostmnt(&mut b.tb, ctx, &e.node);
         b.tb.extend_from_slice(b";\n\t\t;\n\t\tgoto R999;\n");
         bupcase = casenr;
     } else {
@@ -250,10 +274,16 @@ fn prologue(b: &mut Buffers, nr_rdy: i32) {
     );
 }
 
-// ---- statement renderers (the hello subset; grow per Stage-E step) ----
+// ---- per-element renderers ----
+//
+// The executable-C side (`putstmnt`/`undostmnt`) lives in `putstmnt.rs` (the
+// `PutCtx` methods); these are the thin element-level dispatchers plus the
+// human-readable `comment` side.
 
 /// `comment`/`comwork` for an element node (pangen3.c) — human-readable text for
-/// the settr `"txt"` field and the pan.m `// STATE` comment.
+/// the settr `"txt"` field and the pan.m `// STATE` comment. The `'c'`/ASGN arms
+/// are reached once the merger wires those kinds through the walker; the supported
+/// subset today is printf/`@`.
 fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
     match node {
         ElNode::Stmt(Stmt::Print { fmt, .. }) => {
@@ -267,35 +297,57 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             }
             b.extend_from_slice(b"')");
         }
+        // 'c' guard: `Cat3("(", lft, ")")` wraps comwork in one extra paren — e.g.
+        // `(state==1)` becomes `((state==1))`, and `run A(1,3)` becomes
+        // `(run A(1,3))` (pangen3.c:429).
+        ElNode::Stmt(Stmt::Expr(e)) => {
+            b.push(b'(');
+            crate::comment::comwork(b, e);
+            b.push(b')');
+        }
+        // ASGN: `lhs = rhs`, both terse (pangen3.c:441).
+        ElNode::Stmt(Stmt::Assign(lhs, rhs)) => {
+            crate::comment::comwork(b, &Expr::Var(lhs.clone()));
+            b.extend_from_slice(b" = ");
+            crate::comment::comwork(b, rhs);
+        }
         ElNode::Stop => b.extend_from_slice(b"-end-"),
         _ => {}
     }
 }
 
-/// `putstmnt` (pangen2.c:2389) — the pan.m executable C for an element.
-fn putstmnt(b: &mut Vec<u8>, node: &ElNode) {
+/// `putstmnt` (pangen2.c:2389) at the element level: dispatch the leaf node to the
+/// `PutCtx` statement renderer, or emit the `@` end-state inline (it is not a
+/// `Stmt`).
+fn putstmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
     match node {
-        ElNode::Stmt(Stmt::Print { fmt, .. }) => {
-            b.extend_from_slice(b"Printf(\"");
-            b.extend_from_slice(fmt.as_bytes());
-            b.extend_from_slice(b"\")");
+        ElNode::Stmt(s) => ctx.stmt(b, s),
+        // @ end state (pangen2.c:3296): optional TstOnly guard, then Bailout
+        // (GenCode off -> "continue").
+        ElNode::Stop => {
+            if ctx.tst_only() {
+                b.extend_from_slice(b"if (TstOnly)\n\t\t\treturn (II+1 == now._nr_pr);\n\t\t");
+            }
+            b.extend_from_slice(b"if (!delproc(1, II)) continue");
         }
-        // @ end state: Bailout with GenCode off -> "continue" (pangen2.c:3296).
-        ElNode::Stop => b.extend_from_slice(b"if (!delproc(1, II)) continue"),
         _ => {}
     }
 }
 
-/// `undostmnt` (pangen4.c:21) — the pan.b undo for an element.
-fn undostmnt(b: &mut Vec<u8>, node: &ElNode) {
-    if let ElNode::Stop = node {
-        b.extend_from_slice(b"p_restor(II);\n\t\t"); // pangen4.c:155
+/// `undostmnt` (pangen4.c:21) at the element level.
+fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
+    match node {
+        ElNode::Stmt(s) => ctx.undostmnt(b, s),
+        ElNode::Stop => b.extend_from_slice(b"p_restor(II);\n\t\t"), // pangen4.c:155
+        _ => {}
     }
 }
 
-/// `any_undo` (pangen4.c:208) — does the backward move need a case?
+/// `any_undo` (pangen4.c:208) — does the backward move need a case? `@` always
+/// undoes (`p_restor`); ASGN restores its old value; printf/else/goto do not. `'c'`
+/// guards undo only when they contain `run` (deferred to the RUN stage).
 fn any_undo(node: &ElNode) -> bool {
-    matches!(node, ElNode::Stop)
+    matches!(node, ElNode::Stop | ElNode::Stmt(Stmt::Assign(..)))
 }
 
 /// `valTpe` (pangen2.c) — the settr type tag. `@` -> 7*DELTA, else local (2).
@@ -318,4 +370,50 @@ fn nr_bup(_node: &ElNode) -> i32 {
 
 fn is_recv(node: &ElNode) -> bool {
     matches!(node, ElNode::Stmt(Stmt::Recv { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spin_ast::{BinOp, VarRef};
+
+    fn comment(node: &ElNode) -> String {
+        let mut b = Vec::new();
+        comment_node(&mut b, node);
+        String::from_utf8(b).unwrap()
+    }
+
+    // The settr `"txt"` (and pan.m `// STATE` comment) forms for the kinds the
+    // merger will wire through, pinned to p95.2's pan.t golden:
+    // `"((state==1))"`, `"state = set"`, `"(run A(1,3))"`.
+    #[test]
+    fn comment_guard_double_parens() {
+        let guard = Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::Eq,
+            Box::new(Expr::Var(VarRef::scalar("state"))),
+            Box::new(Expr::Const(1)),
+        )));
+        assert_eq!(comment(&ElNode::Stmt(guard)), "((state==1))");
+    }
+
+    #[test]
+    fn comment_assign_terse() {
+        let asgn = Stmt::Assign(
+            VarRef::scalar("state"),
+            Box::new(Expr::Var(VarRef::scalar("set"))),
+        );
+        assert_eq!(comment(&ElNode::Stmt(asgn)), "state = set");
+    }
+
+    #[test]
+    fn comment_run_guard() {
+        // `run A(1,3)` is a 'c'-wrapped RUN: comwork renders the run, the 'c'
+        // wrapper adds the outer parens.
+        let run = Stmt::Expr(Box::new(Expr::Run {
+            name: "A".into(),
+            args: vec![Expr::Const(1), Expr::Const(3)],
+            priority: 0,
+        }));
+        assert_eq!(comment(&ElNode::Stmt(run)), "(run A(1,3))");
+    }
 }

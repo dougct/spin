@@ -134,7 +134,10 @@ fn rarg(b: &mut Vec<u8>, a: &RecvArg) {
     }
 }
 
-fn binop(op: BinOp) -> &'static str {
+/// The C operator spelling for a binary op. Shared with the executable renderer
+/// (`putstmnt.rs`): the terse and non-terse forms use the same spelling — Spin's
+/// `cat1("%%")` for `%` decodes to a single `%`, matching the terse `%` here.
+pub(crate) fn binop(op: BinOp) -> &'static str {
     use BinOp::*;
     match op {
         Add => "+",

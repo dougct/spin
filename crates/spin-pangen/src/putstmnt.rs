@@ -1,0 +1,512 @@
+//! `putstmnt`/`undostmnt` — the pan.m/pan.b **executable-C** renderer
+//! (`Src/pangen2.c:2389-3315` `putstmnt`, `putname` at 3331, and the undo cases in
+//! `Src/pangen4.c:21` `undostmnt`).
+//!
+//! This is the non-terse sibling of [`crate::comment`]: `comwork` renders the
+//! human-readable form (`state`, `(state==1)`) for the settr `"txt"` field and the
+//! pan.m `// STATE` comment, while this renders the *runnable* C the verifier
+//! executes — variable references become runtime accesses (`now.x` for a global,
+//! `((Pn *)_this)->x` for a local), sub-`short` reads are wrapped in an `(int)`
+//! cast, and array indices get an `Index(...)` bounds check (`putname`'s non-terse
+//! branch). The two renderers never share output.
+//!
+//! **Scope (8.E1/8.E3).** CONST/mtype/varref/unary/binary expressions, the `'c'`
+//! guard, `else`, simple (un-merged) `ASGN` with its `bup.oval` backup + the
+//! matching `undostmnt` restore, and `printf`. Channel ops, `run`, and remote refs
+//! land with their own stages; until then the walker's [`crate::pant::node_supported`]
+//! gate keeps those statements from reaching this code at all (the corresponding
+//! arms are `unreachable!` — exercised only via unit tests on the supported subset).
+//! The merger (8.F1/8.F2) is what assembles these fragments into whole pan.m cases;
+//! standalone, these renderers are validated against golden *fragments* (p95.2).
+
+use std::io::Write;
+
+use spin_ast::{Expr, Stmt, UnOp, VarRef, Vis};
+use spin_sym::{SymbolTable, CHAN, SHORT};
+
+use crate::comment::binop;
+
+/// Per-element rendering context — the C globals `Pid_nr`/`context`/`nocast` plus
+/// the `has_enabled || has_priority` flag, bundled so the renderer is a plain
+/// value rather than a pile of `static`s.
+pub(crate) struct PutCtx<'a> {
+    syms: &'a SymbolTable,
+    /// `Pid_nr` — the current proctype's index; drives `((P%d *)_this)`.
+    pid: i32,
+    /// Current proctype context for local-vs-global resolution (`A`, `:init:`),
+    /// or `None` at global scope (`context` in C).
+    ctx: Option<&'a str>,
+    /// `has_enabled || has_priority` — gates the `if (TstOnly) return 1` guards a
+    /// few statement kinds emit before mutating state.
+    tst_only: bool,
+    /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
+    nocast: bool,
+}
+
+impl<'a> PutCtx<'a> {
+    pub(crate) fn new(
+        syms: &'a SymbolTable,
+        pid: i32,
+        ctx: Option<&'a str>,
+        tst_only: bool,
+    ) -> Self {
+        PutCtx {
+            syms,
+            pid,
+            ctx,
+            tst_only,
+            nocast: false,
+        }
+    }
+
+    /// `has_enabled || has_priority` — the `@` end state consults it for its
+    /// `if (TstOnly) return ...` guard (`pangen2.c`).
+    pub(crate) fn tst_only(&self) -> bool {
+        self.tst_only
+    }
+
+    /// `putstmnt` — render an expression as executable C (`pangen2.c:2398`).
+    pub(crate) fn expr(&mut self, b: &mut Vec<u8>, e: &Expr) {
+        match e {
+            // `fprintf(fd, "%d", now->val)` — C `int`, so mirror its 32-bit width.
+            Expr::Const(n) => write!(b, "{}", *n as i32).unwrap(),
+            // An mtype constant is a CONST node carrying the mtype number in C.
+            Expr::Mtype(name) => {
+                let v = self.syms.mtypes.value_of(name).unwrap_or(0);
+                write!(b, "{v}").unwrap();
+            }
+            Expr::Var(vr) => self.read_var(b, vr),
+            // cat1: `(` L op R `)`.
+            Expr::Bin(op, l, r) => {
+                b.push(b'(');
+                self.expr(b, l);
+                b.extend_from_slice(binop(*op).as_bytes());
+                self.expr(b, r);
+                b.push(b')');
+            }
+            // cat3 with a leading space: ` !(x)` / ` -(x)` / ` ~(x)`.
+            Expr::Un(op, x) => {
+                b.extend_from_slice(match op {
+                    UnOp::Not => b" !(".as_slice(),
+                    UnOp::Neg => b" -(",
+                    UnOp::BitNot => b" ~(",
+                });
+                self.expr(b, x);
+                b.push(b')');
+            }
+            // `( (c) ? (t) : (f) )` (pangen2.c:3127-3135).
+            Expr::Cond(c, t, f) => {
+                b.extend_from_slice(b"( (");
+                self.expr(b, c);
+                b.extend_from_slice(b") ? (");
+                self.expr(b, t);
+                b.extend_from_slice(b") : (");
+                self.expr(b, f);
+                b.extend_from_slice(b") )");
+            }
+            // separate != 2 form (the default): `((trpt->tau)&1)`.
+            Expr::Timeout => b.extend_from_slice(b"((trpt->tau)&1)"),
+            // `(!(trpt->o_pm&4) && !(trpt->tau&128))`.
+            Expr::Nonprogress => b.extend_from_slice(b"(!(trpt->o_pm&4) && !(trpt->tau&128))"),
+            Expr::Enabled(x) => {
+                b.extend_from_slice(b"enabled(II, ");
+                self.expr(b, x);
+                b.push(b')');
+            }
+            Expr::PcValue(x) => {
+                b.extend_from_slice(b"((P0 *) Pptr(");
+                self.expr(b, x);
+                b.extend_from_slice(b"+BASE))->_p");
+            }
+            // !old_priority_rules (the default).
+            Expr::GetPriority(x) => {
+                b.extend_from_slice(b"get_priority(");
+                self.expr(b, x);
+                b.push(b')');
+            }
+            // Channel ops, `run`, and remote refs render with later stages; the
+            // walker's node_supported gate keeps them out of the executable path
+            // for now, so reaching here is a wiring bug, not a model feature.
+            Expr::Len(_)
+            | Expr::Probe(..)
+            | Expr::Recv { .. }
+            | Expr::Run { .. }
+            | Expr::RemoteLabel { .. } => {
+                unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
+            }
+        }
+    }
+
+    /// `putname` (pangen2.c:3331) — a varref as a runtime C access. `pre`/`suff`
+    /// bracket the whole reference (the `((int)`…`)` read cast comes through here).
+    fn name(&mut self, b: &mut Vec<u8>, pre: &str, vr: &VarRef, suff: &str) {
+        let Some(sym) = self.syms.lookup(self.ctx, &vr.name) else {
+            // Undeclared: C prints `pre name suff` verbatim (the `!s` branch).
+            b.extend_from_slice(pre.as_bytes());
+            b.extend_from_slice(vr.name.as_bytes());
+            b.extend_from_slice(suff.as_bytes());
+            return;
+        };
+
+        b.extend_from_slice(pre.as_bytes());
+
+        // Runtime prefix: `((Pn *)_this)->` for a local (or `_p`/`_pid`/`_priority`),
+        // else `now.` for a visible global. A `.field` recursion (pre == ".") is
+        // already qualified by its base, so it carries no prefix. Non-terse only.
+        let is_field = pre == ".";
+        if !is_field {
+            let special = matches!(vr.name.as_str(), "_p" | "_pid" | "_priority");
+            if sym.context.is_some() || special {
+                write!(b, "((P{} *)_this)->", self.pid).unwrap();
+            } else if sym.vis != Vis::Hidden && vr.name != "_" {
+                b.extend_from_slice(b"now.");
+            }
+        }
+
+        // The name itself (no simplify_name: that is terse/withprocname only).
+        b.extend_from_slice(vr.name.as_bytes());
+
+        // Array element: `[k]` for an in-bounds constant (or a bare array name,
+        // whose null index C renders as `0`), else `[ Index(idx, nel) ]`.
+        if sym.nel > 1 || sym.is_array {
+            match &vr.index {
+                Some(ix) if self.const_in_bounds(ix, sym.nel) => {
+                    b.push(b'[');
+                    self.expr(b, ix);
+                    b.push(b']');
+                }
+                Some(ix) => {
+                    b.extend_from_slice(b"[ Index(");
+                    self.expr(b, ix);
+                    write!(b, ", {}) ]", sym.nel).unwrap();
+                }
+                None => b.extend_from_slice(b"[0]"),
+            }
+        }
+
+        // `a.b`: recurse on the field with a `.` prefix (no runtime qualifier).
+        if let Some(f) = &vr.field {
+            self.name(b, ".", f, "");
+        }
+
+        b.extend_from_slice(suff.as_bytes());
+    }
+
+    /// A varref read: `((int)<ref>)` for a sub-`short` scalar (unless `nocast`),
+    /// else `<ref>` (`pangen2.c:3231` NAME case).
+    fn read_var(&mut self, b: &mut Vec<u8>, vr: &VarRef) {
+        let small = self
+            .syms
+            .resolve(self.ctx, vr)
+            .is_some_and(|r| r.type_code < SHORT);
+        if !self.nocast && small {
+            self.name(b, "((int)", vr, ")");
+        } else {
+            self.name(b, "", vr, "");
+        }
+    }
+
+    /// `putstmnt` — render the statement-level cases the walker reaches.
+    pub(crate) fn stmt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
+        match s {
+            // 'c' guard: `if (!(<expr>))\n\t\t\tcontinue` (Bailout, GenCode off).
+            Stmt::Expr(e) => {
+                b.extend_from_slice(b"if (!(");
+                self.expr(b, e);
+                b.extend_from_slice(b"))\n\t\t\tcontinue");
+            }
+            // else: `if (trpt->o_pm&1)\n\t\t\tcontinue` (separate != 2).
+            Stmt::Else => b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\tcontinue"),
+            // Simple (un-merged) assignment: bup the old value, assign, log range.
+            Stmt::Assign(lhs, rhs) => self.asgn(b, lhs, rhs),
+            // printf: `Printf("fmt", args...)`.
+            Stmt::Print { fmt, args } => {
+                if self.tst_only {
+                    b.extend_from_slice(b"if (TstOnly) return 1; /* T4 */\n\t\t");
+                }
+                b.extend_from_slice(b"Printf(\"");
+                b.extend_from_slice(fmt.as_bytes());
+                b.push(b'"');
+                for a in args {
+                    b.extend_from_slice(b", ");
+                    self.expr(b, a);
+                }
+                b.push(b')');
+            }
+            // Other leaf kinds (send/recv, goto, assert, …) reach the executable
+            // path only with their own stages; until then the walker bails.
+            _ => unreachable!("putstmnt: stmt kind not yet supported (walker should bail): {s:?}"),
+        }
+    }
+
+    /// `case ASGN` (pangen2.c:3139) in the simple `multi_oval == 0` shape: a single
+    /// `bup.oval` backup, the assignment, then the `VAR_RANGES` `logval`. The
+    /// merger's multi-backup (`bup.ovals[i]`) variant lands with 8.F1/8.F2.
+    fn asgn(&mut self, b: &mut Vec<u8>, lhs: &VarRef, rhs: &Expr) {
+        if self.tst_only {
+            b.extend_from_slice(b"if (TstOnly) return 1; /* T3 */\n\t\t");
+        }
+        // Backup the old lvalue (read form, so the cast applies).
+        b.extend_from_slice(b"(trpt+1)->bup.oval = ");
+        self.read_var(b, lhs);
+        b.extend_from_slice(b";\n\t\t");
+        // The assignment itself: lvalue (no cast) = rvalue.
+        self.nocast = true;
+        self.read_var(b, lhs);
+        self.nocast = false;
+        b.extend_from_slice(b" = ");
+        self.expr(b, rhs);
+        // VAR_RANGES log (skipped for a chan target).
+        if self.sym_typ(lhs) != CHAN {
+            b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
+            self.logval_name(b, lhs);
+            b.extend_from_slice(b"\", ");
+            self.read_var(b, lhs);
+            b.extend_from_slice(b");\n#endif\n\t\t");
+        }
+    }
+
+    /// `undostmnt` (pangen4.c:21) for the statement kinds with a backward move.
+    /// Only ASGN has a value to restore among the kinds we render; printf/else/
+    /// guard-without-run have `any_undo == 0`, so dobackward never calls this for
+    /// them.
+    pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
+        // Simple ASGN restore: `<lvalue> = trpt->bup.oval` (multi_oval == 0).
+        if let Stmt::Assign(lhs, _) = s {
+            self.nocast = true;
+            self.read_var(b, lhs);
+            self.nocast = false;
+            b.extend_from_slice(b" = trpt->bup.oval");
+        }
+    }
+
+    /// The terse `withprocname` name for a `logval(...)` label: `ctx:name` for a
+    /// local, plain (simplified) name for a global (`putname`'s withprocname path).
+    fn logval_name(&self, b: &mut Vec<u8>, vr: &VarRef) {
+        match self.syms.lookup(self.ctx, &vr.name) {
+            Some(sym) => {
+                if let Some(c) = &sym.context {
+                    b.extend_from_slice(c.as_bytes());
+                    b.push(b':');
+                }
+                b.extend_from_slice(simplify_name(&vr.name).as_bytes());
+                // A logval label for an array element keeps the `[k]` (terse form).
+                if let Some(ix) = &vr.index {
+                    b.push(b'[');
+                    crate::comment::comwork(b, ix);
+                    b.push(b']');
+                }
+                if let Some(f) = &vr.field {
+                    b.push(b'.');
+                    b.extend_from_slice(simplify_name(&f.name).as_bytes());
+                }
+            }
+            None => b.extend_from_slice(vr.name.as_bytes()),
+        }
+    }
+
+    /// `Sym_typ` (structs.c:271): the leaf type of a (possibly dotted) ref.
+    fn sym_typ(&self, vr: &VarRef) -> i32 {
+        self.syms.resolve(self.ctx, vr).map_or(0, |r| r.type_code)
+    }
+
+    /// Whether an array index is a compile-time constant within bounds — C's
+    /// `n->lft->ntyp == CONST && n->lft->val < s->nel` (else `Index(...)`).
+    fn const_in_bounds(&self, ix: &Expr, nel: i32) -> bool {
+        matches!(ix, Expr::Const(v) if *v < nel as i64)
+    }
+}
+
+/// `simplify_name` (pangen2.c:3320): drop leading `_`/digits (new-scope default).
+fn simplify_name(s: &str) -> &str {
+    s.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spin_ast::{BinOp, Program};
+    use spin_flow::{ElNode, FlowGraph};
+
+    fn parse(src: &str) -> Program {
+        let pre = src.to_string();
+        spin_parser::parse_program(&pre).expect("parse")
+    }
+
+    fn render<F: FnOnce(&mut PutCtx, &mut Vec<u8>)>(src: &str, f: F) -> String {
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let mut ctx = PutCtx::new(&syms, 0, Some("A"), false);
+        let mut b = Vec::new();
+        f(&mut ctx, &mut b);
+        String::from_utf8(b).unwrap()
+    }
+
+    // The p95.2 proctype: a byte local `state`, a short local `set`.
+    const P95_2: &str =
+        "proctype A(byte state; short set)\n{\t(state == 1) -> state = set\n}\n\ninit { run A(1, 3) }\n";
+
+    fn var(name: &str) -> VarRef {
+        VarRef::scalar(name)
+    }
+    fn eq(l: Expr, r: Expr) -> Expr {
+        Expr::Bin(BinOp::Eq, Box::new(l), Box::new(r))
+    }
+
+    #[test]
+    fn read_local_byte_gets_int_cast() {
+        // `state` is a byte (< SHORT) local of A → `((int)((P0 *)_this)->state)`.
+        let out = render(P95_2, |c, b| c.expr(b, &Expr::Var(var("state"))));
+        assert_eq!(out, "((int)((P0 *)_this)->state)");
+    }
+
+    #[test]
+    fn read_local_short_has_no_cast() {
+        // `set` is a short (== SHORT, not <) → no `(int)` cast.
+        let out = render(P95_2, |c, b| c.expr(b, &Expr::Var(var("set"))));
+        assert_eq!(out, "((P0 *)_this)->set");
+    }
+
+    #[test]
+    fn guard_eq_matches_golden_fragment() {
+        // p95.2 pan.m case 5: `if (!((((int)((P0 *)_this)->state)==1)))`.
+        let out = render(P95_2, |c, b| {
+            c.stmt(
+                b,
+                &Stmt::Expr(Box::new(eq(Expr::Var(var("state")), Expr::Const(1)))),
+            )
+        });
+        assert_eq!(
+            out,
+            "if (!((((int)((P0 *)_this)->state)==1)))\n\t\t\tcontinue"
+        );
+    }
+
+    #[test]
+    fn assign_core_matches_golden_fragment() {
+        // The assignment + bup + logval, in the simple (un-merged) shape. The
+        // name/expr forms are byte-identical to p95.2's merged golden lines
+        // (`((P0 *)_this)->state = ((P0 *)_this)->set;`, `logval("A:state", …)`).
+        let out = render(P95_2, |c, b| {
+            c.stmt(
+                b,
+                &Stmt::Assign(var("state"), Box::new(Expr::Var(var("set")))),
+            )
+        });
+        let expected = concat!(
+            "(trpt+1)->bup.oval = ((int)((P0 *)_this)->state);\n\t\t",
+            "((P0 *)_this)->state = ((P0 *)_this)->set",
+            ";\n#ifdef VAR_RANGES\n\t\t",
+            "logval(\"A:state\", ((int)((P0 *)_this)->state));\n#endif\n\t\t",
+        );
+        assert_eq!(out, expected);
+        // Pin the sub-fragments that DO appear verbatim in the merged golden.
+        assert!(out.contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
+        assert!(out.contains("logval(\"A:state\", ((int)((P0 *)_this)->state))"));
+    }
+
+    #[test]
+    fn undo_assign_restores_from_bup_oval() {
+        // p95.2 pan.b: `((P0 *)_this)->state = trpt->bup.ovals[...]` — the simple
+        // (un-merged) form restores from the scalar `bup.oval`.
+        let out = render(P95_2, |c, b| {
+            c.undostmnt(
+                b,
+                &Stmt::Assign(var("state"), Box::new(Expr::Var(var("set")))),
+            )
+        });
+        assert_eq!(out, "((P0 *)_this)->state = trpt->bup.oval");
+    }
+
+    #[test]
+    fn guard_and_assign_from_parsed_flow_graph() {
+        // Validate the AST/flow shape too: walk A's real body and render its leaf
+        // elements, confirming the `'c'` guard and `ASGN` reproduce the fragments.
+        let prog = parse(P95_2);
+        let syms = spin_sym::build(&prog);
+        let g: FlowGraph = spin_flow::build(&prog);
+        // A is declared first → proctype index 0.
+        let (tn, p) = g
+            .procs
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.name == "A")
+            .expect("proctype A");
+        let mut ctx = PutCtx::new(&syms, tn as i32, Some(&p.name), false);
+
+        let mut guard = None;
+        let mut assign = None;
+        let mut cur = g.seq(p.body).frst;
+        while let Some(eid) = cur {
+            if let ElNode::Stmt(s) = &g.el(eid).node {
+                match s {
+                    Stmt::Expr(_) if guard.is_none() => {
+                        let mut b = Vec::new();
+                        ctx.stmt(&mut b, s);
+                        guard = Some(String::from_utf8(b).unwrap());
+                    }
+                    Stmt::Assign(..) => {
+                        let mut b = Vec::new();
+                        ctx.stmt(&mut b, s);
+                        assign = Some(String::from_utf8(b).unwrap());
+                    }
+                    _ => {}
+                }
+            }
+            cur = g.el(eid).nxt;
+        }
+
+        assert_eq!(
+            guard.expect("guard element"),
+            "if (!((((int)((P0 *)_this)->state)==1)))\n\t\t\tcontinue"
+        );
+        assert!(assign
+            .expect("assign element")
+            .contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
+    }
+
+    #[test]
+    fn global_byte_read_uses_now_with_cast() {
+        // A global byte → `((int)now.g)`; a global short → `now.h` (no cast).
+        let src = "byte g; short h;\ninit { g = 1; h = 2 }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false);
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(var("g")));
+        assert_eq!(String::from_utf8(b).unwrap(), "((int)now.g)");
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(var("h")));
+        assert_eq!(String::from_utf8(b).unwrap(), "now.h");
+    }
+
+    #[test]
+    fn global_array_const_index_vs_index_macro() {
+        // Const in-bounds → `now.a[2]`; a variable index → `Index(...)`.
+        let src = "byte a[3]; byte i;\ninit { a[0] = 1 }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false);
+
+        let const_ref = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Const(2))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(const_ref));
+        assert_eq!(String::from_utf8(b).unwrap(), "((int)now.a[2])");
+
+        let var_ref = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Var(var("i")))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(var_ref));
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "((int)now.a[ Index(((int)now.i), 3) ])"
+        );
+    }
+}

@@ -38,6 +38,8 @@ pub const MARKED: i16 = -1; // Canonical's transient "redundant" tag
 pub type NodeId = u32;
 /// `Symbol*` → index into [`Tl::syms`]. `ZS` (0) is the null sentinel.
 pub type SymId = u32;
+/// A tableau node's obligation list (`New`/`Old`/`Other`/`Next` in `tl_trans.c`).
+pub type Obligations = Vec<NodeId>;
 pub const ZN: NodeId = 0;
 pub const ZS: SymId = 0;
 
@@ -83,11 +85,9 @@ pub struct Tl {
     nodes_stack: Vec<Graph>,
     mapped: Vec<(String, String)>, // from-name -> to graph name
     state_cnt: usize,
-    base: i32,
     max_red: i32,
     lab_cnt: i32,
     red_cnt: i32,
-    total: i32,
     // Büchi state (tl_buchi.c)
     never: Vec<State>,
     hitsall: bool,
@@ -108,10 +108,13 @@ struct Graph {
     outgoing: Vec<String>,
     oldstring: SymId,
     nxtstring: SymId,
-    new: Vec<NodeId>,
-    old: Vec<NodeId>,
-    other: Vec<NodeId>,
-    next: Vec<NodeId>,
+    new: Obligations,
+    old: Obligations,
+    /// The non-normalized copy of `old`, snapshotted before `old` is folded by
+    /// `flatten`; read by acceptance labeling (`has_clause`/`mk_red`/`mk_grn`).
+    /// Mirrors C `g->Other = g->Old` before `g->Old = flatten(...)` (`tl_trans.c:627`).
+    other: Obligations,
+    next: Obligations,
     isred: Vec<u8>,
     isgrn: Vec<u8>,
 }
@@ -121,8 +124,6 @@ struct Transition {
     name: String,
     cond: NodeId, // ZN means "true" (no constraint)
     redundant: bool,
-    merged: bool,
-    marked: bool,
 }
 
 #[derive(Clone)]
@@ -156,11 +157,9 @@ impl Tl {
             nodes_stack: Vec::new(),
             mapped: Vec::new(),
             state_cnt: 0,
-            base: 0,
             max_red: 0,
             lab_cnt: 0,
             red_cnt: 0,
-            total: 0,
             never: Vec::new(),
             hitsall: false,
             tcnt: 0,
@@ -206,8 +205,9 @@ impl Tl {
             return id;
         }
         let id = self.syms.len() as SymId;
-        self.syms.push(s.to_string());
-        self.sym_map.insert(s.to_string(), id);
+        let owned = s.to_string();
+        self.syms.push(owned.clone());
+        self.sym_map.insert(owned, id);
         id
     }
     fn sym_name(&self, s: SymId) -> &str {
@@ -862,6 +862,8 @@ impl Tl {
         }
     }
     fn level(&mut self, nr: i32) -> Result<NodeId, String> {
+        // `nr` is `i32` (not `usize`) because the recursion intentionally bottoms
+        // out at `-1` → `factor()`, mirroring C `tl_level` (`tl_parse.c:365`).
         if nr < 0 {
             return self.factor();
         }
@@ -1166,10 +1168,10 @@ impl Tl {
 
 // ----- tableau (tl_trans.c) + Büchi (tl_buchi.c) + driver (tl_main.c) -----
 //
-// Ported from the working Box translator (translate.rs); the only behavioral
-// change is that node operations go through the faithful arena Canonical/cache
-// above. Obligation lists are `Vec<NodeId>` (the arena nodes are shared, and the
-// cache is keyed structurally, so the cache evolution matches C).
+// Mirrors `tl_trans.c` (tableau), `tl_buchi.c` (emission/optimization), and
+// `tl_main.c` (driver). Obligation lists are `Vec<NodeId>` over the shared arena
+// nodes; they use `insert(0)` to emulate C's linked-list prepends, and that order
+// is observable in the emitted never-claim — so do not reorder them.
 impl Tl {
     fn emit(&mut self, s: &str) {
         self.out.push_str(s);
@@ -1375,7 +1377,6 @@ impl Tl {
             return true;
         }
 
-        self.base += 1;
         self.nodes_set.insert(0, g.clone()); // C prepends
         false
     }
@@ -1655,8 +1656,6 @@ impl Tl {
             name: to.to_string(),
             cond,
             redundant: false,
-            merged: false,
-            marked: false,
         };
         if let Some(st) = self.never.iter_mut().find(|s| s.name == from) {
             st.trans.insert(0, t);
@@ -1822,7 +1821,6 @@ impl Tl {
                     };
                     let rc = self.rewrite(nc);
                     self.never[bi].trans[ti].cond = rc;
-                    self.never[bi].trans[ti].merged = true;
                     self.never[bi].trans[si].redundant = true;
                     cnt += 1;
                     break;
@@ -2099,7 +2097,6 @@ impl Tl {
             self.emit("\t:: false\n");
         }
         self.emit("\tod;\n");
-        self.total += 1;
     }
 
     /// `fsm_print`: optimize the Büchi automaton and emit the `never` claim.

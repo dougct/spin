@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub mod lexer;
 pub mod tl;
 
@@ -7,10 +5,4 @@ pub mod tl;
 /// (`spin_ltl::translate::translate`) keep working.
 pub mod translate {
     pub use crate::tl::translate;
-}
-
-#[cfg(test)]
-mod smoke {
-    #[test]
-    fn it_builds() {}
 }

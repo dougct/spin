@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# Run the full spin-rs (Rust workspace) test suite in one shot:
+#   1. rustfmt        — formatting is clean
+#   2. clippy         — no warnings (treated as errors)
+#   3. cargo test     — unit + integration tests AND the byte-for-byte golden
+#                       corpus gates (corpus_lex / corpus_parse / corpus_pp /
+#                       corpus_sym / corpus_flow / corpus_sim, plus the LTL
+#                       golden gate) across the whole workspace
+#   4. LTL fuzzer     — random LTL formulas, oracle-differential (tools/oracle)
+#
+# Usage:
+#   ./run-tests.sh               # full suite (fuzz: 500 formulas x 5 seeds)
+#   FUZZ_N=0    ./run-tests.sh    # skip the fuzzer (fast)
+#   FUZZ_N=2000 ./run-tests.sh    # heavier fuzz pass
+#
+# Exits non-zero if any step fails. Per-step logs are written under /tmp.
+set -uo pipefail
+cd "$(dirname "$0")"
+
+FUZZ_N="${FUZZ_N:-500}"
+fail=0
+LOG=/tmp/spinrs-tests
+mkdir -p "$LOG"
+
+step() { printf '\n=== %s ===\n' "$1"; }
+pass() { printf '  [PASS] %s\n' "$1"; }
+bad()  { printf '  [FAIL] %s\n' "$1"; fail=1; }
+
+step "1/4 rustfmt --check"
+if cargo fmt --all -- --check >"$LOG/fmt.log" 2>&1; then
+    pass "formatting clean"
+else
+    bad "rustfmt found diffs -> $LOG/fmt.log"
+fi
+
+step "2/4 clippy (workspace, all targets, -D warnings)"
+if cargo clippy --workspace --all-targets -- -D warnings >"$LOG/clippy.log" 2>&1; then
+    pass "no warnings"
+else
+    bad "clippy warnings/errors -> $LOG/clippy.log"
+fi
+
+step "3/4 cargo test --workspace (unit + integration + golden corpus gates)"
+if cargo test --workspace >"$LOG/test.log" 2>&1; then
+    n=$(grep -cE "test result: ok" "$LOG/test.log")
+    pass "$n test binaries green"
+else
+    bad "test failures -> $LOG/test.log"
+    grep -E "test result: FAILED|^test .* FAILED" "$LOG/test.log" | head
+fi
+
+# Surface the headline differential gate numbers (these assert internally, so a
+# regression already fails step 3; this just makes the coverage visible).
+step "    headline corpus gates"
+cargo test -p spin-sim --test corpus_sim -- --nocapture 2>&1 \
+    | grep -oE "sim corpus: [0-9]+/[0-9]+ match" | sed 's/^/    /'
+cargo test -p spin-pp --test corpus_pp 2>&1 \
+    | grep -qE "test result: ok" && echo "    pp corpus: pretty-print matches oracle"
+
+step "4/4 LTL fuzzer (random formulas, oracle differential)"
+if [ "$FUZZ_N" = 0 ]; then
+    printf '  [SKIP] FUZZ_N=0\n'
+else
+    res=$(bash tools/oracle/ltl_fuzz.sh "$FUZZ_N" 1 2 3 4 5 2>&1 | grep -E "FUZZ:" | tail -1)
+    m=$(printf '%s' "$res" | grep -oE '[0-9]+/[0-9]+' | head -1)
+    if [ -n "$m" ] && [ "${m%/*}" = "${m#*/}" ]; then
+        pass "$res"
+    else
+        bad "fuzz mismatch: ${res:-no output}"
+    fi
+fi
+
+step "summary"
+if [ "$fail" = 0 ]; then
+    printf '  ALL CHECKS PASSED\n'
+else
+    printf '  SOME CHECKS FAILED (see logs under %s)\n' "$LOG"
+fi
+exit "$fail"

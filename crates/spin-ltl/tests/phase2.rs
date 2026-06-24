@@ -210,3 +210,45 @@ fn cexpr_predicate_emitted() {
     let nc = translate("[] c_expr { p }").unwrap();
     assert!(nc.contains("c_expr"), "c_expr guard not emitted: {nc}");
 }
+
+// ===========================================================================
+// Exact oracle-captured claim pins for X, !, U, and the [](p -> <>q) response
+// pattern (formerly exact_claims.rs).
+// ===========================================================================
+#[test]
+fn next_claim_exact() {
+    let nc = translate("X p").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* X p */\naccept_init:\nT0_init:\n\tdo\n\t:: (1) -> goto accept_S0\n\tod;\naccept_S0:\nT0_S0:\n\tdo\n\t:: atomic { ((p)) -> assert(!((p))) }\n\tod;\naccept_all:\n\tskip\n}\n"
+    );
+}
+
+#[test]
+fn negation_claim_exact() {
+    let nc = translate("!p").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* !p */\naccept_init:\nT0_init:\n\tdo\n\t:: atomic { (! ((p))) -> assert(!(! ((p)))) }\n\tod;\naccept_all:\n\tskip\n}\n"
+    );
+}
+
+#[test]
+fn until_claim_exact() {
+    let nc = translate("p U q").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* p U q */\nT0_init:\n\tdo\n\t:: atomic { ((q)) -> assert(!((q))) }\n\t:: ((p)) -> goto T0_init\n\tod;\naccept_all:\n\tskip\n}\n"
+    );
+}
+
+#[test]
+fn response_pattern_claim_exact() {
+    // The classic "always (p implies eventually q)" response property — a
+    // multi-state tableau whose exact label/transition layout the port reproduces.
+    let nc = translate("[](p -> <>q)").unwrap();
+    assert_eq!(
+        nc,
+        "never  {    /* [](p -> <>q) */\nT0_init:\n\tdo\n\t:: (((! ((p))) || ((q)))) -> goto accept_S20\n\t:: (1) -> goto T0_S27\n\tod;\naccept_S20:\n\tdo\n\t:: (((! ((p))) || ((q)))) -> goto T0_init\n\t:: (1) -> goto T0_S27\n\tod;\naccept_S27:\n\tdo\n\t:: ((q)) -> goto T0_init\n\t:: (1) -> goto T0_S27\n\tod;\nT0_S27:\n\tdo\n\t:: ((q)) -> goto accept_S20\n\t:: (1) -> goto T0_S27\n\t:: ((q)) -> goto accept_S27\n\tod;\n}\n"
+    );
+}

@@ -161,3 +161,33 @@ Concrete next targets (simplest contiguous, from their goldens):
 
 Order: 8.E1 (CONST/NAME/`now.`-refs + `'c'`), 8.E3 (ASGN+bup+undo), then RUN
 (needs genaddproc/addproc, larger). Target p96.1/p94/p95.2 first.
+
+---
+
+## CORRECTION (2026-06-24): the "15 contiguous" finding was wrong
+
+The heuristic counted the unique STATE set *across* proctypes, so it missed
+per-proctype gaps caused by merging. Re-checked against the actual pan.m bodies:
+
+- **p95.2/p94/p96.1 ARE merged.** A `(cond) -> stmt` proctype merges the `'c'`
+  guard with the following ASGN into ONE case (`p95.2` case 5: `[((state==1))]
+  (3:0:3 - 1)` then inline `/* merge: state = set(0, 2, 3) */`), with data-flow
+  `dead 1/2: state` + `grab_ints(3)`/`bup.ovals[]`. STATE 2 is merged away.
+- **Only `hello` and `p95.1` are truly no-merge** (single real statement per
+  proctype) — the plan was right; `corpus_gen` confirms pan.t/m/b = 2/78.
+
+**Implication:** 8.E1/8.E3 are necessary RENDERERS but **cannot grow the corpus
+count without 8.F1/8.F2** (the FSM merger + `ana_src` data-flow). Any model using
+`(cond) -> stmt` (almost all of them) merges. So coverage growth past 2 is gated on
+the merger, the highest-risk component.
+
+Additionally, the non-terse `putstmnt` (8.E1) needs **spin-sym integration**: it
+classifies each var ref as global (`now.x`) vs local (`((Pn *)_this)->x`) and emits
+the `(int)`/width casts + `Index(...)` bound checks (`putname` non-terse branch,
+pangen2.c:3331-3460). So 8.E1 pulls in the symbol table.
+
+**Revised next batch (one focused effort, fresh context):** 8.E1 putstmnt
+expr-renderer (+ spin-sym var classification) → 8.E3 ASGN bup/undo + 8.F1 data-flow
+(`dead`/`use`) → 8.F2 merger, validated together on p95.2/p94/p96.1 (the smallest
+merged models). Until then, 8.E1/E3 renderers can only be unit-tested against
+golden fragments, not whole models.

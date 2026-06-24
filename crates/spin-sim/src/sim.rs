@@ -1706,20 +1706,57 @@ impl<'a> Sim<'a> {
     fn dumpglobals(&mut self) {
         // Snapshot the globals' static facts (declaration order) to avoid
         // borrowing `self.sym` while writing `self.out`.
-        let globals: Vec<(String, i32, i32, bool, Option<String>)> = self
+        struct GlobalFacts {
+            name: String,
+            type_code: i32,
+            nel: i32,
+            is_array: bool,
+            mtype_name: Option<String>,
+            user_type: Option<String>,
+        }
+        let globals: Vec<GlobalFacts> = self
             .sym
             .globals()
-            .map(|s| {
-                (
-                    s.name.clone(),
-                    s.type_code,
-                    s.nel,
-                    s.is_array,
-                    s.mtype_name.clone(),
-                )
+            .map(|s| GlobalFacts {
+                name: s.name.clone(),
+                type_code: s.type_code,
+                nel: s.nel,
+                is_array: s.is_array,
+                mtype_name: s.mtype_name.clone(),
+                user_type: s.user_type.clone(),
             })
             .collect();
-        for (name, type_code, nel, is_array, mtype_name) in globals {
+        for g in globals {
+            let GlobalFacts {
+                name,
+                type_code,
+                nel,
+                is_array,
+                mtype_name,
+                user_type,
+            } = g;
+            if type_code == spin_sym::STRUCT {
+                // A struct global: dump each leaf as `o.field = v` (mirroring C
+                // `dump_struct`). Struct-array fields expand per element here — the
+                // dump path multiplies by `nel` (B3), unlike the channel-flatten
+                // path (`field_leaf_count`/`push_field_refs`), which does not.
+                if let Some(user) = user_type {
+                    let mut leaves = Vec::new();
+                    for ix in 0..nel.max(1) {
+                        let prefix = if is_array || nel > 1 {
+                            format!("{name}[{ix}]")
+                        } else {
+                            name.clone()
+                        };
+                        self.collect_struct_leaves(&prefix, &user, &mut leaves);
+                    }
+                    for (dotted, tc, mt, v) in leaves {
+                        let val = self.value_text(tc, mt.as_deref(), v);
+                        self.out.push_str(&format!("\t\t{dotted} = {val}\n"));
+                    }
+                }
+                continue;
+            }
             if type_code == spin_sym::CHAN {
                 // A `chan` (or array of channels): dump each element's queue,
                 // skipping rendezvous channels (`[0]`, which the oracle omits).
@@ -1754,6 +1791,39 @@ impl<'a> Sim<'a> {
         // (value 0), dumped after the real globals.
         for lbl in &self.ltl_labels {
             self.out.push_str(&format!("\t\t{lbl} = 0\n"));
+        }
+    }
+
+    /// Collect the dumpable leaves of a struct instance rooted at `prefix` with
+    /// typedef `user`, in field/element order, as
+    /// `(dotted_name, type_code, mtype_name, value)`. Mirrors C `dump_struct`:
+    /// a struct field recurses, an array field (scalar or struct) expands per
+    /// element, and an unassigned leaf cell reads as 0.
+    fn collect_struct_leaves(
+        &self,
+        prefix: &str,
+        user: &str,
+        out: &mut Vec<(String, i32, Option<String>, i32)>,
+    ) {
+        let Some(sd) = self.sym.struct_def(user) else {
+            return;
+        };
+        for f in &sd.fields {
+            for ix in 0..f.nel.max(1) {
+                let elem = if f.is_array || f.nel > 1 {
+                    format!("{prefix}.{}[{ix}]", f.name)
+                } else {
+                    format!("{prefix}.{}", f.name)
+                };
+                if f.type_code == spin_sym::STRUCT {
+                    if let Some(u) = &f.user_type {
+                        self.collect_struct_leaves(&elem, u, out);
+                    }
+                } else {
+                    let v = self.rt.globals.get(&elem).map(|c| c.get(0)).unwrap_or(0);
+                    out.push((elem, f.type_code, f.mtype_name.clone(), v));
+                }
+            }
         }
     }
 

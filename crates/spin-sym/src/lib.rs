@@ -255,10 +255,12 @@ impl SymbolTable {
         })
     }
 
-    /// All globals in declaration order, excluding mtype constants and proctype
-    /// names — the set `dumpglobals` prints. An mtype *variable* (`mtype x;`) is
-    /// kept; only mtype *constants* are excluded (C: `type == MTYPE && ismtype`,
-    /// `vars.c:255`).
+    /// All globals in declaration order, excluding mtype constants, proctype
+    /// names, and `typedef` *definitions* — the set `dumpglobals` prints. An mtype
+    /// *variable* (`mtype x;`) is kept; only mtype *constants* are excluded (C:
+    /// `type == MTYPE && ismtype`, `vars.c:255`). A `typedef` registers a STRUCT
+    /// symbol whose name is the type name (`struct_def(name)` exists); that is a
+    /// type, not a variable instance, so it is filtered out too.
     pub fn globals(&self) -> impl Iterator<Item = &Symbol> {
         // Precompute the constant-name set once (was O(symbols × mtype members)).
         let mtype_consts: std::collections::HashSet<&str> = self
@@ -272,6 +274,7 @@ impl SymbolTable {
                 && s.type_code != PROCTYPE
                 && s.type_code != PREDEF
                 && !mtype_consts.contains(s.name.as_str())
+                && self.struct_def(&s.name).is_none()
         })
     }
 }

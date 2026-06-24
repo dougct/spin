@@ -956,3 +956,46 @@ fn inline_for_substitutes_var_and_range() {
     );
     assert_eq!(out, "      n=1\n      n=2\n      n=3\n1 process created\n");
 }
+
+// ===========================================================================
+// Struct-global dumping (Phase 5 M1 + B3 dump path). The error-state dump
+// expands each struct-global leaf as `o.field = v`, with struct-array fields
+// expanded per element (B3). Expected bytes captured from the oracle.
+// ===========================================================================
+
+#[test]
+fn struct_global_scalar_fields_dump() {
+    let out = run(
+        "m1a.pml",
+        "typedef I { byte a; byte b };\nI o;\nbyte g = 7;\n\
+         init { o.a = 1; o.b = 9; assert(false) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: m1a.pml:4, Error: assertion violated\n\
+         spin: text of failed assertion: assert(0)\n\
+         #processes: 1\n\
+         \t\to.a = 1\n\t\to.b = 9\n\t\tg = 7\n\
+         \x20\x203:\tproc  0 (:init::1) m1a.pml:4 (state 3)\n\
+         1 process created\n"
+    );
+}
+
+#[test]
+fn struct_global_nested_array_dump() {
+    let out = run(
+        "m1b.pml",
+        "typedef I { byte a; byte b };\ntypedef O { I items[2]; byte tag };\nO o;\n\
+         init { o.items[0].a = 1; o.items[1].b = 9; o.tag = 5; assert(false) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: m1b.pml:4, Error: assertion violated\n\
+         spin: text of failed assertion: assert(0)\n\
+         #processes: 1\n\
+         \t\to.items[0].a = 1\n\t\to.items[0].b = 0\n\t\to.items[1].a = 0\n\
+         \t\to.items[1].b = 9\n\t\to.tag = 5\n\
+         \x20\x204:\tproc  0 (:init::1) m1b.pml:4 (state 4)\n\
+         1 process created\n"
+    );
+}

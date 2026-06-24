@@ -16,6 +16,9 @@
 //!     `gensrc()`; byte-identity depends on C's exact interleaving and on shared
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
+mod emit;
+mod templates;
+
 /// The seven artifacts of `spin -a`, each byte-identical to the oracle golden.
 ///
 /// `pan_p` is a pure template (invariant across all 78 corpus models); the other
@@ -56,11 +59,26 @@ impl std::error::Error for Error {}
 /// embedded verbatim in the pan.c/.h banners and the pan.m `// STATE` comments —
 /// plan §0.6 D5), so the differential harness must pass the same absolute path.
 ///
-/// The body is filled in incrementally across the Phase-8 step sequence; this
-/// skeleton returns empty artifacts so downstream wiring (CLI, corpus gate) can
-/// land first.
+/// The body is filled in incrementally across the Phase-8 step sequence; for now
+/// only `pan.p` (the model-invariant BFS_PAR boilerplate) is emitted.
 pub fn generate(_program: &spin_ast::Program, _model_path: &str) -> Result<GeneratedPan, Error> {
-    Ok(GeneratedPan::default())
+    let mut bufs = emit::Buffers::default();
+
+    // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models
+    // (plan §1.6). C: a single `ntimes(fd_th, 0, 1, pan_par)` (Src/pangen2.c:761).
+    emit::ntimes(&mut bufs.tp, 0, 1, templates::PAN_PAR);
+
+    // Move each fd buffer into its artifact, in the C fd order. The other five
+    // are still empty; their emitters land in later steps.
+    Ok(GeneratedPan {
+        pan_c: bufs.tc,
+        pan_h: bufs.th,
+        pan_t: bufs.tt,
+        pan_m: bufs.tm,
+        pan_b: bufs.tb,
+        pan_p: bufs.tp,
+        gen_txt: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -68,9 +86,12 @@ mod smoke {
     use super::*;
 
     #[test]
-    fn empty_program_yields_default_artifacts() {
+    fn emits_only_pan_p_so_far() {
         let prog = spin_ast::Program(Vec::new());
         let pan = generate(&prog, "/tmp/model.pml").expect("generate");
-        assert_eq!(pan, GeneratedPan::default());
+        // pan.p is the model-invariant boilerplate; nothing else is emitted yet.
+        assert!(pan.pan_p.starts_with(b"#include <sys/ipc.h>\n"));
+        assert!(pan.pan_p.ends_with(b"}\n"));
+        assert!(pan.pan_c.is_empty() && pan.gen_txt.is_empty());
     }
 }

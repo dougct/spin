@@ -36,12 +36,37 @@ OUT = os.path.join(ROOT, "crates", "spin-pangen", "src", "templates.rs")
 # (rust_const_name, header_file_relative_to_Src, c_array_name)
 REGISTRY = [
     ("PAN_PAR", "pangen7.h", "pan_par"),
+    # pan.c head (Stage D / 8.6).
+    ("PRE0", "pangen2.h", "Pre0"),
+    ("PREAMBLE", "pangen2.h", "Preamble"),
+    ("SEPARATE", "pangen2.h", "Separate"),
 ]
 
 ARRAY_DECL = re.compile(r"static\s+const\s+char\s*\*\s*(\w+)\s*\[\s*\]")
-IF0 = re.compile(r"^#\s*if\s+0\b")
-IF_ANY = re.compile(r"^#\s*if")
-ENDIF = re.compile(r"^#\s*endif\b")
+# Bare preprocessor directives inside an array select which entries the C compiler
+# actually puts in the array. Across all pangen*.h the conditionals are only
+# `#if 0`, `#if 1`, `#ifdef SOLARIS`, `#ifndef PRINTF` (+ `#else`/`#endif`).
+COND = re.compile(r"^#\s*(ifndef|ifdef|if|else|endif)\b(.*)$")
+# Macros defined in the oracle's spin build that gate template arrays. Empty:
+# SOLARIS and PRINTF (the only bare #ifdef/#ifndef names) are both *undefined* in
+# the standard Linux build, so `#ifdef SOLARIS` is false and `#ifndef PRINTF` is
+# true (verified against the goldens).
+DEFINED = frozenset()
+
+
+def eval_cond(kind, rest, where):
+    """Evaluate a bare `#if/#ifdef/#ifndef` condition under `DEFINED`."""
+    rest = rest.strip()
+    if kind == "if":
+        if rest == "0":
+            return False
+        if rest == "1":
+            return True
+        raise ValueError(f"{where}: unsupported bare #if condition {rest!r}")
+    name = rest.split()[0] if rest.split() else ""
+    if kind == "ifdef":
+        return name in DEFINED
+    return name not in DEFINED  # ifndef
 
 
 def decode_c_string(body, where):
@@ -136,26 +161,37 @@ def extract_array(path, array_name):
         raise ValueError(f"{path}: array {array_name} not found")
 
     entries = []
-    skip_depth = 0  # >0 while inside a `#if 0 ... #endif` block
+    # Constant-condition `#if` stack: each frame is [cond_bool, in_else_bool].
+    # A line is included only when every frame's active branch is selected.
+    cond_stack = []
     in_block = False  # inside a `/* ... */` comment spanning lines
+
+    def active():
+        return all((not e) == c for c, e in cond_stack)
+
     for idx in range(start + 1, len(lines)):
         line = lines[idx]
         where = f"{path}:{idx+1}"
         stripped = line.strip()
 
-        # Preprocessor directives are never array entries; they only adjust the
-        # `#if 0` skip nesting. (These arrays use the literal `#if 0`, never
-        # `#if EXPR` -- a richer conditional would need cpp.)
-        if not in_block and stripped.startswith("#"):
-            if skip_depth > 0:
-                if IF_ANY.match(stripped):
-                    skip_depth += 1
-                elif ENDIF.match(stripped):
-                    skip_depth -= 1
-            elif IF0.match(stripped):
-                skip_depth = 1
-            continue
-        if skip_depth > 0:
+        # Bare preprocessor directives are never array entries; they drive the
+        # `#if` selection so dropped branches match what the C compiler builds.
+        if not in_block:
+            m = COND.match(stripped)
+            if m:
+                kind, rest = m.group(1), m.group(2)
+                if kind in ("if", "ifdef", "ifndef"):
+                    cond_stack.append([eval_cond(kind, rest, where), False])
+                elif kind == "else":
+                    if not cond_stack:
+                        raise ValueError(f"{where}: #else without #if")
+                    cond_stack[-1][1] = True
+                else:  # endif
+                    if not cond_stack:
+                        raise ValueError(f"{where}: #endif without #if")
+                    cond_stack.pop()
+                continue
+        if not active():
             continue
         # Array terminator (only at top level, outside comments).
         if not in_block and stripped.startswith("};"):

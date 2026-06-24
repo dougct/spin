@@ -80,3 +80,14 @@ fn struct_mtype_field_renders_in_queue_dump() {
          2 processes created\n"
     );
 }
+
+// B6p1 (integration): a `const_expr` array bound like `2*3` is accepted and folds
+// to the right size end-to-end (here a[5] is valid in the 6-element array).
+#[test]
+fn const_expr_array_bound_folds() {
+    let out = run(
+        "cbound.pml",
+        "byte a[2*3];\ninit { a[5] = 7; printf(\"v=%d\\n\", a[5]) }\n",
+    );
+    assert_eq!(out, "      v=7\n1 process created\n");
+}

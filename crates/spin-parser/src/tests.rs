@@ -1093,3 +1093,67 @@ fn proctype_params_reject_initializers() {
     assert!(parse_unit("proctype P(int x) { skip }").is_ok());
     assert!(parse_unit("proctype P(int x = 5) { skip }").is_err()); // N4p1
 }
+
+// ---- declaration shape validation (setptype: B4p2 / B5p2) ----
+
+#[test]
+fn decl_subtype_only_on_mtype() {
+    use crate::{parse_decl, parse_unit};
+    // a `: subtype` is legal only on mtype
+    assert!(parse_unit("mtype = { a, b }").is_ok());
+    assert!(parse_decl("mtype:foo x").is_ok());
+    // subtype on a non-mtype builtin is a syntax error (spin.y:244)
+    assert!(parse_decl("byte:foo x").is_err()); // B4p2
+}
+
+#[test]
+fn decl_unsigned_width_validation() {
+    use crate::parse_decl;
+    assert!(parse_decl("unsigned u : 5").is_ok()); // valid width
+    let d = parse_decl("unsigned u").unwrap(); // bare unsigned -> width 16
+    assert_eq!(d.vars[0].width, Some(16));
+    assert!(parse_decl("unsigned u : 0").is_err()); // width must be 0 < w < 32
+    assert!(parse_decl("unsigned u : 40").is_err()); // B4p2
+                                                     // C only *warns* about a width on a non-unsigned type — we accept it.
+    assert!(parse_decl("int x : 40").is_ok());
+}
+
+#[test]
+fn channel_message_type_validation() {
+    use crate::parse_decl;
+    assert!(parse_decl("chan q = [1] of { byte }").is_ok());
+    assert!(parse_decl("chan q = [1] of { mtype : foo }").is_ok());
+    assert!(parse_decl("chan q = [1] of { unsigned }").is_err()); // B5p2
+    assert!(parse_decl("chan q = [1] of { byte : x }").is_err()); // B5p2: subtype on non-mtype
+}
+
+// ---- const_expr for array bounds / channel lengths (B6p1) ----
+
+#[test]
+fn array_and_chan_bounds_require_const_expr() {
+    use crate::parse_decl;
+    // constant-foldable bounds are accepted
+    assert!(parse_decl("byte a[4]").is_ok());
+    assert!(parse_decl("byte a[2 * 3]").is_ok());
+    assert!(parse_decl("chan q = [2 + 1] of { byte }").is_ok());
+    // runtime expressions are syntax errors (spin.y:519 / :495)
+    assert!(parse_decl("byte a[i + 1]").is_err()); // B6p1
+    assert!(parse_decl("chan q = [len(x)] of { byte }").is_err()); // B6p1
+}
+
+// ---- fold_const: wrapping arithmetic + unary (B8p1) ----
+
+#[test]
+fn fold_const_wraps_and_handles_unary() {
+    use spin_ast::fold_const;
+    let k = |n: i64| Box::new(Expr::Const(n));
+    // i32 overflow wraps (two's complement) instead of panicking
+    assert_eq!(
+        fold_const(&Expr::Bin(BinOp::Add, k(i32::MAX as i64), k(1))),
+        Some(i32::MIN)
+    );
+    // unary minus folds
+    assert_eq!(fold_const(&Expr::Un(UnOp::Neg, k(5))), Some(-5));
+    // div/mod by zero -> None (not a panic)
+    assert_eq!(fold_const(&Expr::Bin(BinOp::Div, k(5), k(0))), None);
+}

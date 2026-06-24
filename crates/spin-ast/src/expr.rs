@@ -137,17 +137,28 @@ impl VarRef {
 pub fn fold_const(e: &Expr) -> Option<i32> {
     match e {
         Expr::Const(n) => Some(*n as i32),
+        Expr::Un(op, x) => {
+            let v = fold_const(x)?;
+            Some(match op {
+                UnOp::Neg => v.wrapping_neg(),
+                UnOp::BitNot => !v,
+                UnOp::Not => (v == 0) as i32,
+            })
+        }
         Expr::Bin(op, l, r) => {
             let a = fold_const(l)?;
             let b = fold_const(r)?;
+            // C `const_expr` does plain two's-complement `int` arithmetic
+            // (`spin.y:782-800`); use wrapping ops so an overflow wraps like C
+            // instead of panicking in a debug build.
             Some(match op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div if b != 0 => a / b,
-                BinOp::Mod if b != 0 => a % b,
-                BinOp::Shl => a << b,
-                BinOp::Shr => a >> b,
+                BinOp::Add => a.wrapping_add(b),
+                BinOp::Sub => a.wrapping_sub(b),
+                BinOp::Mul => a.wrapping_mul(b),
+                BinOp::Div if b != 0 => a.wrapping_div(b),
+                BinOp::Mod if b != 0 => a.wrapping_rem(b),
+                BinOp::Shl => a.wrapping_shl(b as u32),
+                BinOp::Shr => a.wrapping_shr(b as u32),
                 BinOp::BitAnd => a & b,
                 BinOp::BitXor => a ^ b,
                 BinOp::BitOr => a | b,

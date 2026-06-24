@@ -2,8 +2,8 @@
 //! `vis TYPE osubt var_list` form with built-in types; `vis UNAME var_list` and
 //! `mtype = {...}` need the symbol table and are a later batch.
 
-use spin_ast::{ChanInit, Decl, Init, TypeSpec, VarDecl, Vis};
-use spin_lexer::Tok;
+use spin_ast::{BinOp, ChanInit, Decl, Expr, Init, TypeSpec, UnOp, VarDecl, Vis};
+use spin_lexer::{Tok, MTYPE, UNSIGNED};
 
 use crate::Parser;
 
@@ -52,8 +52,35 @@ impl Parser {
             }
             other => return Err(format!("expected a type, found {other:?}")),
         };
-        let vars = self.var_list()?;
+        let mut vars = self.var_list()?;
+        self.validate_decl_shape(&typ, &mut vars)?;
         Ok(Decl { vis, typ, vars })
+    }
+
+    /// `setptype` validation (`sym.c:268-279`, `spin.y:244`): a `: subtype` is only
+    /// legal on `mtype` (else a fatal "missing semi-colon"); width-fields are only
+    /// meaningful on `unsigned`, where `0 < w < 32` (a bare `unsigned` defaults to
+    /// 16). C only *warns* (non-fatal) on a width attached to a non-`unsigned`
+    /// type, so we accept and leave it (it is ignored downstream).
+    fn validate_decl_shape(&self, typ: &TypeSpec, vars: &mut [VarDecl]) -> Result<(), String> {
+        let TypeSpec::Builtin { code, subtype } = typ else {
+            return Ok(());
+        };
+        if let Some(name) = subtype {
+            if *code != MTYPE {
+                return Err(format!("missing semi-colon after '{name}'?"));
+            }
+        }
+        for v in vars.iter_mut() {
+            match v.width {
+                Some(w) if *code == UNSIGNED && !(0 < w && w < 32) => {
+                    return Err(format!("({}) has invalid width-field", v.name));
+                }
+                None if *code == UNSIGNED => v.width = Some(16), // bare unsigned -> 16
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// `var_list : ivar (',' ivar)*`.
@@ -88,7 +115,7 @@ impl Parser {
             }
             Tok::Char('[') => {
                 self.bump();
-                let len = self.expr(0)?;
+                let len = self.const_expr()?; // spin.y:519: NAME '[' const_expr ']'
                 self.expect_char(']')?;
                 array = Some(Box::new(len));
             }
@@ -120,7 +147,7 @@ impl Parser {
     /// `ch_init : '[' const_expr ']' OF '{' typ_list '}'`.
     fn ch_init(&mut self) -> Result<ChanInit, String> {
         self.expect_char('[')?;
-        let len = self.expr(0)?;
+        let len = self.const_expr()?; // spin.y:495: '[' const_expr ']' OF ...
         self.expect_char(']')?;
         if *self.peek() != Tok::Of {
             return Err(format!("expected 'of', found {:?}", self.peek()));
@@ -145,13 +172,22 @@ impl Parser {
         Ok(out)
     }
 
-    /// `basetype : TYPE oname | UNAME`. A bare name is a (deferred) typedef type.
+    /// `basetype : TYPE oname | UNAME` (`spin.y:931-939`). A bare name is a
+    /// (deferred — see the type checker) typedef message type. `unsigned` cannot
+    /// be a message type, and a `: subtype` is only legal on `mtype`.
     fn basetype(&mut self) -> Result<TypeSpec, String> {
         match self.bump() {
             Tok::Type(code) => {
+                if code == UNSIGNED {
+                    return Err("unsigned cannot be used as mesg type".to_string());
+                }
                 let subtype = if *self.peek() == Tok::Char(':') {
                     self.bump();
-                    Some(self.name()?)
+                    let name = self.name()?;
+                    if code != MTYPE {
+                        return Err(format!("unexpected type: '{name}'"));
+                    }
+                    Some(name)
                 } else {
                     None
                 };
@@ -159,6 +195,60 @@ impl Parser {
             }
             Tok::Name(s) => Ok(TypeSpec::User(s)),
             other => Err(format!("expected a message type, found {other:?}")),
+        }
+    }
+
+    /// `const_expr` (`spin.y:782-800`): only `CONST`, unary `-`, parentheses, and
+    /// `+ - * / %`. Used for array bounds and channel lengths, so a runtime form
+    /// like `a[i+1]` or `[len(x)]` is a syntax error (matching the oracle). Kept as
+    /// an `Expr` (folded later by `fold_const`); cpp has already turned `#define`d
+    /// bounds into `CONST`/`CONST op CONST`.
+    fn const_expr(&mut self) -> Result<Expr, String> {
+        let mut lhs = self.const_term()?;
+        while let Some(op) = match self.peek() {
+            Tok::Char('+') => Some(BinOp::Add),
+            Tok::Char('-') => Some(BinOp::Sub),
+            _ => None,
+        } {
+            self.bump();
+            let rhs = self.const_term()?;
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn const_term(&mut self) -> Result<Expr, String> {
+        let mut lhs = self.const_factor()?;
+        while let Some(op) = match self.peek() {
+            Tok::Char('*') => Some(BinOp::Mul),
+            Tok::Char('/') => Some(BinOp::Div),
+            Tok::Char('%') => Some(BinOp::Mod),
+            _ => None,
+        } {
+            self.bump();
+            let rhs = self.const_factor()?;
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn const_factor(&mut self) -> Result<Expr, String> {
+        match self.peek().clone() {
+            Tok::Char('-') => {
+                self.bump();
+                Ok(Expr::Un(UnOp::Neg, Box::new(self.const_factor()?)))
+            }
+            Tok::Char('(') => {
+                self.bump();
+                let e = self.const_expr()?;
+                self.expect_char(')')?;
+                Ok(e)
+            }
+            Tok::Const(v) => {
+                self.bump();
+                Ok(Expr::Const(v))
+            }
+            other => Err(format!("expected a constant expression, found {other:?}")),
         }
     }
 

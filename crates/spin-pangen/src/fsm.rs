@@ -1,0 +1,745 @@
+//! The statement-merge / dead-variable analysis — a port of `Src/pangen5.c`
+//! (`ana_src`: `ana_seq`/`FSM_EDGE`/`ana_stmnt`/`ana_var` build a per-proctype FSM
+//! over state numbers; `FSM_ANA` is the dead-variable dataflow; `FSM_MERGER` finds
+//! safely-mergeable `(cond) -> stmt` chains).
+//!
+//! The result is per-element [`ElFacts`] the Stage E walker consumes: the merge
+//! linkage (`merge`/`merge_start`/`merge_single`/`merge_in`) and the `dead` list
+//! (locals that die at the step, so the verifier resets them to 0 with a backup —
+//! the state-space compression that makes merged cases look the way they do).
+//!
+//! Scope: the FSM is built for the **leaf-linear** proctypes the walker emits
+//! (one outgoing edge per state); branches/atomic/unless bail before analysis runs
+//! ([`crate::pant::node_supported`]), so the multi-edge cases of the C algorithm
+//! (`v->nxt` alternatives, escapes) are modelled but unexercised. `has_lab` /
+//! `CHECK2` (labels, remote refs) are not yet tracked — no in-scope merge model
+//! uses them.
+
+use std::collections::HashMap;
+
+use spin_ast::{Expr, Stmt};
+use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, L_ATOM};
+use spin_sym::{SymbolTable, CHAN, STRUCT};
+
+use crate::globals;
+
+const RVAL: usize = 0; // read use (`Val[0]`)
+const LVAL: usize = 1; // write use (`Val[1]`)
+
+/// A variable use (`FSM_use`): the resolved symbol identity (name + owning
+/// context), its type, and the dead-after-use code `special` (1 = dead after read,
+/// 2 = dead after write).
+#[derive(Clone)]
+struct UseVar {
+    name: String,
+    owner: Option<String>,
+    type_code: i32,
+    special: u8,
+}
+
+impl UseVar {
+    fn same(&self, other: &UseVar) -> bool {
+        self.name == other.name && self.owner == other.owner
+    }
+}
+
+/// One FSM edge (`FSM_trans`): the successor state, the element it executes, and
+/// the read/write variable sets `Val[0]`/`Val[1]`.
+struct Edge {
+    to: i32,
+    step: ElId,
+    val: [Vec<UseVar>; 2],
+}
+
+/// An FSM state (`FSM_state`): its outgoing edges and incoming-edge count.
+struct FsmState {
+    edges: Vec<Edge>,
+    incoming: i32,
+    seen: bool,
+}
+
+/// Per-element merge/dead facts the walker reads.
+#[derive(Default, Clone)]
+pub(crate) struct ElFacts {
+    /// `merge`: end-of-chain state for a step inside a merge chain.
+    pub merge: i32,
+    /// `merge_start`: a blocking guard that opens a merge chain (its target).
+    pub merge_start: i32,
+    /// `merge_single`: an isolated eligible step (a one-step chain). Consumed by
+    /// the merge-chain emission in 8.F2 (the walker reads `merge`/`merge_start`).
+    #[allow(dead_code)]
+    pub merge_single: i32,
+    /// `merge_in`: the incoming-edge count of the step's state (1 for the start).
+    pub merge_in: i32,
+    /// `merge_mark`: set during *emission* (the walker), not analysis — kept here
+    /// so the walker can read it; starts 0.
+    pub merge_mark: i32,
+    /// Locals that die at this step (`e->dead`), with `special` 1/2. Consumed by
+    /// `doforward`'s dead-var reset loop in 8.F2.
+    #[allow(dead_code)]
+    pub dead: Vec<DeadVar>,
+}
+
+/// A dead local to reset after the step (`FSM_use` moved to `e->dead`). Consumed
+/// by the walker's `doforward` dead-reset loop in 8.F2.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub(crate) struct DeadVar {
+    pub name: String,
+    pub special: u8,
+}
+
+/// The whole-model result: per-element facts + the `merger` flag (off when the
+/// model has a `provided` clause, D7b).
+pub(crate) struct MergeFacts {
+    per_el: HashMap<ElId, ElFacts>,
+    pub merger: bool,
+}
+
+impl MergeFacts {
+    /// `ana_src(dataflow=1, merger)` (pangen5.c:713): analyse each proctype's FSM.
+    pub(crate) fn analyze(g: &FlowGraph, syms: &SymbolTable, merger: bool) -> Self {
+        let mut per_el: HashMap<ElId, ElFacts> = HashMap::new();
+        // Default facts for every element (so `get` always succeeds).
+        for (eid, _) in g.els.iter().enumerate() {
+            per_el.insert(eid, ElFacts::default());
+        }
+
+        for p in &g.procs {
+            let ctx = Some(p.name.as_str());
+            let all_global = p.provided.is_some();
+            let mut fsm = build_fsm(g, syms, ctx, p.body);
+
+            // FSM_ANA: dead-variable dataflow (deadvar is on by default).
+            fsm_ana(&mut fsm, g, &mut per_el);
+
+            if merger {
+                fsm_merger(&fsm, g, syms, ctx, all_global, &mut per_el);
+                // ana_src: the start state is always reachable (merge_in = 1).
+                if let Some(start) = hunt_start(g, p.body) {
+                    per_el.get_mut(&start).unwrap().merge_in = 1;
+                }
+            }
+        }
+
+        MergeFacts { per_el, merger }
+    }
+
+    pub(crate) fn get(&self, eid: ElId) -> &ElFacts {
+        &self.per_el[&eid]
+    }
+}
+
+/// The first real element of a sequence, skipping leading `.` joins (`huntstart`).
+fn hunt_start(g: &FlowGraph, body: SeqId) -> Option<ElId> {
+    let mut cur = g.seq(body).frst;
+    while let Some(eid) = cur {
+        if !matches!(g.el(eid).node, ElNode::Nop) {
+            return Some(eid);
+        }
+        cur = g.el(eid).nxt;
+    }
+    None
+}
+
+/// Build the per-proctype FSM (`ana_seq` + `FSM_EDGE` + `ana_stmnt`). For the
+/// leaf-linear proctypes the walker emits, each element is a state with a single
+/// outgoing edge to its successor (or to its `goto` target, or 0 at the end).
+fn build_fsm(
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    body: SeqId,
+) -> HashMap<i32, FsmState> {
+    let mut fsm: HashMap<i32, FsmState> = HashMap::new();
+    let mut cur = g.seq(body).frst;
+    while let Some(eid) = cur {
+        let e = g.el(eid);
+        let to = match &e.node {
+            ElNode::Goto {
+                target: Some(t), ..
+            } => g.el(*t).seqno,
+            _ => e.nxt.map(|n| g.el(n).seqno).unwrap_or(0),
+        };
+        let mut val = [Vec::new(), Vec::new()];
+        if let ElNode::Stmt(s) = &e.node {
+            ana_stmt(syms, ctx, s, &mut val);
+        }
+        fsm.insert(
+            e.seqno,
+            FsmState {
+                edges: vec![Edge { to, step: eid, val }],
+                incoming: 0,
+                seen: false,
+            },
+        );
+        cur = e.nxt;
+    }
+    // incoming counts (`mkstate(to)->in++`).
+    let tos: Vec<i32> = fsm
+        .values()
+        .flat_map(|s| s.edges.iter().map(|t| t.to))
+        .collect();
+    for to in tos {
+        if to != 0 {
+            if let Some(s) = fsm.get_mut(&to) {
+                s.incoming += 1;
+            }
+        }
+    }
+    fsm
+}
+
+// ---- ana_stmnt / ana_var: read/write variable classification ----
+
+fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseVar>; 2]) {
+    match s {
+        Stmt::Expr(e) => ana_expr(syms, ctx, e, RVAL, val), // 'c'
+        Stmt::Assign(lhs, rhs) => {
+            ana_var(syms, ctx, lhs, LVAL, val);
+            ana_expr(syms, ctx, rhs, RVAL, val);
+        }
+        Stmt::Print { args, .. } => {
+            for a in args {
+                ana_expr(syms, ctx, a, RVAL, val);
+            }
+        }
+        Stmt::Printm(e) => ana_expr(syms, ctx, e, RVAL, val),
+        // else/goto/break/'.'/@ etc. -> no variables.
+        _ => {}
+    }
+}
+
+fn ana_expr(
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    e: &Expr,
+    usage: usize,
+    val: &mut [Vec<UseVar>; 2],
+) {
+    match e {
+        Expr::Var(v) => ana_var(syms, ctx, v, usage, val),
+        // Operators are always read references (C passes RVAL regardless of usage).
+        Expr::Bin(_, l, r) => {
+            ana_expr(syms, ctx, l, RVAL, val);
+            ana_expr(syms, ctx, r, RVAL, val);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::GetPriority(x) | Expr::PcValue(x) => {
+            ana_expr(syms, ctx, x, RVAL, val)
+        }
+        Expr::Cond(c, t, f) => {
+            ana_expr(syms, ctx, c, RVAL, val);
+            ana_expr(syms, ctx, t, RVAL, val);
+            ana_expr(syms, ctx, f, RVAL, val);
+        }
+        Expr::Run { args, .. } => {
+            for a in args {
+                ana_expr(syms, ctx, a, RVAL, val);
+            }
+        }
+        // CONST/mtype/timeout/np_ -> no variables; channel/remote gated out.
+        _ => {}
+    }
+}
+
+/// `ana_var` (pangen5.c:529): record a variable reference in `Val[usage]`. Array
+/// element refs record only the index (as a read), not the array itself; struct
+/// refs record the base then recurse into the field.
+fn ana_var(
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    v: &spin_ast::VarRef,
+    usage: usize,
+    val: &mut [Vec<UseVar>; 2],
+) {
+    if matches!(v.name.as_str(), "_" | "_pid" | "_priority" | "_last") {
+        return;
+    }
+    let Some(sym) = syms.lookup(ctx, &v.name) else {
+        return; // no symbol -> ana_var returns (C requires now->sym)
+    };
+    let owner = sym.context.clone();
+    let type_code = sym.type_code;
+
+    match &v.index {
+        None => {
+            let u = UseVar {
+                name: v.name.clone(),
+                owner,
+                type_code,
+                special: 0,
+            };
+            if !val[usage].iter().any(|x| x.same(&u)) {
+                val[usage].push(u);
+            }
+        }
+        // Array element: its index is a read; the array var itself is not tracked
+        // (the index could differ between lval and rval refs — pangen5.c:548).
+        Some(ix) => ana_expr(syms, ctx, ix, RVAL, val),
+    }
+
+    // Struct field: record it too (pangen5.c:565). The leaf field's own symbol
+    // identity is not modelled yet (no in-scope merge model uses structs).
+    if type_code == STRUCT {
+        if let Some(f) = &v.field {
+            ana_var(syms, ctx, f, usage, val);
+        }
+    }
+}
+
+// ---- FSM_ANA: dead-variable dataflow ----
+
+fn fsm_ana(fsm: &mut HashMap<i32, FsmState>, g: &FlowGraph, per_el: &mut HashMap<ElId, ElFacts>) {
+    // 1st pass: mark each use `special` if no read of it is reachable downstream.
+    let froms: Vec<i32> = fsm.keys().copied().collect();
+    for from in &froms {
+        let nedges = fsm[from].edges.len();
+        for ei in 0..nedges {
+            for n in 0..2 {
+                let nuses = fsm[from].edges[ei].val[n].len();
+                for ui in 0..nuses {
+                    let u = fsm[from].edges[ei].val[n][ui].clone();
+                    // Only locals (owner set), non-chan, non-struct (pangen5.c:375).
+                    if u.owner.is_none() || u.type_code == CHAN || u.type_code == STRUCT {
+                        continue;
+                    }
+                    let to = fsm[from].edges[ei].to;
+                    new_dfs(fsm);
+                    if fsm_dfs(fsm, to, &u) != 0 {
+                        fsm.get_mut(from).unwrap().edges[ei].val[n][ui].special = (n + 1) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2nd pass: remove special'd uses from Val and move the "good" ones to dead.
+    for from in &froms {
+        let nedges = fsm[from].edges.len();
+        for ei in 0..nedges {
+            let step = fsm[from].edges[ei].step;
+            for n in 0..2 {
+                let uses = std::mem::take(&mut fsm.get_mut(from).unwrap().edges[ei].val[n]);
+                let mut keep = Vec::new();
+                for u in uses {
+                    if u.special != 0 {
+                        if good_dead(g, step, &u) {
+                            // C prepends (`u->nxt = dead; dead = u`).
+                            per_el.get_mut(&step).unwrap().dead.insert(
+                                0,
+                                DeadVar {
+                                    name: u.name.clone(),
+                                    special: u.special,
+                                },
+                            );
+                        }
+                        // dropped from Val whether or not it became dead
+                    } else {
+                        keep.push(u);
+                    }
+                }
+                fsm.get_mut(from).unwrap().edges[ei].val[n] = keep;
+            }
+        }
+    }
+}
+
+fn new_dfs(fsm: &mut HashMap<i32, FsmState>) {
+    for s in fsm.values_mut() {
+        s.seen = false;
+    }
+}
+
+/// `FSM_DFS` (pangen5.c:56): returns 0 iff a *read* of `u` is reachable from
+/// `from` before any write; non-zero otherwise (so the use is dead after here).
+fn fsm_dfs(fsm: &mut HashMap<i32, FsmState>, from: i32, u: &UseVar) -> i32 {
+    if from == 0 {
+        return 1;
+    }
+    let Some(f) = fsm.get_mut(&from) else {
+        return 1; // unknown state: treat as no read reachable
+    };
+    if f.seen {
+        return 1;
+    }
+    f.seen = true;
+
+    // Snapshot this state's edges (to + matched usage) so we can recurse with a
+    // fresh borrow.
+    let edges: Vec<(i32, Option<usize>)> = fsm[&from]
+        .edges
+        .iter()
+        .map(|t| {
+            let mut found = None;
+            for n in 0..2 {
+                if t.val[n].iter().any(|v| v.same(u)) {
+                    found = Some(n);
+                    break;
+                }
+            }
+            (t.to, found)
+        })
+        .collect();
+
+    for (to, found) in edges {
+        if let Some(n) = found {
+            return n as i32; // a use on this edge: read (0) or write (1)
+        }
+        if fsm_dfs(fsm, to, u) == 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+/// `good_dead` (pangen5.c:99): may this dead use actually be reset to 0?
+fn good_dead(g: &FlowGraph, step: ElId, u: &UseVar) -> bool {
+    let node = &g.el(step).node;
+    match u.special {
+        2 => {
+            // dead after write: skip if it's `x = 0` already (nothing to reset).
+            if let ElNode::Stmt(Stmt::Assign(_, rhs)) = node {
+                if matches!(**rhs, Expr::Const(0)) {
+                    return false;
+                }
+            }
+            true
+        }
+        1 => {
+            // dead after read: only a 'c' guard or 'r' receive can carry the oval.
+            matches!(
+                node,
+                ElNode::Stmt(Stmt::Expr(_)) | ElNode::Stmt(Stmt::Recv { .. })
+            )
+        }
+        _ => true,
+    }
+}
+
+// ---- FSM_MERGER: merge-chain discovery ----
+
+fn fsm_merger(
+    fsm: &HashMap<i32, FsmState>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    all_global: bool,
+    per_el: &mut HashMap<ElId, ElFacts>,
+) {
+    // Deterministic order (the per-element result is order-independent: merge_in /
+    // merge_single are local, build_step is idempotent, and the 2nd scan runs only
+    // after the 1st completes).
+    let mut froms: Vec<i32> = fsm.keys().copied().collect();
+    froms.sort_unstable();
+
+    // 1st scan: per-edge merge_in, isolated merge_single, and merge chains.
+    for from in &froms {
+        let st = &fsm[from];
+        for t in &st.edges {
+            let step = t.step;
+            per_el.get_mut(&step).unwrap().merge_in = st.incoming;
+            if per_el[&step].merge != 0 {
+                continue;
+            }
+            let lt = &g.el(step).node;
+            if is_blocking(lt) {
+                continue; // 'c'/'r'/'s' handled in the 2nd scan
+            }
+            if !eligible(fsm, g, syms, ctx, all_global, *from) {
+                continue;
+            }
+            let g_ok = fsm
+                .get(&t.to)
+                .is_some_and(|_| eligible(fsm, g, syms, ctx, all_global, t.to));
+            if !g_ok {
+                per_el.get_mut(&step).unwrap().merge_single = t.to;
+                continue;
+            }
+            let mut stack = Vec::new();
+            build_step(fsm, g, syms, ctx, all_global, *from, &mut stack, per_el);
+        }
+    }
+
+    // 2nd scan: a blocking guard becomes a merge_start onto the following chain.
+    for from in &froms {
+        let st = &fsm[from];
+        for t in &st.edges {
+            let step = t.step;
+            if per_el[&step].merge != 0 {
+                continue;
+            }
+            let lt = &g.el(step).node;
+            let opens = match lt {
+                ElNode::Stmt(Stmt::Expr(e)) => !expr_has_run(e), // 'c' && !run (6.2.2)
+                ElNode::Stmt(Stmt::Recv { .. }) => true,         // 'r'
+                // 's' (rv send) only when !u_sync; rendezvous sends are out of scope.
+                _ => false,
+            };
+            if !opens {
+                continue;
+            }
+            if !canfill_in(fsm, g, syms, ctx, all_global, *from) {
+                continue;
+            }
+            let Some(gstate) = fsm.get(&t.to) else {
+                continue;
+            };
+            let Some(gedge) = gstate.edges.first() else {
+                continue;
+            };
+            let gstep = gedge.step;
+            let gf = &per_el[&gstep];
+            let start = if gf.merge != 0 {
+                gf.merge
+            } else if gf.merge_single != 0 {
+                gf.merge_single
+            } else {
+                0
+            };
+            if start != 0 {
+                per_el.get_mut(&step).unwrap().merge_start = start;
+            }
+        }
+    }
+}
+
+/// `build_step` (pangen5.c:209): follow an eligible chain, recording each step's
+/// `merge` as the end-of-chain state.
+#[allow(clippy::too_many_arguments)]
+fn build_step(
+    fsm: &HashMap<i32, FsmState>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    all_global: bool,
+    st: i32,
+    stack: &mut Vec<i32>,
+    per_el: &mut HashMap<ElId, ElFacts>,
+) -> i32 {
+    let Some(state) = fsm.get(&st) else { return -1 };
+    let Some(edge) = state.edges.first() else {
+        return -1;
+    };
+    let step = edge.step;
+    let to = edge.to;
+    if per_el[&step].merge != 0 {
+        return per_el[&step].merge;
+    }
+    if !eligible(fsm, g, syms, ctx, all_global, st) {
+        return -1;
+    }
+    if stack.contains(&st) {
+        return -1; // cycle (pushbuild)
+    }
+    stack.push(st);
+    let r = build_step(fsm, g, syms, ctx, all_global, to, stack, per_el);
+    let m = if r == -1 { to } else { r };
+    per_el.get_mut(&step).unwrap().merge = m;
+    stack.pop();
+    m
+}
+
+/// `eligible` (pangen5.c:122): may this step be merged into a following one?
+fn eligible(
+    fsm: &HashMap<i32, FsmState>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    all_global: bool,
+    st: i32,
+) -> bool {
+    let Some(state) = fsm.get(&st) else {
+        return false;
+    };
+    let Some(edge) = state.edges.first() else {
+        return false;
+    };
+    if state.edges.len() > 1 {
+        return false; // has alternatives (v->nxt)
+    }
+    let el = g.el(edge.step);
+    if !el.esc.is_empty() {
+        return false; // has an escape
+    }
+    // CHECK2 (remote ref) / has_lab (labels) not tracked — no in-scope model.
+    if !node_mergeable(&el.node) {
+        return false;
+    }
+    // Not inside an atomic chain -> must be safe (no global reference).
+    if el.status & (ATOM | L_ATOM) == 0 && globals::has_global_node(syms, ctx, all_global, &el.node)
+    {
+        return false;
+    }
+    true
+}
+
+/// `canfill_in` (pangen5.c:161): like `eligible` but without the node-kind veto —
+/// a blocking guard can *precede* a chain even though it cannot be merged into one.
+fn canfill_in(
+    fsm: &HashMap<i32, FsmState>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    all_global: bool,
+    st: i32,
+) -> bool {
+    let Some(state) = fsm.get(&st) else {
+        return false;
+    };
+    let Some(edge) = state.edges.first() else {
+        return false;
+    };
+    if state.edges.len() > 1 || !g.el(edge.step).esc.is_empty() {
+        return false;
+    }
+    let el = g.el(edge.step);
+    if el.status & (ATOM | L_ATOM) == 0 && globals::has_global_node(syms, ctx, all_global, &el.node)
+    {
+        return false;
+    }
+    true
+}
+
+/// The node-kind veto inside `eligible` (pangen5.c:130-149): atomic/branch/unless/
+/// `@` and the blocking/control statements cannot be merged into a successor.
+fn node_mergeable(node: &ElNode) -> bool {
+    match node {
+        ElNode::Seq { .. } | ElNode::Branch { .. } | ElNode::Unless { .. } | ElNode::Stop => false,
+        ElNode::Stmt(s) => !matches!(
+            s,
+            Stmt::Expr(_) // 'c'
+                | Stmt::Else
+                | Stmt::Send { .. }
+                | Stmt::Recv { .. }
+                | Stmt::SetPriority(..)
+        ),
+        ElNode::Goto { .. } | ElNode::Nop => true,
+    }
+}
+
+/// `'c'`/`'r'`/`'s'` blocking statements (handled by the 2nd merger scan).
+fn is_blocking(node: &ElNode) -> bool {
+    matches!(
+        node,
+        ElNode::Stmt(Stmt::Expr(_))
+            | ElNode::Stmt(Stmt::Recv { .. })
+            | ElNode::Stmt(Stmt::Send { .. })
+    )
+}
+
+/// `any_oper(e, RUN)` (pangen4.c:218) — does a guard contain a `run`?
+fn expr_has_run(e: &Expr) -> bool {
+    match e {
+        Expr::Run { .. } => true,
+        Expr::Bin(_, l, r) => expr_has_run(l) || expr_has_run(r),
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expr_has_run(x)
+        }
+        Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts_for(src: &str) -> (FlowGraph, SymbolTable, MergeFacts) {
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let merger = !facts_has_provided(&prog);
+        let mf = MergeFacts::analyze(&g, &syms, merger);
+        (g, syms, mf)
+    }
+
+    fn facts_has_provided(prog: &spin_ast::Program) -> bool {
+        prog.0
+            .iter()
+            .any(|u| matches!(u, spin_ast::Unit::Proc(p) if p.provided.is_some()))
+    }
+
+    /// Find the element id of the first statement matching a predicate in proctype
+    /// `pname`'s body (linear walk).
+    fn find_el(g: &FlowGraph, pname: &str, pred: impl Fn(&ElNode) -> bool) -> ElId {
+        let p = g.procs.iter().find(|p| p.name == pname).expect("proc");
+        let mut cur = g.seq(p.body).frst;
+        while let Some(eid) = cur {
+            if pred(&g.el(eid).node) {
+                return eid;
+            }
+            cur = g.el(eid).nxt;
+        }
+        panic!("no matching element in {pname}");
+    }
+
+    const P95_2: &str =
+        "proctype A(byte state; short set)\n{\t(state == 1) -> state = set\n}\n\ninit { run A(1, 3) }\n";
+
+    #[test]
+    fn p95_2_local_chain_merges_with_dead_resets() {
+        let (g, _s, mf) = facts_for(P95_2);
+        let guard = find_el(&g, "A", |n| matches!(n, ElNode::Stmt(Stmt::Expr(_))));
+        let asgn = find_el(&g, "A", |n| matches!(n, ElNode::Stmt(Stmt::Assign(..))));
+        let end = find_el(&g, "A", |n| matches!(n, ElNode::Stop));
+
+        // The guard opens a merge chain that ends at the @ state (seqno 3); the
+        // asgn is an isolated eligible step (merge_single = 3).
+        let gf = mf.get(guard);
+        assert_eq!(gf.merge_start, 3, "guard merge_start");
+        assert_eq!(gf.merge, 0);
+        assert_eq!(gf.merge_in, 1, "guard is the start state");
+        // guard reads local `state`, which is dead after (next use is the write).
+        assert_eq!(gf.dead.len(), 1);
+        assert_eq!(gf.dead[0].name, "state");
+        assert_eq!(gf.dead[0].special, 1);
+
+        let af = mf.get(asgn);
+        assert_eq!(af.merge_single, 3, "asgn merge_single");
+        assert_eq!(af.merge, 0);
+        // asgn writes local `state`, dead after (no later read) -> special 2.
+        // `set` is read-dead but an ASGN can't carry its oval, so it is dropped.
+        assert_eq!(af.dead.len(), 1);
+        assert_eq!(af.dead[0].name, "state");
+        assert_eq!(af.dead[0].special, 2);
+
+        // The @ end state never merges.
+        let ef = mf.get(end);
+        assert_eq!(ef.merge, 0);
+        assert_eq!(ef.merge_start, 0);
+        assert_eq!(ef.merge_single, 0);
+    }
+
+    #[test]
+    fn p94_global_chain_does_not_merge_and_has_no_dead() {
+        // GLOBAL `state`: has_global makes the guard/asgn ineligible, and FSM_ANA
+        // skips globals -> no merge linkage, no dead resets anywhere.
+        let src = "byte state = 2;\nproctype A() { (state == 1) -> state = 3 }\ninit { run A() }\n";
+        let (g, _s, mf) = facts_for(src);
+        for pname in ["A"] {
+            let p = g.procs.iter().find(|p| p.name == pname).unwrap();
+            let mut cur = g.seq(p.body).frst;
+            while let Some(eid) = cur {
+                let f = mf.get(eid);
+                assert_eq!(f.merge, 0, "no merge for global model");
+                assert_eq!(f.merge_start, 0, "no merge_start for global model");
+                assert!(f.dead.is_empty(), "no dead resets for global vars");
+                cur = g.el(eid).nxt;
+            }
+        }
+    }
+
+    #[test]
+    fn provided_clause_disables_merger() {
+        // merger=false -> no merge linkage is computed (D7b).
+        let src = "byte g;\nproctype A() provided (g) { (g==1) -> g = 2 }\ninit { run A() }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let mf = MergeFacts::analyze(&g, &syms, false);
+        for (eid, _) in g.els.iter().enumerate() {
+            assert_eq!(mf.get(eid).merge_start, 0);
+            assert_eq!(mf.get(eid).merge, 0);
+        }
+    }
+}

@@ -23,9 +23,9 @@
 mod comment;
 mod emit;
 mod facts;
+mod fsm;
 mod gentxt;
 mod globals;
-mod merge;
 mod panc;
 mod panh;
 mod pant;

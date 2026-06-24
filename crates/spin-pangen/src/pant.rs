@@ -20,8 +20,8 @@ use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
+use crate::fsm::MergeFacts;
 use crate::globals::ProcMeta;
-use crate::merge::MergeFacts;
 use crate::putstmnt::PutCtx;
 use crate::templates::TAIL;
 
@@ -32,7 +32,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
-    let merge = MergeFacts::analyze(&g, facts.merger);
+    let merge = MergeFacts::analyze(&g, syms, facts.merger);
     let meta = ProcMeta::build(program, &g);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).

@@ -247,13 +247,34 @@ Landed (`crates/spin-pangen/src/globals.rs` + walker wiring):
 **FLOOR_PAN_T/M/B raised 2 → 5** (hello, p94, p95.1, p96.1, p96.2). pan.p 78,
 gen.txt 77, all green; clippy/fmt clean.
 
-## NOT YET — the FSM merger (8.F1/8.F2), for LOCAL-var chains (p95.2, …)
+## DONE (2026-06-24): 8.F1 — the merge/dead analysis (`fsm.rs`, pangen5.c port)
 
-Port `Src/pangen5.c` (`ana_seq`/`FSM_EDGE`/`ana_stmnt`/`ana_var` → per-edge
-read/write `Val[]`; `FSM_ANA` dead-var dataflow → per-element `dead` (special 1/2);
-`FSM_MERGER` → `merge`/`merge_start`/`merge_single`/`merge_in`) plus the consumer in
-`pangen2.c` (`case_cache` merge loop via `merge_start`/`merge` + `lastfirst`,
-`doforward`'s `dead` loop with `multi_oval`/`grab_ints`/`bup.ovals[i]`, `nrhops`,
+`crates/spin-pangen/src/fsm.rs` ports `ana_src`: `ana_seq`/`FSM_EDGE`/`ana_stmnt`/
+`ana_var` build a per-proctype FSM over state numbers with per-edge read/write
+`Val[]`; `FSM_ANA` is the dead-var dataflow (`FSM_DFS` + `good_dead`) → per-element
+`dead` (special 1/2); `FSM_MERGER` (+ `eligible`/`canfill_in`/`build_step`) →
+`merge`/`merge_start`/`merge_single`/`merge_in`. `ana_src` forces the start state's
+`merge_in = 1`. Runs dataflow always + merger iff `merger` (off with `provided`, D7b).
+
+Replaced the no-op `merge.rs`; the walker now consumes the **real** facts. The 5
+passing non-merged models are unchanged (their `merge`/`merge_start` are 0, `dead`
+empty, `merge_in`=1 — identical to the no-op), so **corpus stays 5/78** (no
+regression). `merge_single`/`dead` are computed but not yet consumed by the walker
+(`#[allow(dead_code)]` until 8.F2). 3 unit tests pin: p95.2 (guard
+`merge_start=3`,`dead=[state:1]`; asgn `merge_single=3`,`dead=[state:2]`; `set`
+dropped), p94 (global → no merge, no dead), provided → merger off.
+
+Scope/limitations (unexercised by in-scope merge models): multi-edge states
+(branches), escapes, `has_lab`/`CHECK2` (labels/remote refs), struct-field symbol
+identity in `ana_var` — all noted in the module docs.
+
+## NOT YET — 8.F2: the merge-chain emission (walker), for LOCAL-var chains (p95.2, …)
+
+The consumer in `pangen2.c`: `case_cache` merge loop (follow `merge_start`/`merge`
+via `e->nxt`/`goto`, emit each merged step's `doforward` with `/* merge: … */` +
+`reached[][]`), `lastfirst` + `dobackward` over the chain (reverse), `doforward`'s
+`dead` reset loop (`multi_oval`/`check_needed`/`grab_ints(nrhops)` →
+`bup.ovals[i]`), `nrhops`/`nr_bup` merged header `(start:merge:nrbup - in)`,
 `ungrab_ints`, the `merge_mark` stubs + the `/* m: a -> start,merge */ reached%d[]`
-lines). Traced end-to-end for p95.2 (guard dead-1 `state`, merged asgn dead-2
+settr tail. Traced end-to-end for p95.2 (guard dead-1 `state`, merged asgn dead-2
 `state`, `grab_ints(3)`, header `(3:0:3 - 1)`).

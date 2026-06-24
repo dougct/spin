@@ -1997,15 +1997,18 @@ impl Tl {
     }
 
     /// `dump_cond`: write a transition guard; returns `first` (nothing emitted).
-    fn dump_cond(&mut self, pp: NodeId, r: NodeId, first: bool) -> bool {
+    /// Emit a transition condition. `at_start` is true while nothing has been
+    /// emitted yet, so `!at_start` guards the ` && ` separators (this is C
+    /// `dump_cond`'s `frst` flag, same polarity). Returns the running `at_start`.
+    fn dump_cond(&mut self, pp: NodeId, r: NodeId, at_start: bool) -> bool {
         if pp == ZN {
-            return first;
+            return at_start;
         }
         let dup = self.dupnode(pp);
         let q = self.rewrite(dup);
         match self.ntyp(q) {
             CEXPR => {
-                if !first {
+                if !at_start {
                     self.emit(" && ");
                 }
                 self.emit("c_expr { ");
@@ -2014,43 +2017,52 @@ impl Tl {
                 false
             }
             PREDICATE | NOT | FALSE => {
-                if !first {
+                if !at_start {
                     self.emit(" && ");
                 }
                 self.dump(q);
                 false
             }
             OR => {
-                if !first {
+                if !at_start {
                     self.emit(" && ");
                 }
-                self.emit("((");
-                let mut frst = self.dump_cond(self.lft(q), r, true);
-                if !frst {
-                    self.emit(") || (");
-                } else if self.only_nxt(self.lft(q)) {
-                    self.emit("1))");
-                    return false;
-                }
-                frst = self.dump_cond(self.rgt(q), r, true);
-                if frst {
-                    if self.only_nxt(self.rgt(q)) {
-                        self.emit("1");
-                    } else {
-                        self.emit("0");
-                    }
-                    frst = false;
-                }
-                self.emit("))");
-                frst
+                self.dump_cond_or(q, r)
             }
-            V_OPER if !self.anywhere(AND, self.rgt(q), r) => self.dump_cond(self.rgt(q), r, first),
+            V_OPER if !self.anywhere(AND, self.rgt(q), r) => {
+                self.dump_cond(self.rgt(q), r, at_start)
+            }
             AND => {
-                let frst = self.dump_cond(self.lft(q), r, first);
-                self.dump_cond(self.rgt(q), r, frst)
+                let next = self.dump_cond(self.lft(q), r, at_start);
+                self.dump_cond(self.rgt(q), r, next)
             }
-            _ => first,
+            _ => at_start,
         }
+    }
+
+    /// Emit the body of an `OR` condition (the `((a) || (b))` form). Extracted
+    /// from `dump_cond`'s `OR` arm; the leading ` && ` separator is emitted by the
+    /// caller. Returns the running `at_start` flag.
+    fn dump_cond_or(&mut self, q: NodeId, r: NodeId) -> bool {
+        self.emit("((");
+        let mut at_start = self.dump_cond(self.lft(q), r, true);
+        if !at_start {
+            self.emit(") || (");
+        } else if self.only_nxt(self.lft(q)) {
+            self.emit("1))");
+            return false;
+        }
+        at_start = self.dump_cond(self.rgt(q), r, true);
+        if at_start {
+            if self.only_nxt(self.rgt(q)) {
+                self.emit("1");
+            } else {
+                self.emit("0");
+            }
+            at_start = false;
+        }
+        self.emit("))");
+        at_start
     }
 
     fn rev_trans(&mut self, trans: &[Transition]) {

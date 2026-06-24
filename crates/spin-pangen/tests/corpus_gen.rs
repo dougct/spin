@@ -56,20 +56,19 @@ fn generation_matches_oracle_ratchet() {
         }
         let base = Path::new(line).file_name().unwrap().to_str().unwrap();
         let model = format!("{root}/{line}");
-        let Ok(pre) = spin_lexer::preprocess(Path::new(&model), &[]) else {
-            continue;
-        };
-        let Ok(prog) = spin_parser::parse_program(&pre) else {
-            continue;
-        };
+        // The corpus is known-parseable and `generate` is total over it, so a
+        // failure here is a real regression, not a model to silently skip (R4).
+        let pre = spin_lexer::preprocess(Path::new(&model), &[])
+            .unwrap_or_else(|e| panic!("preprocess {base}: {e:?}"));
+        let prog =
+            spin_parser::parse_program(&pre).unwrap_or_else(|e| panic!("parse {base}: {e:?}"));
         // Canonical path = how the oracle was invoked (it is embedded in the
         // pan.c/.h banners and pan.m `// STATE` comments — plan D5).
         let fname = std::fs::canonicalize(&model)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or(model.clone());
-        let Ok(pan) = spin_pangen::generate(&prog, &fname) else {
-            continue;
-        };
+        let pan =
+            spin_pangen::generate(&prog, &fname).unwrap_or_else(|e| panic!("generate {base}: {e}"));
         total += 1;
 
         let got: [&[u8]; 7] = [
@@ -82,10 +81,11 @@ fn generation_matches_oracle_ratchet() {
             &pan.gen_txt,
         ];
         for (slot, bytes) in tally.iter_mut().zip(got.iter()) {
+            // Every model has all seven goldens (verified); a missing one is a
+            // setup error that must fail, not silently pass (R4).
             let golden_path = format!("{gdir}/{base}/{}", slot.0);
-            let Ok(golden) = fs::read(&golden_path) else {
-                continue;
-            };
+            let golden =
+                fs::read(&golden_path).unwrap_or_else(|e| panic!("read {golden_path}: {e}"));
             if *bytes == golden.as_slice() {
                 slot.2 += 1;
             }
@@ -96,6 +96,12 @@ fn generation_matches_oracle_ratchet() {
         eprintln!("gen corpus {name}: {ok}/{total} match");
     }
     eprintln!("gen corpus: {total} models");
+    // The whole corpus must be processed; a shrunk MANIFEST or skipped model
+    // would otherwise let a floor pass on fewer models (R4).
+    assert_eq!(
+        total, 78,
+        "expected all 78 corpus models, processed {total}"
+    );
     for (name, floor, ok) in &tally {
         assert!(
             *ok >= *floor,

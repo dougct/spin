@@ -8,13 +8,18 @@ source-text lines fed verbatim to `ntimes()` (`Src/pangen1.c:486-493`), which
 arrays byte-for-byte in Rust.
 
 This tool extracts each registered array, decodes the C string escapes the C
-compiler would apply (`\\"`, `\\\\`, `\\t`, `\\n`) — but **not** `%%`, which is
-left for `ntimes` to fold to `%` at emit time — and writes them as Rust string
-literals into `crates/spin-pangen/src/templates.rs`.
+compiler would apply (`\\"`, `\\\\`, `\\t`, `\\n`, `\\'`) -- but **not** `%%`,
+which is left for `ntimes` to fold to `%` at emit time -- and writes them as Rust
+string literals into `crates/spin-pangen/src/templates.rs`.
+
+It is comment- and `#if 0`-aware: a quoted entry that the C compiler would drop
+(inside `/* ... */`, after `//`, or within a `#if 0 ... #endif` block) is **not**
+transcribed, matching what `cc` actually compiles into the array.
 
 Usage:
   tools/transcribe_templates.py            # (re)generate templates.rs
   tools/transcribe_templates.py --check    # fail (exit 1) if it would change
+  tools/transcribe_templates.py --selftest # extract EVERY array; fail loudly
 
 The plan transcribes templates incrementally (plan §2), so `REGISTRY` grows one
 array at a time as each Phase-8 step needs it.
@@ -22,6 +27,7 @@ array at a time as each Phase-8 step needs it.
 
 import argparse
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,6 +37,11 @@ OUT = os.path.join(ROOT, "crates", "spin-pangen", "src", "templates.rs")
 REGISTRY = [
     ("PAN_PAR", "pangen7.h", "pan_par"),
 ]
+
+ARRAY_DECL = re.compile(r"static\s+const\s+char\s*\*\s*(\w+)\s*\[\s*\]")
+IF0 = re.compile(r"^#\s*if\s+0\b")
+IF_ANY = re.compile(r"^#\s*if")
+ENDIF = re.compile(r"^#\s*endif\b")
 
 
 def decode_c_string(body, where):
@@ -57,6 +68,8 @@ def decode_c_string(body, where):
                 out.append("\t")
             elif nxt == "n":
                 out.append("\n")
+            elif nxt == "'":
+                out.append("'")  # legal (redundant) C escape; cc decodes to '
             else:
                 raise ValueError(f"{where}: unsupported escape \\{nxt}")
             i += 2
@@ -66,45 +79,103 @@ def decode_c_string(body, where):
     return "".join(out)
 
 
+def scan_line(line, in_block, where):
+    """Find the array entry on `line`, honoring C comment state.
+
+    Scans left to right tracking `/* */` (possibly multi-line, via `in_block`)
+    and `//` comments; the first `"` *outside* a comment begins the entry, read
+    to its matching unescaped `"`. Returns `(entry_or_None, new_in_block)`.
+    """
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block:
+            idx = line.find("*/", i)
+            if idx < 0:
+                return None, True  # rest of line is still inside the comment
+            i = idx + 2
+            in_block = False
+            continue
+        c = line[i]
+        if c == "/" and i + 1 < n and line[i + 1] == "*":
+            in_block = True
+            i += 2
+            continue
+        if c == "/" and i + 1 < n and line[i + 1] == "/":
+            return None, False  # line comment: nothing after it is an entry
+        if c == '"':
+            j = i + 1
+            buf = []
+            while j < n:
+                if line[j] == "\\":
+                    buf.append(line[j : j + 2])
+                    j += 2
+                    continue
+                if line[j] == '"':
+                    return "".join(buf), in_block
+                buf.append(line[j])
+                j += 1
+            raise ValueError(f"{where}: unterminated string literal")
+        i += 1
+    return None, in_block
+
+
 def extract_array(path, array_name):
-    """Return the list of decoded entries of `static const char *NAME[]`."""
+    """Return the list of decoded entries of `static const char *NAME[]`,
+    skipping anything the C compiler would drop (comments, `#if 0` blocks)."""
     with open(path, "r", encoding="ascii") as f:
         lines = f.readlines()
 
-    opener = f"*{array_name}[]"
     start = None
     for idx, line in enumerate(lines):
-        if opener in line and "static const char" in line:
+        m = ARRAY_DECL.search(line)
+        if m and m.group(1) == array_name:
             start = idx
             break
     if start is None:
         raise ValueError(f"{path}: array {array_name} not found")
 
     entries = []
+    skip_depth = 0  # >0 while inside a `#if 0 ... #endif` block
+    in_block = False  # inside a `/* ... */` comment spanning lines
     for idx in range(start + 1, len(lines)):
         line = lines[idx]
-        if line.lstrip().startswith("};") or line.rstrip() == "};":
+        where = f"{path}:{idx+1}"
+        stripped = line.strip()
+
+        # Preprocessor directives are never array entries; they only adjust the
+        # `#if 0` skip nesting. (These arrays use the literal `#if 0`, never
+        # `#if EXPR` -- a richer conditional would need cpp.)
+        if not in_block and stripped.startswith("#"):
+            if skip_depth > 0:
+                if IF_ANY.match(stripped):
+                    skip_depth += 1
+                elif ENDIF.match(stripped):
+                    skip_depth -= 1
+            elif IF0.match(stripped):
+                skip_depth = 1
+            continue
+        if skip_depth > 0:
+            continue
+        # Array terminator (only at top level, outside comments).
+        if not in_block and stripped.startswith("};"):
             return entries
-        q0 = line.find('"')
-        if q0 < 0:
-            continue  # blank / comment-only line: contributes no entry
-        # Read until the matching unescaped closing quote.
-        i = q0 + 1
-        buf = []
-        while i < len(line):
-            c = line[i]
-            if c == "\\":
-                buf.append(line[i : i + 2])
-                i += 2
-                continue
-            if c == '"':
-                break
-            buf.append(c)
-            i += 1
-        else:
-            raise ValueError(f"{path}:{idx+1}: unterminated string literal")
-        entries.append(decode_c_string("".join(buf), f"{path}:{idx+1}"))
+
+        entry, in_block = scan_line(line, in_block, where)
+        if entry is not None:
+            entries.append(decode_c_string(entry, where))
     raise ValueError(f"{path}: array {array_name} not closed")
+
+
+def discover_arrays(path):
+    """All `(name, line_no)` array declarations in a header."""
+    out = []
+    with open(path, "r", encoding="ascii") as f:
+        for idx, line in enumerate(f):
+            m = ARRAY_DECL.search(line)
+            if m:
+                out.append((m.group(1), idx + 1))
+    return out
 
 
 def rust_escape(s):
@@ -141,14 +212,58 @@ def render():
         path = os.path.join(ROOT, "Src", header)
         entries = extract_array(path, array_name)
         parts.append(
-            f"/// `{array_name}[]` from `Src/{header}` "
-            f"({len(entries)} lines).\n"
+            f"/// `{array_name}[]` from `Src/{header}` " f"({len(entries)} lines).\n"
         )
         parts.append(f"pub const {const_name}: &[&str] = &[\n")
         for e in entries:
             parts.append(f'    "{rust_escape(e)}",\n')
         parts.append("];\n")
     return "".join(parts)
+
+
+def selftest():
+    """Extract EVERY array in every pangen header; fail loudly on any error.
+
+    This makes R1 (escape) / unterminated-string surprises break at commit time
+    as the registry grows. Targeted checks below pin the comment / `#if 0`
+    awareness (R2) against the exact cases the review cited.
+    """
+    rc = 0
+    headers = [f"pangen{i}.h" for i in range(1, 8)]
+    total_arrays = 0
+    for h in headers:
+        path = os.path.join(ROOT, "Src", h)
+        for name, line in discover_arrays(path):
+            total_arrays += 1
+            try:
+                n = extract_array(path, name)
+                if not n:
+                    sys.stderr.write(f"FAIL {h}:{line} {name}: 0 entries\n")
+                    rc = 1
+            except Exception as e:  # noqa: BLE001 -- report and continue
+                sys.stderr.write(f"FAIL {h}:{line} {name}: {e}\n")
+                rc = 1
+
+    # R2 targeted: a `/* ... */`-commented entry must NOT be transcribed.
+    head0 = extract_array(os.path.join(ROOT, "Src", "pangen3.h"), "Head0")
+    if any("Pptr(x)" in e for e in head0):
+        sys.stderr.write("FAIL pangen3.h Head0: commented-out Pptr entry leaked\n")
+        rc = 1
+
+    # R2 targeted: entries inside a `#if 0 ... #endif` block must be dropped.
+    dfa = extract_array(os.path.join(ROOT, "Src", "pangen4.h"), "Dfa")
+    if any(e == "#include <stdio.h>" for e in dfa):
+        sys.stderr.write("FAIL pangen4.h Dfa: #if 0 entry leaked\n")
+        rc = 1
+    if "#ifdef MA" not in dfa or "#define TWIDTH\t\t256" not in dfa:
+        sys.stderr.write("FAIL pangen4.h Dfa: live entries around #if 0 missing\n")
+        rc = 1
+
+    sys.stderr.write(
+        f"selftest: extracted {total_arrays} arrays, "
+        f"{'OK' if rc == 0 else 'FAILURES'}\n"
+    )
+    return rc
 
 
 def main():
@@ -158,7 +273,15 @@ def main():
         action="store_true",
         help="exit 1 if templates.rs is stale instead of regenerating",
     )
+    ap.add_argument(
+        "--selftest",
+        action="store_true",
+        help="extract every array in Src/pangen*.h and run the R2 checks",
+    )
     args = ap.parse_args()
+
+    if args.selftest:
+        return selftest()
 
     new = render()
     if args.check:

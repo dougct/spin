@@ -38,3 +38,34 @@ fn templates_match_pangen_headers() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// R3 (batch-1 review): exercise the extractor over **every** array in
+/// `Src/pangen*.h`, not just the registered ones, so escape (`\'`, R1) and
+/// comment/`#if 0` (R2) surprises fail loudly the moment a new array is slated
+/// for transcription — long before it reaches a byte-exact corpus gate.
+#[test]
+fn all_pangen_arrays_extract_cleanly() {
+    let root = root();
+    let tool = format!("{root}/tools/transcribe_templates.py");
+    if !Path::new(&tool).exists() {
+        eprintln!("skipping: no {tool}");
+        return;
+    }
+    let out = match Command::new("python3")
+        .arg(&tool)
+        .arg("--selftest")
+        .current_dir(&root)
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("skipping: python3 unavailable: {e}");
+            return;
+        }
+    };
+    assert!(
+        out.status.success(),
+        "transcribe_templates.py --selftest failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

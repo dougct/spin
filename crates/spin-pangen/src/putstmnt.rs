@@ -381,12 +381,14 @@ impl<'a> PutCtx<'a> {
     /// them.
     pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
         match s {
-            // ASGN restore: `<lvalue> = trpt->bup.oval[s[i]]` (consumes one slot).
-            Stmt::Assign(lhs, _) => {
+            // ASGN restore: `<lvalue> = trpt->bup.oval[s[i]]` (consumes one slot),
+            // then `check_proc(rhs)` to delete any process the rhs `run` spawned.
+            Stmt::Assign(lhs, rhs) => {
                 self.nocast = true;
                 self.read_var(b, lhs);
                 self.nocast = false;
                 self.bup_restore_suffix(b);
+                self.check_proc(b, rhs);
             }
             // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
             // `run`/`@` the guard expression contains (pangen4.c:170).

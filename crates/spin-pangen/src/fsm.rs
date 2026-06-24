@@ -260,8 +260,12 @@ fn ana_var(
                 type_code,
                 special: 0,
             };
+            // Prepend (C `u->nxt = Val[usage]; Val[usage] = u`): `Val` is reverse
+            // encounter order, and `FSM_ANA` prepends to `dead` while iterating it,
+            // so `dead` ends up in *forward* encounter order — the order that fixes
+            // the `bup.ovals[]` slot each dead var gets (C5).
             if !val[usage].iter().any(|x| x.same(&u)) {
-                val[usage].push(u);
+                val[usage].insert(0, u);
             }
         }
         // Array element: its index is a read; the array var itself is not tracked
@@ -699,6 +703,22 @@ mod tests {
         assert_eq!(ef.merge, 0);
         assert_eq!(ef.merge_start, 0);
         assert_eq!(ef.merge_single, 0);
+    }
+
+    #[test]
+    fn dead_var_order_is_forward_encounter() {
+        // C5: a guard reading two locals that both die. C's `dead` is in *forward*
+        // encounter order (`a` then `b`), which fixes the `bup.ovals[]` slot each
+        // dead var is assigned. (`a` dies — its next use is the write; `b` dies — it
+        // is never read again.) Both are dead-after-read (special 1) on the guard.
+        let src =
+            "proctype P(byte a; byte b) { (a == 1 && b == 2) -> a = 3 }\ninit { run P(1, 2) }\n";
+        let (g, _s, mf) = facts_for(src);
+        let guard = find_el(&g, "P", |n| matches!(n, ElNode::Stmt(Stmt::Expr(_))));
+        let dead = &mf.get(guard).dead;
+        let names: Vec<&str> = dead.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"], "dead vars in forward encounter order");
+        assert!(dead.iter().all(|d| d.special == 1));
     }
 
     #[test]

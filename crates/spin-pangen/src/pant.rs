@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use spin_ast::{Expr, Program, Stmt};
+use spin_ast::{Expr, Program, Stmt, VarRef};
 use spin_flow::{ElId, ElNode, FlowGraph, ATOM, L_ATOM};
 use spin_sym::SymbolTable;
 
@@ -108,16 +108,20 @@ fn node_supported(node: &ElNode) -> bool {
 fn stmt_supported(s: &Stmt) -> bool {
     match s {
         Stmt::Expr(e) => expr_supported(e),
-        Stmt::Assign(_, rhs) => expr_supported(rhs),
+        // The lvalue's index/field sub-exprs are rendered too, so they must be
+        // renderable as well (C6).
+        Stmt::Assign(lhs, rhs) => varref_supported(lhs) && expr_supported(rhs),
         Stmt::Print { args, .. } => args.iter().all(expr_supported),
-        Stmt::Printm(e) => expr_supported(e),
+        // `printm` has no renderer/comment arm yet; admitting it would panic the
+        // walker (C1). Gate it out to keep the `admitted => renderable` invariant.
         _ => false,
     }
 }
 
 fn expr_supported(e: &Expr) -> bool {
     match e {
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Var(_) | Expr::Timeout | Expr::Nonprogress => true,
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => true,
+        Expr::Var(v) => varref_supported(v),
         Expr::Bin(_, l, r) => expr_supported(l) && expr_supported(r),
         Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
             expr_supported(x)
@@ -127,6 +131,13 @@ fn expr_supported(e: &Expr) -> bool {
         // Channel ops / remote refs land with their own stages.
         Expr::Len(_) | Expr::Probe(..) | Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
     }
+}
+
+/// A varref is renderable iff its array index and struct field sub-references are
+/// (the renderer walks the index through `expr()`, which would otherwise reach a
+/// channel-op `unreachable!` — C6).
+fn varref_supported(v: &VarRef) -> bool {
+    v.index.as_deref().is_none_or(expr_supported) && v.field.as_deref().is_none_or(varref_supported)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -579,12 +590,12 @@ fn prologue(b: &mut Buffers, nr_rdy: i32) {
 // human-readable `comment` side.
 
 /// `comment`/`comwork` for an element node (pangen3.c) — human-readable text for
-/// the settr `"txt"` field and the pan.m `// STATE` comment. The `'c'`/ASGN arms
-/// are reached once the merger wires those kinds through the walker; the supported
-/// subset today is printf/`@`.
+/// the settr `"txt"` field and the pan.m `// STATE` comment.
 fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
     match node {
-        ElNode::Stmt(Stmt::Print { fmt, .. }) => {
+        // printf: `printf('<fmt>',arg,...)` — the format with `"`->`'` and doubled
+        // backslashes, then each argument terse, comma-joined (pangen3.c:448-467).
+        ElNode::Stmt(Stmt::Print { fmt, args }) => {
             b.extend_from_slice(b"printf('");
             for &c in fmt.as_bytes() {
                 match c {
@@ -593,7 +604,12 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
                     _ => b.push(c),
                 }
             }
-            b.extend_from_slice(b"')");
+            b.push(b'\'');
+            for a in args {
+                b.push(b',');
+                crate::comment::comwork(b, a);
+            }
+            b.push(b')');
         }
         // 'c' guard: `Cat3("(", lft, ")")` wraps comwork in one extra paren — e.g.
         // `(state==1)` becomes `((state==1))`, and `run A(1,3)` becomes
@@ -642,13 +658,16 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
 }
 
 /// `any_undo` (pangen4.c:208) — does the backward move need a case? `@` always
-/// undoes (`p_restor`); ASGN restores its old value; a `'c'` guard undoes only
-/// when it contains a `run` (`any_oper(lft, RUN)`); printf/else/goto do not.
+/// undoes (`p_restor`); ASGN restores its old value; a `'c'` guard, `printf`, or
+/// `assert` undoes only when it contains a `run` (`any_oper(now, RUN)` — the spawned
+/// process must be deleted on backtrack); `else`/goto do not.
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
         ElNode::Stmt(Stmt::Assign(..)) => true,
         ElNode::Stmt(Stmt::Expr(e)) => expr_has_run(e),
+        ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(expr_has_run),
+        ElNode::Stmt(Stmt::Assert(e)) => expr_has_run(e),
         _ => false,
     }
 }
@@ -674,9 +693,27 @@ fn valtpe(node: &ElNode) -> i32 {
     }
 }
 
-/// `getweight` (pangen2.c:3501): only non-zero matters; default 3.
-fn getweight(_node: &ElNode) -> i32 {
-    3
+/// `getweight` (pangen2.c:3501): the `_m = <weight>` value. A `'c'` guard whose
+/// expression contains a `timeout` weighs 1 (`has_typ(lft, TIMEOUT)`); 'r'/'s'
+/// (4/2) are gated out; everything else is the default 3.
+fn getweight(node: &ElNode) -> i32 {
+    match node {
+        ElNode::Stmt(Stmt::Expr(e)) if expr_has_timeout(e) => 1,
+        _ => 3,
+    }
+}
+
+/// `has_typ(now, TIMEOUT)` (pangen2.c:3516) — does an expression contain `timeout`?
+fn expr_has_timeout(e: &Expr) -> bool {
+    match e {
+        Expr::Timeout => true,
+        Expr::Bin(_, l, r) => expr_has_timeout(l) || expr_has_timeout(r),
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expr_has_timeout(x)
+        }
+        Expr::Cond(c, t, f) => expr_has_timeout(c) || expr_has_timeout(t) || expr_has_timeout(f),
+        _ => false,
+    }
 }
 
 /// `nr_bup` (pangen2.c:1436): the number of value backups a step needs — its own
@@ -738,5 +775,84 @@ mod tests {
             priority: 0,
         }));
         assert_eq!(comment(&ElNode::Stmt(run)), "(run A(1,3))");
+    }
+
+    // C2: printf comment appends terse, comma-joined args (matches the golden form
+    // `printf('MSC: %d is prime\\n',prime)`).
+    #[test]
+    fn comment_printf_with_args() {
+        let p = Stmt::Print {
+            fmt: "val %d".into(),
+            args: vec![Expr::Var(VarRef::scalar("x"))],
+        };
+        assert_eq!(comment(&ElNode::Stmt(p)), "printf('val %d',x)");
+    }
+
+    // C1/C6: the gate must reject statements the renderer cannot handle, or the
+    // walker would panic (`unreachable!`) over the whole corpus.
+    #[test]
+    fn gate_rejects_printm_and_unsupported_index() {
+        // C1: printm has no renderer arm.
+        assert!(!node_supported(&ElNode::Stmt(Stmt::Printm(Box::new(
+            Expr::Const(1)
+        )))));
+        // C6: an array index that is a channel op (len) is unrenderable.
+        let chan_idx = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Len(VarRef::scalar("q")))),
+            field: None,
+        };
+        assert!(!node_supported(&ElNode::Stmt(Stmt::Assign(
+            chan_idx,
+            Box::new(Expr::Const(1))
+        ))));
+        // sanity: a plain assign and a const-index assign are supported.
+        assert!(node_supported(&ElNode::Stmt(Stmt::Assign(
+            VarRef::scalar("x"),
+            Box::new(Expr::Const(1))
+        ))));
+        let const_idx = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Const(0))),
+            field: None,
+        };
+        assert!(node_supported(&ElNode::Stmt(Stmt::Assign(
+            const_idx,
+            Box::new(Expr::Const(1))
+        ))));
+    }
+
+    // C3: a guard containing `timeout` weighs 1, else 3 (pangen2.c getweight).
+    #[test]
+    fn getweight_timeout_guard_is_one() {
+        let bare = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Timeout)));
+        assert_eq!(getweight(&bare), 1);
+        let combined = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::And,
+            Box::new(Expr::Timeout),
+            Box::new(Expr::Var(VarRef::scalar("x"))),
+        ))));
+        assert_eq!(getweight(&combined), 1);
+        let normal = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Var(VarRef::scalar("x")))));
+        assert_eq!(getweight(&normal), 3);
+    }
+
+    // C7: a printf/assert whose args contain a `run` needs a backward case.
+    #[test]
+    fn any_undo_run_in_printf() {
+        let with_run = Stmt::Print {
+            fmt: "x".into(),
+            args: vec![Expr::Run {
+                name: "P".into(),
+                args: vec![],
+                priority: 0,
+            }],
+        };
+        assert!(any_undo(&ElNode::Stmt(with_run)));
+        let plain = Stmt::Print {
+            fmt: "x".into(),
+            args: vec![],
+        };
+        assert!(!any_undo(&ElNode::Stmt(plain)));
     }
 }

@@ -35,6 +35,17 @@
 > `has_provided → merger=0` for pathfinder.pml (D7b), the `putcode` citation
 > correction (dstep.c:205-312), and several anchor nits. See that report for the
 > full finding list with evidence.
+>
+> **review2 fixes folded in (2026-06-24).** A second adversarial review
+> (`plans/spin-rust-migration-phase8-review2.md`) re-verified the above and surfaced
+> five new findings, all applied here: **CRITICAL-1** — `eventmap`/`EVENT_TRACE` is
+> **in-corpus** (`leader_trace.pml`'s `notrace` block), so it is no longer deferred
+> (new D10 + step 8.E17); **MAJOR-1** — the merge-annotation pass is renumbered as
+> **8.F0, ahead of the Stage E walker** that consumes its `merge_*` fields;
+> **MINOR-1** — multi-claim `gen.txt` list is `ready`-order (reverse of ltl decl
+> order) with a leading space; **MINOR-2** — the ignored CLI differential moves to
+> `gen-all`; **NIT-1** — the DoD now requires the seven per-file corpus lines that
+> are actually printed.
 
 ---
 
@@ -163,11 +174,14 @@ side-table keyed by `ElId` inside `spin-pangen` (Validation gap 3).
   NOT flag-gateable for byte-identity.** `#define MERGED 1` is emitted
   *unconditionally* whenever `merger` is on (`pangen2.c:414-415`), so **77/78
   goldens carry it** (all but pathfinder — see D7b). The merge/flow-lowering pass
-  must therefore be **always-on** (a no-op-capable pass) and land **in or before**
-  Stage E: you cannot turn it off for "simple" models without deleting their
-  `#define MERGED 1` line and changing their transition shape. Even the smallest
-  non-trivial models renumber — ex_1a's pan.m jumps STATE 1→5, ex_4 jumps 22→26;
-  only hello and p95.1 are contiguous. (Validation Major-1.)
+  must therefore be **always-on** (a no-op-capable pass) and land **before the
+  Stage E walker** — it is numbered **8.F0** for exactly this reason (review2 —
+  MAJOR-1), since the walker reads `FSM_MERGER`'s `merge_*` fields and C runs
+  `ana_src` before `gensrc` (`main.c:1188-1194`). You cannot turn it off for
+  "simple" models without deleting their `#define MERGED 1` line and changing their
+  transition shape. Even the smallest non-trivial models renumber — ex_1a's pan.m
+  jumps STATE 1→5, ex_4 jumps 22→26; only hello and p95.1 are contiguous.
+  (Validation Major-1.)
 - **D7b — `has_provided` forces `merger=0` (pathfinder.pml).** `main.c:1188-1190`:
   `if (has_provided && merger) merger = 0;`. The sole corpus model with a `provided`
   clause is **pathfinder.pml** — therefore the **only** `merger=0` model and the
@@ -175,9 +189,29 @@ side-table keyed by `ElId` inside `spin-pangen` (Validation gap 3).
   `merger=0`, suppress `#define MERGED`, and skip merging for it; use pathfinder.pml
   as the dedicated test of this path. (`rtos1.pml`'s "provided" is only a comment —
   genuine count is 1.) (Validation Major-2.)
-- **D8 — `separate=0`** (no `-S`); `eventmap`/`EVENT_TRACE`, `unless` (0 models),
-  `c_code`/`c_expr` (0 models) are **deferred** — but port **branch stubs** so the
-  Rust structure stays 1:1 with C and the dead branches are obvious.
+- **D8 — `separate=0`** (no `-S`); `unless` (0 models), `c_code`/`c_expr`
+  (0 models) are **deferred** — but port **branch stubs** so the Rust structure
+  stays 1:1 with C and the dead branches are obvious. **`eventmap`/`EVENT_TRACE` is
+  NOT deferred (review2 — CRITICAL-1): `leader_trace.pml` is a corpus model with a
+  `notrace { … }` block** (`Examples/leader_trace.pml:15`), so its golden carries
+  `#define EVENT_TRACE 0` / `#define endevent _endstate0` / `#define NEGATED_TRACE 1`
+  (`tests/golden/leader_trace.pml/pan.h:128-130`). `grep -Rsl '#define EVENT_TRACE'
+  tests/golden/*/pan.h` → exactly that one model. The trace path is in-corpus scope —
+  see **D10** and Stage E step **8.E17**.
+- **D10 — `trace`/`notrace` event-map support is in scope (review2 — CRITICAL-1).**
+  `spin.y:244-255` sets `eventmap` and creates an `E_TRACE`/`N_TRACE` ready process
+  (process kinds added to `btypes` at `Src/spin.h:23`). `pangen2.c:449-455` emits the
+  `EVENT_TRACE`/`endevent`/`NEGATED_TRACE` `#define`s (`NEGATED_TRACE` only when
+  `eventmap[2]=='o'`, i.e. `:notrace:`); `eventmapnr = fproc(eventmap)`. The
+  event-trace process is handled like a claim in `putproc`
+  (`pangen2.c:1009` shares the `N_CLAIM || E_TRACE || N_TRACE` path; extra
+  `Pid_nr==eventmapnr` lines at `1004`, `1021-1026`), gets `dumpsrc` special-casing
+  (`pangen3.c:193`, `252`), `in_s_scope`/`in_r_scope` overrides, send/recv `II ==
+  -EVENT_TRACE` guards (`pangen2.c:2568-2572`, `2672-2675`), `@`/stop guards
+  (`pangen2.c:3291-3297`), undo short-circuits (`pangen4.c:54`, `62`), and is excluded
+  from various local/global emit branches across `pangen1.c`/`pangen6.c` (e.g.
+  `pangen1.c:742,763,1138`, `pangen6.c:700,793,1739,1817,1851`). Use
+  **`leader_trace.pml`** as the dedicated ratchet model for this path.
 - **D9 — No seed/hash dependence in codegen.** `spin -a` is deterministic and
   seed-free (no RNG to port). Static hash constants in pan.c come from templates —
   **copy them, never regenerate algorithmically**. `./pan` is run-to-run
@@ -197,7 +231,7 @@ calculator,test_mtype,patterns,leader}.pml/*`. *(Re-open each C block before por
 |---|---|---|---|---|
 | H1 | guard / `SpinVersion` / `PanSource` / `G_long`/`G_int` | pangen2.c:223-247 | — | hello/pan.h:1-18 |
 | H2 | BFS/BFS_PAR + uchar/uint typedef macros | pangen2.c:249-317 | inline | hello/pan.h:19-85 |
-| H3 | feature `#define`s (`HAS_*`,`NTIM`,`REM_*`,`M_LOSS`,`MERGED`,`VERI`,claims,eventmap) — model-specific | pangen2.c:340-455 | flags | hello/pan.h:86-128; multi-claim patterns/pan.h:129-130 (`NCLAIMS 50`) |
+| H3 | feature `#define`s (`HAS_*`,`NTIM`,`REM_*`,`M_LOSS`,`MERGED`,`VERI`,claims,`EVENT_TRACE`/`endevent`/`NEGATED_TRACE`) — model-specific | pangen2.c:340-455 | flags | hello/pan.h:86-128; multi-claim patterns/pan.h:129-130 (`NCLAIMS 50`); event-trace leader_trace/pan.h:128-130 (review2 — D10) |
 | H4 | `S_F_MAP` typedef | pangen2.c:457-459 | — | hello/pan.h:129-133 |
 | H5 | per-proctype `_nstatesN`/`minseqN`/`maxseqN`/`_endstateN` | putproc pangen2.c:996-1007 | flow min/max/last | test_mtype/pan.h:135-148 |
 | H6 | `T_ID`/`_T5`/`_T2` | pangen2.c:637-648; tm_predef_np:165-181 | — | hello/pan.h:143-145 |
@@ -269,9 +303,17 @@ Single `ntimes(fd_th,0,1,pan_par)` (`pangen2.c:756-762`, template `pangen7.h:9`)
 **Verified byte-identical across all 78 (2391 lines).** One step, done.
 
 ### 1.7 `gen.txt`
-- `ltl <name>: <formula>` per ltl claim (`spin.y:1114`; formula via `spin-ltl`).
-- `multi_claims` block when `nclaims>1` (`sched.c:602-619`) — mind ` ` vs `, `
-  separators and the final `spin -search -ltl <name> <abs_path>` line.
+- `ltl <name>: <formula>` per ltl claim, in **declaration order** (`spin.y:1114`;
+  formula via `spin-ltl`). e.g. leader/gen.txt:1-4 is `p0,p1,p2,p3`.
+- `multi_claims` block when `nclaims>1` (`sched.c:602-619`). **Ordering nuance
+  (review2 — MINOR-1): the claim list here is in `ready`-list order, which is the
+  *reverse* of the `ltl` declaration order** for these generated claims — leader's
+  list is `p3, p2, p1, p0` (`leader.pml/gen.txt:5`). The C walk
+  (`sched.c:606-613`) prints the **first** name with a leading **space** (`" %s"`)
+  and every later name with `", %s"` (the `q?", ":" "` ternary), so reproduce
+  `" p3, p2, p1, p0"` exactly. The `defaults to -N` line and the final
+  `spin -search -ltl <name> <abs_path>` line both use the **last printed** `q`
+  (`p0` here), defaulting to `"--"` only if no claim was printed.
 - 61/78 empty. Edge warnings (e.g. `never claim has side-effect`) — none in corpus.
 - Anchors: leader/gen.txt:1-8, patterns/gen.txt:1-54.
 
@@ -323,8 +365,11 @@ generator logic in the same commit.**
 ### Stage B — gen.txt (cheapest end-to-end win)
 - **8.2** produce `gen.txt`: empty for 61 models; `ltl <name>: <formula>\n` per
   claim (decl order, `spin.y:1114`); `multi_claims` block when `nclaims>1`
-  (`sched.c:602-619`). *Test:* `corpus_gen::gen_txt_matches` ratchet — 61 empty +
-  single-ltl, then multi-claim (leader, patterns). *Commit:* gen.txt byte-exact.
+  (`sched.c:602-619`) — **the claim list is `ready`-order = reverse of the ltl
+  declaration order, leading space before the first name, `, ` thereafter (review2 —
+  MINOR-1; see §1.7)**. *Test:* `corpus_gen::gen_txt_matches` ratchet — 61 empty +
+  single-ltl, then multi-claim (leader → `p3, p2, p1, p0`, patterns). *Commit:*
+  gen.txt byte-exact.
 
 ### Stage C — pan.h preamble & feature flags
 - **8.3** pan.h **H1-H4** (`gensrc` prologue pangen2.c:223-459): fixed guard…`S_F_MAP`
@@ -362,6 +407,27 @@ generator logic in the same commit.**
 > per step**, each diffing the relevant fragment of **pan.t + pan.m + pan.b**.
 > Use the smallest model exercising each kind. Where a kind needs the `"txt"` field,
 > port the matching `comment`/`comwork` case **in the same step**.
+>
+> **Merge pass precedes the walker (review2 — MAJOR-1).** In C, `main.c:1188-1194`
+> runs `ana_src()` (→ `FSM_MERGER`) **before** `sched()`→`gensrc()`. `FSM_MERGER`
+> writes `merge_in`/`merge_single`/`merge_start`/`merge` (`pangen5.c:270,289,
+> 345-348`), and the per-element walker consumes exactly those fields to suppress
+> unreachable merge-chain states and emit merged bodies (`case_cache`/`put_el` at
+> `pangen2.c:1689-1695,1731-1736,1788-1822`). The minimal merge-annotation pass is
+> therefore numbered **first**, as **8.F0 below**, before the walker scaffold —
+> deeper data-flow/merger refinement stays in Stage F (8.F1/8.F2).
+
+- **8.F0 minimal `ana_src` + merge-annotation side-table (review2 — MAJOR-1):**
+  port the always-on, no-op-capable merge pass that produces the per-`ElId`
+  side-table the walker reads (`merge_in`/`merge_single`/`merge_start`/`merge`/
+  `merge_mark`). Mirror C's pre-generation call order (`main.c:1188-1194` →
+  `ana_src` `pangen5.c:713-737` → `FSM_MERGER` `pangen5.c:261-352`). For the first
+  rung it runs as a **no-op** on the contiguous models (hello/p95.1); ex_1a/ex_4
+  then exercise light renumbering. Honor the `has_provided → merger=0` short-circuit
+  (D7b, pathfinder.pml) here so its `#define MERGED` and merge chains are correctly
+  suppressed. *Test:* side-table dump = no-op on hello/p95.1; ex_1a STATE 1→5,
+  ex_4 STATE 22→26. *Commit:* merge-annotation side-table (always-on). **Stage F's
+  8.F1/8.F2 are the data-flow + full-merger refinements layered on top of this.**
 
 - **8.E0 walker scaffold:** `putproc`(967), `put_seq`(1994), `put_el`/
   `case_cache`/`doforward`/`dobackward`(1527-1700), `/* PROC */` headers,
@@ -391,25 +457,46 @@ generator logic in the same commit.**
 - **8.E16 `settr` tpe0/tpe1 + I_GLOB:** `Tpe`/`EPT`/`cnt_seq`/`typ_seq`/`addTpe`
   (pangen2.c:1033-1164) + `I_GLOB`/`CHECK2` classification. *Test:* full pan.t for a
   multi-type model. *Commit:* settr tpe/glob.
+- **8.E17 `trace`/`notrace` event-map process (review2 — CRITICAL-1, D10):** parse
+  `trace`/`notrace` into an `E_TRACE`/`N_TRACE` ready process (`spin.y:244-255`,
+  `Src/spin.h:23`); compute `eventmapnr = fproc(eventmap)`; emit the pan.h
+  `#define EVENT_TRACE`/`endevent`/`NEGATED_TRACE` triple (`pangen2.c:449-455` —
+  `NEGATED_TRACE` only for `:notrace:`, `eventmap[2]=='o'`); route the event process
+  through the claim path in `putproc` (`pangen2.c:1009`) plus the extra
+  `Pid_nr==eventmapnr` emits (`nstates_event` @1004; `in_s_scope`/`in_r_scope`
+  overrides @1021-1026); `dumpsrc` special-casing (`pangen3.c:193,252`); the
+  `II == -EVENT_TRACE` send/recv guards (`pangen2.c:2568-2572`, `2672-2675`); the
+  `@`/stop guards (`pangen2.c:3291-3297`); undo short-circuits (`pangen4.c:54,62`);
+  and the event-process exclusions across `pangen1.c`/`pangen6.c`
+  (`pangen1.c:742,763,1138`; `pangen6.c:700,793,1739,1817,1851`). *Test:*
+  `leader_trace.pml` — all 6 files + gen.txt. *Commit:* event-trace parity.
 
-### Stage F — data-flow & statement merging (`ana_src`)
+### Stage F — data-flow & statement merging (`ana_src`) — refinements on 8.F0
+> The **minimal always-on merge-annotation pass is 8.F0** (numbered ahead of the
+> Stage E walker — review2 — MAJOR-1). Stage F's 8.F1/8.F2 layer the deeper
+> data-flow and full-merger logic onto that side-table; they do **not** introduce a
+> new "land it later" pass.
 - **8.F1** `ana_src`/`ana_seq`/`ana_stmnt`/`ana_var` (`pangen5.c:530-712`) → per-
   element `use`/`dead` (`FSM_use`) driving `/* dead N: var */` + the bup undo.
-  *Test:* a model with a dead-after-write var (diff pan.m bup region). *Commit:*
-  data-flow.
-- **8.F2** statement merging `FSM_MERGER`/`FSM_ANA`/graph build (`pangen5.c:40-524,
-  810-884`) + merge flags in `case_cache`/`put_el` (`pangen2.c:1285-1873`). Produces
-  the merged shape + `#define MERGED 1`. **Attack via an internal FSM-state debug
-  dump** compared to pan.m case order before full `patterns.pml`. *Test:* a merged-
-  golden model; diff full pan.m/.t. *Commit:* merger parity.
-> **Sequencing (corrected — Validation Major-1):** merging is **NOT flag-gateable**
-> (D7) — `#define MERGED 1` is unconditional and even ex_1a/ex_4 renumber
-> (STATE 1→5, 22→26). Implement the merge/flow-lowering as an **always-on,
-> no-op-capable** pass and land it **in or before** Stage E. Exercise it first as a
-> **no-op** on the contiguous models (hello, p95.1), then validate the light
-> renumbering on ex_1a/ex_4, before the heavier do-loop/chan/atomic models. Do
-> **not** promise Stage E reaches any model "without F." The sole `merger=0` path
-> (pathfinder.pml, D7b) is the exception that skips merging and the `#define`.
+  Extends the 8.F0 side-table with data-flow fields. *Test:* a model with a
+  dead-after-write var (diff pan.m bup region). *Commit:* data-flow.
+- **8.F2** full statement merging `FSM_MERGER`/`FSM_ANA`/graph build
+  (`pangen5.c:40-524, 810-884`) + merge flags in `case_cache`/`put_el`
+  (`pangen2.c:1285-1873`). Completes the merged shape + `#define MERGED 1` started
+  by 8.F0. **Attack via an internal FSM-state debug dump** compared to pan.m case
+  order before full `patterns.pml`. *Test:* a merged-golden model; diff full
+  pan.m/.t. *Commit:* merger parity.
+> **Sequencing (corrected — review2 — MAJOR-1; Validation Major-1):** merging is
+> **NOT flag-gateable** (D7) — `#define MERGED 1` is unconditional and even
+> ex_1a/ex_4 renumber (STATE 1→5, 22→26). The merge/flow-lowering is implemented as
+> an **always-on, no-op-capable** pass numbered as **8.F0, before the Stage E walker
+> scaffold (8.E0)** — because the walker consumes `FSM_MERGER`'s `merge_*` fields
+> (`pangen2.c:1689-1695,1731-1736,1788-1822`) and C runs `ana_src` before `gensrc`
+> (`main.c:1188-1194`). Exercise it first as a **no-op** on the contiguous models
+> (hello, p95.1), then validate the light renumbering on ex_1a/ex_4, before the
+> heavier do-loop/chan/atomic models. Do **not** promise Stage E reaches any model
+> "without F." The sole `merger=0` path (pathfinder.pml, D7b) is the exception that
+> skips merging and the `#define`.
 
 ### Stage G — pan.c gen* sections (parallelizable — independent contiguous regions)
 | Step | Section | C source | Template |
@@ -440,7 +527,12 @@ generator logic in the same commit.**
   (493-532,757-923) as needed. *Test:* leader + patterns all outputs + gen.txt.
 - **8.I1** wire `spin-cli`: `spin -a model.pml` → preprocess (`spin_lexer::
   preprocess`) → parse → `generate` → write 6 files to cwd + print gen_txt; mirror
-  oracle cwd/stdin/timeout so `diff_run.sh gen-all` works. *Test:* `assert_cmd`
+  oracle cwd/stdin/timeout so `diff_run.sh gen-all` works. **Update the ignored CLI
+  differential (review2 — MINOR-2): switch `crates/spin-cli/tests/differential.rs`'s
+  `differential_gen` from `run_diff_all("gen")` to `run_diff_all("gen-all")` (or add
+  a separate ignored `differential_gen_all`), so the developer-facing shell gate
+  checks all six pan files + gen.txt — the current `gen` mode compares only `pan.c`
+  and discards stdout (`tools/oracle/diff_run.sh:28`).** *Test:* `assert_cmd`
   round-trip on hello. *Commit:* spin -a CLI.
 - **8.I2** `tests/corpus_gen.rs` (model `crates/spin-sim/tests/corpus_sim.rs`):
   per-file `FLOOR_*` consts, compare all 6 files + gen.txt; print `gen corpus
@@ -474,7 +566,11 @@ Two new gates, added **without** editing the oracle/goldens/MANIFEST:
    candidate's stdout+stderr to compare against `gen.txt` (mirror
    `capture_golden.sh:34` `> gen.txt 2>&1`) and `rm -f pan.pre _spin_nvr.tmp` after
    each run (capture removes both, line :35) so transient files don't pollute the
-   diff.
+   diff. **Also repoint the existing ignored CLI differential to this mode
+   (review2 — MINOR-2):** `crates/spin-cli/tests/differential.rs:44-46`'s
+   `differential_gen` currently calls `run_diff_all("gen")` (which compares only
+   `pan.c`); switch it to `"gen-all"` (or add a sibling `differential_gen_all`) once
+   8.I1 lands so the developer shell gate checks all seven files.
 3. **Verdict gate** — Stage J (`diff_gen_compile.sh` + `compile_verifier.rs`
    `#[ignore]`), runnable via `cargo test -- --ignored`; promoted in `run-tests.sh`
    only when stable (it compiles 78 C files).
@@ -489,7 +585,7 @@ Keep the verdict gate behind `--ignored` (CI runs it separately, like master Ste
 stable.
 
 **Ratchet path** (feature counts: chan 42, mtype 26, atomic 33, ltl 18, typedef 3,
-d_step 1, unless 0, c_code 0):
+d_step 1, trace 1, unless 0, c_code 0):
 1. `pan.p` (78) + `gen.txt` (78) — Stages A/B.
 2. 6 files for hello + p95.1 (contiguous STATE numbering — the always-on merge pass
    runs as a no-op here), then ex_1a + ex_4 (light renumbering) — Stages C-E with
@@ -497,7 +593,8 @@ d_step 1, unless 0, c_code 0):
 3. + single-proctype no-chan (bakery, ex_3a/b/c, life, loops…) — ASGN/assert/guard/
    goto/do (E + F merging).
 4. + chan (42) — send/recv/poll/len-full (E10-E12).
-5. + mtype (26), atomic (33), ltl/never (18) — remaining kinds + claims.
+5. + mtype (26), atomic (33), ltl/never (18), trace (1: leader_trace — step 8.E17,
+   review2 — CRITICAL-1) — remaining kinds + claims + event-map.
 6. last: typedef (3), d_step (1). → 78/78 on all 6 files, then the verdict gate.
 
 ---
@@ -508,8 +605,9 @@ d_step 1, unless 0, c_code 0):
   are the most model-specific (78/77/73 distinct); merging makes case numbers, STATE
   comments, and `#if 0` dead-links non-obvious. *First attack:* implement the
   merge/flow-lowering as an **always-on no-op-capable** pass (D7 — it is NOT
-  flag-gateable); validate it as a no-op on hello/p95.1, then on ex_1a/ex_4's
-  renumbering, before heavier models; build an internal FSM-state debug dump;
+  flag-gateable) **numbered 8.F0, before the Stage E walker (review2 — MAJOR-1)**;
+  validate it as a no-op on hello/p95.1, then on ex_1a/ex_4's renumbering, before
+  heavier models; build an internal FSM-state debug dump;
   cross-check `// STATE N` against Phase-7's `(state N)` — they share `seqno`, and
   the **78/78 sim gate already proves that numbering correct for every corpus
   model**, so this risk is lower for the corpus than its raw distinct-file size
@@ -539,9 +637,11 @@ d_step 1, unless 0, c_code 0):
 - **pan.b undo correctness.** Even byte-matching pan.b can hide an `undostmnt`
   (pangen4.c) bug that compiles but corrupts state restoration — the verdict gate
   (8.J1) is the backstop.
-- **Deferred / out-of-corpus (D8).** `separate`(`-S`), `eventmap`/`EVENT_TRACE`,
-  `unless` (0), `c_code`/`c_expr` (0), `-DSAFETY/BFS/BITSTATE` variants (master Step
-  10.2). Port branch stubs (structure stays 1:1) but defer bodies.
+- **Deferred / out-of-corpus (D8).** `separate`(`-S`), `unless` (0),
+  `c_code`/`c_expr` (0), `-DSAFETY/BFS/BITSTATE` variants (master Step 10.2). Port
+  branch stubs (structure stays 1:1) but defer bodies. **`eventmap`/`EVENT_TRACE` is
+  in-corpus (review2 — CRITICAL-1, see D10): `leader_trace.pml` exercises it; it is a
+  real Stage E sub-step (8.E17), not deferred.**
 - **Confirm line spans before porting.** Several `putstmnt`/`pangen5.c` spans are
   long; re-open the exact C block immediately before each step (the two source plans
   cite a few spans approximately — marked "*reconfirm span*").
@@ -555,8 +655,8 @@ d_step 1, unless 0, c_code 0):
 | Wiring + ntimes + pan.p | 8.0-8.1 | S | Low |
 | gen.txt | 8.2 | S | Low (reuses ltl) |
 | pan.h/.c preamble + tables | 8.3-8.8 | M | Med (feature matrix, dumpsrc spacing) |
-| **Walker + putstmnt** | 8.E0-8.E16 | **XL** | **High** (~15 kinds × 3 files) |
-| **ana_src + merging** | 8.F1-8.F2 | L | **Very High** (subtle; couples with E) |
+| **Walker + putstmnt (incl. event-trace 8.E17)** | 8.E0-8.E17 | **XL** | **High** (~15 kinds × 3 files + event-map) |
+| **ana_src + merging (8.F0 before walker; 8.F1/F2 refine)** | 8.F0-8.F2 | L | **Very High** (subtle; couples with E) |
 | gen* sections (parallel) | 8.G1-8.G13 | L | Med (template-heavy) |
 | pan.h tail | 8.H1 | S | Low |
 | multi-claim + CLI + corpus gate | 8.I0-8.I2 | M | Low-Med |
@@ -567,28 +667,34 @@ Rough calendar (single engineer, from codex): ~8-12 weeks; merger+multi-claim is
 biggest single block (~2-3 weeks).
 
 **Recommended order:** 8.0 → 8.1 (pan.p win) → 8.2 (gen.txt win) → 8.3-8.8 (pan.h/.c
-frame) → **8.E0 + a minimal always-on merge/flow-lowering pass + E1-E7, no-op on
-hello/p95.1 then renumbering ex_1a/ex_4** → finish E8-E16 + 8.F1/8.F2 refinements on
-do-loop/chan/atomic → Stage G (parallel) → 8.H1 → 8.I → 8.J. Ratchet FLOORs up every
-step.
+frame) → **8.F0 (minimal always-on merge-annotation pass, before the walker —
+review2 — MAJOR-1) → 8.E0 + E1-E7, no-op on hello/p95.1 then renumbering
+ex_1a/ex_4** → finish E8-E16, then 8.E17 (event-trace, leader_trace — review2 —
+CRITICAL-1) + 8.F1/8.F2 refinements on do-loop/chan/atomic → Stage G (parallel) →
+8.H1 → 8.I → 8.J. Ratchet FLOORs up every step.
 
 **Parallelizable** (only after 8.1, with a **single owner for shared counters**
 `uniq`/`Unique`/`Pid_nr`/`multi_oval`/source-skip lists): template transcription;
 Stage G regions; section-diff harness. **Not** parallelizable: E vs F (tight
 coupling), transition numbering, source maps, merging.
 
-**Explicitly deferred:** `separate`/`-S`; `eventmap`/trace; `unless`/`c_code`/
-`c_expr` bodies (stubs only); `-DSAFETY`/`-DBFS`/`-DBITSTATE` verdict variants
-(master Step 10.2); `pan_s.*`/`pan_t.*` separate-compilation; guided-trail replay
-(`guided.c`, Phase 7 Stage K — unblockable once 8.J1 emits trails, but out of scope).
+**Explicitly deferred:** `separate`/`-S`; `unless`/`c_code`/`c_expr` bodies (stubs
+only); `-DSAFETY`/`-DBFS`/`-DBITSTATE` verdict variants (master Step 10.2);
+`pan_s.*`/`pan_t.*` separate-compilation; guided-trail replay (`guided.c`, Phase 7
+Stage K — unblockable once 8.J1 emits trails, but out of scope). **`eventmap`/trace
+is NOT deferred (review2 — CRITICAL-1): it is in-corpus via `leader_trace.pml` and
+handled in step 8.E17.**
 
 ---
 
 ## 7. Definition of Done
 
 1. `cargo test -p spin-pangen` green.
-2. `crates/spin-pangen/tests/corpus_gen.rs` → `gen corpus: 78/78 match` on all 6
-   files + gen.txt.
+2. `crates/spin-pangen/tests/corpus_gen.rs` prints all **seven** per-file lines
+   `gen corpus pan.c|pan.h|pan.t|pan.m|pan.b|pan.p|gen.txt: 78/78 match` (review2 —
+   NIT-1: this matches the actual `eprintln!` spelling and the `run-tests.sh` regex
+   `gen corpus (pan\.[a-z]|gen\.txt): …`; the prior aggregate `gen corpus: 78/78`
+   spelling was never emitted). All seven at `78/78`.
 3. `bash tools/oracle/diff_all.sh target/release/spin gen-all` → `ALL MATCH`.
 4. `./run-tests.sh` includes and passes the pangen corpus headline.
 5. Generated verifiers `cc -O2`-compile and match oracle verdicts + state/transition
@@ -611,7 +717,7 @@ differed, this plan chose:
 | Stage structure | named Stages 0/A/B/C/D/E(E0-E16)/F/G/H/I/J | Opus |
 | Per-kind step table + smallest-model exemplars | merged; enriched with codex golden-line anchors (e.g. calculator/pan.m:23-38) | both |
 | Template array table | complete `name@line` listing | codex |
-| Merger sequencing | always-on no-op-capable pass in/before Stage E (NOT flag-gated — Validation Major-1); pathfinder.pml is the sole `merger=0` path (D7b) | Opus + validation |
+| Merger sequencing | always-on no-op-capable pass numbered **8.F0, before the Stage E walker** (NOT flag-gated — Validation Major-1, review2 — MAJOR-1); pathfinder.pml is the sole `merger=0` path (D7b) | Opus + validation + review2 |
 | Merger attack | internal FSM-state debug dump before patterns.pml | codex |
 | Gates | rust `corpus_gen.rs` ratchet **+** `diff_run.sh gen-all` extension **+** verdict gate | Opus + codex |
 | Empirical anchors | pan.p invariant, version const, distinct-file counts, ./pan determinism — **all independently re-verified here** | Opus (verified) |

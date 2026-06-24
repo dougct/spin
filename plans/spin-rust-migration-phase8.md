@@ -49,6 +49,84 @@
 
 ---
 
+## STATUS (2026-06-24) — done / partial / missing
+
+**Whole-file byte-exact vs the oracle (78-model corpus):**
+
+| File | Match | Notes |
+|---|---|---|
+| `pan.p` | **78/78** ✅ | invariant template (8.1b) |
+| `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
+| `pan.t` | **6/78** | hello, p94, p95.1, p95.2, p96.1, p96.2 |
+| `pan.m` | **6/78** | same 6 |
+| `pan.b` | **6/78** | same 6 |
+| `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
+| `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
+
+The 6 fully-matching models exercise `printf` (±args), `'c'` guards (incl. `run`),
+`ASGN`, the `@` end state, **and local-var `(cond)->stmt` merge chains** — i.e. the
+Stage-E walker + Stage-F merger machinery is proven end-to-end on the leaf-linear
+subset. (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
+
+| Stage | Step | Status |
+|---|---|---|
+| 0 wiring | 8.0 | ✅ |
+| A emit | 8.1a/b/c | ✅ ntimes, pan.p 78/78, transcription guard |
+| B gen.txt | 8.2 | ✅ empty path |
+| C pan.h | 8.3 / 8.3b (H1-H4) | ✅ preamble + feature flags (prefix 68/78) |
+| C pan.h | 8.4 (H5-H6) | ⬜ per-proctype `_nstatesN`/min/max/`_endstateN`, `T_ID`/`_T5`/`_T2` |
+| C pan.h | 8.5 (H7-H9) | ⬜ P-structs, state-vector, `Head*` templates |
+| D pan.c | 8.6 (C1-C6) | ✅ head (prefix 78/78) |
+| D pan.c | 8.7 (C7 Air/procname) | ⬜ resequenced after walker |
+| D pan.c | 8.8 (C9 src/reached) | ⬜ walker now produces `reached`/`putskip` inputs → ready to build |
+| F merge | 8.F0 (annotation pass) | ✅ (superseded by 8.F1/8.F2) |
+| E walker | 8.E0 scaffold | ✅ |
+| E | 8.E1 CONST/NAME (`now.`/`Pn`/Index) | ✅ |
+| E | 8.E2 unary/binary | ✅ |
+| E | 8.E3 ASGN + undo | ✅ |
+| E | 8.E4 `'c'` / ELSE | 🟡 `'c'` ✅; ELSE renderer ✅ but needs generic routing (C4) |
+| E | 8.E5 ASSERT | ⬜ |
+| E | 8.E6 PRINT / PRINTM | 🟡 PRINT (±args) ✅; PRINTM gated out (C1) |
+| E | 8.E7 `.`/BREAK/GOTO/`@` | 🟡 `@` ✅; `.`/goto/break need generic routing (C4) |
+| E | 8.E8 if/do options | ⬜ multi-edge `put_seq`/`put_sub` + dead-link |
+| E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |
+| E | 8.E10 send `'s'` | ⬜ |
+| E | 8.E11 recv `'r'`/`'R'` | ⬜ |
+| E | 8.E12 LEN/FULL/EMPTY/… | ⬜ channel ops gated out |
+| E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 expr renderers exist (enabled/pc_value/get_priority/timeout/np_), untested; remote `'p'`/`'q'` ⬜ |
+| E | 8.E14 atomic/d_step | ⬜ |
+| E | 8.E15 comment/comwork sweep | 🟡 comwork + printf/`'c'`/ASGN/run done; full sweep (`sr_mesg`/`symbolic` mtype names, chan) ⬜ |
+| E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 `valtpe` simplified (2/3500, non-chan); full `Tpe`/`EPT`/`cnt_seq` + I_GLOB ⬜ |
+| E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
+| F | 8.F1 data-flow (`dead`/`use`) | ✅ |
+| F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear; multi-edge FSM build lands with branches (8.E8) |
+| G pan.c engine | 8.G1-8.G13 | ⬜ ALL — the runtime-engine bulk of pan.c |
+| H pan.h tail | 8.H1 (H10-H12) | ⬜ |
+| I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |
+| I | 8.I1 spin-cli `spin -a` | ⬜ |
+| I | 8.I2 corpus_gen gate | ✅ |
+| J verdict gate | 8.J1 | ⬜ |
+
+**Biggest remaining blocks (rough order):**
+1. **Stage E remainder** (grows pan.t/m/b 6→78): branches (8.E8 + multi-edge FSM
+   build), generic routing for `.`/goto/break/else (C4), atomic/d_step (8.E14),
+   channel send/recv + ops (8.E10-E12), assert/printm/set_p, full `Tpe`/I_GLOB
+   (8.E16), remote refs (8.E13), event-trace (8.E17).
+2. **pan.h H5-H12** (8.4 / 8.5 / 8.H1) — per-proctype P-structs + state-vector +
+   queue structs + tail.
+3. **pan.c C7-C20 / Stage G** (8.7 / 8.8 + 8.G1-8.G13) — the runtime-engine bulk
+   (mostly template arrays + structural tables).
+4. **spin-cli `spin -a`** (8.I1) and the **verdict-equivalence gate** (8.J1).
+
+**Review remediation (this session):** a codex/GPT-5 deep review of Stage E
+(`plans/spin-rust-migration-phase8-stageE-review.md`) → 6 fixes applied
+(C1/C2/C3/C5/C6/C7, all latent gate-holes/order divergences); deferred **C4**
+(generic routing — folds into 8.E7/8.E8), **C8** (`hidden&64`), and cleanups
+**S1-S5** (notably **S2** `WalkCtx` + **S3** unified `CaseBackup`, recommended
+before the branch/atomic/goto work).
+
+---
+
 ## 0. Scope reality (read first)
 
 ### 0.1 What `spin -a` does (the pipeline)

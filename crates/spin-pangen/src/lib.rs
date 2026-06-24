@@ -17,8 +17,11 @@
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
 mod emit;
+mod facts;
 mod gentxt;
+mod panh;
 mod templates;
+mod walk;
 
 /// The seven artifacts of `spin -a`, each byte-identical to the oracle golden.
 ///
@@ -65,6 +68,13 @@ impl std::error::Error for Error {}
 /// are emitted.
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
     let mut bufs = emit::Buffers::default();
+
+    // Per-model analysis flags that drive the pan.h feature `#define`s.
+    let facts = facts::ModelFacts::analyze(program);
+
+    // pan.h H1-H4 — gensrc prologue (guard, macros, feature flags, S_F_MAP).
+    // Sections H5+ (per-proctype states, P-structs, …) land in later steps.
+    panh::preamble(&mut bufs.th, &facts, model_path);
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models
     // (plan §1.6). C: a single `ntimes(fd_th, 0, 1, pan_par)` (Src/pangen2.c:761).

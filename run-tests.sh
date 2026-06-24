@@ -59,6 +59,8 @@ cargo test -p spin-pp --test corpus_pp 2>&1 \
     | grep -qE "test result: ok" && echo "    pp corpus: pretty-print matches oracle"
 cargo test -p spin-pangen --test corpus_gen -- --nocapture 2>&1 \
     | grep -oE "gen corpus (pan\.[a-z]|gen\.txt): [0-9]+/[0-9]+ match" | sed 's/^/    /'
+cargo test -p spin-pangen --test panh_section -- --nocapture 2>&1 \
+    | grep -oE "pan.h H1-H4 prefix: [0-9]+/[0-9]+ match" | sed 's/^/    /'
 
 step "4/4 LTL fuzzer (random formulas, oracle differential)"
 if [ "$FUZZ_N" = 0 ]; then

@@ -233,6 +233,14 @@ version = "0.0.1"
 [[package]]
 name = "spin-pangen"
 version = "0.0.1"
+dependencies = [
+ "spin-ast",
+ "spin-flow",
+ "spin-lexer",
+ "spin-ltl",
+ "spin-parser",
+ "spin-sym",
+]
 
 [[package]]
 name = "spin-parser"

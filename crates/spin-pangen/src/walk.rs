@@ -1,81 +1,122 @@
-//! A generic predicate walker over the statement/expression AST. Used to compute
-//! pangen analysis flags by scanning a process body for any expression matching a
-//! predicate (e.g. `runstmnts` = "any `run` expression", and later `timeout` /
-//! remote-ref scans).
+//! A generic visitor over the statement/expression AST. Used to compute pangen
+//! analysis flags by visiting every expression in a process body (e.g.
+//! `runstmnts`, `Etimeouts`, `has_enabled`).
+//!
+//! NB: `ltl { }` formulas are kept as raw text in the AST (not parsed into
+//! `Expr`), so expressions appearing *only* inside ltl claims (e.g. a remote ref
+//! in a formula) are not visited here. C counts those too; the affected flags are
+//! handled when the ltl renderer lands (8.I0).
 
 use spin_ast::{Expr, ForRange, RecvArg, Sequence, StepKind, Stmt, VarRef};
 
-/// True if any expression reachable from `seq` satisfies `pred`.
-pub fn seq_any(seq: &Sequence, pred: &impl Fn(&Expr) -> bool) -> bool {
-    seq.0.iter().any(|step| match &step.kind {
-        StepKind::Stmt(s) => stmt_any(s, pred),
-        StepKind::Decl(_) | StepKind::Xu { .. } => false,
-    })
+/// Call `visit` on every expression reachable from `seq` (pre-order).
+pub fn seq_visit(seq: &Sequence, visit: &mut impl FnMut(&Expr)) {
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            stmt_visit(s, visit);
+        }
+    }
 }
 
-fn stmt_any(s: &Stmt, pred: &impl Fn(&Expr) -> bool) -> bool {
+fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match s {
-        Stmt::Assign(v, e) => vref_any(v, pred) || expr_any(e, pred),
-        Stmt::Incr(v) | Stmt::Decr(v) => vref_any(v, pred),
+        Stmt::Assign(v, e) => {
+            vref_visit(v, visit);
+            expr_visit(e, visit);
+        }
+        Stmt::Incr(v) | Stmt::Decr(v) => vref_visit(v, visit),
         Stmt::Send { chan, args, .. } => {
-            vref_any(chan, pred) || args.iter().any(|a| expr_any(a, pred))
+            vref_visit(chan, visit);
+            args.iter().for_each(|a| expr_visit(a, visit));
         }
         Stmt::Recv { chan, args, .. } => {
-            vref_any(chan, pred) || args.iter().any(|a| rarg_any(a, pred))
+            vref_visit(chan, visit);
+            args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_any(e, pred),
-        Stmt::Print { args, .. } => args.iter().any(|a| expr_any(a, pred)),
-        Stmt::SetPriority(a, b) => expr_any(a, pred) || expr_any(b, pred),
-        Stmt::Else | Stmt::Break | Stmt::Goto(_) => false,
-        Stmt::Label { body, .. } => body.as_deref().is_some_and(|b| stmt_any(b, pred)),
-        Stmt::InlineCall { args, .. } => args.iter().any(|a| expr_any(a, pred)),
-        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().any(|o| seq_any(o, pred)),
-        Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => seq_any(seq, pred),
-        Stmt::Unless { body, escape } => stmt_any(body, pred) || stmt_any(escape, pred),
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_visit(e, visit),
+        Stmt::Print { args, .. } => args.iter().for_each(|a| expr_visit(a, visit)),
+        Stmt::SetPriority(a, b) => {
+            expr_visit(a, visit);
+            expr_visit(b, visit);
+        }
+        Stmt::Else | Stmt::Break | Stmt::Goto(_) => {}
+        Stmt::Label { body, .. } => {
+            if let Some(b) = body {
+                stmt_visit(b, visit);
+            }
+        }
+        Stmt::InlineCall { args, .. } => args.iter().for_each(|a| expr_visit(a, visit)),
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| seq_visit(o, visit)),
+        Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+            seq_visit(seq, visit)
+        }
+        Stmt::Unless { body, escape } => {
+            stmt_visit(body, visit);
+            stmt_visit(escape, visit);
+        }
         Stmt::For { var, range, body } => {
-            vref_any(var, pred)
-                || match range {
-                    ForRange::Range(a, b) => expr_any(a, pred) || expr_any(b, pred),
-                    ForRange::In(v) => vref_any(v, pred),
+            vref_visit(var, visit);
+            match range {
+                ForRange::Range(a, b) => {
+                    expr_visit(a, visit);
+                    expr_visit(b, visit);
                 }
-                || seq_any(body, pred)
+                ForRange::In(v) => vref_visit(v, visit),
+            }
+            seq_visit(body, visit);
         }
         Stmt::Select { var, from, to } => {
-            vref_any(var, pred) || expr_any(from, pred) || expr_any(to, pred)
+            vref_visit(var, visit);
+            expr_visit(from, visit);
+            expr_visit(to, visit);
         }
     }
 }
 
-fn expr_any(e: &Expr, pred: &impl Fn(&Expr) -> bool) -> bool {
-    if pred(e) {
-        return true;
-    }
+fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
+    visit(e);
     match e {
-        Expr::Bin(_, l, r) => expr_any(l, pred) || expr_any(r, pred),
+        Expr::Bin(_, l, r) => {
+            expr_visit(l, visit);
+            expr_visit(r, visit);
+        }
         Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
-            expr_any(x, pred)
+            expr_visit(x, visit)
         }
-        Expr::Cond(a, b, c) => expr_any(a, pred) || expr_any(b, pred) || expr_any(c, pred),
-        Expr::Len(v) | Expr::Probe(_, v) => vref_any(v, pred),
-        Expr::Run { args, .. } => args.iter().any(|a| expr_any(a, pred)),
+        Expr::Cond(a, b, c) => {
+            expr_visit(a, visit);
+            expr_visit(b, visit);
+            expr_visit(c, visit);
+        }
+        Expr::Len(v) | Expr::Probe(_, v) => vref_visit(v, visit),
+        Expr::Run { args, .. } => args.iter().for_each(|a| expr_visit(a, visit)),
         Expr::Recv { chan, args, .. } => {
-            vref_any(chan, pred) || args.iter().any(|a| rarg_any(a, pred))
+            vref_visit(chan, visit);
+            args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Expr::RemoteLabel { index, .. } => index.as_deref().is_some_and(|i| expr_any(i, pred)),
-        Expr::Var(v) => vref_any(v, pred),
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => false,
+        Expr::RemoteLabel { index, .. } => {
+            if let Some(i) = index {
+                expr_visit(i, visit);
+            }
+        }
+        Expr::Var(v) => vref_visit(v, visit),
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
     }
 }
 
-fn vref_any(v: &VarRef, pred: &impl Fn(&Expr) -> bool) -> bool {
-    v.index.as_deref().is_some_and(|i| expr_any(i, pred))
-        || v.field.as_deref().is_some_and(|f| vref_any(f, pred))
+fn vref_visit(v: &VarRef, visit: &mut impl FnMut(&Expr)) {
+    if let Some(i) = &v.index {
+        expr_visit(i, visit);
+    }
+    if let Some(f) = &v.field {
+        vref_visit(f, visit);
+    }
 }
 
-fn rarg_any(a: &RecvArg, pred: &impl Fn(&Expr) -> bool) -> bool {
+fn rarg_visit(a: &RecvArg, visit: &mut impl FnMut(&Expr)) {
     match a {
-        RecvArg::Eval(e) => expr_any(e, pred),
-        RecvArg::Var(v) => vref_any(v, pred),
-        RecvArg::Const(_) => false,
+        RecvArg::Eval(e) => expr_visit(e, visit),
+        RecvArg::Var(v) => vref_visit(v, visit),
+        RecvArg::Const(_) => {}
     }
 }

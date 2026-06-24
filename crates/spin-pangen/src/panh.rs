@@ -246,8 +246,18 @@ pub fn preamble(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
     // NOCLAIM/NP shim (pangen2.c:437-439).
     b.extend_from_slice(b"#if defined(NOCLAIM) && defined(NP)\n\t#undef NOCLAIM\n#endif\n");
 
-    // NOTE: the claim (`NCLAIMS`/claim `VERI`, pangen2.c:440-448) and event-trace
-    // (`EVENT_TRACE`, 449-455) `#define`s land with claim/ltl support (8.I0/8.E17).
+    // Claim block (pangen2.c:440-448): emitted whenever a never/ltl claim exists.
+    // claimnr = process index of the default (last-declared) claim.
+    if f.has_claim {
+        b.extend_from_slice(b"#ifndef NOCLAIM\n");
+        b.extend_from_slice(format!("\t#define NCLAIMS\t{}\n", f.nclaims).as_bytes());
+        b.extend_from_slice(b"\t#ifndef NP\n");
+        b.extend_from_slice(format!("\t\t#define VERI\t{}\n", f.claimnr).as_bytes());
+        b.extend_from_slice(b"\t#endif\n#endif\n");
+    }
+
+    // NOTE: the event-trace `#define`s (`EVENT_TRACE`/`endevent`/`NEGATED_TRACE`,
+    // pangen2.c:449-455) land with trace/notrace support (8.E17).
 
     // --- S_F_MAP typedef (pangen2.c:457-459); leading blank line ---
     b.extend_from_slice(

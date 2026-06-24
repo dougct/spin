@@ -9,9 +9,14 @@
 use std::fs;
 use std::path::Path;
 
-// Models whose H1-H4 prefix matches today (no unimplemented feature flag).
-// Raised as later steps add ETIM/REM_REFS/HAS_LTL/claims/etc.
-const FLOOR: usize = 49;
+// Models whose H1-H4 prefix matches today. The 10 that still diverge need a flag
+// that depends on deferred work:
+//   * 8 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS counting the
+//     `proc@label` refs inside their `ltl` formulas, which the AST keeps as raw
+//     text -> completed with the ltl renderer (8.I0).
+//   * 2 (priorities, rtos1): HAS_PRIORITY (multi-source count) -> a focused step.
+//   * 1 (leader_trace): EVENT_TRACE -> trace/notrace support (8.E17).
+const FLOOR: usize = 68;
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -30,6 +35,7 @@ fn panh_preamble_is_golden_prefix_ratchet() {
 
     let mut total = 0;
     let mut ok = 0;
+    let mut misses: Vec<String> = Vec::new();
     let mut first_miss: Option<String> = None;
 
     for line in manifest.lines() {
@@ -64,7 +70,10 @@ fn panh_preamble_is_golden_prefix_ratchet() {
 
         if golden.starts_with(&pan.pan_h) {
             ok += 1;
-        } else if first_miss.is_none() {
+        } else {
+            misses.push(base.to_string());
+        }
+        if !golden.starts_with(&pan.pan_h) && first_miss.is_none() {
             // Locate the first differing byte for a useful hint.
             let n = pan
                 .pan_h
@@ -86,6 +95,9 @@ fn panh_preamble_is_golden_prefix_ratchet() {
     }
 
     eprintln!("pan.h H1-H4 prefix: {ok}/{total} match");
+    if !misses.is_empty() {
+        eprintln!("misses: {misses:?}");
+    }
     if let Some(m) = &first_miss {
         eprintln!("{m}");
     }

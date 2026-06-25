@@ -147,13 +147,29 @@ impl CaseBackup {
 
     /// ` = trpt->bup.oval` (scalar) or ` = trpt->bup.ovals[i]` (merged), consuming
     /// one `multi_oval` slot. The restore suffix shared by `undostmnt` ASGN and the
-    /// dead-after-read undo.
+    /// dead-after-read undo — a faithful port of the **ASGN** undo (`pangen4.c:163`:
+    /// `multi_oval--; ovals[multi_oval-1]`, descending). Recv undo is different — see
+    /// [`CaseBackup::multi_oval`]/[`CaseBackup::recv_consume`].
     pub(crate) fn bup_restore_suffix(&mut self, b: &mut Vec<u8>) {
         b.extend_from_slice(b" = trpt->bup.oval");
         if self.multi_oval > 0 {
             self.multi_oval -= 1;
             write!(b, "s[{}]", self.multi_oval - 1).unwrap();
         }
+    }
+
+    /// Current `multi_oval` (0 = scalar `bup.oval`, >0 = `bup.ovals[]`). The recv
+    /// undo restores from an **ascending** cursor `jj = multi_oval - ii - 1` rather
+    /// than the descending [`CaseBackup::bup_restore_suffix`] (`pangen4.c:127-150`),
+    /// so it reads `multi_oval` directly instead of decrementing per var.
+    pub(crate) fn multi_oval(&self) -> i32 {
+        self.multi_oval
+    }
+
+    /// `multi_oval -= ii` (`pangen4.c:150`): the recv undo consumes all `ii` of its
+    /// backup slots in one bulk step after restoring them in source order.
+    pub(crate) fn recv_consume(&mut self, ii: i32) {
+        self.multi_oval -= ii;
     }
 }
 
@@ -642,15 +658,28 @@ impl<'a> PutCtx<'a> {
                         write!(b, ", {fully});\n\t\t").unwrap();
                     }
                 }
+                // Restore each store var (pangen4.c:127-150). Unlike ASGN's
+                // descending `bup_restore_suffix`, recv uses an **ascending** cursor
+                // `jj = multi_oval - ii - 1` (`ii` = number of store vars) — reading
+                // `bup.ovals[jj]` in source order so x/y land in the same slots the
+                // forward `bup_target` wrote — then a single bulk `multi_oval -= ii`.
+                let ii = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count() as i32;
+                let mo = bup.multi_oval();
+                let mut jj = mo - ii - 1;
                 for a in args {
                     if let RecvArg::Var(v) = a {
                         self.nocast = true;
                         self.read_var(b, v);
                         self.nocast = false;
-                        bup.bup_restore_suffix(b);
+                        b.extend_from_slice(b" = trpt->bup.oval");
+                        if mo > 0 {
+                            write!(b, "s[{jj}]").unwrap();
+                            jj += 1;
+                        }
                         b.extend_from_slice(b";\n\t\t");
                     }
                 }
+                bup.recv_consume(ii);
             }
             // 'c' guard / assert: `check_proc(lft)` — emit a `delproc`/`p_restor` for
             // any `run`/`@` the expression contains (pangen4.c:170/191).
@@ -972,6 +1001,56 @@ mod tests {
         assert!(out.contains("char simtmp[32];"));
         // valTpe: 2 + DELTA(500) + getNid(inp=1) = 503.
         assert_eq!(ctx.valtpe(&ElNode::Stmt(recv)), 503);
+    }
+
+    // A1 (review Critical): a two-store-var recv `c?x,y` in a *merged* case must
+    // restore from ascending `bup.ovals[]` slots in source order — x from the slot
+    // the forward backup wrote x into, y from y's — matching pangen4.c:127-150. The
+    // old code reused the descending ASGN restore, swapping x/y. (Latent in the
+    // corpus today: multi-store recv is otherwise gated, so this unit test is the
+    // gate.)
+    #[test]
+    fn recv_multi_field_undo_restores_in_source_order() {
+        let src = "chan c = [2] of { int, int };\nproctype P() { int x, y; c?x,y }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
+        let recv = Stmt::Recv {
+            chan: var("c"),
+            args: vec![RecvArg::Var(var("x")), RecvArg::Var(var("y"))],
+            random: false,
+            poll: false,
+        };
+        // Merged case: two backups -> `bup.ovals[]`.
+        let mut bup = CaseBackup::default();
+        bup.begin_case(2);
+        // Forward writes x -> ovals[0], y -> ovals[1].
+        let mut fwd = Vec::new();
+        ctx.stmt(&mut fwd, &mut bup, &recv);
+        let fwd = String::from_utf8(fwd).unwrap();
+        assert!(
+            fwd.contains("(trpt+1)->bup.ovals[0] = ((P0 *)_this)->x;"),
+            "forward x backup: {fwd}"
+        );
+        assert!(
+            fwd.contains("(trpt+1)->bup.ovals[1] = ((P0 *)_this)->y;"),
+            "forward y backup: {fwd}"
+        );
+        // Undo must restore x from ovals[0] and y from ovals[1] (ascending), not
+        // swapped.
+        let mut undo = Vec::new();
+        ctx.undostmnt(&mut undo, &mut bup, &recv);
+        let undo = String::from_utf8(undo).unwrap();
+        assert!(
+            undo.contains("((P0 *)_this)->x = trpt->bup.ovals[0];"),
+            "undo x: {undo}"
+        );
+        assert!(
+            undo.contains("((P0 *)_this)->y = trpt->bup.ovals[1];"),
+            "undo y: {undo}"
+        );
     }
 
     #[test]

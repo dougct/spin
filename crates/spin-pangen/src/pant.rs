@@ -17,8 +17,9 @@
 //! elements use the predefined moves 1/2 — see [`generic_casenr`]), the `_pid`/`_p`/
 //! `_priority` predef locals, and **`if`/`do` branches** (the recursive [`Walk::put_seq`]
 //! with `DONE` tracking + multi-edge [`Walk::put_branch`] + `huntele`, and `incr`/
-//! `decr`). Enough for hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b, ex_1a, ex_4.
-//! Atomic/d_step, `unless`, never-claims, and channel ops still bail.
+//! `decr`), and **`assert`** (`spin_assert(...)`). Enough for 16 models (the leaf,
+//! merge, branch, and assert subset). Atomic/d_step, `unless`, never-claims, and
+//! channel ops still bail.
 
 use std::collections::HashMap;
 
@@ -99,6 +100,8 @@ fn stmt_supported(s: &Stmt) -> bool {
         // `i++`/`i--` are rendered as `i = (i ± 1)`.
         Stmt::Incr(v) | Stmt::Decr(v) => varref_supported(v),
         Stmt::Print { args, .. } => args.iter().all(expr_supported),
+        // assert renders its expr (`spin_assert(...)`).
+        Stmt::Assert(e) => expr_supported(e),
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
         // to `ElNode::Goto`, so they don't appear here.)
         Stmt::Else => true,
@@ -730,6 +733,12 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             crate::comment::comwork(b, &Expr::Var(v.clone()));
             b.extend_from_slice(b" = ");
             crate::comment::comwork(b, &crate::putstmnt::incr_rhs(v, add));
+        }
+        // assert: `assert(<terse-expr>)` (pangen3.c:515).
+        ElNode::Stmt(Stmt::Assert(e)) => {
+            b.extend_from_slice(b"assert(");
+            crate::comment::comwork(b, e);
+            b.push(b')');
         }
         ElNode::Stmt(Stmt::Else) => b.extend_from_slice(b"else"),
         // Branch / control elements (pangen3.c:517-527).

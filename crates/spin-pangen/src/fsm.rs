@@ -342,6 +342,8 @@ fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseV
             }
         }
         Stmt::Printm(e) => ana_expr(syms, ctx, e, RVAL, val),
+        // assert reads its expression (pangen5.c ana_stmnt ASSERT -> RVAL).
+        Stmt::Assert(e) => ana_expr(syms, ctx, e, RVAL, val),
         // else/goto/break/'.'/@ etc. -> no variables.
         _ => {}
     }

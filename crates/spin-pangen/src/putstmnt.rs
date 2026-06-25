@@ -378,6 +378,17 @@ impl<'a> PutCtx<'a> {
             // `i++`/`i--` are parsed as `i = (i ± 1)` (spin.y:664-679).
             Stmt::Incr(v) => self.asgn(b, bup, v, &incr_rhs(v, true)),
             Stmt::Decr(v) => self.asgn(b, bup, v, &incr_rhs(v, false)),
+            // assert: `spin_assert(<exec>, "<terse>", II, tt, t)` (pangen2.c:3278).
+            Stmt::Assert(e) => {
+                if self.tst_only {
+                    b.extend_from_slice(b"if (TstOnly) return 1; /* T7 */\n\t\t");
+                }
+                b.extend_from_slice(b"spin_assert(");
+                self.expr(b, e);
+                b.extend_from_slice(b", \"");
+                crate::comment::comwork(b, e);
+                b.extend_from_slice(b"\", II, tt, t)");
+            }
             // printf: `Printf("fmt", args...)`.
             Stmt::Print { fmt, args } => {
                 if self.tst_only {
@@ -448,9 +459,9 @@ impl<'a> PutCtx<'a> {
                 self.nocast = false;
                 bup.bup_restore_suffix(b);
             }
-            // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
-            // `run`/`@` the guard expression contains (pangen4.c:170).
-            Stmt::Expr(e) => self.check_proc(b, e),
+            // 'c' guard / assert: `check_proc(lft)` — emit a `delproc`/`p_restor` for
+            // any `run`/`@` the expression contains (pangen4.c:170/191).
+            Stmt::Expr(e) | Stmt::Assert(e) => self.check_proc(b, e),
             _ => {}
         }
     }
@@ -706,6 +717,26 @@ mod tests {
         assert!(assign
             .expect("assign element")
             .contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
+    }
+
+    #[test]
+    fn assert_renders_spin_assert_with_exec_and_terse() {
+        // ex_3c case 13: `spin_assert((((int)now.cnt)==1), "(cnt==1)", II, tt, t)`
+        // — global byte `cnt` reads with `(int)`, then the terse echo string.
+        let src = "byte cnt;\ninit { assert(cnt == 1) }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
+        let mut bup = CaseBackup::default();
+        let assert = Stmt::Assert(Box::new(eq(Expr::Var(var("cnt")), Expr::Const(1))));
+        let mut b = Vec::new();
+        ctx.stmt(&mut b, &mut bup, &assert);
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "spin_assert((((int)now.cnt)==1), \"(cnt==1)\", II, tt, t)"
+        );
     }
 
     #[test]

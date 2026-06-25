@@ -78,6 +78,8 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
         // PRINT / PRINTM: any global arg.
         Stmt::Print { args, .. } => args.iter().any(|a| has_global_expr(syms, ctx, a)),
         Stmt::Printm(e) => has_global_expr(syms, ctx, e),
+        // ASSERT: has_global(lft).
+        Stmt::Assert(e) => has_global_expr(syms, ctx, e),
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,

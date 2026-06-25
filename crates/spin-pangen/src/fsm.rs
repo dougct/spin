@@ -8,12 +8,12 @@
 //! (locals that die at the step, so the verifier resets them to 0 with a backup —
 //! the state-space compression that makes merged cases look the way they do).
 //!
-//! Scope: the FSM is built for the **leaf-linear** proctypes the walker emits
-//! (one outgoing edge per state); branches/atomic/unless bail before analysis runs
-//! ([`crate::pant::node_supported`]), so the multi-edge cases of the C algorithm
-//! (`v->nxt` alternatives, escapes) are modelled but unexercised. `has_lab` /
-//! `CHECK2` (labels, remote refs) are not yet tracked — no in-scope merge model
-//! uses them.
+//! Scope: `build_fsm`/`ana_seq` is recursive and `DONE`-tracked (like C's
+//! `ana_seq`), so branch option bodies and `do` loop-backs are covered — a branch
+//! state fans out one edge per live option, a leaf takes a single `huntele` edge.
+//! `unless` escapes are modelled but unexercised (gated out of the walker); `has_lab`
+//! / `CHECK2` (labels, remote refs) are not yet tracked — no in-scope model uses
+//! them.
 
 use std::collections::HashMap;
 
@@ -121,21 +121,83 @@ impl MergeFacts {
     }
 }
 
-/// The first real element of a sequence, skipping leading `.` joins (`huntstart`).
+/// The first real element of a proctype body (`huntstart` on its first element).
 fn hunt_start(g: &FlowGraph, body: SeqId) -> Option<ElId> {
-    let mut cur = g.seq(body).frst;
-    while let Some(eid) = cur {
-        if !matches!(g.el(eid).node, ElNode::Nop) {
-            return Some(eid);
-        }
-        cur = g.el(eid).nxt;
-    }
-    None
+    g.seq(body).frst.map(|f| huntstart(g, f))
 }
 
-/// Build the per-proctype FSM (`ana_seq` + `FSM_EDGE` + `ana_stmnt`). For the
-/// leaf-linear proctypes the walker emits, each element is a state with a single
-/// outgoing edge to its successor (or to its `goto` target, or 0 at the end).
+/// `huntstart` (pangen1.c:1207): skip leading `.` joins (`Nop` with a successor) and
+/// dive into `unless` bodies to find the real first element. A `do` break-target
+/// (`Break`) is NOT skipped (C skips `'.'` but not `BREAK`).
+pub(crate) fn huntstart(g: &FlowGraph, f: ElId) -> ElId {
+    let mut e = f;
+    for _ in 0..200 {
+        let prev = e;
+        match &g.el(e).node {
+            ElNode::Nop if g.el(e).nxt.is_some() => e = g.el(e).nxt.unwrap(),
+            ElNode::Unless { normal, .. } => {
+                if let Some(fr) = g.seq(*normal).frst {
+                    e = fr;
+                }
+            }
+            _ => {}
+        }
+        if e == prev {
+            break;
+        }
+    }
+    e
+}
+
+/// `huntele` (pangen1.c:1229): follow `goto`/`.`/`break` chains to the next real
+/// executable element (the edge target). Stops at `stopat` (a seqno, or -1 = none),
+/// at an atomic boundary when `o & ATOM`, or at a leaf/branch/atomic/stop element.
+pub(crate) fn huntele(g: &FlowGraph, f: ElId, o: u32, stopat: i32) -> ElId {
+    let mut e = f;
+    for _ in 0..500 {
+        if g.el(e).seqno == stopat {
+            break;
+        }
+        let next = match &g.el(e).node {
+            // a `goto`/`break` statement: follow its resolved label target.
+            ElNode::Goto {
+                target: Some(t), ..
+            } => *t,
+            ElNode::Goto { target: None, .. } => return e,
+            // `.` join and the `do` break-target both follow `nxt`.
+            ElNode::Nop | ElNode::Break => match g.el(e).nxt {
+                Some(n) => n,
+                None => return e,
+            },
+            ElNode::Unless { normal, .. } => {
+                return match g.seq(*normal).frst {
+                    Some(fr) => huntele(g, fr, o, stopat),
+                    None => e,
+                };
+            }
+            // leaf / branch / seq-wrapper / stop are real stopping points.
+            _ => return e,
+        };
+        if (o & ATOM != 0) && (g.el(next).status & ATOM == 0) {
+            return e;
+        }
+        e = next;
+    }
+    e
+}
+
+/// An option whose guard is a constant-false `(0)` with no escape — C skips the FSM
+/// edge to it (`ana_seq` dead-link check, mirrored in `put_seq`).
+fn is_dead_link(g: &FlowGraph, gel: ElId) -> bool {
+    let e = g.el(gel);
+    e.esc.is_empty()
+        && matches!(&e.node, ElNode::Stmt(Stmt::Expr(c)) if matches!(**c, Expr::Const(0)))
+}
+
+/// Build the per-proctype FSM (`ana_seq` + `FSM_EDGE` + `ana_stmnt`): a recursive,
+/// `DONE`-tracked walk so branch option bodies and `do` loop-backs are covered. A
+/// branch state has one edge per (live) option; a leaf has one edge to its
+/// `huntele` successor.
 fn build_fsm(
     g: &FlowGraph,
     syms: &SymbolTable,
@@ -143,29 +205,8 @@ fn build_fsm(
     body: SeqId,
 ) -> HashMap<i32, FsmState> {
     let mut fsm: HashMap<i32, FsmState> = HashMap::new();
-    let mut cur = g.seq(body).frst;
-    while let Some(eid) = cur {
-        let e = g.el(eid);
-        let to = match &e.node {
-            ElNode::Goto {
-                target: Some(t), ..
-            } => g.el(*t).seqno,
-            _ => e.nxt.map(|n| g.el(n).seqno).unwrap_or(0),
-        };
-        let mut val = [Vec::new(), Vec::new()];
-        if let ElNode::Stmt(s) = &e.node {
-            ana_stmt(syms, ctx, s, &mut val);
-        }
-        fsm.insert(
-            e.seqno,
-            FsmState {
-                edges: vec![Edge { to, step: eid, val }],
-                incoming: 0,
-                seen: false,
-            },
-        );
-        cur = e.nxt;
-    }
+    let mut done: std::collections::HashSet<ElId> = std::collections::HashSet::new();
+    ana_seq(g, syms, ctx, body, &mut fsm, &mut done);
     // incoming counts (`mkstate(to)->in++`).
     let tos: Vec<i32> = fsm
         .values()
@@ -179,6 +220,106 @@ fn build_fsm(
         }
     }
     fsm
+}
+
+/// `ana_seq` (pangen5.c:810): walk a sequence (frst→nxt, stop after `last`, skip
+/// `DONE`), emitting FSM states/edges. Branch nodes fan out one edge per option
+/// (then recurse the options); leaves/`goto` take a single `huntele` edge.
+fn ana_seq(
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    seq: SeqId,
+    fsm: &mut HashMap<i32, FsmState>,
+    done: &mut std::collections::HashSet<ElId>,
+) {
+    let last = g.seq(seq).last;
+    let mut cur = g.seq(seq).frst;
+    while let Some(eid) = cur {
+        if done.contains(&eid) {
+            if Some(eid) == last {
+                break;
+            }
+            cur = g.el(eid).nxt;
+            continue;
+        }
+        done.insert(eid);
+        let e = g.el(eid);
+        let from = e.seqno;
+
+        match &e.node {
+            ElNode::Unless { normal, .. } => {
+                ana_seq(g, syms, ctx, *normal, fsm, done);
+            }
+            ElNode::Branch { options, .. } => {
+                let mut edges = Vec::new();
+                for &os in options {
+                    if let Some(f) = g.seq(os).frst {
+                        let gel = huntstart(g, f);
+                        if !is_dead_link(g, gel) {
+                            edges.push(Edge {
+                                to: g.el(gel).seqno,
+                                step: eid,
+                                val: [Vec::new(), Vec::new()],
+                            });
+                        }
+                    }
+                }
+                fsm.insert(from, mkstate(edges));
+                for &os in options {
+                    ana_seq(g, syms, ctx, os, fsm, done);
+                }
+            }
+            ElNode::Seq { body, .. } => {
+                // atomic/d_step/{}: edge to the body's start, then recurse the body.
+                let to = g
+                    .seq(*body)
+                    .frst
+                    .map(|f| g.el(huntele(g, huntstart(g, f), e.status, -1)).seqno)
+                    .unwrap_or(0);
+                fsm.insert(
+                    from,
+                    mkstate(vec![Edge {
+                        to,
+                        step: eid,
+                        val: [Vec::new(), Vec::new()],
+                    }]),
+                );
+                ana_seq(g, syms, ctx, *body, fsm, done);
+            }
+            _ => {
+                // leaf / goto / break / nop / stop: one edge to the huntele target.
+                let to = match &e.node {
+                    ElNode::Goto {
+                        target: Some(t), ..
+                    } => g.el(huntele(g, *t, e.status, -1)).seqno,
+                    ElNode::Goto { target: None, .. } => 0,
+                    _ => e
+                        .nxt
+                        .map(|n| g.el(huntele(g, n, e.status, -1)).seqno)
+                        .unwrap_or(0),
+                };
+                let mut val = [Vec::new(), Vec::new()];
+                if let ElNode::Stmt(s) = &e.node {
+                    ana_stmt(syms, ctx, s, &mut val);
+                }
+                fsm.insert(from, mkstate(vec![Edge { to, step: eid, val }]));
+            }
+        }
+
+        if Some(eid) == last {
+            break;
+        }
+        cur = g.el(eid).nxt;
+    }
+}
+
+fn mkstate(edges: Vec<Edge>) -> FsmState {
+    FsmState {
+        edges,
+        incoming: 0,
+        seen: false,
+    }
 }
 
 // ---- ana_stmnt / ana_var: read/write variable classification ----

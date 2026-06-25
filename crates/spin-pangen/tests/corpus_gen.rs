@@ -34,7 +34,11 @@ const FLOOR_PAN_H: usize = 0;
 // ex_5 (full pan.t/m/b) + priorities (pan.t only — its pan.m/pan.b need `priority`
 // on run, 8.E9). d_step still bails (needs `putcode`); sort/pathfinder emit-but-
 // diverge (atomic interacting with goto/break/merge).
-const FLOOR_PAN_T: usize = 28;
+// #29 (pan.t) is sat (8.B, sub-issue #1): the case_cache `.`(Nop)/GOTO nominally-
+// unreachable special case now emits the real transition + `/* m: */`, so sat's
+// `.(goto)` join (seqno 12) matches. sort's `goto :b2` is also un-stubbed but sort
+// still diverges on XU (#3, Batch E); life still bails on d_step (Batch D).
+const FLOOR_PAN_T: usize = 29;
 const FLOOR_PAN_M: usize = 26;
 const FLOOR_PAN_B: usize = 27;
 const FLOOR_PAN_P: usize = 78;

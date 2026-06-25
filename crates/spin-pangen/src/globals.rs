@@ -87,21 +87,24 @@ impl ProcMeta {
 /// cannot carry initializers (spin.y:139), so only body declarations matter — but
 /// their names join the local set for the scalar-`NAME` test.
 fn proc_unsafe_flag(p: &Proctype) -> bool {
+    // Parameters are in scope before the body (their names count as local).
     let mut locals: HashSet<&str> = HashSet::new();
     for d in &p.params {
         for v in &d.vars {
             locals.insert(v.name.as_str());
         }
     }
-    walk_decls(&p.body, &mut |v| {
-        locals.insert(v.name.as_str());
-    });
-
+    // A single source-order pass (review A4): classify each initializer against the
+    // names declared *so far*, then add this declaration's own name — matching C,
+    // which sets `sym->context` at the declaration point (spin.y:133), so a NAME init
+    // is "local" only if the name was declared earlier. (A pre-pass over all body
+    // names would wrongly treat a forward reference as a safe local.)
     let mut has_ini = 0;
     walk_decls(&p.body, &mut |v| {
         if let Some(init) = &v.init {
             has_ini = init_class(init, &locals);
         }
+        locals.insert(v.name.as_str());
     });
     has_ini == 1
 }
@@ -324,6 +327,21 @@ mod tests {
             "proctype N() { if :: chan c = [1] of {int}; skip :: skip fi }\ninit { run N() }\n"
         )
         .proc_unsafe("N"));
+    }
+
+    // review A4: an initializer that references a name declared *later* is "possibly
+    // global" (has_ini=1 -> unsafe) — C classifies at declaration order, when the
+    // forward name has no `context` yet (spin.y:460). A pre-pass over all body names
+    // would wrongly treat `a` as a safe local. (Contrived; no corpus model.)
+    #[test]
+    fn forward_local_ref_in_init_is_unsafe() {
+        // `b = a` with `a` declared after -> unsafe; reverse order (`a` first) -> safe.
+        assert!(
+            meta("proctype F() { int b = a; int a; skip }\ninit { run F() }\n").proc_unsafe("F")
+        );
+        assert!(
+            !meta("proctype S() { int a; int b = a; skip }\ninit { run S() }\n").proc_unsafe("S")
+        );
     }
 
     // The wiring: `has_global` of a `run` guard element consults `proc_unsafe` —

@@ -647,6 +647,12 @@ impl Builder {
             if let Some(last) = self.g.seqs[os].last {
                 self.g.els[last].nxt = Some(target);
             }
+            // Freeze the option's true body end (before the join becomes its `last`)
+            // as `extent` — C's `h->this->extent`, the boundary the d_step `putCode`
+            // recursion stops at before emitting `goto <join>` (dstep.c:403). `extent`
+            // is read only by the d_step emitter and the unless path, never by the sim
+            // or the merge analysis, so this is codegen-only (spin-sim unaffected).
+            self.g.seqs[os].extent = self.g.seqs[os].last;
             self.g.seqs[os].last = Some(target);
         }
 

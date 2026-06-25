@@ -134,7 +134,11 @@ impl<'a> Dstep<'a> {
         // Exit-label for the d_step's successor (dstep.c:302-310).
         if let Some(n) = nxt {
             let ng = self.g.el(n).global;
-            if self.first_time(ng) && !self.done2.contains(&n) {
+            // C: FirstTime(nxt) && (!DONE2(nxt) || !D_ATOM(nxt)) (dstep.c:299-300).
+            // The body's D_ATOM-exit marks `nxt` DONE2, but it is outside the d_step
+            // (no D_ATOM), so the exit label is still emitted.
+            let n_in_dstep = self.g.el(n).status & spin_flow::D_ATOM != 0;
+            if self.first_time(ng) && (!self.done2.contains(&n) || !n_in_dstep) {
                 tm.extend_from_slice(format!("S_{ng:03}_0: /* 1 */\n").as_bytes());
                 self.done2.insert(n);
                 self.last_goto = false;

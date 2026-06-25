@@ -918,6 +918,94 @@ mod tests {
         }
     }
 
+    /// B.0 characterization: the merge-chain analysis already computes life's
+    /// `:init:` facts byte-correctly — *including* the goto/`.`/break control-flow
+    /// targets that sub-issue #1 was thought to break. Each `(seqno, merge_start,
+    /// merge)` below is hand-derived from the golden pan.t `/* m: a -> ms,m */`
+    /// annotations (pangen2.c:1949-1952); the symptom #1 fixes lives in the
+    /// `case_cache` *consumer* (pant.rs), not here. This guards the merge build
+    /// against regression while that consumer fix is in place.
+    #[test]
+    fn life_init_control_flow_merge_facts_match_golden() {
+        use std::path::Path;
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let model = format!("{root}/Examples/life.pml");
+        let pre = spin_lexer::preprocess(Path::new(&model), &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = globals::ProcMeta::build(&prog, &g);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, true);
+
+        let p = g.procs.iter().find(|p| p.name == ":init:").expect("init");
+        let mut seen = std::collections::HashSet::new();
+        let mut order = Vec::new();
+        collect(&g, p.body, &mut seen, &mut order);
+        let by_seqno: std::collections::HashMap<i32, ElId> =
+            order.iter().map(|&e| (g.el(e).seqno, e)).collect();
+
+        // (seqno, expected merge_start, expected merge) — the 8 elements whose golden
+        // pan.t line carries a `/* m: */` annotation, incl. `goto :b4`/`goto :b7`/
+        // `.(goto)` (the control-flow targets #1 claimed Rust drops).
+        let expected = [
+            (5, 12, 0),  // ((x<5)) guard opens chain -> 12
+            (11, 0, 18), // goto :b4 merged -> 18
+            (25, 39, 0), // ((x<5)) guard opens chain -> 39
+            (30, 0, 39), // printf("+") merged -> 39
+            (34, 0, 39), // .(goto) join merged -> 39
+            (32, 0, 39), // printf(".") merged -> 39
+            (37, 0, 46), // printf("|\n") merged -> 46
+            (38, 0, 46), // goto :b7 merged -> 46
+        ];
+        for (seqno, ms, m) in expected {
+            let eid = by_seqno[&seqno];
+            let f = mf.get(eid);
+            assert_eq!(
+                (f.merge_start, f.merge),
+                (ms, m),
+                "life :init: seqno {seqno} merge facts"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    fn collect(
+        g: &FlowGraph,
+        seq: SeqId,
+        seen: &mut std::collections::HashSet<ElId>,
+        order: &mut Vec<ElId>,
+    ) {
+        let mut cur = g.seq(seq).frst;
+        let last = g.seq(seq).last;
+        while let Some(eid) = cur {
+            if !seen.insert(eid) {
+                if Some(eid) == last {
+                    break;
+                }
+                cur = g.el(eid).nxt;
+                continue;
+            }
+            order.push(eid);
+            match &g.el(eid).node {
+                ElNode::Branch { options, .. } => {
+                    for &os in options {
+                        collect(g, os, seen, order);
+                    }
+                }
+                ElNode::Seq { body, .. } => collect(g, *body, seen, order),
+                ElNode::Unless { normal, escape } => {
+                    collect(g, *normal, seen, order);
+                    collect(g, *escape, seen, order);
+                }
+                _ => {}
+            }
+            if Some(eid) == last {
+                break;
+            }
+            cur = g.el(eid).nxt;
+        }
+    }
+
     #[test]
     fn provided_clause_disables_merger() {
         // merger=false -> no merge linkage is computed (D7b).

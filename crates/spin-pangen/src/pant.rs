@@ -525,6 +525,17 @@ impl Walk<'_> {
         // Nominally-unreachable merge-chain state (pangen2.c:1689-1708): a step merged
         // into its predecessor's case (`merge_mark`) or otherwise unreachable.
         if merge_mark > 0 || (self.merge.merger && m.merge_in == 0) {
+            // A `.`(Nop) or GOTO in this position still emits a REAL transition —
+            // the "mhs/pakula example" (pangen2.c:1700-1705): `casenr=1; j=a; goto
+            // haveit`. It emits only the settr opening `settr(Seqno,status&ATOM,a,1,0,"`
+            // (no pan.m/pan.b case) and returns to put_el, which appends the comment,
+            // the `/* m: */` annotation, and the `reached` line. Any other kind is
+            // truly unreachable and gets the `settr(0,...)` stub.
+            if matches!(&e.node, ElNode::Nop | ElNode::Goto { .. }) {
+                b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
+                b.tt.extend_from_slice(format!("settr({},{mark},{a},1,0,\"", e.global).as_bytes());
+                return false;
+            }
             b.tt.extend_from_slice(
                 format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
             );
@@ -1277,6 +1288,33 @@ mod tests {
             "branch g=1 inside marked atomic:\n{t}"
         );
         assert!(!t.contains("\"IF\", 0,"), "no branch g=0 expected:\n{t}");
+    }
+
+    // #1 / case_cache (pangen2.c:1689-1708): a nominally-unreachable `.`(Nop) or
+    // GOTO that carries a merge target is NOT emitted as the `settr(0,...)` stub —
+    // C special-cases it (`casenr=1; j=a; goto haveit`, the "mhs/pakula" example)
+    // to a REAL transition so its `/* m: */` annotation + `reached` line survive.
+    // `sat.pml` is the clean witness (its `.(goto)` join folds into the trailing
+    // assert chain: merge=14, merge_in=0). Before this fix the join was stubbed.
+    #[test]
+    fn nominally_unreachable_dot_join_emits_real_settr() {
+        use std::path::Path;
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let model = format!("{root}/Examples/sat.pml");
+        let pre = spin_lexer::preprocess(Path::new(&model), &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let pan = crate::generate(&prog, "sat.pml").expect("generate");
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        // The merged `.(goto)` join keeps its real transition + merge annotation.
+        assert!(
+            t.contains("settr(11,0,13,1,0,\".(goto)\", 0, 2, 0); /* m: 13 -> 0,14 */"),
+            "merged .(goto) join must be a real transition:\n{t}"
+        );
+        // ...and is never the unreachable stub.
+        assert!(
+            !t.contains("settr(0,0,0,0,0,\".(goto)\""),
+            "merged .(goto) join wrongly stubbed unreachable:\n{t}"
+        );
     }
 
     // Branch / control-element comments (pangen3.c:517-527) and the `i++`/`i--`

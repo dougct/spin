@@ -662,7 +662,7 @@ impl Walk<'_> {
         if ntarget != 0 {
             let mut f = eid;
             loop {
-                f = match next_el(self.g, f) {
+                f = match next_el(self.g, f, ntarget) {
                     Some(n) => n,
                     None => break,
                 };
@@ -792,7 +792,7 @@ impl Walk<'_> {
         fin: ElId,
         casenr: i32,
     ) {
-        let Some(f) = next_el(self.g, fin) else {
+        let Some(f) = next_el(self.g, fin, stopat) else {
             return;
         };
         let fm = self.merge.get(f);
@@ -854,13 +854,24 @@ fn child_seqs(node: &ElNode) -> Vec<SeqId> {
     }
 }
 
-/// The forward successor's element id: a `goto`'s target, else `nxt` (`None` at the
-/// end). Used to walk a merge chain.
-fn next_el(g: &FlowGraph, eid: ElId) -> Option<ElId> {
+/// The forward successor's element id when walking a merge chain toward `stopat`
+/// (the chain's `merge_start`/`merge` target). A `goto` follows its label target,
+/// then `huntele`s through any `.`/goto/break to `stopat` (so break-targets and
+/// join `.`s the chain passes through are skipped, not landed on) — C's `more:`
+/// walk shared by the merge loop, `nrhops`, and `lastfirst` (pangen2.c:1493-1500 /
+/// 1622-1629 / 1796-1801). A non-goto follows `nxt`.
+fn next_el(g: &FlowGraph, eid: ElId, stopat: i32) -> Option<ElId> {
     match &g.el(eid).node {
         ElNode::Goto {
             target: Some(t), ..
-        } => Some(*t),
+        } => {
+            let t = *t;
+            if g.el(t).seqno == stopat {
+                Some(t)
+            } else {
+                Some(crate::fsm::huntele(g, t, g.el(eid).status, stopat))
+            }
+        }
         _ => g.el(eid).nxt,
     }
 }
@@ -878,7 +889,7 @@ fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
     let mut f = eid;
     loop {
         cnt += nr_bup(&g.el(f).node, &merge.get(f).dead);
-        f = match next_el(g, f) {
+        f = match next_el(g, f, stopat) {
             Some(n) => n,
             None => break,
         };

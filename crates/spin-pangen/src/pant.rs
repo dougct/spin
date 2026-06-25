@@ -250,13 +250,18 @@ impl Walk<'_> {
         let tn = self.tn;
         let e = self.g.el(eid);
         let mark = e.status & ATOM;
-        // I_GLOB (remote refs) is gated out, so the branch head/option `g` flag is 0;
-        // the tpe fields inherit the passed-down Tt0/Tt1 (2/0 at top level, the
-        // atomic's TPE when nested in one — pangen2.c put_seq:2031,2064).
+        // Branch head/option `g` is the `I_GLOB` bit (pangen2.c:2030-2031,2061-2065).
+        // C's `mark_seq` sets `I_GLOB` on every element of a global-referencing
+        // atomic, including branch heads/options; we emulate that with the forced
+        // `AllGlobal` state (`set_all_global`). Outside such an atomic it is 0, so
+        // existing top-level branches are unchanged. (Remote-ref CHECK2 `I_GLOB`, and
+        // the head-vs-option distinction C draws for a non-uniform mark, await a real
+        // `mark_seq`/`I_GLOB` pass — review A2; the uniform stand-in suffices today.)
+        let glob = ctx.all_global() as i32;
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
         comment_node(&mut b.tt, &e.node); // "IF" / "DO"
-        b.tt.extend_from_slice(format!("\", 0, {tt0}, {tt1});\n").as_bytes());
+        b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
 
         let n = options.len();
         for (i, &os) in options.iter().enumerate() {
@@ -273,7 +278,7 @@ impl Walk<'_> {
             }
             b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
             comment_node(&mut b.tt, &e.node); // same "IF"/"DO" comment
-            b.tt.extend_from_slice(format!("\", 0, {tt0}, {tt1});\n").as_bytes());
+            b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
         }
 
         for &os in options {
@@ -1239,6 +1244,23 @@ mod tests {
             body: 0,
         };
         assert_eq!(comment(&block), "sub-sequence");
+    }
+
+    // review A2: an `atomic` that references a global and contains an inner `if`
+    // gets `mark_seq` — so the branch head + option `settr` carry g=1 (the I_GLOB
+    // stand-in via forced AllGlobal), not the previously hard-coded 0. Latent in the
+    // corpus (no passing model has this shape yet), so this is the gate.
+    #[test]
+    fn atomic_inner_branch_emits_global_flag() {
+        let src = "bool flag;\ninit { atomic { flag -> if :: flag -> skip :: else fi } }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        assert!(
+            t.contains("\"IF\", 1,"),
+            "branch g=1 inside marked atomic:\n{t}"
+        );
+        assert!(!t.contains("\"IF\", 0,"), "no branch g=0 expected:\n{t}");
     }
 
     // Branch / control-element comments (pangen3.c:517-527) and the `i++`/`i--`

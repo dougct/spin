@@ -225,6 +225,13 @@ impl<'a> PutCtx<'a> {
         std::mem::replace(&mut self.all_global, v)
     }
 
+    /// The current `AllGlobal` state — true inside a `mark_seq`-marked atomic (see
+    /// [`PutCtx::set_all_global`]). Branch heads/options have no `has_global` of their
+    /// own, so they read this as the `I_GLOB` stand-in for the `settr` `g` flag.
+    pub(crate) fn all_global(&self) -> bool {
+        self.all_global
+    }
+
     /// `has_global(e->n)` for this element in this proctype — the `settr` `g` flag.
     pub(crate) fn has_global(&self, node: &ElNode) -> bool {
         globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)

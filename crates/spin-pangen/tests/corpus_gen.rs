@@ -37,8 +37,11 @@ const FLOOR_PAN_H: usize = 0;
 // #29 (pan.t) is sat (8.B, sub-issue #1): the case_cache `.`(Nop)/GOTO nominally-
 // unreachable special case now emits the real transition + `/* m: */`, so sat's
 // `.(goto)` join (seqno 12) matches. sort's `goto :b2` is also un-stubbed but sort
-// still diverges on XU (#3, Batch E); life still bails on d_step (Batch D).
-const FLOOR_PAN_T: usize = 29;
+// still diverges on XU (#3, Batch E).
+// #30 (pan.t) is life (8.D0): restoring the d_step infrastructure (`put_dstep` +
+// the single `/*->*/` D_ATOM settr) makes life's pan.t byte-exact. life pan.m/pan.b
+// still diverge (case 21 merge-fold + case 26 putCode ordering, D.1).
+const FLOOR_PAN_T: usize = 30;
 const FLOOR_PAN_M: usize = 26;
 const FLOOR_PAN_B: usize = 27;
 const FLOOR_PAN_P: usize = 78;

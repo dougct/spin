@@ -8,18 +8,25 @@
 //! (plan D3), so one walk emits all three. Coverage grows one statement kind at a
 //! time; the walker **bails to empty** (emitting nothing) on any element kind it
 //! cannot yet render (see [`node_supported`]), so unfinished models stay at their
-//! `FLOOR_PAN_*` and never panic. Supported today: leaf statements (`printf`,
-//! `'c'` guards incl. `run`, `ASGN`) and the `@` end state, **including local-var
-//! `(cond) -> stmt` merge chains** (the FSM merger via [`crate::fsm`]: the
-//! `merge`/`dead` facts drive `case_cache`'s merge loop, `doforward`'s dead-var
-//! resets, and `lastfirst`/`dobackward`), the **generic-case routing** (`else`, a
-//! `'c'` skip/true `(1)` guard, and the `.`/`do`-break/`goto`/`break` control
-//! elements use the predefined moves 1/2 — see [`generic_casenr`]), the `_pid`/`_p`/
-//! `_priority` predef locals, and **`if`/`do` branches** (the recursive [`Walk::put_seq`]
-//! with `DONE` tracking + multi-edge [`Walk::put_branch`] + `huntele`, and `incr`/
-//! `decr`), **`assert`** (`spin_assert(...)`), and **async channel send** (`ch!val`
-//! → `q_full`/`qsend`/`unsend`). Enough for 17 models. Channel recv, channel-status
-//! guards, atomic/d_step, `unless`, and never-claims still bail.
+//! `FLOOR_PAN_*` and never panic.
+//!
+//! **Supported (byte-exact) today:** leaf statements (`printf`, `'c'` guards incl.
+//! `run`, `ASGN`/`incr`/`decr`, `assert` → `spin_assert(...)`) and the `@` end
+//! state; **local-var `(cond) -> stmt` merge chains** (the FSM merger via
+//! [`crate::fsm`]: `merge`/`dead` drive `case_cache`'s merge loop, `doforward`'s
+//! dead-var resets, and `lastfirst`/`dobackward`); the **generic-case routing**
+//! (`else`, a `'c'` skip/true `(1)` guard, and the `.`/`do`-break/`goto`/`break`
+//! control elements via the predefined moves 1/2 — see [`generic_casenr`]); the
+//! `_pid`/`_p`/`_priority` predef locals; **`if`/`do` branches** (recursive
+//! [`Walk::put_seq`] + multi-edge [`Walk::put_branch`] + `huntele` + `DONE`);
+//! **async channel send** (`ch!val` → `q_full`/`qsend`/`unsend`) and **async
+//! store-form recv** (`ch?var` → `q_len`/`qrecv`/`unrecv`); and **atomic / `{…}`
+//! blocks** ([`Walk::put_sub`]). Corpus floor: pan.t/m/b = 28/26/27.
+//!
+//! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP),
+//! channel-status guard expressions (`full`/`empty`/`len`), const/eval recv-match
+//! and the `_` sink, random/poll recv (`??`/`<…>`), rendezvous (`u_sync`),
+//! `unless`, and never-claims.
 
 use std::collections::HashMap;
 
@@ -355,6 +362,15 @@ impl Walk<'_> {
     /// through nested blocks and branch options) reference a global? `has_global` of a
     /// leaf catches direct refs; nested `Seq`/`Branch`/`Unless` recurse via their
     /// child sequences. (CHECK2 remote refs are not tracked — no in-scope model.)
+    ///
+    /// **Deferred (review A3):** C also marks an atomic global when a `goto` jumps out
+    /// of it (`pangen2.c:2207`, `seq_has_el`/`target`). That rule runs at `ana_src`
+    /// time on the *unlinked* graph; here `scan_seq` runs at generation time, after
+    /// spin-flow has linked the body's `last.nxt` to the post-atomic continuation, so
+    /// a faithful gen-time port needs care (a break/goto's resolved target escapes via
+    /// the link). No corpus atomic escapes via `goto`, so it is latent and left to the
+    /// atomic/d_step/merge sub-plan, which reworks the flow-analysis timing against the
+    /// `life` golden.
     fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
         let s = self.g.seq(seq);
         let last = s.last;

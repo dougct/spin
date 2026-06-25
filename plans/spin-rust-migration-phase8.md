@@ -57,8 +57,8 @@
 |---|---|---|
 | `pan.p` | **78/78** ✅ | invariant template (8.1b) |
 | `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
-| `pan.t` | **21/78** | leaf/merge/branch/assert (17) + channel send/recv (ex_1f, p104.1, …) |
-| `pan.m` | **23/78** | the 21 + p105.2/p108/p248 (match pan.m/pan.b; pan.t pending channel-status `tpe`) |
+| `pan.t` | **24/78** | leaf/merge/branch/assert (17) + channel send/recv (ex_1f, p104.1, …) + p105.2/p108/p248 (`run`-of-chan-init `proc_is_safe` settr `g` flag) |
+| `pan.m` | **23/78** | the 21 + p105.2/p108/p248 (now also match pan.t) |
 | `pan.b` | **24/78** | the 23 + sat.pml (backward moves match; pan.t/m diverge) |
 | `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
@@ -79,14 +79,26 @@ ex_3a, bakery). (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
 `6267faf` `put_seq` + incr/decr (phase 3a, 7→9: ex_1a/ex_4) · `adfb077` `has_lab` +
 if-join order (phase 3b, 9→10: loops) · `3cc4ab2` assert (10→16: +ex_3c, p116,
 p320, manna_pnueli, peterson, welfare) · `dea527c` channel async send (16→17:
-+ex_1f; spin-sym `Symbol.nid`, ModelFacts `mpars`/`u_async`/`u_sync`).
++ex_1f; spin-sym `Symbol.nid`, ModelFacts `mpars`/`u_async`/`u_sync`) · `10a7d58`
+channel async recv (17→21/23/24) · `dbb397e` `proc_is_safe` for `run` (21→24:
++p105.2/p108/p248; settr `g` flag via the target's `unsafe`/`has_ini` flag).
 
 **Channels (8.E10-E12) — in progress.** Send (ex_1f, `dea527c`) and async store-form
-recv (`10a7d58`, 17→21/23/24) done. Next sub-steps, in order: **channel-status
-guards** (`full`/`empty`/`nfull`/`nempty`/`len` in `'c'` conditions, feeding `Tpe`'s
-`hidden()` mixing logic — unblocks p105.2/p108/p248, which already match pan.m/pan.b),
-then **const/eval recv-match** + the `_` sink + multi-field/mtype message args, then
-rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll. `wordcount` matches pan.t
+recv (`10a7d58`, 17→21/23/24) done. **`proc_is_safe` for `run`** (pan.t 21→24:
+p105.2/p108/p248) landed: `has_global(run X)` (`pangen2.c:2253`) is the target
+proctype's `unsafe` flag (`spin.y:160`) — set when its body's last initializer is a
+channel/array init or a scalar init that may read a global. `fact`/`ack` declare a
+local `chan child = [1] of {…}`, so `run fact/ack(...)` is global and the settr `g`
+flag is 1. **NB — the empirical pan.t diff for these three was the `Global_ref`
+field, not the `tpe` this STATUS had guessed** (verified via per-line diff: tpe was
+already correct; only `g` was 0-vs-1). The same `has_global` is now threaded through
+the FSM merger (`eligible`/`canfill_in`) so the merge analysis and the settr flag
+agree, as in C (it was a no-op on the corpus — pan.m/pan.b unchanged). Remaining next
+sub-steps, in order: **channel-status guards** (`full`/`empty`/`nfull`/`nempty`/`len`
+in `'c'` conditions, feeding `Tpe`'s `hidden()` mixing logic — for OTHER models, e.g.
+ltl_example; 8.E12), then **const/eval recv-match** + the `_` sink + multi-field/mtype
+message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
+`wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
 **Remaining blockers (models still bailing, with overlap):** send 43 · recv 43 ·

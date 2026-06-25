@@ -10,17 +10,47 @@
 
 use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, UnOp, VarRef};
 
+/// How a bare variable name is rendered. `comwork` defaults to [`Plain`] (the
+/// name verbatim — the settr `"txt"` and ltl echo). `logval(...)` labels pass a
+/// `withprocname` styler (pangen2.c:3388) so that locals render `ctx:simplified`.
+pub trait NameStyle {
+    /// A name in base/operand position.
+    fn put(&self, b: &mut Vec<u8>, name: &str);
+    /// A name in struct-field position (after a `.`). C suppresses the procname
+    /// prefix here — `putname` recurses with `pre="."` and the prefix branch
+    /// requires `pre != "."` (pangen2.c:3388/3453) — but still terse-simplifies a
+    /// non-PREDEF field. Defaults to [`put`], which is correct for [`Plain`]
+    /// (verbatim in either position).
+    fn put_field(&self, b: &mut Vec<u8>, name: &str) {
+        self.put(b, name);
+    }
+}
+
+/// The default: emit the name verbatim (terse, no prefix, no simplify).
+pub struct Plain;
+impl NameStyle for Plain {
+    fn put(&self, b: &mut Vec<u8>, name: &str) {
+        b.extend_from_slice(name.as_bytes());
+    }
+}
+
 /// Render a ProMeLa expression into `b`, matching C `comwork` in terse mode.
 pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
+    comwork_styled(b, e, &Plain);
+}
+
+/// `comwork` with an explicit name-rendering policy (the `withprocname` hook used
+/// by `logval` labels).
+pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
     match e {
         Expr::Const(n) => b.extend_from_slice(n.to_string().as_bytes()),
         Expr::Mtype(name) => b.extend_from_slice(name.as_bytes()),
-        Expr::Var(v) => put_varref(b, v),
+        Expr::Var(v) => put_varref(b, v, style),
         Expr::Bin(op, l, r) => {
             b.push(b'(');
-            comwork(b, l);
+            comwork_styled(b, l, style);
             b.extend_from_slice(binop(*op).as_bytes());
-            comwork(b, r);
+            comwork_styled(b, r, style);
             b.push(b')');
         }
         Expr::Un(op, x) => {
@@ -29,7 +59,7 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
                 UnOp::Neg => b"-(",
                 UnOp::BitNot => b"~(",
             });
-            comwork(b, x);
+            comwork_styled(b, x, style);
             b.push(b')');
         }
         // A `proc[idx]@label` remote ref: C builds an EQ('p','q') node and
@@ -39,7 +69,7 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork(b, i);
+                comwork_styled(b, i, style);
                 b.push(b']');
             }
             b.push(b'@');
@@ -48,7 +78,7 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
         }
         Expr::Len(v) => {
             b.extend_from_slice(b"len(");
-            put_varref(b, v);
+            put_varref(b, v, style);
             b.push(b')');
         }
         Expr::Probe(kind, v) => {
@@ -58,29 +88,29 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
                 ProbeKind::Empty => b"empty(",
                 ProbeKind::Nempty => b"nempty(",
             });
-            put_varref(b, v);
+            put_varref(b, v, style);
             b.push(b')');
         }
         // Channel poll `ch?[args]` / `ch??[args]` (pangen3.c:387-394).
         Expr::Recv { chan, args, random } => {
-            put_varref(b, chan);
+            put_varref(b, chan, style);
             b.extend_from_slice(if *random { b"??[" } else { b"?[" });
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
                     b.push(b',');
                 }
-                rarg(b, a);
+                rarg(b, a, style);
             }
             b.push(b']');
         }
         // `( (c) -> (t) : (f) )` (pangen3.c:432-438).
         Expr::Cond(c, t, f) => {
             b.extend_from_slice(b"( (");
-            comwork(b, c);
+            comwork_styled(b, c, style);
             b.extend_from_slice(b") -> (");
-            comwork(b, t);
+            comwork_styled(b, t, style);
             b.extend_from_slice(b") : (");
-            comwork(b, f);
+            comwork_styled(b, f, style);
             b.extend_from_slice(b") )");
         }
         // `run name(args)` (pangen3.c:344-352). Not reachable from ltl, but kept
@@ -93,43 +123,56 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr) {
                 if i > 0 {
                     b.push(b',');
                 }
-                comwork(b, a);
+                comwork_styled(b, a, style);
             }
             b.push(b')');
         }
-        Expr::Enabled(x) => wrap(b, b"enabled(", x),
-        Expr::PcValue(x) => wrap(b, b"pc_value(", x),
-        Expr::GetPriority(x) => wrap(b, b"get_priority(", x),
+        Expr::Enabled(x) => wrap(b, b"enabled(", x, style),
+        Expr::PcValue(x) => wrap(b, b"pc_value(", x, style),
+        Expr::GetPriority(x) => wrap(b, b"get_priority(", x, style),
         Expr::Timeout => b.extend_from_slice(b"timeout"),
         Expr::Nonprogress => b.extend_from_slice(b"np_"),
     }
 }
 
-fn wrap(b: &mut Vec<u8>, pre: &[u8], x: &Expr) {
+fn wrap(b: &mut Vec<u8>, pre: &[u8], x: &Expr, style: &dyn NameStyle) {
     b.extend_from_slice(pre);
-    comwork(b, x);
+    comwork_styled(b, x, style);
     b.push(b')');
 }
 
-/// `putname` in terse mode (pangen2.c:3331): plain `name[index].field` — no
-/// `now.`/runtime prefix.
-fn put_varref(b: &mut Vec<u8>, v: &VarRef) {
-    b.extend_from_slice(v.name.as_bytes());
+/// `putname` in terse mode (pangen2.c:3331): `name[index].field`, with the bare
+/// name rendered by `style` (plain for the settr/ltl echo, `withprocname` for
+/// logval labels). Exposed for `logval_name`, which styles the whole ref.
+pub(crate) fn put_varref(b: &mut Vec<u8>, v: &VarRef, style: &dyn NameStyle) {
+    put_varref_pos(b, v, style, false);
+}
+
+/// `put_varref` with the C `pre` position threaded: `field_pos` is set on the
+/// recursive `.field` descent so a field name renders via [`NameStyle::put_field`]
+/// (no procname prefix). The index is a fresh sub-expression in base position
+/// regardless of nesting — C re-enters `putstmnt` for it (pangen2.c index path).
+fn put_varref_pos(b: &mut Vec<u8>, v: &VarRef, style: &dyn NameStyle, field_pos: bool) {
+    if field_pos {
+        style.put_field(b, &v.name);
+    } else {
+        style.put(b, &v.name);
+    }
     if let Some(i) = &v.index {
         b.push(b'[');
-        comwork(b, i);
+        comwork_styled(b, i, style);
         b.push(b']');
     }
     if let Some(f) = &v.field {
         b.push(b'.');
-        put_varref(b, f);
+        put_varref_pos(b, f, style, true);
     }
 }
 
-fn rarg(b: &mut Vec<u8>, a: &RecvArg) {
+fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle) {
     match a {
-        RecvArg::Var(v) => put_varref(b, v),
-        RecvArg::Eval(e) => wrap(b, b"eval(", e),
+        RecvArg::Var(v) => put_varref(b, v, style),
+        RecvArg::Eval(e) => wrap(b, b"eval(", e, style),
         RecvArg::Const(n) => b.extend_from_slice(n.to_string().as_bytes()),
     }
 }

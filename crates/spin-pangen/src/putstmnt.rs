@@ -723,29 +723,25 @@ impl<'a> PutCtx<'a> {
         }
     }
 
-    /// The terse `withprocname` name for a `logval(...)` label: `ctx:name` for a
-    /// local, plain (simplified) name for a global (`putname`'s withprocname path).
+    /// The terse `withprocname` label for a `logval(...)`: the whole `name[idx].field`
+    /// rendered by the [`WithProcname`] styler (pangen2.c:2973/3179 set the flag for
+    /// the entire label) — `ctx:name` for a local, `name` for a global, verbatim for a
+    /// PREDEF; index locals get the prefix too (life's `board[...(cell:x*5))+cell:y)]`),
+    /// fields never do.
+    ///
+    /// NB the label index is rendered via `comwork` (terse ProMeLa), which is
+    /// byte-exact for the arithmetic indices the corpus exercises but is *not* C's
+    /// terse `putstmnt` for unary/ternary/`timeout`/… nodes; the faithful end-state is
+    /// to route the whole label through terse `putstmnt` (no corpus model needs it yet).
     fn logval_name(&self, b: &mut Vec<u8>, vr: &VarRef) {
-        match self.syms.lookup(self.ctx, &vr.name) {
-            Some(sym) => {
-                if let Some(c) = &sym.context {
-                    b.extend_from_slice(c.as_bytes());
-                    b.push(b':');
-                }
-                b.extend_from_slice(simplify_name(&vr.name).as_bytes());
-                // A logval label for an array element keeps the `[k]` (terse form).
-                if let Some(ix) = &vr.index {
-                    b.push(b'[');
-                    crate::comment::comwork(b, ix);
-                    b.push(b']');
-                }
-                if let Some(f) = &vr.field {
-                    b.push(b'.');
-                    b.extend_from_slice(simplify_name(&f.name).as_bytes());
-                }
-            }
-            None => b.extend_from_slice(vr.name.as_bytes()),
-        }
+        crate::comment::put_varref(
+            b,
+            vr,
+            &WithProcname {
+                syms: self.syms,
+                ctx: self.ctx,
+            },
+        );
     }
 
     /// `Sym_typ` (structs.c:271): the leaf type of a (possibly dotted) ref.
@@ -763,6 +759,48 @@ impl<'a> PutCtx<'a> {
 /// `simplify_name` (pangen2.c:3320): drop leading `_`/digits (new-scope default).
 fn simplify_name(s: &str) -> &str {
     s.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+/// The `withprocname` name styler for `logval` labels (pangen2.c:3386-3399): a
+/// *local* renders as `ctx:simplified`, a global as `simplified`, and a PREDEF
+/// (`_pid`, …) or unresolved name **verbatim** (no prefix, no simplify). This is
+/// the single source of truth for `logval_name`'s whole `name[idx].field`.
+struct WithProcname<'a> {
+    syms: &'a SymbolTable,
+    ctx: Option<&'a str>,
+}
+
+impl crate::comment::NameStyle for WithProcname<'_> {
+    fn put(&self, b: &mut Vec<u8>, name: &str) {
+        // PREDEF: verbatim — C gates the simplify+procname block on `type != PREDEF`
+        // (pangen2.c:3387). Explicit, not relying on PREDEFs being absent from `syms`.
+        if predef_kind(name).is_some() {
+            b.extend_from_slice(name.as_bytes());
+            return;
+        }
+        match self.syms.lookup(self.ctx, name) {
+            Some(sym) => {
+                // withprocname && context: `ctx:` prefix, then terse simplify (3388).
+                if let Some(c) = &sym.context {
+                    b.extend_from_slice(c.as_bytes());
+                    b.push(b':');
+                }
+                b.extend_from_slice(simplify_name(name).as_bytes());
+            }
+            // Unresolved non-PREDEF: verbatim (defensive — C requires a sym here).
+            None => b.extend_from_slice(name.as_bytes()),
+        }
+    }
+
+    fn put_field(&self, b: &mut Vec<u8>, name: &str) {
+        // Field position (`pre == "."`): never procname-prefixed (pangen2.c:3388),
+        // but a non-PREDEF field is still terse-simplified (3394-3396).
+        if predef_kind(name).is_some() {
+            b.extend_from_slice(name.as_bytes());
+        } else {
+            b.extend_from_slice(simplify_name(name).as_bytes());
+        }
+    }
 }
 
 /// The rhs of the `i = (i ± 1)` assignment a `i++`/`i--` lowers to (spin.y:664-679).
@@ -883,6 +921,84 @@ mod tests {
         // Pin the sub-fragments that DO appear verbatim in the merged golden.
         assert!(out.contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
         assert!(out.contains("logval(\"A:state\", ((int)((P0 *)_this)->state))"));
+    }
+
+    #[test]
+    fn logval_index_locals_get_procname_prefix() {
+        // #5 withprocname (pangen2.c:3388): a *local* in a logval array index
+        // renders `ctx:name` (life's `board[...(cell:x*5))+cell:y)]`), while a
+        // global base/index var stays plain. The label is otherwise terse.
+        let src = "byte board[25];\nproctype cell(int x; int y) { board[(x*5)+y] = 1 }\ninit { run cell(0,0) }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
+        let vr = VarRef {
+            name: "board".into(),
+            index: Some(Box::new(Expr::Bin(
+                BinOp::Add,
+                Box::new(Expr::Bin(
+                    BinOp::Mul,
+                    Box::new(Expr::Var(var("x"))),
+                    Box::new(Expr::Const(5)),
+                )),
+                Box::new(Expr::Var(var("y"))),
+            ))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.logval_name(&mut b, &vr);
+        assert_eq!(String::from_utf8(b).unwrap(), "board[((cell:x*5)+cell:y)]");
+    }
+
+    #[test]
+    fn logval_index_predef_stays_verbatim() {
+        // §1 PREDEF (pangen2.c:3387): `_pid` in a logval index stays `_pid` — never
+        // simplified to `pid`, never prefixed. (The first C.1 attempt simplified it
+        // and regressed pan.m 26->24; this pins the contract.)
+        let src = "byte a[4];\nproctype cell() { a[_pid] = 1 }\ninit { run cell() }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
+        let vr = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Var(var("_pid")))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.logval_name(&mut b, &vr);
+        assert_eq!(String::from_utf8(b).unwrap(), "a[_pid]");
+    }
+
+    #[test]
+    fn logval_index_struct_field_is_not_procname_prefixed() {
+        // §2 field position (pangen2.c:3388 `pre != "."`): a struct field inside a
+        // styled logval index is terse-simplified but NEVER procname-prefixed, even
+        // when the field name collides with a proctype local — the base struct local
+        // `s` IS prefixed (`cell:s`) but the field `x` is not (`a[cell:s.x]`, not the
+        // buggy `a[cell:s.cell:x]`). The field name `x` deliberately shadows the
+        // param `x` to prove the suppression is positional, not name-based.
+        let src = "typedef Pt { int x };\nbyte a[10];\nproctype cell(int x) { Pt s; a[s.x] = 1 }\ninit { run cell(0) }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
+        let vr = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Var(VarRef {
+                name: "s".into(),
+                index: None,
+                field: Some(Box::new(var("x"))),
+            }))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.logval_name(&mut b, &vr);
+        assert_eq!(String::from_utf8(b).unwrap(), "a[cell:s.x]");
     }
 
     #[test]

@@ -30,9 +30,13 @@ const FLOOR_PAN_H: usize = 0;
 // merger and the settr flag share the same `has_global`, so the empirical pan.t diff
 // for these three was the `Global_ref` field, not the `tpe` the STATUS had guessed.
 // wordcount still matches pan.t but not pan.m/pan.b (a separate near-miss).
-const FLOOR_PAN_T: usize = 24;
-const FLOOR_PAN_M: usize = 23;
-const FLOOR_PAN_B: usize = 24;
+// atomic / `{…}` blocks (8.E14 `put_sub`, ATOMIC + NON_ATOMIC) then add p97.1/p97.2/
+// ex_5 (full pan.t/m/b) + priorities (pan.t only — its pan.m/pan.b need `priority`
+// on run, 8.E9). d_step still bails (needs `putcode`); sort/pathfinder emit-but-
+// diverge (atomic interacting with goto/break/merge).
+const FLOOR_PAN_T: usize = 28;
+const FLOOR_PAN_M: usize = 26;
+const FLOOR_PAN_B: usize = 27;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

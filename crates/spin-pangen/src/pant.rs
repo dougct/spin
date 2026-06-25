@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, Stmt, VarRef};
-use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, ATOM, L_ATOM};
+use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, L_ATOM};
 use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
@@ -91,7 +91,11 @@ fn node_supported(node: &ElNode) -> bool {
         ElNode::Stmt(s) => stmt_supported(s),
         ElNode::Stop | ElNode::Nop | ElNode::Break | ElNode::Goto { .. } => true,
         ElNode::Branch { .. } => true,
-        ElNode::Unless { .. } | ElNode::Seq { .. } => false,
+        // atomic/`{…}` blocks are walked via `put_sub`; d_step needs `putcode`
+        // (dstep.c) and stays gated out. The inner elements self-gate (they appear
+        // separately in `g.els`).
+        ElNode::Seq { kind, .. } => matches!(kind, SeqKind::Atomic | SeqKind::Block),
+        ElNode::Unless { .. } => false,
     }
 }
 
@@ -186,13 +190,15 @@ impl Walk<'_> {
         b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
         b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
 
-        self.put_seq(b, ctx, body);
+        // Top-level transitions are local: Tt0=2, Tt1=0 (pangen2.c put_seq call from
+        // putproc). `put_sub` re-passes the atomic's TPE to the inner walk.
+        self.put_seq(b, ctx, body, 2, 0);
     }
 
     /// `put_seq` (pangen2.c:1994): walk a sequence (frst→nxt, stop after `last`, skip
     /// `DONE`), dispatching each element. A branch node fans out a multi-edge `settr`
     /// chain then recurses its options; leaves go through `put_el`.
-    fn put_seq(&mut self, b: &mut Buffers, ctx: &mut PutCtx, seq: usize) {
+    fn put_seq(&mut self, b: &mut Buffers, ctx: &mut PutCtx, seq: usize, tt0: i32, tt1: i32) {
         let last = self.g.seq(seq).last;
         let mut cur = self.g.seq(seq).frst;
         while let Some(eid) = cur {
@@ -208,14 +214,16 @@ impl Walk<'_> {
             match &self.g.el(eid).node {
                 ElNode::Branch { options, .. } => {
                     let options = options.clone();
-                    self.put_branch(b, ctx, eid, &options);
+                    self.put_branch(b, ctx, eid, &options, tt0, tt1);
                 }
-                // atomic/d_step/{} and unless bail in `node_supported`, so the model
-                // never reaches here; the gate keeps these arms unreachable.
-                ElNode::Seq { .. } | ElNode::Unless { .. } => {
-                    unreachable!("atomic/unless not yet supported (walker should bail)")
+                // atomic / `{…}` block: the `put_sub` wrapper (d_step still bails in
+                // `node_supported`).
+                ElNode::Seq { .. } => self.put_sub(b, ctx, eid, tt0, tt1),
+                // unless bails in `node_supported`, so the model never reaches here.
+                ElNode::Unless { .. } => {
+                    unreachable!("unless not yet supported (walker should bail)")
                 }
-                _ => self.put_el(b, ctx, eid),
+                _ => self.put_el(b, ctx, eid, tt0, tt1),
             }
 
             if Some(eid) == last {
@@ -230,15 +238,25 @@ impl Walk<'_> {
     /// plus one `T->nxt = settr(Seqno,atom,opt_start,0,0,..)` per option (all sharing
     /// the `IF`/`DO` comment) — then the option bodies are emitted by recursion. The
     /// branch node consumes no pan.m/pan.b case.
-    fn put_branch(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, options: &[usize]) {
+    fn put_branch(
+        &mut self,
+        b: &mut Buffers,
+        ctx: &mut PutCtx,
+        eid: ElId,
+        options: &[usize],
+        tt0: i32,
+        tt1: i32,
+    ) {
         let tn = self.tn;
         let e = self.g.el(eid);
         let mark = e.status & ATOM;
-        // I_GLOB (remote refs) is gated out, so the branch head/option `g` flag is 0.
+        // I_GLOB (remote refs) is gated out, so the branch head/option `g` flag is 0;
+        // the tpe fields inherit the passed-down Tt0/Tt1 (2/0 at top level, the
+        // atomic's TPE when nested in one — pangen2.c put_seq:2031,2064).
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
         comment_node(&mut b.tt, &e.node); // "IF" / "DO"
-        b.tt.extend_from_slice(b"\", 0, 2, 0);\n");
+        b.tt.extend_from_slice(format!("\", 0, {tt0}, {tt1});\n").as_bytes());
 
         let n = options.len();
         for (i, &os) in options.iter().enumerate() {
@@ -255,15 +273,146 @@ impl Walk<'_> {
             }
             b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
             comment_node(&mut b.tt, &e.node); // same "IF"/"DO" comment
-            b.tt.extend_from_slice(b"\", 0, 2, 0);\n");
+            b.tt.extend_from_slice(format!("\", 0, {tt0}, {tt1});\n").as_bytes());
         }
 
         for &os in options {
-            self.put_seq(b, ctx, os);
+            self.put_seq(b, ctx, os, tt0, tt1);
         }
     }
 
-    fn put_el(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId) {
+    /// `put_sub` (pangen2.c:1187), the ATOMIC / NON_ATOMIC path: emit a 2-edge head
+    /// (a skip-into edge with `st=0`, then an edge to the first inner state `a`),
+    /// then walk the inner sequence. The wrapper consumes no pan.m/pan.b case (both
+    /// edges have `forw=back=0`). ATOMIC passes the inner sequence's `TPE` op-class
+    /// down to the inner walk (so the inner leaves inherit it); NON_ATOMIC passes the
+    /// inherited Tt0/Tt1. d_step (which uses `putcode`, dstep.c) stays gated out.
+    fn put_sub(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, tt0: i32, tt1: i32) {
+        let tn = self.tn;
+        let e = self.g.el(eid);
+        let (kind, body) = match &e.node {
+            ElNode::Seq { kind, body } => (*kind, *body),
+            _ => unreachable!("put_sub on non-Seq"),
+        };
+        let (seqno, global) = (e.seqno, e.global);
+        // `(e->n->ntyp == ATOMIC) ? ATOM : 0` — NON_ATOMIC has no atom bit.
+        let atom = if kind == SeqKind::Atomic {
+            ATOM as i32
+        } else {
+            0
+        };
+        // a = huntstart(s->frst): the first real inner state.
+        let a = self
+            .g
+            .seq(body)
+            .frst
+            .map(|f| self.g.el(crate::fsm::huntstart(self.g, f)).seqno)
+            .unwrap_or(0);
+        // mark_seq: an ATOMIC (or d_step) containing a global reference marks every
+        // inner element I_GLOB, so the head `g` flag is 1 and the inner statements are
+        // forced global. NON_ATOMIC is never marked (pangen2.c:1199).
+        let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, body);
+        let iglob = scan as i32;
+        // typ_seq -> TPE: the op-class passed to the inner walk (ATOMIC) and used for
+        // the second head edge; NON_ATOMIC inherits Tt0/Tt1.
+        let (tpe0, tpe1) = self.typ_seq(ctx, body);
+        let (e0, e1) = if kind == SeqKind::Atomic {
+            (tpe0, tpe1)
+        } else {
+            (tt0, tt1)
+        };
+
+        // head edge 1 (skip-into, st=0): note `trans[ %d]` has a leading space, unlike
+        // the branch head (pangen2.c:1255). tpe = the inherited Tt0/Tt1.
+        b.tt.extend_from_slice(format!("\tT = trans[ {tn}][{seqno}] = ").as_bytes());
+        b.tt.extend_from_slice(format!("settr({global},{atom},0,0,0,\"").as_bytes());
+        comment_node(&mut b.tt, &e.node); // "ATOMIC" / "sub-sequence"
+        b.tt.extend_from_slice(format!("\", {iglob}, {tt0}, {tt1});\n").as_bytes());
+        // head edge 2 (to the first inner state a): tpe = TPE (ATOMIC) / Tt0,Tt1.
+        b.tt.extend_from_slice(format!("\tT->nxt\t= settr({global},{atom},{a},0,0,\"").as_bytes());
+        comment_node(&mut b.tt, &e.node);
+        b.tt.extend_from_slice(format!("\", {iglob}, {e0}, {e1});\n").as_bytes());
+
+        // Inner walk. When the atomic references a global, mark_seq forces every inner
+        // element global — replicated by forcing AllGlobal for the inner scope.
+        let saved = if scan {
+            ctx.set_all_global(true)
+        } else {
+            false
+        };
+        self.put_seq(b, ctx, body, e0, e1);
+        if scan {
+            ctx.set_all_global(saved);
+        }
+    }
+
+    /// `scan_seq` (pangen2.c:2198): does any element in the sequence (recursively,
+    /// through nested blocks and branch options) reference a global? `has_global` of a
+    /// leaf catches direct refs; nested `Seq`/`Branch`/`Unless` recurse via their
+    /// child sequences. (CHECK2 remote refs are not tracked — no in-scope model.)
+    fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
+        let s = self.g.seq(seq);
+        let last = s.last;
+        let mut cur = s.frst;
+        while let Some(eid) = cur {
+            let e = self.g.el(eid);
+            if ctx.has_global(&e.node) {
+                return true;
+            }
+            for sub in child_seqs(&e.node) {
+                if self.scan_seq(ctx, sub) {
+                    return true;
+                }
+            }
+            if Some(eid) == last {
+                break;
+            }
+            cur = e.nxt;
+        }
+        false
+    }
+
+    /// `typ_seq`/`cnt_seq`/`addTpe` (pangen2.c:1033-1072): the atomic's `TPE`
+    /// op-class. Each element contributes its `valTpe` (EPT[0]; EPT[1] is 0 without
+    /// channel-status mixing). Distinct values `> 2` accumulate; more than two
+    /// distinct types makes the whole block "non-mixing" (`5*DELTA`). Local-only
+    /// atomics (every value `== 2`) yield `(2, 0)`.
+    fn typ_seq(&self, ctx: &PutCtx, seq: SeqId) -> (i32, i32) {
+        const DELTA: i32 = 500;
+        let mut seen: Vec<i32> = Vec::new();
+        self.cnt_seq(ctx, seq, &mut seen);
+        if seen.len() > 2 {
+            (5 * DELTA, 0)
+        } else {
+            (
+                seen.first().copied().unwrap_or(2),
+                seen.get(1).copied().unwrap_or(0),
+            )
+        }
+    }
+
+    fn cnt_seq(&self, ctx: &PutCtx, seq: SeqId, seen: &mut Vec<i32>) {
+        let s = self.g.seq(seq);
+        let last = s.last;
+        let mut cur = s.frst;
+        while let Some(eid) = cur {
+            let e = self.g.el(eid);
+            // addTpe(EPT[0]); addTpe(EPT[1]=0): keep distinct values > 2.
+            let x = ctx.valtpe(&e.node);
+            if x > 2 && !seen.contains(&x) {
+                seen.push(x);
+            }
+            for sub in child_seqs(&e.node) {
+                self.cnt_seq(ctx, sub, seen);
+            }
+            if Some(eid) == last {
+                break;
+            }
+            cur = e.nxt;
+        }
+    }
+
+    fn put_el(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, tt0: i32, tt1: i32) {
         let tn = self.tn;
         let e = self.g.el(eid);
         // next state seqno: a `goto`/`break` follows its label target, else `nxt`;
@@ -323,7 +472,13 @@ impl Walk<'_> {
         let glob = ctx.has_global(&e.node) as i32;
         comment_node(&mut b.tt, &e.node);
         b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
-        let (tpe0, tpe1) = (ctx.valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
+        // `if (Tt0 != 2) {Tt0,Tt1} else {Tpe(e->n)}` (pangen2.c put_el:1943): inside an
+        // atomic the inherited TPE wins; at top level (Tt0=2) each leaf uses its own Tpe.
+        let (tpe0, tpe1) = if tt0 != 2 {
+            (tt0, tt1)
+        } else {
+            (ctx.valtpe(&e.node), 0)
+        };
         b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
 
         // `/* m: a -> merge_start, merge */` + the `reached%d[a]` line when a merge
@@ -583,6 +738,18 @@ impl Walk<'_> {
     }
 }
 
+/// The sub-sequences hanging off an element (branch options / atomic-block body /
+/// unless normal+escape), for the recursive `scan_seq`/`cnt_seq` walks (mirrors
+/// `spin-flow`'s internal `child_seqs`).
+fn child_seqs(node: &ElNode) -> Vec<SeqId> {
+    match node {
+        ElNode::Branch { options, .. } => options.clone(),
+        ElNode::Unless { normal, escape } => vec![*normal, *escape],
+        ElNode::Seq { body, .. } => vec![*body],
+        _ => Vec::new(),
+    }
+}
+
 /// The forward successor's element id: a `goto`'s target, else `nxt` (`None` at the
 /// end). Used to walk a merge chain.
 fn next_el(g: &FlowGraph, eid: ElId) -> Option<ElId> {
@@ -813,6 +980,20 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             kind: BranchKind::Do,
             ..
         } => b.extend_from_slice(b"DO"),
+        // atomic/`{…}` wrapper text (pangen3.c:523-525). D_STEP appends the line
+        // number (`D_STEP%d`) but d_step is gated out of the walker for now.
+        ElNode::Seq {
+            kind: SeqKind::Atomic,
+            ..
+        } => b.extend_from_slice(b"ATOMIC"),
+        ElNode::Seq {
+            kind: SeqKind::Block,
+            ..
+        } => b.extend_from_slice(b"sub-sequence"),
+        ElNode::Seq {
+            kind: SeqKind::DStep,
+            ..
+        } => b.extend_from_slice(b"D_STEP"),
         ElNode::Nop => b.extend_from_slice(b".(goto)"),
         ElNode::Break => b.extend_from_slice(b"break"),
         ElNode::Goto { label, .. } => {
@@ -1042,6 +1223,22 @@ mod tests {
         assert_eq!(getweight(&combined), 1);
         let normal = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Var(VarRef::scalar("x")))));
         assert_eq!(getweight(&normal), 3);
+    }
+
+    // Atomic/block wrapper comments (pangen3.c:523-525): the settr `"txt"` for a
+    // `put_sub` head. d_step appends a line number in C but is gated out here.
+    #[test]
+    fn comment_seq_wrappers() {
+        let atomic = ElNode::Seq {
+            kind: spin_flow::SeqKind::Atomic,
+            body: 0,
+        };
+        assert_eq!(comment(&atomic), "ATOMIC");
+        let block = ElNode::Seq {
+            kind: spin_flow::SeqKind::Block,
+            body: 0,
+        };
+        assert_eq!(comment(&block), "sub-sequence");
     }
 
     // Branch / control-element comments (pangen3.c:517-527) and the `i++`/`i--`

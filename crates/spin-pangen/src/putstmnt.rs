@@ -202,6 +202,13 @@ impl<'a> PutCtx<'a> {
         self.tst_only
     }
 
+    /// Temporarily force `AllGlobal` for the duration of an inner atomic walk —
+    /// the effect of `mark_seq` (pangen2.c:2120) setting `I_GLOB` on every element
+    /// of an atomic that references a global. Returns the previous value to restore.
+    pub(crate) fn set_all_global(&mut self, v: bool) -> bool {
+        std::mem::replace(&mut self.all_global, v)
+    }
+
     /// `has_global(e->n)` for this element in this proctype — the `settr` `g` flag.
     pub(crate) fn has_global(&self, node: &ElNode) -> bool {
         globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)

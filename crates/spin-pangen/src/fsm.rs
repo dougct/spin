@@ -331,6 +331,11 @@ fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseV
             ana_var(syms, ctx, lhs, LVAL, val);
             ana_expr(syms, ctx, rhs, RVAL, val);
         }
+        // `i++`/`i--` lower to `i = (i ± 1)`: write then read the var.
+        Stmt::Incr(v) | Stmt::Decr(v) => {
+            ana_var(syms, ctx, v, LVAL, val);
+            ana_var(syms, ctx, v, RVAL, val);
+        }
         Stmt::Print { args, .. } => {
             for a in args {
                 ana_expr(syms, ctx, a, RVAL, val);

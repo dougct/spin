@@ -12,16 +12,18 @@
 //! `'c'` guards incl. `run`, `ASGN`) and the `@` end state, **including local-var
 //! `(cond) -> stmt` merge chains** (the FSM merger via [`crate::fsm`]: the
 //! `merge`/`dead` facts drive `case_cache`'s merge loop, `doforward`'s dead-var
-//! resets, and `lastfirst`/`dobackward`), plus the **generic-case routing** (C4:
-//! `else` and a `'c'` skip/true `(1)` guard use the predefined moves 1/2 instead of
-//! a per-state case — see [`generic_casenr`]) and the `_pid`/`_p`/`_priority` predef
-//! locals. Enough for hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b. `if`/`do`
-//! branches, atomic, `goto`/`break`, and channel ops still bail.
+//! resets, and `lastfirst`/`dobackward`), the **generic-case routing** (`else`, a
+//! `'c'` skip/true `(1)` guard, and the `.`/`do`-break/`goto`/`break` control
+//! elements use the predefined moves 1/2 — see [`generic_casenr`]), the `_pid`/`_p`/
+//! `_priority` predef locals, and **`if`/`do` branches** (the recursive [`Walk::put_seq`]
+//! with `DONE` tracking + multi-edge [`Walk::put_branch`] + `huntele`, and `incr`/
+//! `decr`). Enough for hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b, ex_1a, ex_4.
+//! Atomic/d_step, `unless`, never-claims, and channel ops still bail.
 
 use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, Stmt, VarRef};
-use spin_flow::{ElId, ElNode, FlowGraph, ATOM, L_ATOM};
+use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, ATOM, L_ATOM};
 use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
@@ -53,6 +55,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
+        done: std::collections::HashSet::new(),
     };
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
@@ -73,15 +76,17 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     ntimes(&mut b.tt, 0, 1, TAIL);
 }
 
-/// Which element kinds the (non-merger) linear walker can emit byte-exactly: leaf
-/// statements whose every sub-expression the renderer handles, plus the `@` end
-/// state. Branches/atomic/unless/goto and channel ops still bail (they need the
-/// merger or generic routing), keeping the corpus ratchet honest.
+/// Which element kinds the walker can emit byte-exactly: leaf statements whose every
+/// sub-expression the renderer handles, the `@` end state, the `if`/`do` branch nodes
+/// and their generic control elements (`.` join, `do` break-target, `goto`/`break`).
+/// Atomic/d_step (`Seq`), `unless`, and channel ops still bail, keeping the ratchet
+/// honest.
 fn node_supported(node: &ElNode) -> bool {
     match node {
         ElNode::Stmt(s) => stmt_supported(s),
-        ElNode::Stop => true,
-        _ => false,
+        ElNode::Stop | ElNode::Nop | ElNode::Break | ElNode::Goto { .. } => true,
+        ElNode::Branch { .. } => true,
+        ElNode::Unless { .. } | ElNode::Seq { .. } => false,
     }
 }
 
@@ -91,9 +96,14 @@ fn stmt_supported(s: &Stmt) -> bool {
         // The lvalue's index/field sub-exprs are rendered too, so they must be
         // renderable as well (C6).
         Stmt::Assign(lhs, rhs) => varref_supported(lhs) && expr_supported(rhs),
+        // `i++`/`i--` are rendered as `i = (i ± 1)`.
+        Stmt::Incr(v) | Stmt::Decr(v) => varref_supported(v),
         Stmt::Print { args, .. } => args.iter().all(expr_supported),
-        // `printm` has no renderer/comment arm yet; admitting it would panic the
-        // walker (C1). Gate it out to keep the `admitted => renderable` invariant.
+        // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
+        // to `ElNode::Goto`, so they don't appear here.)
+        Stmt::Else => true,
+        // `printm`, assert, send/recv, set_priority, … have no renderer arm yet;
+        // admitting one would panic the walker (C1). Gate them out.
         _ => false,
     }
 }
@@ -137,6 +147,10 @@ struct Walk<'a> {
     uniq: i32,
     /// `Pid_nr`: the current proctype's declaration index (set per proctype).
     tn: i32,
+    /// `e->status & DONE` (pangen2.c): elements emitted once. A `do` loop-back or a
+    /// join reached from several branches must not re-emit; element ids are unique
+    /// across proctypes, so one set spans the whole walk.
+    done: std::collections::HashSet<ElId>,
 }
 
 impl Walk<'_> {
@@ -150,19 +164,106 @@ impl Walk<'_> {
         b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
         b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
 
-        // Linear walk (frst -> nxt). Branch/atomic elements are unsupported and would
-        // have bailed above, so every element reachable here is a leaf.
-        let mut cur = self.g.seq(body).frst;
+        self.put_seq(b, ctx, body);
+    }
+
+    /// `put_seq` (pangen2.c:1994): walk a sequence (frst→nxt, stop after `last`, skip
+    /// `DONE`), dispatching each element. A branch node fans out a multi-edge `settr`
+    /// chain then recurses its options; leaves go through `put_el`.
+    fn put_seq(&mut self, b: &mut Buffers, ctx: &mut PutCtx, seq: usize) {
+        let last = self.g.seq(seq).last;
+        let mut cur = self.g.seq(seq).frst;
         while let Some(eid) = cur {
-            self.put_el(b, ctx, eid);
+            if self.done.contains(&eid) {
+                if Some(eid) == last {
+                    break;
+                }
+                cur = self.g.el(eid).nxt;
+                continue;
+            }
+            self.done.insert(eid);
+
+            match &self.g.el(eid).node {
+                ElNode::Branch { options, .. } => {
+                    let options = options.clone();
+                    self.put_branch(b, ctx, eid, &options);
+                }
+                // atomic/d_step/{} and unless bail in `node_supported`, so the model
+                // never reaches here; the gate keeps these arms unreachable.
+                ElNode::Seq { .. } | ElNode::Unless { .. } => {
+                    unreachable!("atomic/unless not yet supported (walker should bail)")
+                }
+                _ => self.put_el(b, ctx, eid),
+            }
+
+            if Some(eid) == last {
+                break;
+            }
             cur = self.g.el(eid).nxt;
+        }
+    }
+
+    /// `put_seq`'s branch case (pangen2.c:2018-2071): the `if`/`do` node emits a
+    /// multi-edge `settr` chain — a head `T = trans[..] = settr(Seqno,atom,0,0,0,..)`
+    /// plus one `T->nxt = settr(Seqno,atom,opt_start,0,0,..)` per option (all sharing
+    /// the `IF`/`DO` comment) — then the option bodies are emitted by recursion. The
+    /// branch node consumes no pan.m/pan.b case.
+    fn put_branch(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, options: &[usize]) {
+        let tn = self.tn;
+        let e = self.g.el(eid);
+        let mark = e.status & ATOM;
+        // I_GLOB (remote refs) is gated out, so the branch head/option `g` flag is 0.
+        b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
+        b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
+        comment_node(&mut b.tt, &e.node); // "IF" / "DO"
+        b.tt.extend_from_slice(b"\", 0, 2, 0);\n");
+
+        let n = options.len();
+        for (i, &os) in options.iter().enumerate() {
+            let Some(f) = self.g.seq(os).frst else {
+                continue;
+            };
+            let gel = crate::fsm::huntstart(self.g, f);
+            let a = self.g.el(gel).seqno;
+            // `T = T->nxt =` for every option but the last, which uses `    T->nxt =`.
+            if i + 1 < n {
+                b.tt.extend_from_slice(b"\tT = T->nxt\t= ");
+            } else {
+                b.tt.extend_from_slice(b"\t    T->nxt\t= ");
+            }
+            b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
+            comment_node(&mut b.tt, &e.node); // same "IF"/"DO" comment
+            b.tt.extend_from_slice(b"\", 0, 2, 0);\n");
+        }
+
+        for &os in options {
+            self.put_seq(b, ctx, os);
         }
     }
 
     fn put_el(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId) {
         let tn = self.tn;
         let e = self.g.el(eid);
-        let a = e.nxt.map(|n| self.g.el(n).seqno).unwrap_or(0); // next state seqno
+        // next state seqno: a `goto`/`break` follows its label target, else `nxt`;
+        // either way `huntele` skips intervening `.`/goto/break (put_el 1881-1890).
+        let a = match &e.node {
+            ElNode::Goto {
+                target: Some(t), ..
+            } => {
+                self.g
+                    .el(crate::fsm::huntele(self.g, *t, e.status, -1))
+                    .seqno
+            }
+            ElNode::Goto { target: None, .. } => 0,
+            _ => e
+                .nxt
+                .map(|n| {
+                    self.g
+                        .el(crate::fsm::huntele(self.g, n, e.status, -1))
+                        .seqno
+                })
+                .unwrap_or(0),
+        };
 
         // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
         // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
@@ -623,6 +724,29 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             b.extend_from_slice(b" = ");
             crate::comment::comwork(b, rhs);
         }
+        // `i++`/`i--`: rendered as the `i = (i ± 1)` assign they lower to.
+        ElNode::Stmt(Stmt::Incr(v)) | ElNode::Stmt(Stmt::Decr(v)) => {
+            let add = matches!(node, ElNode::Stmt(Stmt::Incr(_)));
+            crate::comment::comwork(b, &Expr::Var(v.clone()));
+            b.extend_from_slice(b" = ");
+            crate::comment::comwork(b, &crate::putstmnt::incr_rhs(v, add));
+        }
+        ElNode::Stmt(Stmt::Else) => b.extend_from_slice(b"else"),
+        // Branch / control elements (pangen3.c:517-527).
+        ElNode::Branch {
+            kind: BranchKind::If,
+            ..
+        } => b.extend_from_slice(b"IF"),
+        ElNode::Branch {
+            kind: BranchKind::Do,
+            ..
+        } => b.extend_from_slice(b"DO"),
+        ElNode::Nop => b.extend_from_slice(b".(goto)"),
+        ElNode::Break => b.extend_from_slice(b"break"),
+        ElNode::Goto { label, .. } => {
+            b.extend_from_slice(b"goto ");
+            b.extend_from_slice(label.as_bytes());
+        }
         ElNode::Stop => b.extend_from_slice(b"-end-"),
         _ => {}
     }
@@ -662,7 +786,7 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
-        ElNode::Stmt(Stmt::Assign(..)) => true,
+        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_)) => true,
         ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
         ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
         ElNode::Stmt(Stmt::Assert(e)) => globals::expr_has_run(e),
@@ -678,6 +802,8 @@ fn any_undo(node: &ElNode) -> bool {
 fn generic_casenr(node: &ElNode) -> Option<i32> {
     match node {
         ElNode::Stmt(Stmt::Else) => Some(2),
+        // `.` join, `do` break-target, and `goto`/`break` (case 1 generic goto/skip).
+        ElNode::Nop | ElNode::Break | ElNode::Goto { .. } => Some(1),
         ElNode::Stmt(Stmt::Expr(e)) if matches!(**e, Expr::Const(1)) => Some(1),
         _ => None,
     }
@@ -719,7 +845,10 @@ fn expr_has_timeout(e: &Expr) -> bool {
 /// already excluded the `x = 0` special-2 case from `dead`, so each entry counts.)
 fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
     let mut nr = 0;
-    if matches!(node, ElNode::Stmt(Stmt::Assign(..))) {
+    if matches!(
+        node,
+        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_))
+    ) {
         nr += 1;
     }
     nr += dead.len() as i32;
@@ -833,6 +962,54 @@ mod tests {
         assert_eq!(getweight(&combined), 1);
         let normal = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Var(VarRef::scalar("x")))));
         assert_eq!(getweight(&normal), 3);
+    }
+
+    // Branch / control-element comments (pangen3.c:517-527) and the `i++`/`i--`
+    // lowering to `i = (i ± 1)`.
+    #[test]
+    fn comment_branch_and_control_and_incr() {
+        let do_node = ElNode::Branch {
+            kind: BranchKind::Do,
+            options: vec![],
+        };
+        assert_eq!(comment(&do_node), "DO");
+        let if_node = ElNode::Branch {
+            kind: BranchKind::If,
+            options: vec![],
+        };
+        assert_eq!(comment(&if_node), "IF");
+        assert_eq!(comment(&ElNode::Nop), ".(goto)");
+        assert_eq!(comment(&ElNode::Break), "break");
+        assert_eq!(
+            comment(&ElNode::Goto {
+                label: "C1".into(),
+                target: None
+            }),
+            "goto C1"
+        );
+        assert_eq!(
+            comment(&ElNode::Stmt(Stmt::Incr(VarRef::scalar("i")))),
+            "i = (i+1)"
+        );
+        assert_eq!(
+            comment(&ElNode::Stmt(Stmt::Decr(VarRef::scalar("p1")))),
+            "p1 = (p1-1)"
+        );
+    }
+
+    // Generic routing for the control elements: `.` join / `do` break-target /
+    // `goto`/`break` all take the predefined case 1.
+    #[test]
+    fn generic_casenr_control_elements() {
+        assert_eq!(generic_casenr(&ElNode::Nop), Some(1));
+        assert_eq!(generic_casenr(&ElNode::Break), Some(1));
+        assert_eq!(
+            generic_casenr(&ElNode::Goto {
+                label: "L".into(),
+                target: None
+            }),
+            Some(1)
+        );
     }
 
     // C4: generic-case routing — a `'c'` skip/true guard `(1)` uses the predefined

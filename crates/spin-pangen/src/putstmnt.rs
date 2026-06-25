@@ -21,7 +21,7 @@
 
 use std::io::Write;
 
-use spin_ast::{Expr, Stmt, UnOp, VarRef, Vis};
+use spin_ast::{BinOp, Expr, Stmt, UnOp, VarRef, Vis};
 use spin_flow::ElNode;
 use spin_sym::{SymbolTable, CHAN, SHORT};
 
@@ -375,6 +375,9 @@ impl<'a> PutCtx<'a> {
             Stmt::Else => b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\tcontinue"),
             // Simple (un-merged) assignment: bup the old value, assign, log range.
             Stmt::Assign(lhs, rhs) => self.asgn(b, bup, lhs, rhs),
+            // `i++`/`i--` are parsed as `i = (i ± 1)` (spin.y:664-679).
+            Stmt::Incr(v) => self.asgn(b, bup, v, &incr_rhs(v, true)),
+            Stmt::Decr(v) => self.asgn(b, bup, v, &incr_rhs(v, false)),
             // printf: `Printf("fmt", args...)`.
             Stmt::Print { fmt, args } => {
                 if self.tst_only {
@@ -436,6 +439,14 @@ impl<'a> PutCtx<'a> {
                 self.nocast = false;
                 bup.bup_restore_suffix(b);
                 self.check_proc(b, rhs);
+            }
+            // `i++`/`i--` restore like the `i = (i ± 1)` assign they lower to (the
+            // `± 1` rhs has no `run`, so no `check_proc`).
+            Stmt::Incr(v) | Stmt::Decr(v) => {
+                self.nocast = true;
+                self.read_var(b, v);
+                self.nocast = false;
+                bup.bup_restore_suffix(b);
             }
             // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
             // `run`/`@` the guard expression contains (pangen4.c:170).
@@ -512,6 +523,15 @@ impl<'a> PutCtx<'a> {
 /// `simplify_name` (pangen2.c:3320): drop leading `_`/digits (new-scope default).
 fn simplify_name(s: &str) -> &str {
     s.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+/// The rhs of the `i = (i ± 1)` assignment a `i++`/`i--` lowers to (spin.y:664-679).
+pub(crate) fn incr_rhs(v: &VarRef, add: bool) -> Expr {
+    Expr::Bin(
+        if add { BinOp::Add } else { BinOp::Sub },
+        Box::new(Expr::Var(v.clone())),
+        Box::new(Expr::Const(1)),
+    )
 }
 
 /// One of the six predefined names (`Src/main.c:1154-1159`), all type `PREDEF` and

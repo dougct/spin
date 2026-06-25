@@ -73,6 +73,8 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
         Stmt::Expr(e) => has_global_expr(syms, ctx, e),
         // ASGN: has_global(lft) || has_global(rgt).
         Stmt::Assign(lhs, rhs) => has_global_var(syms, ctx, lhs) || has_global_expr(syms, ctx, rhs),
+        // `i++`/`i--` lower to `i = (i ± 1)`: global iff the var is global.
+        Stmt::Incr(v) | Stmt::Decr(v) => has_global_var(syms, ctx, v),
         // PRINT / PRINTM: any global arg.
         Stmt::Print { args, .. } => args.iter().any(|a| has_global_expr(syms, ctx, a)),
         Stmt::Printm(e) => has_global_expr(syms, ctx, e),

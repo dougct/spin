@@ -27,36 +27,9 @@ use spin_sym::SymbolTable;
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
 use crate::fsm::{DeadVar, MergeFacts};
-use crate::globals::ProcMeta;
-use crate::putstmnt::PutCtx;
+use crate::globals::{self, ProcMeta};
+use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::templates::TAIL;
-
-/// Per-merged-case backward-move bookkeeping (`YZ[]`/`CnT[]`/`YZcnt`/`didcase` in
-/// `Src/pangen2.c`): the stack of dead-after-read locals to restore on backtrack,
-/// the per-chain-step count of those, the current chain step, and whether the
-/// pan.b `case` header has been written yet.
-#[derive(Default)]
-struct Bup {
-    /// `YZ[]`: dead-after-read local names, restored LIFO in `dobackward`.
-    yz: Vec<String>,
-    /// `CnT[]`: how many `yz` pushes each chain step made (indexed by `yzcnt`).
-    cnt: Vec<i32>,
-    /// `YZcnt`: the current chain step.
-    yzcnt: i32,
-    /// `didcase`: has the pan.b `case` label been emitted for this case?
-    didcase: bool,
-}
-
-impl Bup {
-    /// `CnT[i]` — grown with zeros on demand (i is always >= 0 when accessed).
-    fn cnt(&mut self, i: i32) -> &mut i32 {
-        let i = i as usize;
-        while self.cnt.len() <= i {
-            self.cnt.push(0);
-        }
-        &mut self.cnt[i]
-    }
-}
 
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
 /// is not yet supported.
@@ -72,10 +45,15 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     let tst_only = facts.has_enabled || facts.has_priority > 0;
 
     prologue(b, facts.nr_rdy);
-    let mut uniq = 3;
-    // `merge_mark` is set while emitting a merge chain and read when the merged-away
-    // step's own `put_el` turns it into a stub (so it must persist across elements).
-    let mut marks: HashMap<ElId, i32> = HashMap::new();
+    // The walk state: graph/merge facts + the shared `uniq` case counter (3 after the
+    // predefined moves 0/1/2) + the `merge_mark` map (persists across elements).
+    let mut walk = Walk {
+        g: &g,
+        merge: &merge,
+        marks: HashMap::new(),
+        uniq: 3,
+        tn: 0,
+    };
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
     // declaration order, so walk it reversed. tn = the declaration index.
@@ -83,9 +61,8 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         // `AllGlobal`: a `provided` clause makes every transition global-marked.
         let all_global = p.provided.is_some();
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta);
-        putproc(
-            b, &g, &merge, &mut marks, &mut ctx, p.body, &p.name, tn as i32, &mut uniq,
-        );
+        walk.tn = tn as i32;
+        walk.putproc(b, &mut ctx, p.body, &p.name);
     }
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
@@ -143,254 +120,344 @@ fn varref_supported(v: &VarRef) -> bool {
     v.index.as_deref().is_none_or(expr_supported) && v.field.as_deref().is_none_or(varref_supported)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn putproc(
-    b: &mut Buffers,
-    g: &FlowGraph,
-    merge: &MergeFacts,
-    marks: &mut HashMap<ElId, i32>,
-    ctx: &mut PutCtx,
-    body: usize,
-    name: &str,
+/// The transition-table walk state (`Src/pangen2.c` global `Pid_nr` and the `uniq`
+/// case counter, plus the per-element `merge_mark` map): the immutable per-model
+/// graph/merge facts and the mutable counters threaded through the walk. Bundling
+/// them (S2) drops the long argument lists and puts the `uniq`/`marks` mutation
+/// points in one auditable place; `g`/`merge` are `&'a`, so reading them stays
+/// independent of `&mut self`, and `b`/`ctx` are passed alongside as separate sinks.
+struct Walk<'a> {
+    g: &'a FlowGraph,
+    merge: &'a MergeFacts,
+    /// `merge_mark`: incremented while emitting a merge chain, read when the
+    /// merged-away step's own `case_cache` turns it into a stub (so it must persist
+    /// across elements).
+    marks: HashMap<ElId, i32>,
+    /// `uniq`: the shared pan.m/pan.b `case` counter (3 after the predefined 0/1/2).
+    uniq: i32,
+    /// `Pid_nr`: the current proctype's declaration index (set per proctype).
     tn: i32,
-    uniq: &mut i32,
-) {
-    let maxel = g.seq(body).maxel;
-    b.tt.extend_from_slice(format!("\n\t/* proctype {tn}: {name} */\n\n").as_bytes());
-    b.tt.extend_from_slice(
-        format!("\ttrans[{tn}] = (Trans **) emalloc({maxel}*sizeof(Trans *));\n\n").as_bytes(),
-    );
-    b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
-    b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
-
-    // Linear walk (frst -> nxt). Branch/atomic elements are unsupported and would
-    // have bailed above, so every element reachable here is a leaf.
-    let mut cur = g.seq(body).frst;
-    while let Some(eid) = cur {
-        put_el(b, g, merge, marks, ctx, eid, tn, uniq);
-        cur = g.el(eid).nxt;
-    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn put_el(
-    b: &mut Buffers,
-    g: &FlowGraph,
-    merge: &MergeFacts,
-    marks: &mut HashMap<ElId, i32>,
-    ctx: &mut PutCtx,
-    eid: ElId,
-    tn: i32,
-    uniq: &mut i32,
-) {
-    let e = g.el(eid);
-    let a = e.nxt.map(|n| g.el(n).seqno).unwrap_or(0); // next state seqno
-
-    // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
-    // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
-    // (generic else) — instead of a per-state pan.m/pan.b case, and so do NOT
-    // consume a `uniq` case number. A merge-chain step is never generic (the C does
-    // `goto non_generic` before the switch). `.`/goto/break also route here in the C
-    // but need `huntele` for their next-state `a`, so they land with branches (8.E8).
-    let generic = {
-        let m = merge.get(eid);
-        if m.merge_start != 0 || m.merge != 0 {
-            None
-        } else {
-            generic_casenr(&e.node)
-        }
-    };
-    match generic {
-        Some(casenr) => {
-            // putskip(e.seqno): the state needs no `reached[]`/pan.m/pan.b case; it
-            // is added to the C `skip` list (feeds pan.c C9, not emitted here).
-            b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
-            b.tt.extend_from_slice(
-                format!("settr({},{},{a},{casenr},0,\"", e.global, e.status & ATOM).as_bytes(),
-            );
-        }
-        None => {
-            if case_cache(b, g, merge, marks, ctx, eid, a, tn, uniq) {
-                return; // unreachable merge-chain state: full stub settr already emitted
-            }
-        }
-    }
-
-    // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
-    // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
-    // supported leaf kinds, so it reduces to has_global here.
-    let glob = ctx.has_global(&e.node) as i32;
-    comment_node(&mut b.tt, &e.node);
-    b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
-    let (tpe0, tpe1) = (valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
-    b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
-
-    // `/* m: a -> merge_start, merge */` + the `reached%d[a]` line when a merge
-    // redirects the next state away from `a` (pangen2.c:1958-1962).
-    let m = merge.get(eid);
-    if (m.merge_start != 0 && m.merge_start != a) || (m.merge != 0 && m.merge != a) {
+impl Walk<'_> {
+    fn putproc(&mut self, b: &mut Buffers, ctx: &mut PutCtx, body: usize, name: &str) {
+        let tn = self.tn;
+        let maxel = self.g.seq(body).maxel;
+        b.tt.extend_from_slice(format!("\n\t/* proctype {tn}: {name} */\n\n").as_bytes());
         b.tt.extend_from_slice(
-            format!(" /* m: {a} -> {},{} */\n", m.merge_start, m.merge).as_bytes(),
+            format!("\ttrans[{tn}] = (Trans **) emalloc({maxel}*sizeof(Trans *));\n\n").as_bytes(),
         );
-        b.tt.extend_from_slice(format!("\treached{tn}[{a}] = 1;").as_bytes());
-    }
-    b.tt.extend_from_slice(b"\n");
-}
+        b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
+        b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
 
-#[allow(clippy::too_many_arguments)]
-fn case_cache(
-    b: &mut Buffers,
-    g: &FlowGraph,
-    merge: &MergeFacts,
-    marks: &mut HashMap<ElId, i32>,
-    ctx: &mut PutCtx,
-    eid: ElId,
-    a: i32,
-    tn: i32,
-    uniq: &mut i32,
-) -> bool {
-    let e = g.el(eid);
-    let m = merge.get(eid);
-    let mut mark = e.status & ATOM;
-    let file = e.file.as_deref().unwrap_or("-");
-    let merge_mark = marks.get(&eid).copied().unwrap_or(0);
-
-    // Nominally-unreachable merge-chain state (pangen2.c:1689-1708): a step merged
-    // into its predecessor's case (`merge_mark`) or otherwise unreachable.
-    if merge_mark > 0 || (merge.merger && m.merge_in == 0) {
-        b.tt.extend_from_slice(
-            format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
-        );
-        comment_node(&mut b.tt, &e.node);
-        b.tt.extend_from_slice(b"\",0,0,0);\n");
-        return true;
+        // Linear walk (frst -> nxt). Branch/atomic elements are unsupported and would
+        // have bailed above, so every element reachable here is a leaf.
+        let mut cur = self.g.seq(body).frst;
+        while let Some(eid) = cur {
+            self.put_el(b, ctx, eid);
+            cur = self.g.el(eid).nxt;
+        }
     }
 
-    let casenr = *uniq;
-    b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
+    fn put_el(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId) {
+        let tn = self.tn;
+        let e = self.g.el(eid);
+        let a = e.nxt.map(|n| self.g.el(n).seqno).unwrap_or(0); // next state seqno
 
-    // pan.m case header. A merged step's backup count is the chain total (nrhops).
-    let in_chain = m.merge != 0 || m.merge_start != 0;
-    let nrbups = if in_chain {
-        nrhops(g, merge, eid)
-    } else {
-        nr_bup(&e.node, &m.dead)
-    };
-    b.tm.extend_from_slice(
-        format!(
-            "\tcase {casenr}: // STATE {} - {file}:{} - [",
-            e.seqno, e.line
-        )
-        .as_bytes(),
-    );
-    *uniq += 1;
-    comment_node(&mut b.tm, &e.node);
-    b.tm.extend_from_slice(
-        format!(
-            "] ({}:{}:{nrbups} - {})\n\t\t",
-            m.merge_start, m.merge, m.merge_in
-        )
-        .as_bytes(),
-    );
-    if !is_recv(&e.node) {
-        b.tm.extend_from_slice(b"IfNotBlocked\n\t\t");
-    }
-
-    ctx.begin_case(nrbups);
-    let mut bup = Bup::default();
-
-    b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
-    doforward(&mut b.tm, g, merge, ctx, &mut bup, eid);
-
-    // Merge loop: walk the chain to `ntarget`, folding each step's forward move
-    // into this case (pangen2.c:1808-1835).
-    let ntarget = if m.merge_start != 0 {
-        m.merge_start
-    } else {
-        m.merge
-    };
-    if ntarget != 0 {
-        let mut f = eid;
-        loop {
-            f = match next_el(g, f) {
-                Some(n) => n,
-                None => break,
-            };
-            let fe = g.el(f);
-            if fe.seqno == ntarget {
-                break;
+        // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
+        // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
+        // (generic else) — instead of a per-state pan.m/pan.b case, and so do NOT
+        // consume a `uniq` case number. A merge-chain step is never generic (the C does
+        // `goto non_generic` before the switch). `.`/goto/break also route here in the C
+        // but need `huntele` for their next-state `a`, so they land with branches (8.E8).
+        let generic = {
+            let m = self.merge.get(eid);
+            if m.merge_start != 0 || m.merge != 0 {
+                None
+            } else {
+                generic_casenr(&e.node)
             }
-            let fm = merge.get(f);
-            if fm.merge == 0 && fm.merge_single == 0 {
-                b.tm.extend_from_slice(
-                    format!("/* stop at bad hop {}, {ntarget} */\n\t\t", fe.seqno).as_bytes(),
+        };
+        match generic {
+            Some(casenr) => {
+                // putskip(e.seqno): the state needs no `reached[]`/pan.m/pan.b case; it
+                // is added to the C `skip` list (feeds pan.c C9, not emitted here).
+                b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
+                b.tt.extend_from_slice(
+                    format!("settr({},{},{a},{casenr},0,\"", e.global, e.status & ATOM).as_bytes(),
                 );
-                break;
             }
-            b.tm.extend_from_slice(b"/* merge: ");
-            comment_node(&mut b.tm, &fe.node);
-            b.tm.extend_from_slice(
-                format!("({}, {}, {ntarget}) */\n\t\t", fm.merge, fe.seqno).as_bytes(),
-            );
-            b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", fe.seqno).as_bytes());
-            bup.yzcnt += 1;
-            mark = fe.status & (ATOM | L_ATOM); // last step wins
-            doforward(&mut b.tm, g, merge, ctx, &mut bup, f);
-            if merge.get(f).merge_in == 1 {
-                *marks.entry(f).or_insert(0) += 1;
+            None => {
+                if self.case_cache(b, ctx, eid, a) {
+                    return; // unreachable merge-chain state: full stub settr emitted
+                }
             }
         }
+
+        // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
+        // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
+        // supported leaf kinds, so it reduces to has_global here.
+        let glob = ctx.has_global(&e.node) as i32;
+        comment_node(&mut b.tt, &e.node);
+        b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
+        let (tpe0, tpe1) = (valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
+        b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
+
+        // `/* m: a -> merge_start, merge */` + the `reached%d[a]` line when a merge
+        // redirects the next state away from `a` (pangen2.c:1958-1962).
+        let m = self.merge.get(eid);
+        if (m.merge_start != 0 && m.merge_start != a) || (m.merge != 0 && m.merge != a) {
+            b.tt.extend_from_slice(
+                format!(" /* m: {a} -> {},{} */\n", m.merge_start, m.merge).as_bytes(),
+            );
+            b.tt.extend_from_slice(format!("\treached{tn}[{a}] = 1;").as_bytes());
+        }
+        b.tt.extend_from_slice(b"\n");
     }
 
-    b.tm.extend_from_slice(
-        format!(
-            "_m = {}; goto P999; /* {} */\n",
-            getweight(&e.node),
-            bup.yzcnt
-        )
-        .as_bytes(),
-    );
+    fn case_cache(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, a: i32) -> bool {
+        let tn = self.tn;
+        let e = self.g.el(eid);
+        let m = self.merge.get(eid);
+        let mut mark = e.status & ATOM;
+        let file = e.file.as_deref().unwrap_or("-");
+        let merge_mark = self.marks.get(&eid).copied().unwrap_or(0);
 
-    // pan.b: the merged steps' undo (reversed) then the original step's.
-    if ntarget != 0 {
-        lastfirst(&mut b.tb, g, merge, ctx, &mut bup, ntarget, eid, casenr);
-    }
-    dobackward(&mut b.tb, g, ctx, &mut bup, eid, casenr);
-    b.tb.extend_from_slice(b";\n\t\t");
-    if in_chain {
-        if !bup.didcase {
-            b.tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {}", e.seqno).as_bytes());
-            bup.didcase = true;
+        // Nominally-unreachable merge-chain state (pangen2.c:1689-1708): a step merged
+        // into its predecessor's case (`merge_mark`) or otherwise unreachable.
+        if merge_mark > 0 || (self.merge.merger && m.merge_in == 0) {
+            b.tt.extend_from_slice(
+                format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
+            );
+            comment_node(&mut b.tt, &e.node);
+            b.tt.extend_from_slice(b"\",0,0,0);\n");
+            return true;
+        }
+
+        let casenr = self.uniq;
+        b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
+
+        // pan.m case header. A merged step's backup count is the chain total (nrhops).
+        let in_chain = m.merge != 0 || m.merge_start != 0;
+        let nrbups = if in_chain {
+            nrhops(self.g, self.merge, eid)
+        } else {
+            nr_bup(&e.node, &m.dead)
+        };
+        b.tm.extend_from_slice(
+            format!(
+                "\tcase {casenr}: // STATE {} - {file}:{} - [",
+                e.seqno, e.line
+            )
+            .as_bytes(),
+        );
+        self.uniq += 1;
+        comment_node(&mut b.tm, &e.node);
+        b.tm.extend_from_slice(
+            format!(
+                "] ({}:{}:{nrbups} - {})\n\t\t",
+                m.merge_start, m.merge, m.merge_in
+            )
+            .as_bytes(),
+        );
+        if !is_recv(&e.node) {
+            b.tm.extend_from_slice(b"IfNotBlocked\n\t\t");
+        }
+
+        let mut bup = CaseBackup::default();
+        bup.begin_case(nrbups);
+
+        b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
+        self.doforward(&mut b.tm, ctx, &mut bup, eid);
+
+        // Merge loop: walk the chain to `ntarget`, folding each step's forward move
+        // into this case (pangen2.c:1808-1835).
+        let ntarget = if m.merge_start != 0 {
+            m.merge_start
+        } else {
+            m.merge
+        };
+        if ntarget != 0 {
+            let mut f = eid;
+            loop {
+                f = match next_el(self.g, f) {
+                    Some(n) => n,
+                    None => break,
+                };
+                let fe = self.g.el(f);
+                if fe.seqno == ntarget {
+                    break;
+                }
+                let fm = self.merge.get(f);
+                if fm.merge == 0 && fm.merge_single == 0 {
+                    b.tm.extend_from_slice(
+                        format!("/* stop at bad hop {}, {ntarget} */\n\t\t", fe.seqno).as_bytes(),
+                    );
+                    break;
+                }
+                b.tm.extend_from_slice(b"/* merge: ");
+                comment_node(&mut b.tm, &fe.node);
+                b.tm.extend_from_slice(
+                    format!("({}, {}, {ntarget}) */\n\t\t", fm.merge, fe.seqno).as_bytes(),
+                );
+                b.tm.extend_from_slice(
+                    format!("reached[{tn}][{}] = 1;\n\t\t", fe.seqno).as_bytes(),
+                );
+                bup.yzcnt += 1;
+                mark = fe.status & (ATOM | L_ATOM); // last step wins
+                self.doforward(&mut b.tm, ctx, &mut bup, f);
+                if self.merge.get(f).merge_in == 1 {
+                    *self.marks.entry(f).or_insert(0) += 1;
+                }
+            }
+        }
+
+        b.tm.extend_from_slice(
+            format!(
+                "_m = {}; goto P999; /* {} */\n",
+                getweight(&e.node),
+                bup.yzcnt
+            )
+            .as_bytes(),
+        );
+
+        // pan.b: the merged steps' undo (reversed) then the original step's.
+        if ntarget != 0 {
+            self.lastfirst(&mut b.tb, ctx, &mut bup, ntarget, eid, casenr);
+        }
+        self.dobackward(&mut b.tb, ctx, &mut bup, eid, casenr);
+        b.tb.extend_from_slice(b";\n\t\t");
+        if in_chain {
+            if !bup.didcase {
+                b.tb.extend_from_slice(
+                    format!("\n\tcase {casenr}: // STATE {}", e.seqno).as_bytes(),
+                );
+                bup.didcase = true;
+            } else {
+                b.tb.extend_from_slice(b";");
+            }
         } else {
             b.tb.extend_from_slice(b";");
         }
-    } else {
-        b.tb.extend_from_slice(b";");
-    }
-    b.tb.extend_from_slice(b"\n\t\t");
-    let mu = ctx.take_multi_undo();
-    if mu != 0 {
-        b.tb.extend_from_slice(format!("ungrab_ints(trpt->bup.ovals, {mu});\n\t\t").as_bytes());
-    }
-    let mut bupcase = 0;
-    if bup.didcase {
-        b.tb.extend_from_slice(b"goto R999;\n");
-        bupcase = casenr;
+        b.tb.extend_from_slice(b"\n\t\t");
+        let mu = bup.take_multi_undo();
+        if mu != 0 {
+            b.tb.extend_from_slice(format!("ungrab_ints(trpt->bup.ovals, {mu});\n\t\t").as_bytes());
+        }
+        let mut bupcase = 0;
+        if bup.didcase {
+            b.tb.extend_from_slice(b"goto R999;\n");
+            bupcase = casenr;
+        }
+
+        // settr opening (case_cache 1870): the next-state arg `j` is the merge target
+        // when this step starts/joins a chain, else the plain successor `a`.
+        let j = if m.merge_start != 0 {
+            m.merge_start
+        } else if m.merge != 0 {
+            m.merge
+        } else {
+            a
+        };
+        b.tt.extend_from_slice(
+            format!("settr({},{mark},{j},{casenr},{bupcase},\"", e.global).as_bytes(),
+        );
+        false
     }
 
-    // settr opening (case_cache 1870): the next-state arg `j` is the merge target
-    // when this step starts/joins a chain, else the plain successor `a`.
-    let j = if m.merge_start != 0 {
-        m.merge_start
-    } else if m.merge != 0 {
-        m.merge
-    } else {
-        a
-    };
-    b.tt.extend_from_slice(
-        format!("settr({},{mark},{j},{casenr},{bupcase},\"", e.global).as_bytes(),
-    );
-    false
+    /// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`) followed by
+    /// the dead-variable reset loop (back up dead-after-read locals, zero dead
+    /// locals). `node`/`dead` are borrowed from `self.g`/`self.merge` (lifetime
+    /// independent of `&mut self`), so no per-element clone is needed (S1).
+    fn doforward(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, eid: ElId) {
+        let node = &self.g.el(eid).node;
+        putstmnt(tm, ctx, bup, node);
+        // deadvar is on, has_code is off for the corpus: emit the dead-var resets.
+        let dead = &self.merge.get(eid).dead;
+        for u in dead {
+            tm.extend_from_slice(b";\n\t\t");
+            tm.extend_from_slice(b"if (TstOnly) return 1; /* TT */\n");
+            tm.extend_from_slice(format!("\t\t/* dead {}: {} */  ", u.special, u.name).as_bytes());
+            match u.special {
+                // dead after write: zero it (the lvalue was already backed up).
+                2 => {
+                    tm.extend_from_slice(b"\n#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
+                    ctx.name_ref(tm, &u.name, " = 0");
+                }
+                // dead after read: back up the old value, then zero it.
+                1 => {
+                    *bup.cnt(bup.yzcnt) += 1;
+                    bup.bup_target(tm);
+                    ctx.name_ref(tm, &u.name, ";\n");
+                    tm.extend_from_slice(b"#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
+                    ctx.name_ref(tm, &u.name, " = 0");
+                    bup.yz.push(u.name.clone());
+                }
+                _ => {}
+            }
+        }
+        tm.extend_from_slice(b";\n\t\t");
+    }
+
+    /// `lastfirst` (pangen2.c:1618): undo the merged steps in reverse chain order
+    /// before the original step, so backtracking restores values last-written-first.
+    fn lastfirst(
+        &mut self,
+        tb: &mut Vec<u8>,
+        ctx: &mut PutCtx,
+        bup: &mut CaseBackup,
+        stopat: i32,
+        fin: ElId,
+        casenr: i32,
+    ) {
+        let Some(f) = next_el(self.g, fin) else {
+            return;
+        };
+        let fm = self.merge.get(f);
+        if self.g.el(f).seqno == stopat || (fm.merge == 0 && fm.merge_single == 0) {
+            return;
+        }
+        self.lastfirst(tb, ctx, bup, stopat, f, casenr);
+        self.dobackward(tb, ctx, bup, f, casenr);
+    }
+
+    /// `dobackward` (pangen2.c:1581): emit one step's backward move — restore any
+    /// dead-after-read locals it backed up, then `undostmnt`. Returns whether a case
+    /// body was emitted.
+    fn dobackward(
+        &mut self,
+        tb: &mut Vec<u8>,
+        ctx: &mut PutCtx,
+        bup: &mut CaseBackup,
+        eid: ElId,
+        casenr: i32,
+    ) -> bool {
+        let node = &self.g.el(eid).node;
+        let seqno = self.g.el(eid).seqno;
+        if !any_undo(node) && *bup.cnt(bup.yzcnt) == 0 {
+            bup.yzcnt -= 1;
+            return false;
+        }
+        if !bup.didcase {
+            tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {seqno}\n\t\t").as_bytes());
+            bup.didcase = true;
+        }
+        // Undo the dead-variable resets this step added (LIFO).
+        while *bup.cnt(bup.yzcnt) > 0 {
+            *bup.cnt(bup.yzcnt) -= 1;
+            let name = bup.yz.pop().expect("YZ underflow in dobackward");
+            tb.extend_from_slice(format!(";\n\t/* {} */\t", bup.yz.len()).as_bytes());
+            ctx.name_ref(tb, &name, "");
+            bup.bup_restore_suffix(tb);
+        }
+        // ntyp != '.' : emit the statement's own undo.
+        if !matches!(node, ElNode::Nop) {
+            tb.extend_from_slice(b";\n\t\t");
+            undostmnt(tb, ctx, bup, node);
+        }
+        bup.yzcnt -= 1;
+        true
+    }
 }
 
 /// The forward successor's element id: a `goto`'s target, else `nxt` (`None` at the
@@ -402,105 +469,6 @@ fn next_el(g: &FlowGraph, eid: ElId) -> Option<ElId> {
         } => Some(*t),
         _ => g.el(eid).nxt,
     }
-}
-
-/// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`) followed by
-/// the dead-variable reset loop (back up dead-after-read locals, zero dead locals).
-fn doforward(
-    tm: &mut Vec<u8>,
-    g: &FlowGraph,
-    merge: &MergeFacts,
-    ctx: &mut PutCtx,
-    bup: &mut Bup,
-    eid: ElId,
-) {
-    let node = g.el(eid).node.clone();
-    putstmnt(tm, ctx, &node);
-    // deadvar is on, has_code is off for the corpus: emit the dead-var resets.
-    let dead: Vec<DeadVar> = merge.get(eid).dead.clone();
-    for u in &dead {
-        tm.extend_from_slice(b";\n\t\t");
-        tm.extend_from_slice(b"if (TstOnly) return 1; /* TT */\n");
-        tm.extend_from_slice(format!("\t\t/* dead {}: {} */  ", u.special, u.name).as_bytes());
-        match u.special {
-            // dead after write: zero it (the lvalue was already backed up).
-            2 => {
-                tm.extend_from_slice(b"\n#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
-                ctx.name_ref(tm, &u.name, " = 0");
-            }
-            // dead after read: back up the old value, then zero it.
-            1 => {
-                *bup.cnt(bup.yzcnt) += 1;
-                ctx.bup_target(tm);
-                ctx.name_ref(tm, &u.name, ";\n");
-                tm.extend_from_slice(b"#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
-                ctx.name_ref(tm, &u.name, " = 0");
-                bup.yz.push(u.name.clone());
-            }
-            _ => {}
-        }
-    }
-    tm.extend_from_slice(b";\n\t\t");
-}
-
-/// `lastfirst` (pangen2.c:1618): undo the merged steps in reverse chain order
-/// before the original step, so backtracking restores values last-written-first.
-#[allow(clippy::too_many_arguments)]
-fn lastfirst(
-    tb: &mut Vec<u8>,
-    g: &FlowGraph,
-    merge: &MergeFacts,
-    ctx: &mut PutCtx,
-    bup: &mut Bup,
-    stopat: i32,
-    fin: ElId,
-    casenr: i32,
-) {
-    let Some(f) = next_el(g, fin) else { return };
-    let fm = merge.get(f);
-    if g.el(f).seqno == stopat || (fm.merge == 0 && fm.merge_single == 0) {
-        return;
-    }
-    lastfirst(tb, g, merge, ctx, bup, stopat, f, casenr);
-    dobackward(tb, g, ctx, bup, f, casenr);
-}
-
-/// `dobackward` (pangen2.c:1581): emit one step's backward move — restore any
-/// dead-after-read locals it backed up, then `undostmnt`. Returns whether a case
-/// body was emitted.
-fn dobackward(
-    tb: &mut Vec<u8>,
-    g: &FlowGraph,
-    ctx: &mut PutCtx,
-    bup: &mut Bup,
-    eid: ElId,
-    casenr: i32,
-) -> bool {
-    let node = g.el(eid).node.clone();
-    let seqno = g.el(eid).seqno;
-    if !any_undo(&node) && *bup.cnt(bup.yzcnt) == 0 {
-        bup.yzcnt -= 1;
-        return false;
-    }
-    if !bup.didcase {
-        tb.extend_from_slice(format!("\n\tcase {casenr}: // STATE {seqno}\n\t\t").as_bytes());
-        bup.didcase = true;
-    }
-    // Undo the dead-variable resets this step added (LIFO).
-    while *bup.cnt(bup.yzcnt) > 0 {
-        *bup.cnt(bup.yzcnt) -= 1;
-        let name = bup.yz.pop().expect("YZ underflow in dobackward");
-        tb.extend_from_slice(format!(";\n\t/* {} */\t", bup.yz.len()).as_bytes());
-        ctx.name_ref(tb, &name, "");
-        ctx.bup_restore_suffix(tb);
-    }
-    // ntyp != '.' : emit the statement's own undo.
-    if !matches!(node, ElNode::Nop) {
-        tb.extend_from_slice(b";\n\t\t");
-        undostmnt(tb, ctx, &node);
-    }
-    bup.yzcnt -= 1;
-    true
 }
 
 /// `nrhops` (pangen2.c:1476): total backups over the merge chain from `e` to its
@@ -663,9 +631,9 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
 /// `putstmnt` (pangen2.c:2389) at the element level: dispatch the leaf node to the
 /// `PutCtx` statement renderer, or emit the `@` end-state inline (it is not a
 /// `Stmt`).
-fn putstmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
+fn putstmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElNode) {
     match node {
-        ElNode::Stmt(s) => ctx.stmt(b, s),
+        ElNode::Stmt(s) => ctx.stmt(b, bup, s),
         // @ end state (pangen2.c:3296): optional TstOnly guard, then Bailout
         // (GenCode off -> "continue").
         ElNode::Stop => {
@@ -679,9 +647,9 @@ fn putstmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
 }
 
 /// `undostmnt` (pangen4.c:21) at the element level.
-fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, node: &ElNode) {
+fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElNode) {
     match node {
-        ElNode::Stmt(s) => ctx.undostmnt(b, s),
+        ElNode::Stmt(s) => ctx.undostmnt(b, bup, s),
         ElNode::Stop => b.extend_from_slice(b"p_restor(II);\n\t\t"), // pangen4.c:155
         _ => {}
     }
@@ -695,22 +663,9 @@ fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
         ElNode::Stmt(Stmt::Assign(..)) => true,
-        ElNode::Stmt(Stmt::Expr(e)) => expr_has_run(e),
-        ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(expr_has_run),
-        ElNode::Stmt(Stmt::Assert(e)) => expr_has_run(e),
-        _ => false,
-    }
-}
-
-/// `any_oper(now, RUN)` (pangen4.c:218) restricted to the run operator.
-fn expr_has_run(e: &Expr) -> bool {
-    match e {
-        Expr::Run { .. } => true,
-        Expr::Bin(_, l, r) => expr_has_run(l) || expr_has_run(r),
-        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
-            expr_has_run(x)
-        }
-        Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
+        ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
+        ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
+        ElNode::Stmt(Stmt::Assert(e)) => globals::expr_has_run(e),
         _ => false,
     }
 }

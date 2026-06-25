@@ -116,3 +116,17 @@ fn has_global_var(syms: &SymbolTable, ctx: Option<&str>, v: &VarRef) -> bool {
     syms.lookup(ctx, &v.name)
         .is_some_and(|s| s.context.is_none())
 }
+
+/// `any_oper(e, RUN)` (pangen4.c:218) — does an expression contain a `run`? Shared
+/// by the FSM dead/merge analysis (`fsm.rs`) and the walker's `any_undo` (`pant.rs`).
+pub(crate) fn expr_has_run(e: &Expr) -> bool {
+    match e {
+        Expr::Run { .. } => true,
+        Expr::Bin(_, l, r) => expr_has_run(l) || expr_has_run(r),
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expr_has_run(x)
+        }
+        Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
+        _ => false,
+    }
+}

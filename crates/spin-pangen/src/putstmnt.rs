@@ -47,39 +47,46 @@ pub(crate) struct PutCtx<'a> {
     meta: &'a ProcMeta,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
+}
+
+/// The per-case backup state machine — one struct (S3) for what C keeps as the
+/// `YZ[]`/`CnT[]`/`YZcnt`/`didcase` walker globals **and** the `multi_oval`/
+/// `multi_needed`/`multi_undo` value-restore globals. Owned by the walker
+/// ([`crate::pant`]) and threaded into the renderer methods, so the restore
+/// invariants (multi_oval advances on backup, retreats on restore; `check_needed`
+/// fires once per case) live in one place.
+#[derive(Default)]
+pub(crate) struct CaseBackup {
+    /// `YZ[]`: dead-after-read local names, restored LIFO in `dobackward`.
+    pub(crate) yz: Vec<String>,
+    /// `CnT[]`: how many `yz` pushes each chain step made (indexed by `yzcnt`).
+    cnt: Vec<i32>,
+    /// `YZcnt`: the current chain step.
+    pub(crate) yzcnt: i32,
+    /// `didcase`: has the pan.b `case` label been emitted for this case?
+    pub(crate) didcase: bool,
     /// C global `multi_oval`: the next `bup.ovals[]` slot (1-based; 0 = use the
-    /// scalar `bup.oval`). Shared between the ASGN renderer and the walker's
-    /// dead-variable loop in a merged case.
+    /// scalar `bup.oval`).
     multi_oval: i32,
     /// C global `multi_needed`: the `grab_ints(n)` size to emit before the first
     /// `bup.ovals[]` write (deferred until after the edge condition).
     multi_needed: i32,
     /// C global `multi_undo`: how many `bup.ovals[]` slots to `ungrab_ints` on the
-    /// backward move (set by [`PutCtx::check_needed`]).
+    /// backward move (set by [`CaseBackup::check_needed`]).
     multi_undo: i32,
 }
 
-impl<'a> PutCtx<'a> {
-    pub(crate) fn new(
-        syms: &'a SymbolTable,
-        pid: i32,
-        ctx: Option<&'a str>,
-        tst_only: bool,
-        all_global: bool,
-        meta: &'a ProcMeta,
-    ) -> Self {
-        PutCtx {
-            syms,
-            pid,
-            ctx,
-            tst_only,
-            all_global,
-            meta,
-            nocast: false,
-            multi_oval: 0,
-            multi_needed: 0,
-            multi_undo: 0,
+impl CaseBackup {
+    /// `CnT[i]` — grown with zeros on demand. C uses a fixed `CnT[]`; the debug
+    /// assert (S4) surfaces a negative `yzcnt` (which would otherwise wrap to a huge
+    /// index) instead of silently hiding a step-counter bug.
+    pub(crate) fn cnt(&mut self, i: i32) -> &mut i32 {
+        debug_assert!(i >= 0, "CaseBackup::cnt: yzcnt underflow ({i})");
+        let i = i as usize;
+        while self.cnt.len() <= i {
+            self.cnt.push(0);
         }
+        &mut self.cnt[i]
     }
 
     /// `case_cache` per-case setup (pangen2.c:1746): a merged case with more than
@@ -97,7 +104,7 @@ impl<'a> PutCtx<'a> {
 
     /// `check_needed` (pangen2.c:1516): emit the deferred `grab_ints(n)` once, just
     /// before the first `bup.ovals[]` write, and arm `multi_undo`.
-    pub(crate) fn check_needed(&mut self, b: &mut Vec<u8>) {
+    fn check_needed(&mut self, b: &mut Vec<u8>) {
         if self.multi_needed != 0 {
             write!(
                 b,
@@ -118,15 +125,9 @@ impl<'a> PutCtx<'a> {
         n
     }
 
-    /// Render a local variable reference `((Pn *)_this)->name` + `suff`, no cast —
-    /// the form `doforward`'s dead-variable resets use (`putname` directly).
-    pub(crate) fn name_ref(&mut self, b: &mut Vec<u8>, name: &str, suff: &str) {
-        let vr = VarRef::scalar(name);
-        self.name(b, "", &vr, suff);
-    }
-
     /// `(trpt+1)->bup.ovals[i] = ` (merged) or `(trpt+1)->bup.oval = ` (scalar),
-    /// advancing `multi_oval`. Used by `doforward`'s dead-after-read backup.
+    /// advancing `multi_oval`. Used by `doforward`'s dead-after-read backup and the
+    /// ASGN renderer.
     pub(crate) fn bup_target(&mut self, b: &mut Vec<u8>) {
         if self.multi_oval != 0 {
             self.check_needed(b);
@@ -146,6 +147,34 @@ impl<'a> PutCtx<'a> {
             self.multi_oval -= 1;
             write!(b, "s[{}]", self.multi_oval - 1).unwrap();
         }
+    }
+}
+
+impl<'a> PutCtx<'a> {
+    pub(crate) fn new(
+        syms: &'a SymbolTable,
+        pid: i32,
+        ctx: Option<&'a str>,
+        tst_only: bool,
+        all_global: bool,
+        meta: &'a ProcMeta,
+    ) -> Self {
+        PutCtx {
+            syms,
+            pid,
+            ctx,
+            tst_only,
+            all_global,
+            meta,
+            nocast: false,
+        }
+    }
+
+    /// Render a local variable reference `((Pn *)_this)->name` + `suff`, no cast —
+    /// the form `doforward`'s dead-variable resets use (`putname` directly).
+    pub(crate) fn name_ref(&mut self, b: &mut Vec<u8>, name: &str, suff: &str) {
+        let vr = VarRef::scalar(name);
+        self.name(b, "", &vr, suff);
     }
 
     /// `has_enabled || has_priority` — the `@` end state consults it for its
@@ -332,8 +361,9 @@ impl<'a> PutCtx<'a> {
         }
     }
 
-    /// `putstmnt` — render the statement-level cases the walker reaches.
-    pub(crate) fn stmt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
+    /// `putstmnt` — render the statement-level cases the walker reaches. `bup` is the
+    /// per-case backup state machine (the ASGN backup advances it).
+    pub(crate) fn stmt(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, s: &Stmt) {
         match s {
             // 'c' guard: `if (!(<expr>))\n\t\t\tcontinue` (Bailout, GenCode off).
             Stmt::Expr(e) => {
@@ -344,7 +374,7 @@ impl<'a> PutCtx<'a> {
             // else: `if (trpt->o_pm&1)\n\t\t\tcontinue` (separate != 2).
             Stmt::Else => b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\tcontinue"),
             // Simple (un-merged) assignment: bup the old value, assign, log range.
-            Stmt::Assign(lhs, rhs) => self.asgn(b, lhs, rhs),
+            Stmt::Assign(lhs, rhs) => self.asgn(b, bup, lhs, rhs),
             // printf: `Printf("fmt", args...)`.
             Stmt::Print { fmt, args } => {
                 if self.tst_only {
@@ -368,12 +398,12 @@ impl<'a> PutCtx<'a> {
     /// `case ASGN` (pangen2.c:3139): back up the old lvalue (scalar `bup.oval`, or
     /// `bup.ovals[i]` in a merged case), do the assignment, then the `VAR_RANGES`
     /// `logval`.
-    fn asgn(&mut self, b: &mut Vec<u8>, lhs: &VarRef, rhs: &Expr) {
+    fn asgn(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, lhs: &VarRef, rhs: &Expr) {
         if self.tst_only {
             b.extend_from_slice(b"if (TstOnly) return 1; /* T3 */\n\t\t");
         }
         // Backup the old lvalue (read form, so the cast applies).
-        self.bup_target(b);
+        bup.bup_target(b);
         self.read_var(b, lhs);
         b.extend_from_slice(b";\n\t\t");
         // The assignment itself: lvalue (no cast) = rvalue.
@@ -396,7 +426,7 @@ impl<'a> PutCtx<'a> {
     /// Only ASGN has a value to restore among the kinds we render; printf/else/
     /// guard-without-run have `any_undo == 0`, so dobackward never calls this for
     /// them.
-    pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, s: &Stmt) {
+    pub(crate) fn undostmnt(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, s: &Stmt) {
         match s {
             // ASGN restore: `<lvalue> = trpt->bup.oval[s[i]]` (consumes one slot),
             // then `check_proc(rhs)` to delete any process the rhs `run` spawned.
@@ -404,7 +434,7 @@ impl<'a> PutCtx<'a> {
                 self.nocast = true;
                 self.read_var(b, lhs);
                 self.nocast = false;
-                self.bup_restore_suffix(b);
+                bup.bup_restore_suffix(b);
                 self.check_proc(b, rhs);
             }
             // 'c' guard: `check_proc(lft)` — emit a `delproc`/`p_restor` for any
@@ -516,14 +546,17 @@ mod tests {
         spin_parser::parse_program(&pre).expect("parse")
     }
 
-    fn render<F: FnOnce(&mut PutCtx, &mut Vec<u8>)>(src: &str, f: F) -> String {
+    // A fresh `CaseBackup` (multi_oval = 0) gives the simple, un-merged backup forms
+    // (`(trpt+1)->bup.oval`, `= trpt->bup.oval`) the fragment tests pin.
+    fn render<F: FnOnce(&mut PutCtx, &mut CaseBackup, &mut Vec<u8>)>(src: &str, f: F) -> String {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g);
         let mut ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
+        let mut bup = CaseBackup::default();
         let mut b = Vec::new();
-        f(&mut ctx, &mut b);
+        f(&mut ctx, &mut bup, &mut b);
         String::from_utf8(b).unwrap()
     }
 
@@ -541,23 +574,24 @@ mod tests {
     #[test]
     fn read_local_byte_gets_int_cast() {
         // `state` is a byte (< SHORT) local of A → `((int)((P0 *)_this)->state)`.
-        let out = render(P95_2, |c, b| c.expr(b, &Expr::Var(var("state"))));
+        let out = render(P95_2, |c, _bup, b| c.expr(b, &Expr::Var(var("state"))));
         assert_eq!(out, "((int)((P0 *)_this)->state)");
     }
 
     #[test]
     fn read_local_short_has_no_cast() {
         // `set` is a short (== SHORT, not <) → no `(int)` cast.
-        let out = render(P95_2, |c, b| c.expr(b, &Expr::Var(var("set"))));
+        let out = render(P95_2, |c, _bup, b| c.expr(b, &Expr::Var(var("set"))));
         assert_eq!(out, "((P0 *)_this)->set");
     }
 
     #[test]
     fn guard_eq_matches_golden_fragment() {
         // p95.2 pan.m case 5: `if (!((((int)((P0 *)_this)->state)==1)))`.
-        let out = render(P95_2, |c, b| {
+        let out = render(P95_2, |c, bup, b| {
             c.stmt(
                 b,
+                bup,
                 &Stmt::Expr(Box::new(eq(Expr::Var(var("state")), Expr::Const(1)))),
             )
         });
@@ -572,9 +606,10 @@ mod tests {
         // The assignment + bup + logval, in the simple (un-merged) shape. The
         // name/expr forms are byte-identical to p95.2's merged golden lines
         // (`((P0 *)_this)->state = ((P0 *)_this)->set;`, `logval("A:state", …)`).
-        let out = render(P95_2, |c, b| {
+        let out = render(P95_2, |c, bup, b| {
             c.stmt(
                 b,
+                bup,
                 &Stmt::Assign(var("state"), Box::new(Expr::Var(var("set")))),
             )
         });
@@ -594,9 +629,10 @@ mod tests {
     fn undo_assign_restores_from_bup_oval() {
         // p95.2 pan.b: `((P0 *)_this)->state = trpt->bup.ovals[...]` — the simple
         // (un-merged) form restores from the scalar `bup.oval`.
-        let out = render(P95_2, |c, b| {
+        let out = render(P95_2, |c, bup, b| {
             c.undostmnt(
                 b,
+                bup,
                 &Stmt::Assign(var("state"), Box::new(Expr::Var(var("set")))),
             )
         });
@@ -619,6 +655,7 @@ mod tests {
             .find(|(_, p)| p.name == "A")
             .expect("proctype A");
         let mut ctx = PutCtx::new(&syms, tn as i32, Some(&p.name), false, false, &meta);
+        let mut bup = CaseBackup::default();
 
         let mut guard = None;
         let mut assign = None;
@@ -628,12 +665,12 @@ mod tests {
                 match s {
                     Stmt::Expr(_) if guard.is_none() => {
                         let mut b = Vec::new();
-                        ctx.stmt(&mut b, s);
+                        ctx.stmt(&mut b, &mut bup, s);
                         guard = Some(String::from_utf8(b).unwrap());
                     }
                     Stmt::Assign(..) => {
                         let mut b = Vec::new();
-                        ctx.stmt(&mut b, s);
+                        ctx.stmt(&mut b, &mut bup, s);
                         assign = Some(String::from_utf8(b).unwrap());
                     }
                     _ => {}

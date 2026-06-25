@@ -465,8 +465,8 @@ fn fsm_merger(
             }
             let lt = &g.el(step).node;
             let opens = match lt {
-                ElNode::Stmt(Stmt::Expr(e)) => !expr_has_run(e), // 'c' && !run (6.2.2)
-                ElNode::Stmt(Stmt::Recv { .. }) => true,         // 'r'
+                ElNode::Stmt(Stmt::Expr(e)) => !globals::expr_has_run(e), // 'c' && !run (6.2.2)
+                ElNode::Stmt(Stmt::Recv { .. }) => true,                  // 'r'
                 // 's' (rv send) only when !u_sync; rendezvous sends are out of scope.
                 _ => false,
             };
@@ -620,19 +620,6 @@ fn is_blocking(node: &ElNode) -> bool {
             | ElNode::Stmt(Stmt::Recv { .. })
             | ElNode::Stmt(Stmt::Send { .. })
     )
-}
-
-/// `any_oper(e, RUN)` (pangen4.c:218) — does a guard contain a `run`?
-fn expr_has_run(e: &Expr) -> bool {
-    match e {
-        Expr::Run { .. } => true,
-        Expr::Bin(_, l, r) => expr_has_run(l) || expr_has_run(r),
-        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
-            expr_has_run(x)
-        }
-        Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

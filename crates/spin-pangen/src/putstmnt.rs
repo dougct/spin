@@ -10,14 +10,14 @@
 //! cast, and array indices get an `Index(...)` bounds check (`putname`'s non-terse
 //! branch). The two renderers never share output.
 //!
-//! **Scope (8.E1/8.E3).** CONST/mtype/varref/unary/binary expressions, the `'c'`
-//! guard, `else`, simple (un-merged) `ASGN` with its `bup.oval` backup + the
-//! matching `undostmnt` restore, and `printf`. Channel ops, `run`, and remote refs
-//! land with their own stages; until then the walker's [`crate::pant::node_supported`]
-//! gate keeps those statements from reaching this code at all (the corresponding
-//! arms are `unreachable!` — exercised only via unit tests on the supported subset).
-//! The merger (8.F1/8.F2) is what assembles these fragments into whole pan.m cases;
-//! standalone, these renderers are validated against golden *fragments* (p95.2).
+//! **Scope.** CONST/mtype/varref/unary/binary expressions, the `'c'` guard, `else`,
+//! `ASGN`/`incr`/`decr` (with `bup.oval` backup + `undostmnt` restore), `printf`,
+//! `assert` (`spin_assert`), `run` (`addproc`), and **async channel send** (`ch!val`
+//! → `q_full`/`qsend`, undo `unsend`). Channel recv, channel-status expressions, and
+//! remote refs land with later stages; until then the walker's
+//! [`crate::pant::node_supported`] gate keeps those out (their arms are
+//! `unreachable!`). The merger (8.F1/8.F2) assembles these fragments into whole
+//! pan.m cases; standalone they are validated against golden *fragments*.
 
 use std::io::Write;
 
@@ -45,6 +45,12 @@ pub(crate) struct PutCtx<'a> {
     all_global: bool,
     /// Proctype index/`Npars` facts for `run` (`addproc`).
     meta: &'a ProcMeta,
+    /// `Mpars` — max channel message-field count (qsend/qrecv arg padding).
+    mpars: i32,
+    /// `u_async`/`u_sync` — buffered/rendezvous channel counts; pick `q_full` vs
+    /// `q_len` for the send/recv block guard.
+    u_async: i32,
+    u_sync: i32,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
 }
@@ -166,8 +172,20 @@ impl<'a> PutCtx<'a> {
             tst_only,
             all_global,
             meta,
+            mpars: 0,
+            u_async: 0,
+            u_sync: 0,
             nocast: false,
         }
+    }
+
+    /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`) — needed by the
+    /// send/recv renderers. (Builder so the existing leaf call sites are unchanged.)
+    pub(crate) fn with_chans(mut self, mpars: i32, u_async: i32, u_sync: i32) -> Self {
+        self.mpars = mpars;
+        self.u_async = u_async;
+        self.u_sync = u_sync;
+        self
     }
 
     /// Render a local variable reference `((Pn *)_this)->name` + `suff`, no cast —
@@ -378,6 +396,10 @@ impl<'a> PutCtx<'a> {
             // `i++`/`i--` are parsed as `i = (i ± 1)` (spin.y:664-679).
             Stmt::Incr(v) => self.asgn(b, bup, v, &incr_rhs(v, true)),
             Stmt::Decr(v) => self.asgn(b, bup, v, &incr_rhs(v, false)),
+            // channel send `ch!args` (pangen2.c:2567, the async no-xu path): block if
+            // the queue is full, then qsend. The `#ifdef HAS_CODE` readtrail/gui block
+            // is always emitted (guarded).
+            Stmt::Send { chan, args, sorted } => self.send(b, chan, args, *sorted),
             // assert: `spin_assert(<exec>, "<terse>", II, tt, t)` (pangen2.c:3278).
             Stmt::Assert(e) => {
                 if self.tst_only {
@@ -436,6 +458,69 @@ impl<'a> PutCtx<'a> {
         }
     }
 
+    /// `case 's'` (pangen2.c:2567), the corpus async / no-xu / no-eventmap path:
+    /// block while the queue is full, the `HAS_CODE` readtrail/gui echo block, then
+    /// `qsend(ch, sorted, args…, 0-pad to Mpars, nargs)`.
+    fn send(&mut self, b: &mut Vec<u8>, chan: &VarRef, args: &[Expr], sorted: bool) {
+        // `q_len` when every channel is rendezvous, else `q_full` (async).
+        let qcheck = if self.u_sync > 0 && self.u_async == 0 {
+            "q_len"
+        } else {
+            "q_full"
+        };
+        write!(b, "if ({qcheck}(").unwrap();
+        self.name(b, "", chan, "");
+        b.extend_from_slice(b"))\n\t\t\tcontinue;");
+        if self.tst_only {
+            b.extend_from_slice(b"\n\t\tif (TstOnly) return 1; /* T1 */");
+        }
+        // HAS_CODE readtrail/gui simvals echo (always emitted, guarded).
+        b.extend_from_slice(
+            b"\n#ifdef HAS_CODE\n\t\tif (readtrail && gui) {\n\t\t\tchar simtmp[64];\n\t\t\tsprintf(simvals, \"%d!\", ",
+        );
+        self.name(b, "", chan, "");
+        b.extend_from_slice(b");\n");
+        for (i, a) in args.iter().enumerate() {
+            b.extend_from_slice(b"\t\tsprintf(simtmp, \"%d\", ");
+            self.expr(b, a);
+            b.extend_from_slice(b"); strcat(simvals, simtmp);");
+            if i + 1 < args.len() {
+                b.extend_from_slice(b"\t\tstrcat(simvals, \",\");\n");
+            }
+        }
+        b.extend_from_slice(b"\t\t}\n#endif\n\t\t");
+        // qsend(ch, sorted, args..., 0-pad, nargs)
+        b.extend_from_slice(b"\n\t\tqsend(");
+        self.name(b, "", chan, "");
+        write!(b, ", {}", sorted as i32).unwrap();
+        for a in args {
+            b.extend_from_slice(b", ");
+            self.expr(b, a);
+        }
+        for _ in args.len()..self.mpars as usize {
+            b.extend_from_slice(b", 0");
+        }
+        write!(b, ", {})", args.len()).unwrap();
+    }
+
+    /// `valTpe`/`Tpe` (pangen2.c:1113/1141): the settr type tag. Local statements are
+    /// `2`; `@` is `7*DELTA`; a send adds the channel's `Nid` (`2 + getNid`), a recv
+    /// `2 + DELTA + getNid` — the partial-order class for the queue condition.
+    pub(crate) fn valtpe(&self, node: &ElNode) -> i32 {
+        const DELTA: i32 = 500;
+        match node {
+            ElNode::Stop => 7 * DELTA,
+            ElNode::Stmt(Stmt::Send { chan, .. }) => 2 + self.chan_nid(chan),
+            ElNode::Stmt(Stmt::Recv { chan, .. }) => 2 + DELTA + self.chan_nid(chan),
+            _ => 2,
+        }
+    }
+
+    /// `getNid(chan)` (pangen2.c:1098): the resolved channel symbol's `Nid`.
+    fn chan_nid(&self, chan: &VarRef) -> i32 {
+        self.syms.lookup(self.ctx, &chan.name).map_or(0, |s| s.nid)
+    }
+
     /// `undostmnt` (pangen4.c:21) for the statement kinds with a backward move.
     /// Only ASGN has a value to restore among the kinds we render; printf/else/
     /// guard-without-run have `any_undo == 0`, so dobackward never calls this for
@@ -458,6 +543,12 @@ impl<'a> PutCtx<'a> {
                 self.read_var(b, v);
                 self.nocast = false;
                 bup.bup_restore_suffix(b);
+            }
+            // channel send undo (pangen4.c): `_m = unsend(<ch>)`.
+            Stmt::Send { chan, .. } => {
+                b.extend_from_slice(b"_m = unsend(");
+                self.name(b, "", chan, "");
+                b.push(b')');
             }
             // 'c' guard / assert: `check_proc(lft)` — emit a `delproc`/`p_restor` for
             // any `run`/`@` the expression contains (pangen4.c:170/191).
@@ -717,6 +808,38 @@ mod tests {
         assert!(assign
             .expect("assign element")
             .contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
+    }
+
+    #[test]
+    fn send_async_emits_qfull_and_qsend() {
+        // ex_1f case 3: a local async channel send `dummy!85`.
+        let src = "init { chan dummy = [2] of { byte }; dummy!85 }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0);
+        let mut bup = CaseBackup::default();
+        let send = Stmt::Send {
+            chan: var("dummy"),
+            args: vec![Expr::Const(85)],
+            sorted: false,
+        };
+        let mut b = Vec::new();
+        ctx.stmt(&mut b, &mut bup, &send);
+        let out = String::from_utf8(b).unwrap();
+        assert!(
+            out.starts_with("if (q_full(((P0 *)_this)->dummy))\n\t\t\tcontinue;"),
+            "got: {out}"
+        );
+        assert!(out.contains("sprintf(simvals, \"%d!\", ((P0 *)_this)->dummy);\n"));
+        assert!(
+            out.ends_with("qsend(((P0 *)_this)->dummy, 0, 85, 1)"),
+            "got: {out}"
+        );
+        // valTpe: 2 + getNid(dummy=1) = 3.
+        assert_eq!(ctx.valtpe(&ElNode::Stmt(send)), 3);
     }
 
     #[test]

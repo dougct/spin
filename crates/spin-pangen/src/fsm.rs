@@ -344,6 +344,13 @@ fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseV
         Stmt::Printm(e) => ana_expr(syms, ctx, e, RVAL, val),
         // assert reads its expression (pangen5.c ana_stmnt ASSERT -> RVAL).
         Stmt::Assert(e) => ana_expr(syms, ctx, e, RVAL, val),
+        // send reads the channel and every message arg (pangen5.c ana_stmnt 's').
+        Stmt::Send { chan, args, .. } => {
+            ana_var(syms, ctx, chan, RVAL, val);
+            for a in args {
+                ana_expr(syms, ctx, a, RVAL, val);
+            }
+        }
         // else/goto/break/'.'/@ etc. -> no variables.
         _ => {}
     }

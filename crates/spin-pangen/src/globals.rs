@@ -80,6 +80,9 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
         Stmt::Printm(e) => has_global_expr(syms, ctx, e),
         // ASSERT: has_global(lft).
         Stmt::Assert(e) => has_global_expr(syms, ctx, e),
+        // SEND `'s'` (pangen2.c:2288): `glob_args || (xu&(XS|XX)) != XS`. With no
+        // `xr`/`xs` exclusivity (xu == 0) this is always 1 — the common corpus case.
+        Stmt::Send { .. } => true,
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,

@@ -56,6 +56,15 @@ pub struct ModelFacts {
     pub has_pcvalue: i32,
     pub has_badelse: i32,
     pub has_np: i32,
+
+    // ---- channel facts (spin.y:495-505 `ch_init`) ----
+    /// `Mpars` — max message-field count across all channel declarations; drives
+    /// the `qsend`/`qrecv` argument padding.
+    pub mpars: i32,
+    /// `u_async` — number of buffered channels (`[N>0]`).
+    pub u_async: i32,
+    /// `u_sync` — number of rendezvous channels (`[0]`).
+    pub u_sync: i32,
 }
 
 impl ModelFacts {
@@ -95,9 +104,81 @@ impl ModelFacts {
                 _ => {}
             }
         }
+        // Channel facts: scan every declaration (global + proc-local, recursing into
+        // nested sequences) for `[len] of {types}` channel initialisers.
+        for u in &program.0 {
+            match u {
+                Unit::Decl(d) => f.scan_decl_chans(d),
+                Unit::Proc(p) => f.scan_seq_chans(&p.body),
+                Unit::Init(i) => f.scan_seq_chans(&i.body),
+                Unit::Never(n) => f.scan_seq_chans(&n.body),
+                Unit::Trace(t) => f.scan_seq_chans(&t.body),
+                _ => {}
+            }
+        }
+
         // merger defaults on; off iff a `provided` clause is present (D7/D7b).
         f.merger = !f.has_provided;
         f
+    }
+
+    /// `ch_init` (spin.y:495-505): for each `[len] of {types}` initialiser, count
+    /// `u_async`/`u_sync` (buffer >0 / ==0) and update `Mpars` (max field count).
+    fn scan_decl_chans(&mut self, d: &spin_ast::Decl) {
+        for v in &d.vars {
+            if let Some(spin_ast::Init::Chan(ci)) = &v.init {
+                if const_eval(&ci.len).unwrap_or(0) != 0 {
+                    self.u_async += 1;
+                } else {
+                    self.u_sync += 1;
+                }
+                self.mpars = self.mpars.max(ci.msg.len() as i32);
+            }
+        }
+    }
+
+    /// Walk a sequence's steps for channel declarations, recursing into nested
+    /// compound statements (if/do/atomic/d_step/{}/unless/for/label bodies).
+    fn scan_seq_chans(&mut self, seq: &Sequence) {
+        use spin_ast::{ForRange, StepKind, Stmt};
+        for step in &seq.0 {
+            match &step.kind {
+                StepKind::Decl(d) => self.scan_decl_chans(d),
+                StepKind::Stmt(s) => match s {
+                    Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                        opts.iter().for_each(|o| self.scan_seq_chans(o))
+                    }
+                    Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
+                        self.scan_seq_chans(b)
+                    }
+                    Stmt::Unless { body, escape } => {
+                        self.scan_seq_chans_stmt(body);
+                        self.scan_seq_chans_stmt(escape);
+                    }
+                    Stmt::For { body, range, .. } => {
+                        if let ForRange::Range(..) = range {}
+                        self.scan_seq_chans(body)
+                    }
+                    Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
+                    _ => {}
+                },
+                StepKind::Xu { .. } => {}
+            }
+        }
+    }
+
+    /// A single statement that may itself contain channel decls (the `unless`/label
+    /// operands are statements, not sequences).
+    fn scan_seq_chans_stmt(&mut self, s: &spin_ast::Stmt) {
+        use spin_ast::Stmt;
+        match s {
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().for_each(|o| self.scan_seq_chans(o))
+            }
+            Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => self.scan_seq_chans(b),
+            Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
+            _ => {}
+        }
     }
 
     /// Record a never/ltl claim at process index `tn`. `claimnr` keeps the *last*
@@ -133,6 +214,28 @@ impl ModelFacts {
         if countable {
             self.e_timeouts += etim;
         }
+    }
+}
+
+/// Evaluate a constant channel-length expression (cpp has already substituted
+/// macros, so it is a literal or simple integer arithmetic). Returns `None` if it
+/// is not a compile-time constant.
+fn const_eval(e: &Expr) -> Option<i64> {
+    use spin_ast::BinOp;
+    match e {
+        Expr::Const(v) => Some(*v),
+        Expr::Bin(op, l, r) => {
+            let (a, b) = (const_eval(l)?, const_eval(r)?);
+            Some(match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div if b != 0 => a / b,
+                BinOp::Mod if b != 0 => a % b,
+                _ => return None,
+            })
+        }
+        _ => None,
     }
 }
 

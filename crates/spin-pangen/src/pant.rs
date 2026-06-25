@@ -17,9 +17,9 @@
 //! elements use the predefined moves 1/2 — see [`generic_casenr`]), the `_pid`/`_p`/
 //! `_priority` predef locals, and **`if`/`do` branches** (the recursive [`Walk::put_seq`]
 //! with `DONE` tracking + multi-edge [`Walk::put_branch`] + `huntele`, and `incr`/
-//! `decr`), and **`assert`** (`spin_assert(...)`). Enough for 16 models (the leaf,
-//! merge, branch, and assert subset). Atomic/d_step, `unless`, never-claims, and
-//! channel ops still bail.
+//! `decr`), **`assert`** (`spin_assert(...)`), and **async channel send** (`ch!val`
+//! → `q_full`/`qsend`/`unsend`). Enough for 17 models. Channel recv, channel-status
+//! guards, atomic/d_step, `unless`, and never-claims still bail.
 
 use std::collections::HashMap;
 
@@ -64,7 +64,8 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     for (tn, p) in g.procs.iter().enumerate().rev() {
         // `AllGlobal`: a `provided` clause makes every transition global-marked.
         let all_global = p.provided.is_some();
-        let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta);
+        let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
+            .with_chans(facts.mpars, facts.u_async, facts.u_sync);
         walk.tn = tn as i32;
         walk.putproc(b, &mut ctx, p.body, &p.name);
     }
@@ -102,6 +103,8 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Print { args, .. } => args.iter().all(expr_supported),
         // assert renders its expr (`spin_assert(...)`).
         Stmt::Assert(e) => expr_supported(e),
+        // channel send: the chan ref and each message arg must be renderable.
+        Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
         // to `ElNode::Goto`, so they don't appear here.)
         Stmt::Else => true,
@@ -304,7 +307,7 @@ impl Walk<'_> {
         let glob = ctx.has_global(&e.node) as i32;
         comment_node(&mut b.tt, &e.node);
         b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
-        let (tpe0, tpe1) = (valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
+        let (tpe0, tpe1) = (ctx.valtpe(&e.node), 0); // put_seq Tt0=2 -> Tpe()
         b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
 
         // `/* m: a -> merge_start, merge */` + the `reached%d[a]` line when a merge
@@ -734,6 +737,17 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             b.extend_from_slice(b" = ");
             crate::comment::comwork(b, &crate::putstmnt::incr_rhs(v, add));
         }
+        // channel send: `ch!arg,arg` (`!!` when sorted) (pangen3.c:365).
+        ElNode::Stmt(Stmt::Send { chan, args, sorted }) => {
+            crate::comment::comwork(b, &Expr::Var(chan.clone()));
+            b.extend_from_slice(if *sorted { b"!!" } else { b"!" });
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    b.push(b',');
+                }
+                crate::comment::comwork(b, a);
+            }
+        }
         // assert: `assert(<terse-expr>)` (pangen3.c:515).
         ElNode::Stmt(Stmt::Assert(e)) => {
             b.extend_from_slice(b"assert(");
@@ -795,7 +809,8 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
-        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_)) => true,
+        // ASGN/incr/decr restore the old value; a send is undone with `unsend`.
+        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_) | Stmt::Send { .. }) => true,
         ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
         ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
         ElNode::Stmt(Stmt::Assert(e)) => globals::expr_has_run(e),
@@ -818,19 +833,13 @@ fn generic_casenr(node: &ElNode) -> Option<i32> {
     }
 }
 
-/// `valTpe` (pangen2.c) — the settr type tag. `@` -> 7*DELTA, else local (2).
-fn valtpe(node: &ElNode) -> i32 {
-    match node {
-        ElNode::Stop => 7 * 500,
-        _ => 2,
-    }
-}
-
-/// `getweight` (pangen2.c:3501): the `_m = <weight>` value. A `'c'` guard whose
-/// expression contains a `timeout` weighs 1 (`has_typ(lft, TIMEOUT)`); 'r'/'s'
-/// (4/2) are gated out; everything else is the default 3.
+/// `getweight` (pangen2.c:3501): the `_m = <weight>` value. `'r'` (recv) weighs 4,
+/// `'s'` (send) 2, a `'c'` guard containing `timeout` 1 (`has_typ(lft, TIMEOUT)`);
+/// everything else is the default 3.
 fn getweight(node: &ElNode) -> i32 {
     match node {
+        ElNode::Stmt(Stmt::Recv { .. }) => 4,
+        ElNode::Stmt(Stmt::Send { .. }) => 2,
         ElNode::Stmt(Stmt::Expr(e)) if expr_has_timeout(e) => 1,
         _ => 3,
     }

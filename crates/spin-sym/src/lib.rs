@@ -46,6 +46,9 @@ pub struct Symbol {
     pub mtype_name: Option<String>,
     /// Visibility prefix (`hidden`/`show`/`local`).
     pub vis: Vis,
+    /// Channel id (`sym->Nid`, sym.c:296): 1-based, assigned in declaration order to
+    /// every `CHAN` symbol (0 for non-channels). Drives `getNid` in the settr `tpe`.
+    pub nid: i32,
 }
 
 impl Symbol {
@@ -60,6 +63,7 @@ impl Symbol {
             user_type: None,
             mtype_name: None,
             vis: Vis::None,
+            nid: 0,
         }
     }
 }
@@ -476,6 +480,15 @@ pub fn build(prog: &Program) -> SymbolTable {
                 syms.push(tsym);
             }
             _ => {}
+        }
+    }
+    // `Nid` (sym.c:296): number every channel symbol 1.. in declaration order
+    // (the order `syms` was built — globals, then each process's params + locals).
+    let mut nid = 0;
+    for s in &mut syms {
+        if s.type_code == CHAN {
+            nid += 1;
+            s.nid = nid;
         }
     }
     for s in syms {

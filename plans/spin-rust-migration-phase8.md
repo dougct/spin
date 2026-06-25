@@ -57,9 +57,9 @@
 |---|---|---|
 | `pan.p` | **78/78** ✅ | invariant template (8.1b) |
 | `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
-| `pan.t` | **17/78** | the 10 below + ex_3c, p116, p320, manna_pnueli, peterson, welfare (assert) + ex_1f (channel send) |
-| `pan.m` | **17/78** | same 17 |
-| `pan.b` | **18/78** | the 17 + sat.pml (backward moves match; its pan.t/m still diverge) |
+| `pan.t` | **21/78** | leaf/merge/branch/assert (17) + channel send/recv (ex_1f, p104.1, …) |
+| `pan.m` | **23/78** | the 21 + p105.2/p108/p248 (match pan.m/pan.b; pan.t pending channel-status `tpe`) |
+| `pan.b` | **24/78** | the 23 + sat.pml (backward moves match; pan.t/m diverge) |
 | `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
@@ -81,11 +81,13 @@ if-join order (phase 3b, 9→10: loops) · `3cc4ab2` assert (10→16: +ex_3c, p1
 p320, manna_pnueli, peterson, welfare) · `dea527c` channel async send (16→17:
 +ex_1f; spin-sym `Symbol.nid`, ModelFacts `mpars`/`u_async`/`u_sync`).
 
-**Channels (8.E10-E12) — in progress.** Send done (ex_1f). Next sub-steps, in
-order: **recv** `ch?args` (`q_len`/`qrecv`, Const/Eval match vs Var store — the big
-unlock, most channel models), then **channel-status guards** (`full`/`empty`/`nfull`/
-`nempty`/`len` in `'c'` conditions, feeding `Tpe`'s `hidden()` mixing logic), then
-multi-field/mtype message args, then rendezvous (`u_sync`) and sorted/random/poll.
+**Channels (8.E10-E12) — in progress.** Send (ex_1f, `dea527c`) and async store-form
+recv (`10a7d58`, 17→21/23/24) done. Next sub-steps, in order: **channel-status
+guards** (`full`/`empty`/`nfull`/`nempty`/`len` in `'c'` conditions, feeding `Tpe`'s
+`hidden()` mixing logic — unblocks p105.2/p108/p248, which already match pan.m/pan.b),
+then **const/eval recv-match** + the `_` sink + multi-field/mtype message args, then
+rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll. `wordcount` matches pan.t
+but not pan.m/pan.b — a separate near-miss to chase.
 
 **Remaining blockers (models still bailing, with overlap):** send 43 · recv 43 ·
 atomic/d_step 37 · never-claim 19 · chan/remote-expr 11 · print-chanarg 2 · printm 1
@@ -118,7 +120,7 @@ matches; pan.t/m diverge).
 | E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) still ⬜ |
 | E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |
 | E | 8.E10 send `'s'` | 🟡 async `ch!args` ✅ (`q_full`/`qsend`/`unsend`, +ex_1f); sorted `!!` untested, rendezvous `u_sync` ⬜ |
-| E | 8.E11 recv `'r'`/`'R'` | ⬜ |
+| E | 8.E11 recv `'r'`/`'R'` | 🟡 async store-form `ch?var` ✅ (`q_len`/`qrecv`/`unrecv`, +recv models); const/eval match, `??`/poll, `_` sink ⬜ |
 | E | 8.E12 LEN/FULL/EMPTY/… | ⬜ channel ops gated out |
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 expr renderers exist (enabled/pc_value/get_priority/timeout/np_), untested; remote `'p'`/`'q'` ⬜ |
 | E | 8.E14 atomic/d_step | ⬜ |

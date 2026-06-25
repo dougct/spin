@@ -57,9 +57,9 @@
 |---|---|---|
 | `pan.p` | **78/78** ✅ | invariant template (8.1b) |
 | `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
-| `pan.t` | **24/78** | leaf/merge/branch/assert (17) + channel send/recv (ex_1f, p104.1, …) + p105.2/p108/p248 (`run`-of-chan-init `proc_is_safe` settr `g` flag) |
-| `pan.m` | **23/78** | the 21 + p105.2/p108/p248 (now also match pan.t) |
-| `pan.b` | **24/78** | the 23 + sat.pml (backward moves match; pan.t/m diverge) |
+| `pan.t` | **28/78** | leaf/merge/branch/assert + channel send/recv + p105.2/p108/p248 (`proc_is_safe` `g` flag) + atomic p97.1/p97.2/ex_5/priorities (8.E14 `put_sub`) |
+| `pan.m` | **26/78** | the pan.t set minus priorities/sat/wordcount (priorities needs `priority`-on-run; pan.t-only near-misses) |
+| `pan.b` | **27/78** | + sat.pml (backward moves match; pan.t/m diverge); atomic p97.1/p97.2/ex_5 match all three |
 | `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
@@ -81,7 +81,10 @@ if-join order (phase 3b, 9→10: loops) · `3cc4ab2` assert (10→16: +ex_3c, p1
 p320, manna_pnueli, peterson, welfare) · `dea527c` channel async send (16→17:
 +ex_1f; spin-sym `Symbol.nid`, ModelFacts `mpars`/`u_async`/`u_sync`) · `10a7d58`
 channel async recv (17→21/23/24) · `dbb397e` `proc_is_safe` for `run` (21→24:
-+p105.2/p108/p248; settr `g` flag via the target's `unsafe`/`has_ini` flag).
++p105.2/p108/p248; settr `g` flag via the target's `unsafe`/`has_ini` flag) ·
+`3c07895` atomic/`{}` blocks (8.E14 `put_sub`, ATOMIC + NON_ATOMIC; `Tt0`/`Tt1`
+threading, `typ_seq`/`scan_seq`/`mark_seq`) 24→28/26/27: +p97.1/p97.2/ex_5 (all
+three) + priorities (pan.t). d_step (`putcode`) next; sort/pathfinder near-miss.
 
 **Channels (8.E10-E12) — in progress.** Send (ex_1f, `dea527c`) and async store-form
 recv (`10a7d58`, 17→21/23/24) done. **`proc_is_safe` for `run`** (pan.t 21→24:
@@ -135,7 +138,7 @@ matches; pan.t/m diverge).
 | E | 8.E11 recv `'r'`/`'R'` | 🟡 async store-form `ch?var` ✅ (`q_len`/`qrecv`/`unrecv`, +recv models); const/eval match, `??`/poll, `_` sink ⬜ |
 | E | 8.E12 LEN/FULL/EMPTY/… | ⬜ channel ops gated out |
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 expr renderers exist (enabled/pc_value/get_priority/timeout/np_), untested; remote `'p'`/`'q'` ⬜ |
-| E | 8.E14 atomic/d_step | ⬜ |
+| E | 8.E14 atomic/d_step | 🟡 ATOMIC + NON_ATOMIC (`put_sub` 2-edge head + inner walk, `Tt0`/`Tt1` threading, `typ_seq`/`scan_seq`/`mark_seq`) ✅ (p97.1/p97.2/ex_5/priorities); d_step (`putcode`) ⬜; sort/pathfinder emit-but-diverge |
 | E | 8.E15 comment/comwork sweep | 🟡 comwork + printf/`'c'`/ASGN/run done; full sweep (`sr_mesg`/`symbolic` mtype names, chan) ⬜ |
 | E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 `valtpe` simplified (2/3500, non-chan); full `Tpe`/`EPT`/`cnt_seq` + I_GLOB ⬜ |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |

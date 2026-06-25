@@ -21,6 +21,7 @@
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
 mod comment;
+mod dstep;
 mod emit;
 mod facts;
 mod fsm;

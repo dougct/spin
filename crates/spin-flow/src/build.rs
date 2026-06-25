@@ -662,6 +662,12 @@ impl Builder {
                 let brk = self.new_el(ElNode::Break);
                 let label = self.breaks.pop().unwrap();
                 self.labels.insert(label, brk);
+                // The break-target carries the generated `:bN` label, so C's
+                // `has_lab(el, 0)` is true for it — making it merge-ineligible
+                // (pangen5.c:139). This only matters inside an `atomic`/`d_step`,
+                // where the global check is skipped and `has_lab` is the sole veto;
+                // outside one it is redundant. Codegen-only (the sim ignores it).
+                self.g.els[brk].has_lab = true;
                 self.append(seq, guard);
                 self.append(seq, brk);
             }

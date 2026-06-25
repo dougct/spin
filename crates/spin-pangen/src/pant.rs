@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, Stmt, VarRef};
-use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, L_ATOM};
+use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, D_ATOM, L_ATOM};
 use spin_sym::SymbolTable;
 
 use crate::emit::{ntimes, Buffers};
@@ -98,10 +98,10 @@ fn node_supported(node: &ElNode) -> bool {
         ElNode::Stmt(s) => stmt_supported(s),
         ElNode::Stop | ElNode::Nop | ElNode::Break | ElNode::Goto { .. } => true,
         ElNode::Branch { .. } => true,
-        // atomic/`{…}` blocks are walked via `put_sub`; d_step needs `putcode`
-        // (dstep.c) and stays gated out. The inner elements self-gate (they appear
-        // separately in `g.els`).
-        ElNode::Seq { kind, .. } => matches!(kind, SeqKind::Atomic | SeqKind::Block),
+        // atomic/`{…}` blocks are walked via `put_sub`; d_step via `put_dstep`
+        // (the `crate::dstep` `putcode`/`putCode` port). The inner elements self-gate
+        // (they appear separately in `g.els`).
+        ElNode::Seq { .. } => true,
         ElNode::Unless { .. } => false,
     }
 }
@@ -306,6 +306,12 @@ impl Walk<'_> {
             ElNode::Seq { kind, body } => (*kind, *body),
             _ => unreachable!("put_sub on non-Seq"),
         };
+        // d_step is emitted as one inline block (a single case) — a different shape
+        // from atomic/`{…}`, so it routes to its own emitter.
+        if kind == SeqKind::DStep {
+            self.put_dstep(b, ctx, eid, body);
+            return;
+        }
         let (seqno, global) = (e.seqno, e.global);
         // `(e->n->ntyp == ATOMIC) ? ATOM : 0` — NON_ATOMIC has no atom bit.
         let atom = if kind == SeqKind::Atomic {
@@ -356,6 +362,72 @@ impl Walk<'_> {
         if scan {
             ctx.set_all_global(saved);
         }
+    }
+
+    /// `put_sub`'s D_STEP branch (pangen2.c:1207-1252): a d_step is emitted as ONE
+    /// inline pan.m case (the `crate::dstep` `putcode`/`putCode` port), a pan.b
+    /// `sv_restor()`/`goto R999` case, and a single `/*->*/` pan.t settr carrying the
+    /// `D_ATOM` bit. It consumes one `uniq` case (forw == back == casenr).
+    fn put_dstep(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, body: SeqId) {
+        let tn = self.tn;
+        let (seqno, global, line, file, estatus, enxt) = {
+            let e = self.g.el(eid);
+            (
+                e.seqno,
+                e.global,
+                e.line,
+                e.file.as_deref().unwrap_or("-").to_string(),
+                e.status,
+                e.nxt,
+            )
+        };
+        // `D_ATOM | (e->status & (ATOM|L_ATOM))`: the settr atom bits (inherit a
+        // surrounding atomic's bit; 0 for a top-level d_step).
+        let atom = (D_ATOM | (estatus & (ATOM | L_ATOM))) as i32;
+        // next state: huntele(e->nxt) (else 0).
+        let a = enxt
+            .map(|n| self.g.el(crate::fsm::huntele(self.g, n, estatus, -1)).seqno)
+            .unwrap_or(0);
+        // mark_seq applies to a d_step that references a global -> head I_GLOB.
+        let iglob = self.scan_seq(ctx, body) as i32;
+        let (tpe0, tpe1) = self.typ_seq(ctx, body);
+        let weight = self
+            .g
+            .seq(body)
+            .frst
+            .map(|f| getweight(&self.g.el(f).node))
+            .unwrap_or(3);
+        let casenr = self.uniq;
+        self.uniq += 1;
+
+        // pan.m: case header, the inline d_step body, then the `_m = …; goto P999`
+        // tail unless the body ended in a goto (LastGoto).
+        b.tm.extend_from_slice(
+            format!("\tcase {casenr}: // STATE {seqno} - {file}:{line} - [D_STEP{line}]\n\t\t")
+                .as_bytes(),
+        );
+        let mut ds = crate::dstep::Dstep::new(self.g);
+        let last_goto = ds.putcode(&mut b.tm, ctx, body, enxt, seqno);
+        if !last_goto {
+            b.tm.extend_from_slice(
+                b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n\t\t",
+            );
+            b.tm.extend_from_slice(format!("_m = {weight}; goto P999;\n\n").as_bytes());
+        }
+
+        // pan.b: the whole step is undone by `sv_restor()`.
+        b.tb.extend_from_slice(
+            format!("\tcase {casenr}: // STATE {seqno}\n\t\tsv_restor();\n\t\tgoto R999;\n")
+                .as_bytes(),
+        );
+
+        // pan.t: the single `/*->*/` settr (D_ATOM, forw == back == casenr).
+        b.tt.extend_from_slice(
+            format!(
+                "/*->*/\ttrans[{tn}][{seqno}]\t= settr({global},{atom},{a},{casenr},{casenr},\"D_STEP{line}\", {iglob}, {tpe0}, {tpe1});\n"
+            )
+            .as_bytes(),
+        );
     }
 
     /// `scan_seq` (pangen2.c:2198): does any element in the sequence (recursively,

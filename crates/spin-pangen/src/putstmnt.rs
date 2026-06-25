@@ -54,6 +54,15 @@ pub(crate) struct PutCtx<'a> {
     u_sync: i32,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
+    /// C global `GenCode` — inside a `d_step` body the renderer emits inline
+    /// structured code (no per-statement backup; guards `Bailout` to a label).
+    gen_code: bool,
+    /// C global `IsGuard` — a `GenCode` blocking guard bails to `NextLab[Level]`
+    /// rather than `Uerror(...)`.
+    is_guard: bool,
+    /// C `NextLab[]` indexed by `Level` (`Level == nextlab.len()-1`): the `goto`
+    /// target a `GenCode` guard bails to. Managed by the d_step emitter.
+    nextlab: Vec<String>,
 }
 
 /// The per-case backup state machine — one struct (S3) for what C keeps as the
@@ -193,7 +202,45 @@ impl<'a> PutCtx<'a> {
             u_async: 0,
             u_sync: 0,
             nocast: false,
+            gen_code: false,
+            is_guard: false,
+            nextlab: vec![String::from("continue")],
         }
+    }
+
+    /// `Bailout` (pangen2.c:2353): what a blocking statement does when its guard is
+    /// false — `continue` (normal), `NextLab[Level]` (a `GenCode` guard), or
+    /// `Uerror("block in d_step seq")` (a `GenCode` non-guard step). `suffix` is the
+    /// trailing text (`;`/``).
+    pub(crate) fn bailout(&self, b: &mut Vec<u8>, suffix: &str) {
+        if !self.gen_code {
+            b.extend_from_slice(b"continue");
+        } else if self.is_guard {
+            b.extend_from_slice(self.nextlab.last().expect("nextlab").as_bytes());
+        } else {
+            b.extend_from_slice(b"Uerror(\"block in d_step seq\")");
+        }
+        b.extend_from_slice(suffix.as_bytes());
+    }
+
+    /// d_step emitter hooks (`GenCode`/`IsGuard`/`NextLab`/`Level`): set the GenCode
+    /// mode, push/pop a `NextLab` target for a branch option.
+    pub(crate) fn set_gencode(&mut self, gen_code: bool, is_guard: bool) {
+        self.gen_code = gen_code;
+        self.is_guard = is_guard;
+    }
+    pub(crate) fn push_nextlab(&mut self, lab: String) {
+        self.nextlab.push(lab);
+    }
+    pub(crate) fn pop_nextlab(&mut self) {
+        self.nextlab.pop();
+    }
+    // `NextLab[0]` is the d_step body's overall exit; set by the blocking-sel bailout
+    // in the `putCode` branch recursion (D.1, not yet wired — the current `dstep`
+    // emitter only pushes/pops per-option labels).
+    #[allow(dead_code)]
+    pub(crate) fn set_nextlab0(&mut self, lab: String) {
+        self.nextlab[0] = lab;
     }
 
     /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`) — needed by the
@@ -216,6 +263,12 @@ impl<'a> PutCtx<'a> {
     /// `if (TstOnly) return ...` guard (`pangen2.c`).
     pub(crate) fn tst_only(&self) -> bool {
         self.tst_only
+    }
+
+    /// `Pid_nr` — the current proctype index (the d_step emitter needs it for the
+    /// `reached[Pid][…]` preamble).
+    pub(crate) fn pid(&self) -> i32 {
+        self.pid
     }
 
     /// Temporarily force `AllGlobal` for the duration of an inner atomic walk —
@@ -414,14 +467,24 @@ impl<'a> PutCtx<'a> {
     /// per-case backup state machine (the ASGN backup advances it).
     pub(crate) fn stmt(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, s: &Stmt) {
         match s {
-            // 'c' guard: `if (!(<expr>))\n\t\t\tcontinue` (Bailout, GenCode off).
+            // 'c' guard: `if (!(<expr>))\n\t\t\t<Bailout>` (pangen2.c:3111). Bailout is
+            // `continue` normally, a `goto`/`Uerror` inside a d_step.
             Stmt::Expr(e) => {
                 b.extend_from_slice(b"if (!(");
                 self.expr(b, e);
-                b.extend_from_slice(b"))\n\t\t\tcontinue");
+                b.extend_from_slice(b"))\n\t\t\t");
+                self.bailout(b, "");
             }
-            // else: `if (trpt->o_pm&1)\n\t\t\tcontinue` (separate != 2).
-            Stmt::Else => b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\tcontinue"),
+            // else (pangen2.c:3119): `/* else */` inside a d_step (GenCode); otherwise
+            // `if (trpt->o_pm&1)\n\t\t\t<Bailout>` (separate != 2).
+            Stmt::Else => {
+                if self.gen_code {
+                    b.extend_from_slice(b"/* else */");
+                } else {
+                    b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\t");
+                    self.bailout(b, "");
+                }
+            }
             // Simple (un-merged) assignment: bup the old value, assign, log range.
             Stmt::Assign(lhs, rhs) => self.asgn(b, bup, lhs, rhs),
             // `i++`/`i--` are parsed as `i = (i ± 1)` (spin.y:664-679).
@@ -472,10 +535,14 @@ impl<'a> PutCtx<'a> {
         if self.tst_only {
             b.extend_from_slice(b"if (TstOnly) return 1; /* T3 */\n\t\t");
         }
-        // Backup the old lvalue (read form, so the cast applies).
-        bup.bup_target(b);
-        self.read_var(b, lhs);
-        b.extend_from_slice(b";\n\t\t");
+        // Backup the old lvalue (read form, so the cast applies). Inside a d_step
+        // (GenCode) there is no per-statement backup — `sv_save`/`sv_restor` undoes
+        // the whole block (pangen2.c:3147 `if (!GenCode)`).
+        if !self.gen_code {
+            bup.bup_target(b);
+            self.read_var(b, lhs);
+            b.extend_from_slice(b";\n\t\t");
+        }
         // The assignment itself: lvalue (no cast) = rvalue.
         self.nocast = true;
         self.read_var(b, lhs);

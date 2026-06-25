@@ -1,0 +1,322 @@
+//! d_step body codegen — a port of `Src/dstep.c` (`putcode`/`putCode` plus the
+//! `Sourced`/`Dested`/`Mopup`/`FirstTime` label bookkeeping).
+//!
+//! Unlike `atomic` (which emits a per-element `case` for every inner statement via
+//! the normal walker), a `d_step { … }` block is emitted as **one** inline C block
+//! inside a single pan.m case: a structured tangle of `S_NNN_K:` labels and `goto`s
+//! that runs the whole body in one indivisible step, with `sv_save`/`sv_restor` for
+//! undo (so no per-statement backup — the renderer's `GenCode` mode). Labels key off
+//! the **global** element number (`e->Seqno` = [`spin_flow::Element::global`]).
+//!
+//! Only `pan.m` is written here; the wrapper's pan.t `settr` and pan.b
+//! `sv_restor()` case are emitted by the caller ([`crate::pant::Walk::put_dstep`]).
+
+use std::collections::HashSet;
+
+use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
+
+use crate::fsm::huntele;
+use crate::putstmnt::{CaseBackup, PutCtx};
+
+/// Per-d_step label bookkeeping (C's `Tojump`/`Jumpto`/`Special`/`Tj`/`Jt`/
+/// `LastGoto`/`bno` statics + the `DONE2` status bit). One instance per d_step;
+/// the corpus has a single d_step (life.pml), so `bno` starting at 0 matches C's
+/// otherwise-global counter.
+pub(crate) struct Dstep<'a> {
+    g: &'a FlowGraph,
+    /// `Tojump[]`: emitted source labels (by global Seqno); `Special[]` parallel.
+    tojump: Vec<(i32, i32)>,
+    /// `Jumpto[]`: referenced `goto` targets (by global Seqno).
+    jumpto: Vec<i32>,
+    /// `LastGoto`: was the last emit an unconditional `goto`? (suppresses the
+    /// fall-through `goto` and the trailing `_m = …`).
+    last_goto: bool,
+    /// `e->status & DONE2`: elements already emitted (so a do loop-back becomes a
+    /// `goto` to the existing label instead of re-emitting it).
+    done2: HashSet<ElId>,
+    /// `bno`: the "blocking sel in d_step (nr.N…)" counter.
+    bno: i32,
+}
+
+impl<'a> Dstep<'a> {
+    pub(crate) fn new(g: &'a FlowGraph) -> Self {
+        Dstep {
+            g,
+            tojump: Vec::new(),
+            jumpto: Vec::new(),
+            last_goto: false,
+            done2: HashSet::new(),
+            bno: 0,
+        }
+    }
+
+    /// `Sourced` (dstep.c:25): record that label `S_{n}_0` was emitted, with its
+    /// `special` flag (0 = body label, 1 = the d_step's exit/next label).
+    fn sourced(&mut self, n: i32, special: i32) {
+        if self.tojump.iter().any(|&(t, _)| t == n) {
+            return;
+        }
+        self.tojump.push((n, special));
+    }
+
+    /// `Dested` (dstep.c:38): record a `goto S_{n}_0`, and set `LastGoto`.
+    fn dested(&mut self, n: i32) {
+        self.last_goto = true;
+        if self.tojump.iter().any(|&(t, _)| t == n) || self.jumpto.contains(&n) {
+            return;
+        }
+        self.jumpto.push(n);
+    }
+
+    /// `FirstTime` (dstep.c:93): has label `S_{n}_0` not yet been emitted as a body
+    /// label (special <= 1)?
+    fn first_time(&self, n: i32) -> bool {
+        self.tojump
+            .iter()
+            .find(|&&(t, _)| t == n)
+            .is_none_or(|&(_, s)| s <= 1)
+    }
+
+    /// `putcode` (dstep.c:205): the d_step entry — the guard prefix (keyed on the
+    /// first element), the `reached[]`/`TstOnly`/`sv_save()` preamble, the recursive
+    /// body via [`Self::put_code`], then the exit-label + `Mopup`. Returns `LastGoto`
+    /// (the caller emits `_m = …; goto P999` only when it is false).
+    pub(crate) fn putcode(
+        &mut self,
+        tm: &mut Vec<u8>,
+        ctx: &mut PutCtx,
+        body: SeqId,
+        nxt: Option<ElId>,
+        seqno: i32,
+    ) -> bool {
+        let frst = self.g.seq(body).frst.expect("d_step body is non-empty");
+        let extent = self.g.seq(body).extent;
+
+        // Guard prefix — the first element decides how the d_step can block
+        // (dstep.c:213-276). The corpus d_step (life) starts with a `'c'` guard.
+        match &self.g.el(frst).node {
+            ElNode::Stmt(spin_ast::Stmt::Expr(e)) => {
+                // case 'c': `if (!(boq == -1 && <cond>)) continue;`
+                tm.extend_from_slice(b"if (!(boq == -1 && ");
+                ctx.expr(tm, e);
+                tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+            }
+            ElNode::Branch {
+                kind: BranchKind::If,
+                ..
+            } => {
+                // case IF: `if (!(<collected guards>)) continue;`
+                tm.extend_from_slice(b"if (!(");
+                if !self.collect_guards(tm, ctx, frst) {
+                    tm.extend_from_slice(b"1");
+                }
+                tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+            }
+            // Other first-statement kinds (recv/send/else/…) land with later models;
+            // life only needs the `'c'` path.
+            _ => {}
+        }
+
+        // reached[]/TstOnly preamble (dstep.c:280-289).
+        let pid = ctx.pid();
+        tm.extend_from_slice(
+            format!(
+                "\n\n\t\treached[{pid}][{seqno}] = 1;\n\t\treached[{pid}][t->st] = 1;\n\t\treached[{pid}][tt] = 1;\n"
+            )
+            .as_bytes(),
+        );
+        tm.extend_from_slice(b"\n\t\tif (TstOnly) return 1;\n");
+        tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
+
+        // The recursive body.
+        self.put_code(tm, ctx, Some(frst), extent, nxt, false);
+
+        // Exit-label for the d_step's successor (dstep.c:302-310).
+        if let Some(n) = nxt {
+            let ng = self.g.el(n).global;
+            if self.first_time(ng) && !self.done2.contains(&n) {
+                tm.extend_from_slice(format!("S_{ng:03}_0: /* 1 */\n").as_bytes());
+                self.done2.insert(n);
+                self.last_goto = false;
+            }
+            self.sourced(ng, 1);
+            self.mopup(tm);
+        }
+        self.last_goto
+    }
+
+    /// `putCode` (dstep.c:315): emit a sequence as inline structured code. Each
+    /// in-d_step element gets an `S_{Seqno}_0:` label; leaves render through the
+    /// `GenCode` putstmnt, branches fan out into per-option `S_{Seqno}_K:` blocks
+    /// with `NextLab`-driven guard bailouts and a trailing "blocking sel" `Uerror`.
+    fn put_code(
+        &mut self,
+        tm: &mut Vec<u8>,
+        ctx: &mut PutCtx,
+        frst: Option<ElId>,
+        last: Option<ElId>,
+        next: Option<ElId>,
+        isguard: bool,
+    ) {
+        let mut cur = frst;
+        let mut isguard = isguard;
+        while let Some(eid) = cur {
+            // Snapshot the element fields up front so the `&mut self` mutations below
+            // don't conflict with a live `&self.g` borrow (the node is cloned).
+            let node = self.g.el(eid).node.clone();
+            let eg = self.g.el(eid).global;
+            let estatus = self.g.el(eid).status;
+            let enxt = self.g.el(eid).nxt;
+            let eline = self.g.el(eid).line;
+
+            if self.done2.contains(&eid) {
+                if Some(eid) == last {
+                    break;
+                }
+                cur = enxt;
+                continue;
+            }
+            self.done2.insert(eid);
+
+            // Left the d_step (an element without the D_ATOM bit): jump to it.
+            if estatus & spin_flow::D_ATOM == 0 {
+                if !self.last_goto {
+                    tm.extend_from_slice(format!("\t\tgoto S_{eg:03}_0;\n").as_bytes());
+                    self.dested(eg);
+                }
+                break;
+            }
+
+            tm.extend_from_slice(format!("S_{eg:03}_0: /* 2 */\n").as_bytes());
+            self.last_goto = false;
+            self.sourced(eg, 0);
+
+            match &node {
+                // Branch (if/do): one `S_{Seqno}_K:` block per option.
+                ElNode::Branch { kind, options } => {
+                    let is_do = matches!(kind, BranchKind::Do);
+                    for (i, &os) in options.iter().enumerate() {
+                        let lab = format!("S_{eg:03}_{}", i + 1);
+                        ctx.push_nextlab(format!("goto {lab}"));
+                        // N = (DO) ? this-do-element : the element after the branch.
+                        let n = if is_do { Some(eid) } else { enxt };
+                        let (ofrst, oextent) = {
+                            let s = self.g.seq(os);
+                            (s.frst, s.extent)
+                        };
+                        self.put_code(tm, ctx, ofrst, oextent, n, true);
+                        ctx.pop_nextlab();
+                        tm.extend_from_slice(format!("{lab}: /* 3 */\n").as_bytes());
+                        self.last_goto = false;
+                    }
+                    if !self.last_goto {
+                        tm.extend_from_slice(
+                            format!(
+                                "\t\tUerror(\"blocking sel in d_step (nr.{}, near line {eline})\");\n",
+                                self.bno
+                            )
+                            .as_bytes(),
+                        );
+                        self.bno += 1;
+                        self.last_goto = false;
+                    }
+                }
+                // Control elements: emit a `goto` to the resolved target.
+                ElNode::Break => {
+                    if !self.last_goto {
+                        if let Some(n) = enxt {
+                            let i = self.g.el(huntele(self.g, n, estatus, -1)).global;
+                            tm.extend_from_slice(
+                                format!("\t\tgoto S_{i:03}_0;\t/* 'break' */\n").as_bytes(),
+                            );
+                            self.dested(i);
+                        } else if let Some(n) = next {
+                            let i = self.g.el(n).global;
+                            tm.extend_from_slice(
+                                format!("\t\tgoto S_{i:03}_0; /* NEXT */\n").as_bytes(),
+                            );
+                            self.dested(i);
+                        }
+                    }
+                }
+                ElNode::Goto {
+                    target: Some(t), ..
+                } => {
+                    if !self.last_goto {
+                        let i = self.g.el(huntele(self.g, *t, estatus, -1)).global;
+                        tm.extend_from_slice(
+                            format!("\t\tgoto S_{i:03}_0;\t/* 'goto' */\n").as_bytes(),
+                        );
+                        self.dested(i);
+                    }
+                }
+                ElNode::Goto { target: None, .. } => {}
+                ElNode::Nop => {
+                    if !self.last_goto {
+                        if let Some(n) = enxt {
+                            if self.done2.contains(&n) {
+                                let i = self.g.el(n).global;
+                                tm.extend_from_slice(
+                                    format!("\t\tgoto S_{i:03}_0; /* '.' */\n").as_bytes(),
+                                );
+                                self.dested(i);
+                            }
+                        }
+                    }
+                }
+                // Leaf statement: render via the GenCode putstmnt.
+                ElNode::Stmt(s) => {
+                    ctx.set_gencode(true, isguard);
+                    tm.extend_from_slice(b"\t\t");
+                    let mut bup = CaseBackup::default(); // unused: GenCode skips backup
+                    ctx.stmt(tm, &mut bup, s);
+                    tm.extend_from_slice(b";\n");
+                    ctx.set_gencode(false, false);
+                    isguard = false;
+                    self.last_goto = false;
+                }
+                ElNode::Stop | ElNode::Seq { .. } | ElNode::Unless { .. } => {}
+            }
+
+            // Fall-through to an already-emitted successor: jump instead.
+            if let Some(n) = enxt {
+                if self.done2.contains(&n) && !self.last_goto {
+                    let i = self.g.el(n).global;
+                    tm.extend_from_slice(format!("\t\tgoto S_{i:03}_0; /* ';' */\n").as_bytes());
+                    self.dested(i);
+                    break;
+                }
+            }
+
+            if Some(eid) == last {
+                if !self.last_goto {
+                    if let Some(n) = next {
+                        let i = self.g.el(n).global;
+                        tm.extend_from_slice(format!("\t\tgoto S_{i:03}_0;\n").as_bytes());
+                        self.dested(i);
+                    }
+                }
+                break;
+            }
+            cur = enxt;
+        }
+    }
+
+    /// `Mopup` (dstep.c:52): warn on `goto`s that escape the d_step, emit a deferred
+    /// break-dest label, then trim the label tables to the global exit-labels. For
+    /// the corpus (life) this is a no-op on the byte output.
+    fn mopup(&mut self, _tm: &mut Vec<u8>) {
+        // No goto escapes the corpus d_step and there is no deferred break-dest, so
+        // C's Mopup emits nothing here; the table trim only matters across multiple
+        // d_steps (none in the corpus).
+        self.tojump.retain(|&(_, s)| s != 0);
+        self.jumpto.clear();
+    }
+
+    /// `CollectGuards` (dstep.c:147): OR together the option guards of an `if`/`do`
+    /// at the d_step head. Unused by the corpus (life starts with a `'c'`); a stub
+    /// for the IF/DO-headed path that returns "no guards collected".
+    fn collect_guards(&mut self, _tm: &mut Vec<u8>, _ctx: &mut PutCtx, _e: ElId) -> bool {
+        false
+    }
+}

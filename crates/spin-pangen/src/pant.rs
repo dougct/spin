@@ -48,11 +48,11 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
-    let meta = ProcMeta::build(program, &g);
+    let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
-    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger);
+    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger, facts.u_sync);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
@@ -760,22 +760,35 @@ impl Walk<'_> {
             tm.extend_from_slice(b";\n\t\t");
             tm.extend_from_slice(b"if (TstOnly) return 1; /* TT */\n");
             tm.extend_from_slice(format!("\t\t/* dead {}: {} */  ", u.special, u.name).as_bytes());
-            match u.special {
-                // dead after write: zero it (the lvalue was already backed up).
-                2 => {
-                    tm.extend_from_slice(b"\n#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
-                    ctx.name_ref(tm, &u.name, " = 0");
-                }
-                // dead after read: back up the old value, then zero it.
-                1 => {
-                    *bup.cnt(bup.yzcnt) += 1;
-                    bup.bup_target(tm);
-                    ctx.name_ref(tm, &u.name, ";\n");
-                    tm.extend_from_slice(b"#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
-                    ctx.name_ref(tm, &u.name, " = 0");
-                    bup.yz.push(u.name.clone());
-                }
-                _ => {}
+            // C (pangen2.c:1544-1576): special 2 (dead after write) zeroes only — the
+            // lvalue was already bupped by the ASGN — EXCEPT a recv, which has no such
+            // self-backup and so falls through to case 1 (backup + zero); and an ASGN
+            // `= 0` is skipped entirely (already zero). Special 1 (dead after read)
+            // always backs up then zeroes.
+            let fall_through_1 = match u.special {
+                2 => match node {
+                    ElNode::Stmt(Stmt::Assign(_, rhs)) if matches!(**rhs, Expr::Const(0)) => {
+                        continue; // already 0 — comment only, no reset
+                    }
+                    ElNode::Stmt(Stmt::Recv { .. }) => true, // recv: fall through to case 1
+                    _ => {
+                        tm.extend_from_slice(
+                            b"\n#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t",
+                        );
+                        ctx.name_ref(tm, &u.name, " = 0");
+                        false
+                    }
+                },
+                1 => true,
+                _ => false,
+            };
+            if fall_through_1 {
+                *bup.cnt(bup.yzcnt) += 1;
+                bup.bup_target(tm);
+                ctx.name_ref(tm, &u.name, ";\n");
+                tm.extend_from_slice(b"#ifdef HAS_CODE\n\t\tif (!readtrail)\n#endif\n\t\t\t");
+                ctx.name_ref(tm, &u.name, " = 0");
+                bup.yz.push(u.name.clone());
             }
         }
         tm.extend_from_slice(b";\n\t\t");

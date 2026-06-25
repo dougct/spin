@@ -140,7 +140,7 @@ impl ModelFacts {
     /// Walk a sequence's steps for channel declarations, recursing into nested
     /// compound statements (if/do/atomic/d_step/{}/unless/for/label bodies).
     fn scan_seq_chans(&mut self, seq: &Sequence) {
-        use spin_ast::{ForRange, StepKind, Stmt};
+        use spin_ast::{StepKind, Stmt};
         for step in &seq.0 {
             match &step.kind {
                 StepKind::Decl(d) => self.scan_decl_chans(d),
@@ -155,10 +155,7 @@ impl ModelFacts {
                         self.scan_seq_chans_stmt(body);
                         self.scan_seq_chans_stmt(escape);
                     }
-                    Stmt::For { body, range, .. } => {
-                        if let ForRange::Range(..) = range {}
-                        self.scan_seq_chans(body)
-                    }
+                    Stmt::For { body, .. } => self.scan_seq_chans(body),
                     Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
                     _ => {}
                 },
@@ -176,6 +173,15 @@ impl ModelFacts {
                 opts.iter().for_each(|o| self.scan_seq_chans(o))
             }
             Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => self.scan_seq_chans(b),
+            // Mirror `scan_seq_chans`'s Unless/For arms (missing here — the sequence-
+            // and statement-level walkers must agree, else a channel declared inside a
+            // nested unless/for body is missed). Byte-identical on the corpus (no model
+            // nests a chan decl this way); folded in with the E.1 channel-fact work.
+            Stmt::Unless { body, escape } => {
+                self.scan_seq_chans_stmt(body);
+                self.scan_seq_chans_stmt(escape);
+            }
+            Stmt::For { body, .. } => self.scan_seq_chans(body),
             Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
             _ => {}
         }

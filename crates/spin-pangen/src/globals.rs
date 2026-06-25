@@ -7,11 +7,19 @@
 //! transition as global. `ProcMeta` supplies the proctype index and the
 //! parameter-padding count a `run` needs to emit `addproc(...)`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use spin_ast::{Expr, Init, Proctype, Program, Sequence, StepKind, Stmt, Unit, VarDecl, VarRef};
 use spin_flow::{ElNode, FlowGraph};
 use spin_sym::SymbolTable;
+
+// XU exclusive-channel bits (`Src/spin.h:236-238`). A channel named in `xr ch`
+// gets `XR`, `xs ch` gets `XS`; `XX` (set only when a never claim polls the
+// channel's status, `main.c:1389`) overrides exclusivity. Stored OR-accumulated
+// per channel symbol (`setonexu`, `sym.c:318`).
+const XR: u8 = 1;
+const XS: u8 = 2;
+const XX: u8 = 4;
 
 /// Per-model run/proctype facts: the declaration-order proctype list (so
 /// `fproc(name)` is its index), `Npars` (the max formal-parameter count across
@@ -25,10 +33,16 @@ pub(crate) struct ProcMeta {
     /// `proc_is_safe`'s `unsafe` flag (`spin.y:160`): proctypes whose final
     /// `has_ini == 1`, so `has_global(run X)` is 1 (pangen2.c:2253-2260).
     unsafe_procs: HashSet<String>,
+    /// Per-channel exclusivity bits (`sym->xu`): keyed by the channel symbol's
+    /// identity `(context, name)` so a global tagged across proctypes accumulates
+    /// (e.g. snoopy's `grant0` is `xr` in one proctype and `xs` in another).
+    chan_xu: HashMap<(Option<String>, String), u8>,
+    /// `has_xu` (`pangen2.c:55`): the spec contains any `xr`/`xs` assertion.
+    has_xu: bool,
 }
 
 impl ProcMeta {
-    pub(crate) fn build(prog: &Program, g: &FlowGraph) -> Self {
+    pub(crate) fn build(prog: &Program, g: &FlowGraph, syms: &SymbolTable) -> Self {
         let names = g.procs.iter().map(|p| p.name.clone()).collect();
         let npars = prog
             .0
@@ -47,10 +61,55 @@ impl ProcMeta {
                 _ => None,
             })
             .collect();
+        // `setxus`/`setonexu` (sym.c:318-355): each `xr`/`xs ch` ORs XR/XS into the
+        // named channel's `sym->xu`. Tags are top-level in a proctype body in the
+        // corpus; key by the resolved symbol identity so a global tagged in two
+        // proctypes accumulates. (XX is set only by a never-claim poll — main.c:1389 —
+        // handled when a claim-bearing model needs it.)
+        let mut chan_xu: HashMap<(Option<String>, String), u8> = HashMap::new();
+        for u in &prog.0 {
+            if let Unit::Proc(p) = u {
+                for step in &p.body.0 {
+                    if let StepKind::Xu { is_send, chans } = &step.kind {
+                        let bit = if *is_send { XS } else { XR };
+                        for c in chans {
+                            if let Some(sym) = syms.lookup(Some(&p.name), &c.name) {
+                                *chan_xu
+                                    .entry((sym.context.clone(), sym.name.clone()))
+                                    .or_insert(0) |= bit;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let has_xu = !chan_xu.is_empty();
         ProcMeta {
             names,
             npars,
             unsafe_procs,
+            chan_xu,
+            has_xu,
+        }
+    }
+
+    /// `has_xu` (`pangen2.c:55`): does the model contain any `xr`/`xs` assertion?
+    /// Gates the `q_R_check`/`q_S_check` forward emission (E.3).
+    pub(crate) fn has_xu(&self) -> bool {
+        self.has_xu
+    }
+
+    /// The channel's `sym->xu` bits for a send/recv on `name` resolved in `ctx`
+    /// (0 = not exclusivity-tagged). Resolves to the symbol identity so a param and
+    /// the global it shadows are distinguished, matching `setonexu`.
+    pub(crate) fn chan_xu(&self, syms: &SymbolTable, ctx: Option<&str>, name: &str) -> u8 {
+        match syms.lookup(ctx, name) {
+            Some(sym) => self
+                .chan_xu
+                .get(&(sym.context.clone(), sym.name.clone()))
+                .copied()
+                .unwrap_or(0),
+            None => 0,
         }
     }
 
@@ -198,11 +257,24 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &S
         Stmt::Printm(e) => has_global_expr(syms, ctx, meta, e),
         // ASSERT: has_global(lft).
         Stmt::Assert(e) => has_global_expr(syms, ctx, meta, e),
-        // SEND `'s'` (pangen2.c:2288): `glob_args || (xu&(XS|XX)) != XS`. With no
-        // `xr`/`xs` exclusivity (xu == 0) this is always 1 — the common corpus case.
-        Stmt::Send { .. } => true,
-        // RECV `'r'` (pangen2.c:2289): symmetrically 1 with no `xr`/`xs`.
-        Stmt::Recv { .. } => true,
+        // SEND `'s'` (pangen2.c:2288): `glob_args(n) || (xu&(XS|XX)) != XS`. An `xs`
+        // (send-exclusive) channel with local args is NOT global; xu==0 → `0 != XS` →
+        // always 1 (strict no-op vs the old unconditional `true`).
+        Stmt::Send { chan, args, .. } => {
+            let xu = meta.chan_xu(syms, ctx, &chan.name);
+            args.iter().any(|a| has_global_expr(syms, ctx, meta, a)) || (xu & (XS | XX)) != XS
+        }
+        // RECV `'r'` (pangen2.c:2289): `glob_args(n) || (xu&(XR|XX)) != XR`. `glob_args`
+        // for recv: a store var is global iff the var is, eval reads its expr, const 0.
+        Stmt::Recv { chan, args, .. } => {
+            let xu = meta.chan_xu(syms, ctx, &chan.name);
+            let glob = args.iter().any(|a| match a {
+                spin_ast::RecvArg::Var(v) => has_global_var(syms, ctx, v),
+                spin_ast::RecvArg::Eval(e) => has_global_expr(syms, ctx, meta, e),
+                spin_ast::RecvArg::Const(_) => false,
+            });
+            glob || (xu & (XR | XX)) != XR
+        }
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,
@@ -267,8 +339,9 @@ mod tests {
 
     fn meta(src: &str) -> ProcMeta {
         let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        ProcMeta::build(&prog, &g)
+        ProcMeta::build(&prog, &g, &syms)
     }
 
     // p105.2/p108: `fact`/`ack` declare a local `chan child = [1] of {int}` ->
@@ -290,6 +363,62 @@ mod tests {
              init { run A(1,3) }\n",
         );
         assert!(!m.proc_unsafe("A"));
+    }
+
+    // E.1: `xs out`/`xr inp` tag the channel symbol XS(2)/XR(1); `has_xu` is set.
+    // E.2: an exclusive send/recv with local args is NOT global (the xu clause is
+    // false), where a non-xu one stays global.
+    #[test]
+    fn xu_flags_and_has_global() {
+        let src = "chan c = [1] of {byte};\n\
+                   proctype P(chan out) { xs out; out!1 }\n\
+                   proctype Q(chan inp) { byte x; xr inp; inp?x }\n\
+                   init { run P(c); run Q(c) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let m = ProcMeta::build(&prog, &g, &syms);
+        assert!(m.has_xu());
+        assert_eq!(m.chan_xu(&syms, Some("P"), "out"), 2, "xs -> XS");
+        assert_eq!(m.chan_xu(&syms, Some("Q"), "inp"), 1, "xr -> XR");
+
+        // has_global: the xs send / xr recv with a const/local arg is not global.
+        let send = Stmt::Send {
+            chan: VarRef::scalar("out"),
+            args: vec![Expr::Const(1)],
+            sorted: false,
+        };
+        assert!(
+            !has_global_stmt(&syms, Some("P"), &m, &send),
+            "xs send local"
+        );
+        let recv = Stmt::Recv {
+            chan: VarRef::scalar("inp"),
+            args: vec![spin_ast::RecvArg::Var(VarRef::scalar("x"))],
+            random: false,
+            poll: false,
+        };
+        assert!(
+            !has_global_stmt(&syms, Some("Q"), &m, &recv),
+            "xr recv local"
+        );
+
+        // A model with no xr/xs: same send is global (xu==0 -> always 1).
+        let src2 = "chan c = [1] of {byte};\nproctype R(chan out) { out!1 }\ninit { run R(c) }\n";
+        let prog2 = spin_parser::parse_program(src2).expect("parse");
+        let syms2 = spin_sym::build(&prog2);
+        let g2 = spin_flow::build(&prog2);
+        let m2 = ProcMeta::build(&prog2, &g2, &syms2);
+        assert!(!m2.has_xu());
+        let send2 = Stmt::Send {
+            chan: VarRef::scalar("out"),
+            args: vec![Expr::Const(1)],
+            sorted: false,
+        };
+        assert!(
+            has_global_stmt(&syms2, Some("R"), &m2, &send2),
+            "non-xu send global"
+        );
     }
 
     // `int x = 5` (const) -> has_ini = 2 (safe); `int y = g` (global) -> has_ini = 1
@@ -353,7 +482,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let m = ProcMeta::build(&prog, &g);
+        let m = ProcMeta::build(&prog, &g, &syms);
         let run_guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
             name: "fact".into(),
             args: vec![Expr::Const(7), Expr::Var(VarRef::scalar("c"))],

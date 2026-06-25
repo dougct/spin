@@ -563,6 +563,23 @@ impl<'a> PutCtx<'a> {
     /// block while the queue is full, the `HAS_CODE` readtrail/gui echo block, then
     /// `qsend(ch, sorted, args…, 0-pad to Mpars, nargs)`.
     fn send(&mut self, b: &mut Vec<u8>, chan: &VarRef, args: &[Expr], sorted: bool) {
+        // q_S_check: an `xs` send asserts exclusive-send access under partial-order
+        // reduction (pangen2.c:2596-2607), gated on `has_xu` (`&2` = send bit).
+        if self.meta.has_xu() {
+            b.extend_from_slice(b"\n#if !defined(XUSAFE) && !defined(NOREDUCE)\n\t\t");
+            self.name(b, "if (q_claim[", chan, "]&2)\n\t\t");
+            self.name(b, "{\tq_S_check(", chan, ", II);\n\t\t");
+            b.extend_from_slice(b"}\n");
+            // sorted send (`!!`) on an xr channel is a po-reduction violation
+            // (pangen2.c:2601-2605); no-op for a plain `!` send.
+            if sorted {
+                self.name(b, "\t\tif (q_claim[", chan, "]&1)\n\t\t");
+                b.extend_from_slice(
+                    b"{\tuerror(\"sorted send on xr channel violates po reduction\");\n\t\t}\n",
+                );
+            }
+            b.extend_from_slice(b"#endif\n\t\t");
+        }
         // `q_len` when every channel is rendezvous, else `q_full` (async).
         let qcheck = if self.u_sync > 0 && self.u_async == 0 {
             "q_len"
@@ -571,7 +588,10 @@ impl<'a> PutCtx<'a> {
         };
         write!(b, "if ({qcheck}(").unwrap();
         self.name(b, "", chan, "");
-        b.extend_from_slice(b"))\n\t\t\tcontinue;");
+        // `Bailout(fd, ";")` (pangen2.c:2616): `continue;` normally, a `goto`/`Uerror`
+        // inside a d_step. Non-GenCode reproduces the old `))\n\t\t\tcontinue;` exactly.
+        b.extend_from_slice(b"))\n\t\t\t");
+        self.bailout(b, ";");
         if self.tst_only {
             b.extend_from_slice(b"\n\t\tif (TstOnly) return 1; /* T1 */");
         }
@@ -610,19 +630,35 @@ impl<'a> PutCtx<'a> {
     /// `HAS_CODE` `%d?` echo. Const/eval *match* args, random/poll, rendezvous, and
     /// the `_` sink are gated out by [`crate::pant::stmt_supported`].
     fn recv(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, chan: &VarRef, args: &[RecvArg]) {
+        // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
+        // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
+        // never random, so the rand-on-xr uerror at 2755-2756 is not emitted.)
+        if self.meta.has_xu() {
+            b.extend_from_slice(b"\n#if !defined(XUSAFE) && !defined(NOREDUCE)\n\t\t");
+            self.name(b, "if (q_claim[", chan, "]&1)\n\t\t");
+            self.name(b, "{\tq_R_check(", chan, ", II);\n\t\t");
+            b.extend_from_slice(b"}\n#endif\n\t\t");
+        }
         b.extend_from_slice(b"if (q_len(");
         self.name(b, "", chan, "");
-        b.extend_from_slice(b") == 0) continue;\n\n\t\tXX=1");
+        // `Bailout(fd, "")` (pangen2.c:2788): `continue` normally, a `goto`/`Uerror`
+        // inside a d_step. Non-GenCode reproduces the old `") == 0) continue"` exactly.
+        b.extend_from_slice(b") == 0) ");
+        self.bailout(b, "");
+        b.extend_from_slice(b";\n\n\t\tXX=1");
         if self.tst_only {
             b.extend_from_slice(b";\n\t\tif (TstOnly) return 1 /* T2 */");
         }
-        // !GenCode block: back up every store var's old value.
+        // `if (!GenCode)` (pangen2.c:2864): back up every store var's old value —
+        // skipped in a d_step, where `sv_save`/`sv_restor` undoes the whole block.
         b.extend_from_slice(b";\n\t\t");
         for a in args {
             if let RecvArg::Var(v) = a {
-                bup.bup_target(b);
-                self.read_var(b, v);
-                b.extend_from_slice(b";\n\t\t");
+                if !self.gen_code {
+                    bup.bup_target(b);
+                    self.read_var(b, v);
+                    b.extend_from_slice(b";\n\t\t");
+                }
             }
         }
         // store each field: `<var> = qrecv(ch, XX-1, i, fully)` (+ VAR_RANGES log).
@@ -917,7 +953,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
         let mut bup = CaseBackup::default();
         let mut b = Vec::new();
@@ -999,7 +1035,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "board".into(),
@@ -1028,7 +1064,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "a".into(),
@@ -1052,7 +1088,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "a".into(),
@@ -1089,7 +1125,7 @@ mod tests {
         let prog = parse(P95_2);
         let syms = spin_sym::build(&prog);
         let g: FlowGraph = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         // A is declared first → proctype index 0.
         let (tn, p) = g
             .procs
@@ -1138,7 +1174,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx =
             PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
@@ -1170,7 +1206,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
@@ -1205,7 +1241,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
         let recv = Stmt::Recv {
             chan: var("c"),
@@ -1251,7 +1287,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
         let mut bup = CaseBackup::default();
         let assert = Stmt::Assert(Box::new(eq(Expr::Var(var("cnt")), Expr::Const(1))));
@@ -1271,7 +1307,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g);
+        let meta = ProcMeta::build(&prog, &g, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some("user"), false, false, &meta);
 
         let mut b = Vec::new();
@@ -1307,7 +1343,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &gr);
+        let meta = ProcMeta::build(&prog, &gr, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
         let mut b = Vec::new();
         ctx.expr(&mut b, &Expr::Var(var("g")));
@@ -1324,7 +1360,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &gr);
+        let meta = ProcMeta::build(&prog, &gr, &syms);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
 
         let const_ref = VarRef {

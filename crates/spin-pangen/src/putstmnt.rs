@@ -249,47 +249,62 @@ impl<'a> PutCtx<'a> {
     /// `putname` (pangen2.c:3331) — a varref as a runtime C access. `pre`/`suff`
     /// bracket the whole reference (the `((int)`…`)` read cast comes through here).
     fn name(&mut self, b: &mut Vec<u8>, pre: &str, vr: &VarRef, suff: &str) {
-        let Some(sym) = self.syms.lookup(self.ctx, &vr.name) else {
-            // Undeclared: C prints `pre name suff` verbatim (the `!s` branch).
+        let sym = self.syms.lookup(self.ctx, &vr.name);
+        let predef = predef_kind(&vr.name);
+
+        // Truly undeclared (and not a predefined name): C prints `pre name suff`
+        // verbatim (the `!s` branch).
+        if sym.is_none() && predef.is_none() {
             b.extend_from_slice(pre.as_bytes());
             b.extend_from_slice(vr.name.as_bytes());
             b.extend_from_slice(suff.as_bytes());
             return;
-        };
+        }
 
         b.extend_from_slice(pre.as_bytes());
 
-        // Runtime prefix: `((Pn *)_this)->` for a local (or `_p`/`_pid`/`_priority`),
-        // else `now.` for a visible global. A `.field` recursion (pre == ".") is
+        // Runtime prefix: `((Pn *)_this)->` for a local (or the process-local predefs
+        // `_p`/`_pid`/`_priority`), `now.` for a visible global (or a global predef),
+        // nothing for the write-only sink `_`. A `.field` recursion (pre == ".") is
         // already qualified by its base, so it carries no prefix. Non-terse only.
         let is_field = pre == ".";
         if !is_field {
-            let special = matches!(vr.name.as_str(), "_p" | "_pid" | "_priority");
-            if sym.context.is_some() || special {
+            let local = predef == Some(Predef::Local) || sym.is_some_and(|s| s.context.is_some());
+            if local {
                 write!(b, "((P{} *)_this)->", self.pid).unwrap();
-            } else if sym.vis != Vis::Hidden && vr.name != "_" {
+            } else if predef == Some(Predef::Global) {
                 b.extend_from_slice(b"now.");
+            } else if predef.is_none() {
+                // Ordinary symbol: a visible (non-hidden) global gets `now.`.
+                let s = sym.expect("ordinary name has a symbol");
+                if s.vis != Vis::Hidden && vr.name != "_" {
+                    b.extend_from_slice(b"now.");
+                }
             }
+            // Predef::Sink (`_`): no prefix.
         }
 
         // The name itself (no simplify_name: that is terse/withprocname only).
         b.extend_from_slice(vr.name.as_bytes());
 
         // Array element: `[k]` for an in-bounds constant (or a bare array name,
-        // whose null index C renders as `0`), else `[ Index(idx, nel) ]`.
-        if sym.nel > 1 || sym.is_array {
-            match &vr.index {
-                Some(ix) if self.const_in_bounds(ix, sym.nel) => {
-                    b.push(b'[');
-                    self.expr(b, ix);
-                    b.push(b']');
+        // whose null index C renders as `0`), else `[ Index(idx, nel) ]`. Predefined
+        // names are scalars (no symbol → no array brackets).
+        if let Some(sym) = sym {
+            if sym.nel > 1 || sym.is_array {
+                match &vr.index {
+                    Some(ix) if self.const_in_bounds(ix, sym.nel) => {
+                        b.push(b'[');
+                        self.expr(b, ix);
+                        b.push(b']');
+                    }
+                    Some(ix) => {
+                        b.extend_from_slice(b"[ Index(");
+                        self.expr(b, ix);
+                        write!(b, ", {}) ]", sym.nel).unwrap();
+                    }
+                    None => b.extend_from_slice(b"[0]"),
                 }
-                Some(ix) => {
-                    b.extend_from_slice(b"[ Index(");
-                    self.expr(b, ix);
-                    write!(b, ", {}) ]", sym.nel).unwrap();
-                }
-                None => b.extend_from_slice(b"[0]"),
             }
         }
 
@@ -302,12 +317,14 @@ impl<'a> PutCtx<'a> {
     }
 
     /// A varref read: `((int)<ref>)` for a sub-`short` scalar (unless `nocast`),
-    /// else `<ref>` (`pangen2.c:3231` NAME case).
+    /// else `<ref>` (`pangen2.c:3231` NAME case). The predefined names are all type
+    /// PREDEF (3) `< SHORT`, so they cast like a byte.
     fn read_var(&mut self, b: &mut Vec<u8>, vr: &VarRef) {
-        let small = self
-            .syms
-            .resolve(self.ctx, vr)
-            .is_some_and(|r| r.type_code < SHORT);
+        let small = predef_kind(&vr.name).is_some()
+            || self
+                .syms
+                .resolve(self.ctx, vr)
+                .is_some_and(|r| r.type_code < SHORT);
         if !self.nocast && small {
             self.name(b, "((int)", vr, ")");
         } else {
@@ -467,6 +484,27 @@ fn simplify_name(s: &str) -> &str {
     s.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
 }
 
+/// One of the six predefined names (`Src/main.c:1154-1159`), all type `PREDEF` and
+/// absent from the symbol table — so `putname`/the read cast recognise them by name
+/// (pangen2.c:3367-3377). `_p`/`_pid`/`_priority` are process-local
+/// (`((Pn *)_this)->`); `_last`/`_nr_pr` are globals (`now.`); `_` is the write-only
+/// sink (no prefix).
+#[derive(PartialEq, Clone, Copy)]
+enum Predef {
+    Local,
+    Global,
+    Sink,
+}
+
+fn predef_kind(name: &str) -> Option<Predef> {
+    match name {
+        "_p" | "_pid" | "_priority" => Some(Predef::Local),
+        "_last" | "_nr_pr" => Some(Predef::Global),
+        "_" => Some(Predef::Sink),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +649,43 @@ mod tests {
         assert!(assign
             .expect("assign element")
             .contains("((P0 *)_this)->state = ((P0 *)_this)->set;"));
+    }
+
+    #[test]
+    fn pid_is_process_local_predef_with_cast() {
+        // `_pid` is a predefined PREDEF process-local: read form
+        // `((int)((P0 *)_this)->_pid)`, lvalue (nocast) form `((P0 *)_this)->_pid`.
+        let src = "bool flag[2];\nactive [2] proctype user() { flag[_pid] = true }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx = PutCtx::new(&syms, 0, Some("user"), false, false, &meta);
+
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(var("_pid")));
+        assert_eq!(String::from_utf8(b).unwrap(), "((int)((P0 *)_this)->_pid)");
+
+        // As an lvalue (nocast), no cast — the form used inside `Index(...)` on a
+        // write and as an assignment target.
+        ctx.nocast = true;
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(var("_pid")));
+        assert_eq!(String::from_utf8(b).unwrap(), "((P0 *)_this)->_pid");
+        ctx.nocast = false;
+
+        // `flag[_pid]` read: the index `_pid` casts; the array uses `Index`.
+        let flag_pid = VarRef {
+            name: "flag".into(),
+            index: Some(Box::new(Expr::Var(var("_pid")))),
+            field: None,
+        };
+        let mut b = Vec::new();
+        ctx.expr(&mut b, &Expr::Var(flag_pid));
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "((int)now.flag[ Index(((int)((P0 *)_this)->_pid), 2) ])"
+        );
     }
 
     #[test]

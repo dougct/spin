@@ -12,8 +12,11 @@
 //! `'c'` guards incl. `run`, `ASGN`) and the `@` end state, **including local-var
 //! `(cond) -> stmt` merge chains** (the FSM merger via [`crate::fsm`]: the
 //! `merge`/`dead` facts drive `case_cache`'s merge loop, `doforward`'s dead-var
-//! resets, and `lastfirst`/`dobackward`). Enough for hello, p94, p95.1, p95.2,
-//! p96.1, p96.2. Branches, atomic, `goto`, and channel ops still bail.
+//! resets, and `lastfirst`/`dobackward`), plus the **generic-case routing** (C4:
+//! `else` and a `'c'` skip/true `(1)` guard use the predefined moves 1/2 instead of
+//! a per-state case — see [`generic_casenr`]) and the `_pid`/`_p`/`_priority` predef
+//! locals. Enough for hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b. `if`/`do`
+//! branches, atomic, `goto`/`break`, and channel ops still bail.
 
 use std::collections::HashMap;
 
@@ -182,8 +185,35 @@ fn put_el(
 ) {
     let e = g.el(eid);
     let a = e.nxt.map(|n| g.el(n).seqno).unwrap_or(0); // next state seqno
-    if case_cache(b, g, merge, marks, ctx, eid, a, tn, uniq) {
-        return; // unreachable merge-chain state: full stub settr already emitted
+
+    // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
+    // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
+    // (generic else) — instead of a per-state pan.m/pan.b case, and so do NOT
+    // consume a `uniq` case number. A merge-chain step is never generic (the C does
+    // `goto non_generic` before the switch). `.`/goto/break also route here in the C
+    // but need `huntele` for their next-state `a`, so they land with branches (8.E8).
+    let generic = {
+        let m = merge.get(eid);
+        if m.merge_start != 0 || m.merge != 0 {
+            None
+        } else {
+            generic_casenr(&e.node)
+        }
+    };
+    match generic {
+        Some(casenr) => {
+            // putskip(e.seqno): the state needs no `reached[]`/pan.m/pan.b case; it
+            // is added to the C `skip` list (feeds pan.c C9, not emitted here).
+            b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
+            b.tt.extend_from_slice(
+                format!("settr({},{},{a},{casenr},0,\"", e.global, e.status & ATOM).as_bytes(),
+            );
+        }
+        None => {
+            if case_cache(b, g, merge, marks, ctx, eid, a, tn, uniq) {
+                return; // unreachable merge-chain state: full stub settr already emitted
+            }
+        }
     }
 
     // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
@@ -685,6 +715,19 @@ fn expr_has_run(e: &Expr) -> bool {
     }
 }
 
+/// C4 generic-case routing (pangen2.c:1901-1929): the predefined move number for a
+/// transition that needs no per-state pan.m/pan.b case — `else` -> 2 (generic else),
+/// a `'c'` skip/true guard (`(1)`) -> 1 (generic goto/skip) — or `None` for a
+/// statement that needs a real `case_cache` case. `.`/goto/break are also generic in
+/// the C (case 1) but defer to 8.E8 since they need `huntele` for their next state.
+fn generic_casenr(node: &ElNode) -> Option<i32> {
+    match node {
+        ElNode::Stmt(Stmt::Else) => Some(2),
+        ElNode::Stmt(Stmt::Expr(e)) if matches!(**e, Expr::Const(1)) => Some(1),
+        _ => None,
+    }
+}
+
 /// `valTpe` (pangen2.c) — the settr type tag. `@` -> 7*DELTA, else local (2).
 fn valtpe(node: &ElNode) -> i32 {
     match node {
@@ -835,6 +878,29 @@ mod tests {
         assert_eq!(getweight(&combined), 1);
         let normal = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Var(VarRef::scalar("x")))));
         assert_eq!(getweight(&normal), 3);
+    }
+
+    // C4: generic-case routing — a `'c'` skip/true guard `(1)` uses the predefined
+    // case 1, `else` uses case 2, and everything that needs a real case (a non-`(1)`
+    // guard, an assign) returns None so it flows to `case_cache`.
+    #[test]
+    fn generic_casenr_skip_true_and_else() {
+        let skip = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Const(1))));
+        assert_eq!(generic_casenr(&skip), Some(1));
+        assert_eq!(generic_casenr(&ElNode::Stmt(Stmt::Else)), Some(2));
+        // `(2)` is a real guard, not skip/true.
+        let two = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Const(2))));
+        assert_eq!(generic_casenr(&two), None);
+        // a comparison guard needs a real case.
+        let guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Bin(
+            BinOp::Eq,
+            Box::new(Expr::Var(VarRef::scalar("x"))),
+            Box::new(Expr::Const(1)),
+        ))));
+        assert_eq!(generic_casenr(&guard), None);
+        // an assign always needs a real case.
+        let asgn = ElNode::Stmt(Stmt::Assign(VarRef::scalar("x"), Box::new(Expr::Const(1))));
+        assert_eq!(generic_casenr(&asgn), None);
     }
 
     // C7: a printf/assert whose args contain a `run` needs a backward case.

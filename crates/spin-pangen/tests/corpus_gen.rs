@@ -16,11 +16,12 @@ const FLOOR_PAN_C: usize = 0;
 const FLOOR_PAN_H: usize = 0;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
-// `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). Raised as
-// branches/atomic/goto/channel-op statement kinds land.
-const FLOOR_PAN_T: usize = 6;
-const FLOOR_PAN_M: usize = 6;
-const FLOOR_PAN_B: usize = 6;
+// `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b
+// (C4 generic-case routing for the `crit: skip` `(1)` guard + `_pid` predef
+// rendering). Raised as branches/atomic/goto/channel-op statement kinds land.
+const FLOOR_PAN_T: usize = 7;
+const FLOOR_PAN_M: usize = 7;
+const FLOOR_PAN_B: usize = 7;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

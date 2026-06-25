@@ -49,7 +49,7 @@
 
 ---
 
-## STATUS (2026-06-24) — done / partial / missing
+## STATUS (2026-06-25) — done / partial / missing
 
 **Whole-file byte-exact vs the oracle (78-model corpus):**
 
@@ -57,16 +57,27 @@
 |---|---|---|
 | `pan.p` | **78/78** ✅ | invariant template (8.1b) |
 | `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
-| `pan.t` | **6/78** | hello, p94, p95.1, p95.2, p96.1, p96.2 |
-| `pan.m` | **6/78** | same 6 |
-| `pan.b` | **6/78** | same 6 |
+| `pan.t` | **10/78** | hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b, ex_1a, ex_4, loops |
+| `pan.m` | **10/78** | same 10 |
+| `pan.b` | **10/78** | same 10 |
 | `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
-The 6 fully-matching models exercise `printf` (±args), `'c'` guards (incl. `run`),
-`ASGN`, the `@` end state, **and local-var `(cond)->stmt` merge chains** — i.e. the
-Stage-E walker + Stage-F merger machinery is proven end-to-end on the leaf-linear
-subset. (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
+The 10 fully-matching models exercise `printf` (±args), `'c'` guards (incl. `run` and
+`(1)` skip-true), `else`, `ASGN`, `incr`/`decr`, the `@` end state, the `_pid`/`_p`/
+`_priority` predefs, **local-var `(cond)->stmt` merge chains**, and **`if`/`do`
+branches** (the recursive `put_seq` + multi-edge `put_branch` + `huntele` + `DONE`
+tracking, the `has_lab` merge veto, and `ElNode::Break` do break-targets). i.e. the
+Stage-E walker + Stage-F merger + multi-edge FSM are proven end-to-end on the
+branch + leaf subset. Remaining: **63 bail** (channels/atomic/assert/printm), **5
+emit-but-diverge** (never-claims: ltl_example, ltl_always_eventually, patterns,
+ex_3a, bakery). (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
+
+**Session 2026-06-25 commits:** `2ef3e23` C4 generic-routing + `_pid` (6→7) ·
+`3493c76` S1–S5 walker refactor (`Walk`/`CaseBackup`, byte-identical) · `3b59179`
+`ElNode::Break` (branch phase 1) · `32ee14e` fsm multi-edge build (phase 2) ·
+`6267faf` `put_seq` + incr/decr (phase 3a, 7→9: ex_1a/ex_4) · `adfb077` `has_lab` +
+if-join order (phase 3b, 9→10: loops).
 
 | Stage | Step | Status |
 |---|---|---|
@@ -84,11 +95,11 @@ subset. (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
 | E | 8.E1 CONST/NAME (`now.`/`Pn`/Index) | ✅ |
 | E | 8.E2 unary/binary | ✅ |
 | E | 8.E3 ASGN + undo | ✅ |
-| E | 8.E4 `'c'` / ELSE | 🟡 `'c'` ✅; ELSE renderer ✅ but needs generic routing (C4) |
-| E | 8.E5 ASSERT | ⬜ |
+| E | 8.E4 `'c'` / ELSE | ✅ `'c'` (incl. `(1)` skip-true), ELSE (generic case 2 — C4 done) |
+| E | 8.E5 ASSERT | ⬜ (blocks ex_3c) |
 | E | 8.E6 PRINT / PRINTM | 🟡 PRINT (±args) ✅; PRINTM gated out (C1) |
-| E | 8.E7 `.`/BREAK/GOTO/`@` | 🟡 `@` ✅; `.`/goto/break need generic routing (C4) |
-| E | 8.E8 if/do options | ⬜ multi-edge `put_seq`/`put_sub` + dead-link |
+| E | 8.E7 `.`/BREAK/GOTO/`@` | ✅ `@`, `.`(`.(goto)`), `do` break-target (`ElNode::Break`), `goto`/`break` (generic case 1 via `huntele`) |
+| E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) still ⬜ |
 | E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |
 | E | 8.E10 send `'s'` | ⬜ |
 | E | 8.E11 recv `'r'`/`'R'` | ⬜ |
@@ -99,7 +110,7 @@ subset. (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
 | E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 `valtpe` simplified (2/3500, non-chan); full `Tpe`/`EPT`/`cnt_seq` + I_GLOB ⬜ |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
-| F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear; multi-edge FSM build lands with branches (8.E8) |
+| F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
 | G pan.c engine | 8.G1-8.G13 | ⬜ ALL — the runtime-engine bulk of pan.c |
 | H pan.h tail | 8.H1 (H10-H12) | ⬜ |
 | I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |

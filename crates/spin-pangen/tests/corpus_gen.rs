@@ -39,11 +39,14 @@ const FLOOR_PAN_H: usize = 0;
 // `.(goto)` join (seqno 12) matches. sort's `goto :b2` is also un-stubbed but sort
 // still diverges on XU (#3, Batch E).
 // #30 (pan.t) is life (8.D0): restoring the d_step infrastructure (`put_dstep` +
-// the single `/*->*/` D_ATOM settr) makes life's pan.t byte-exact. life pan.m/pan.b
-// still diverge (case 21 merge-fold + case 26 putCode ordering, D.1).
+// the single `/*->*/` D_ATOM settr) makes life's pan.t byte-exact.
+// #28 (pan.b) is life (8.D1): the merge-fold chain walk now `huntele`s gotos through
+// control-flow elements (case_cache/nrhops/lastfirst), so life's undo (pan.b) and the
+// print_board folds (pan.m through case 21) match C. life pan.m still diverges at the
+// d_step putCode ordering (case 26, D.1 putCode); sort still needs XU (#3, Batch E).
 const FLOOR_PAN_T: usize = 30;
 const FLOOR_PAN_M: usize = 26;
-const FLOOR_PAN_B: usize = 27;
+const FLOOR_PAN_B: usize = 28;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

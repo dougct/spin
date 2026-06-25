@@ -43,6 +43,11 @@ pub enum ElNode {
     /// A synthetic `.` join/target element (the oracle renders it `.(goto)`).
     /// Created for `if`/`do` joins and `do` loop-backs; flows to `nxt`.
     Nop,
+    /// A `do`-loop break target (C's `BREAK` element, `flow.c:447`): where `break`
+    /// statements and the `od` exit land. The oracle renders it `break`. Behaves as
+    /// a skip (flows to `nxt`) — identical to [`ElNode::Nop`] in the simulator; the
+    /// distinct variant only changes the `pan.t` comment and the generic routing.
+    Break,
     /// A `goto`/`break`, by label. `target` is filled in by the label-fixup pass.
     Goto { label: String, target: Option<ElId> },
     /// An `atomic`/`d_step`/`{...}` wrapper around `body` (`ATOMIC`/`D_STEP`/

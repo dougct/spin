@@ -608,7 +608,7 @@ fn node_mergeable(node: &ElNode) -> bool {
                 | Stmt::Recv { .. }
                 | Stmt::SetPriority(..)
         ),
-        ElNode::Goto { .. } | ElNode::Nop => true,
+        ElNode::Goto { .. } | ElNode::Nop | ElNode::Break => true,
     }
 }
 

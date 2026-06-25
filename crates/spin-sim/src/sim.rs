@@ -1050,7 +1050,9 @@ impl<'a> Sim<'a> {
                     target: Some(t), ..
                 } => *t,
                 ElNode::Goto { target: None, .. } => return e,
-                ElNode::Nop => {
+                // `.` join and the do break-target both follow `nxt` (C huntele
+                // treats `case '.': case BREAK` identically).
+                ElNode::Nop | ElNode::Break => {
                     let Some(n) = self.flow.els[e].nxt else {
                         return e;
                     };
@@ -1081,7 +1083,7 @@ impl<'a> Sim<'a> {
             ElNode::Goto {
                 target: Some(t), ..
             } => t,
-            ElNode::Nop => match self.flow.els[e].nxt {
+            ElNode::Nop | ElNode::Break => match self.flow.els[e].nxt {
                 Some(n) => self.silent_moves(n),
                 None => e,
             },
@@ -1121,8 +1123,8 @@ impl<'a> Sim<'a> {
                 let f = self.flow.seqs[body].frst?;
                 self.eval_sub(pid, f)
             }
-            // `.` join: move to the raw successor (one step).
-            ElNode::Nop => {
+            // `.` join / do break-target: move to the raw successor (one step).
+            ElNode::Nop | ElNode::Break => {
                 if self.rvous {
                     self.flow.els[e].nxt.and_then(|n| self.eval_sub(pid, n))
                 } else {
@@ -1475,7 +1477,7 @@ impl<'a> Sim<'a> {
                 target: Some(t), ..
             } => self.enabled_el(pid, self.huntele(t, self.flow.els[e].status)),
             ElNode::Goto { target: None, .. } | ElNode::Stop => false,
-            ElNode::Nop => self.flow.els[e]
+            ElNode::Nop | ElNode::Break => self.flow.els[e]
                 .nxt
                 .is_some_and(|n| self.enabled_el(pid, n)),
             ElNode::Unless { normal, escape } => [normal, escape].into_iter().any(|s| {

@@ -653,7 +653,7 @@ impl Builder {
                 // Loop-back target first (so it links to the guard), then a fresh
                 // break-target element, then guard + break-target into the seq.
                 self.append(seq, target); // target -> nxt = guard (loop back)
-                let brk = self.new_el(ElNode::Nop);
+                let brk = self.new_el(ElNode::Break);
                 let label = self.breaks.pop().unwrap();
                 self.labels.insert(label, brk);
                 self.append(seq, guard);

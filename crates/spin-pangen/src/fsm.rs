@@ -702,7 +702,12 @@ fn eligible(
     if !el.esc.is_empty() {
         return false; // has an escape
     }
-    // CHECK2 (remote ref) / has_lab (labels) not tracked — no in-scope model.
+    // `has_lab(el, 0)` (pangen5.c:139): a user-labelled step is never eligible — e.g.
+    // `progress:`/`accept:` on a leaf keeps a preceding guard from merging onto it.
+    // (CHECK2 remote refs are not tracked — no in-scope model uses them.)
+    if el.has_lab {
+        return false;
+    }
     if !node_mergeable(&el.node) {
         return false;
     }

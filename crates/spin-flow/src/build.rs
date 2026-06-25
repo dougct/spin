@@ -561,6 +561,8 @@ impl Builder {
                 };
                 if let Some(e) = entry {
                     self.labels.insert(name.clone(), e);
+                    // `has_lab(e, 0)`: a user-labelled step is never merge-eligible.
+                    self.g.els[e].has_lab = true;
                     // `end…` labels mark a valid end state (`has_lab(e,2)`).
                     if name.starts_with("end") {
                         self.g.els[e].status |= ENDSTATE;
@@ -637,11 +639,15 @@ impl Builder {
         self.cur_file = next_file;
         let target = self.new_el(ElNode::Nop);
 
-        // Each option branch flows to the join target when it completes.
+        // Each option branch flows to the join target when it completes, and the
+        // target becomes the option's `last` (C's `add_el(t, z->this)`, flow.c:442) —
+        // so the verifier walk (`put_seq`/`ana_seq`) emits the join during the first
+        // option's recursion, between the options, not after them all.
         for &os in &opt_seqs {
             if let Some(last) = self.g.seqs[os].last {
                 self.g.els[last].nxt = Some(target);
             }
+            self.g.seqs[os].last = Some(target);
         }
 
         match kind {

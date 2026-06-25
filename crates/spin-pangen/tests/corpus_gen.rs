@@ -20,9 +20,11 @@ const FLOOR_PAN_H: usize = 0;
 // (C4 generic-case routing for the `crit: skip` `(1)` guard + `_pid` predef
 // rendering). #8/#9 are ex_1a/ex_4 (`if`/`do` branches via put_seq + multi-edge
 // FSM + incr/decr — 8.E8). Raised as more branch/atomic/channel kinds land.
-const FLOOR_PAN_T: usize = 9;
-const FLOOR_PAN_M: usize = 9;
-const FLOOR_PAN_B: usize = 9;
+// #10 is loops (nested if-in-do: the `has_lab` merge veto for `progress:`/`accept:`
+// labels + the if-join attached to each option's `last`, so it emits between options).
+const FLOOR_PAN_T: usize = 10;
+const FLOOR_PAN_M: usize = 10;
+const FLOOR_PAN_B: usize = 10;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

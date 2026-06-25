@@ -105,6 +105,9 @@ pub struct Element {
     pub esc: Vec<SeqId>,
     /// Control-flow successor in program order.
     pub nxt: Option<ElId>,
+    /// The element carries a user label (`progress:`/`accept:`/`end…:`/named).
+    /// `has_lab(e, 0)` in the C: a labelled step is never merge-eligible (pangen5.c:139).
+    pub has_lab: bool,
 }
 
 impl Element {
@@ -118,6 +121,7 @@ impl Element {
             status: 0,
             esc: Vec::new(),
             nxt: None,
+            has_lab: false,
         }
     }
 }

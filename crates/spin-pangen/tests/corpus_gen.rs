@@ -45,7 +45,7 @@ const FLOOR_PAN_H: usize = 0;
 // print_board folds (pan.m through case 21) match C. life pan.m still diverges at the
 // d_step putCode ordering (case 26, D.1 putCode); sort still needs XU (#3, Batch E).
 const FLOOR_PAN_T: usize = 30;
-const FLOOR_PAN_M: usize = 26;
+const FLOOR_PAN_M: usize = 27;
 const FLOOR_PAN_B: usize = 28;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,

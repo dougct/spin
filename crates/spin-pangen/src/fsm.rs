@@ -351,6 +351,18 @@ fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseV
                 ana_expr(syms, ctx, a, RVAL, val);
             }
         }
+        // recv reads the channel; store vars are written (LVAL), eval/const read
+        // (pangen5.c ana_stmnt 'r').
+        Stmt::Recv { chan, args, .. } => {
+            ana_var(syms, ctx, chan, RVAL, val);
+            for a in args {
+                match a {
+                    spin_ast::RecvArg::Var(v) => ana_var(syms, ctx, v, LVAL, val),
+                    spin_ast::RecvArg::Eval(e) => ana_expr(syms, ctx, e, RVAL, val),
+                    spin_ast::RecvArg::Const(_) => {}
+                }
+            }
+        }
         // else/goto/break/'.'/@ etc. -> no variables.
         _ => {}
     }

@@ -105,6 +105,19 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Assert(e) => expr_supported(e),
         // channel send: the chan ref and each message arg must be renderable.
         Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
+        // channel recv: the async store form only — no `??`/poll, and every arg a
+        // plain store var (const/eval *match* args and the `_` sink land later).
+        Stmt::Recv {
+            chan,
+            args,
+            random,
+            poll,
+        } => !*random
+            && !*poll
+            && varref_supported(chan)
+            && args.iter().all(
+                |a| matches!(a, spin_ast::RecvArg::Var(v) if v.name != "_" && varref_supported(v)),
+            ),
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
         // to `ElNode::Goto`, so they don't appear here.)
         Stmt::Else => true,
@@ -748,6 +761,39 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
                 crate::comment::comwork(b, a);
             }
         }
+        // channel recv: `ch?arg,arg` (`??` random, `<…>` poll) (pangen3.c:372).
+        ElNode::Stmt(Stmt::Recv {
+            chan,
+            args,
+            random,
+            poll,
+        }) => {
+            crate::comment::comwork(b, &Expr::Var(chan.clone()));
+            b.push(b'?');
+            if *random {
+                b.push(b'?');
+            }
+            if *poll {
+                b.push(b'<');
+            }
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    b.push(b',');
+                }
+                match a {
+                    spin_ast::RecvArg::Var(v) => crate::comment::comwork(b, &Expr::Var(v.clone())),
+                    spin_ast::RecvArg::Const(c) => b.extend_from_slice(format!("{c}").as_bytes()),
+                    spin_ast::RecvArg::Eval(e) => {
+                        b.extend_from_slice(b"eval(");
+                        crate::comment::comwork(b, e);
+                        b.push(b')');
+                    }
+                }
+            }
+            if *poll {
+                b.push(b'>');
+            }
+        }
         // assert: `assert(<terse-expr>)` (pangen3.c:515).
         ElNode::Stmt(Stmt::Assert(e)) => {
             b.extend_from_slice(b"assert(");
@@ -809,8 +855,14 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
-        // ASGN/incr/decr restore the old value; a send is undone with `unsend`.
-        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_) | Stmt::Send { .. }) => true,
+        // ASGN/incr/decr restore the old value; send -> `unsend`, recv -> `unrecv`.
+        ElNode::Stmt(
+            Stmt::Assign(..)
+            | Stmt::Incr(_)
+            | Stmt::Decr(_)
+            | Stmt::Send { .. }
+            | Stmt::Recv { .. },
+        ) => true,
         ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
         ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
         ElNode::Stmt(Stmt::Assert(e)) => globals::expr_has_run(e),
@@ -868,6 +920,13 @@ fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
         ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_))
     ) {
         nr += 1;
+    }
+    // recv backs up each store var (val==0; random adds one for XX — gated out).
+    if let ElNode::Stmt(Stmt::Recv { args, .. }) = node {
+        nr += args
+            .iter()
+            .filter(|a| matches!(a, spin_ast::RecvArg::Var(_)))
+            .count() as i32;
     }
     nr += dead.len() as i32;
     nr

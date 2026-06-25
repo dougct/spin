@@ -23,11 +23,13 @@ const FLOOR_PAN_H: usize = 0;
 // #10 is loops (nested if-in-do: the `has_lab` merge veto for `progress:`/`accept:`
 // labels + the if-join attached to each option's `last`, so it emits between options).
 // #11-#16 add `assert` (8.E5): ex_3c, p116, p320, manna_pnueli, peterson, welfare.
-// #17 is ex_1f (channel async send `ch!val` — 8.E10). pan.b is +1 (sat.pml's
-// backward moves also match, though its pan.t/m diverge).
-const FLOOR_PAN_T: usize = 17;
-const FLOOR_PAN_M: usize = 17;
-const FLOOR_PAN_B: usize = 18;
+// #17 is ex_1f (channel async send `ch!val` — 8.E10). Channel async store-form recv
+// `ch?var` (8.E11) then adds several (p104.1, p104.2, p99-family, …). The per-file
+// counts differ: a few models match pan.m/pan.b but not pan.t (channel-status guard
+// `tpe` — next sub-step) and wordcount matches pan.t but not pan.m/pan.b.
+const FLOOR_PAN_T: usize = 21;
+const FLOOR_PAN_M: usize = 23;
+const FLOOR_PAN_B: usize = 24;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

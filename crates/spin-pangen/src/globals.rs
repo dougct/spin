@@ -83,6 +83,8 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
         // SEND `'s'` (pangen2.c:2288): `glob_args || (xu&(XS|XX)) != XS`. With no
         // `xr`/`xs` exclusivity (xu == 0) this is always 1 — the common corpus case.
         Stmt::Send { .. } => true,
+        // RECV `'r'` (pangen2.c:2289): symmetrically 1 with no `xr`/`xs`.
+        Stmt::Recv { .. } => true,
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,

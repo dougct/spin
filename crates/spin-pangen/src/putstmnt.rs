@@ -12,16 +12,17 @@
 //!
 //! **Scope.** CONST/mtype/varref/unary/binary expressions, the `'c'` guard, `else`,
 //! `ASGN`/`incr`/`decr` (with `bup.oval` backup + `undostmnt` restore), `printf`,
-//! `assert` (`spin_assert`), `run` (`addproc`), and **async channel send** (`ch!val`
-//! → `q_full`/`qsend`, undo `unsend`). Channel recv, channel-status expressions, and
-//! remote refs land with later stages; until then the walker's
+//! `assert` (`spin_assert`), `run` (`addproc`), and **async channel send/recv**
+//! (`ch!val` → `q_full`/`qsend`/`unsend`; `ch?var` → `q_len`/`qrecv`/`unrecv`, store
+//! form). Channel-status expressions, const/eval recv-match, rendezvous, and remote
+//! refs land with later stages; until then the walker's
 //! [`crate::pant::node_supported`] gate keeps those out (their arms are
 //! `unreachable!`). The merger (8.F1/8.F2) assembles these fragments into whole
 //! pan.m cases; standalone they are validated against golden *fragments*.
 
 use std::io::Write;
 
-use spin_ast::{BinOp, Expr, Stmt, UnOp, VarRef, Vis};
+use spin_ast::{BinOp, Expr, RecvArg, Stmt, UnOp, VarRef, Vis};
 use spin_flow::ElNode;
 use spin_sym::{SymbolTable, CHAN, SHORT};
 
@@ -400,6 +401,9 @@ impl<'a> PutCtx<'a> {
             // the queue is full, then qsend. The `#ifdef HAS_CODE` readtrail/gui block
             // is always emitted (guarded).
             Stmt::Send { chan, args, sorted } => self.send(b, chan, args, *sorted),
+            // channel recv `ch?args` (pangen2.c:2671, the async store path): block if
+            // the queue is empty, back up each store var, then qrecv into it.
+            Stmt::Recv { chan, args, .. } => self.recv(b, bup, chan, args),
             // assert: `spin_assert(<exec>, "<terse>", II, tt, t)` (pangen2.c:3278).
             Stmt::Assert(e) => {
                 if self.tst_only {
@@ -503,6 +507,73 @@ impl<'a> PutCtx<'a> {
         write!(b, ", {})", args.len()).unwrap();
     }
 
+    /// `case 'r'` (pangen2.c:2671), the corpus async / val==0 / store path: block
+    /// while the queue is empty, back up each store var (`bup.oval`), `qrecv` the
+    /// field into it (`fully`=1 only on the last), `VAR_RANGES` log, then the
+    /// `HAS_CODE` `%d?` echo. Const/eval *match* args, random/poll, rendezvous, and
+    /// the `_` sink are gated out by [`crate::pant::stmt_supported`].
+    fn recv(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, chan: &VarRef, args: &[RecvArg]) {
+        b.extend_from_slice(b"if (q_len(");
+        self.name(b, "", chan, "");
+        b.extend_from_slice(b") == 0) continue;\n\n\t\tXX=1");
+        if self.tst_only {
+            b.extend_from_slice(b";\n\t\tif (TstOnly) return 1 /* T2 */");
+        }
+        // !GenCode block: back up every store var's old value.
+        b.extend_from_slice(b";\n\t\t");
+        for a in args {
+            if let RecvArg::Var(v) = a {
+                bup.bup_target(b);
+                self.read_var(b, v);
+                b.extend_from_slice(b";\n\t\t");
+            }
+        }
+        // store each field: `<var> = qrecv(ch, XX-1, i, fully)` (+ VAR_RANGES log).
+        let n = args.len();
+        for (i, a) in args.iter().enumerate() {
+            b.extend_from_slice(b";\n\t\t");
+            if let RecvArg::Var(v) = a {
+                self.nocast = true;
+                self.read_var(b, v);
+                self.nocast = false;
+                b.extend_from_slice(b" = ");
+            }
+            self.name(b, "qrecv(", chan, ", ");
+            let fully = if i + 1 < n { 0 } else { 1 };
+            write!(b, "XX-1, {i}, {fully})").unwrap();
+            if let RecvArg::Var(v) = a {
+                if self.sym_typ(v) != CHAN {
+                    b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
+                    self.logval_name(b, v);
+                    b.extend_from_slice(b"\", ");
+                    self.read_var(b, v);
+                    b.extend_from_slice(b");\n#endif\n\t\t");
+                }
+            }
+        }
+        b.extend_from_slice(b";\n\t\t");
+        // HAS_CODE readtrail/gui `%d?` echo (note: simtmp[32] and 3-tab args, unlike
+        // send's [64] / 2-tab).
+        b.extend_from_slice(
+            b"\n#ifdef HAS_CODE\n\t\tif (readtrail && gui) {\n\t\t\tchar simtmp[32];\n\t\t\tsprintf(simvals, \"%d?\", ",
+        );
+        self.name(b, "", chan, "");
+        b.extend_from_slice(b");\n");
+        for (i, a) in args.iter().enumerate() {
+            b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
+            match a {
+                RecvArg::Var(v) => self.read_var(b, v),
+                RecvArg::Const(c) => write!(b, "{c}").unwrap(),
+                RecvArg::Eval(e) => self.expr(b, e),
+            }
+            b.extend_from_slice(b"); strcat(simvals, simtmp);");
+            if i + 1 < n {
+                b.extend_from_slice(b"\n\t\t\tstrcat(simvals, \",\");\n");
+            }
+        }
+        b.extend_from_slice(b"\n\t\t}\n#endif\n\t\t");
+    }
+
     /// `valTpe`/`Tpe` (pangen2.c:1113/1141): the settr type tag. Local statements are
     /// `2`; `@` is `7*DELTA`; a send adds the channel's `Nid` (`2 + getNid`), a recv
     /// `2 + DELTA + getNid` — the partial-order class for the queue condition.
@@ -549,6 +620,30 @@ impl<'a> PutCtx<'a> {
                 b.extend_from_slice(b"_m = unsend(");
                 self.name(b, "", chan, "");
                 b.push(b')');
+            }
+            // channel recv undo (pangen4.c:61, store path): re-enqueue each field with
+            // `unrecv`, then restore each store var from its backup.
+            Stmt::Recv { chan, args, .. } => {
+                b.extend_from_slice(b"XX = 1;\n\t\t");
+                for (i, a) in args.iter().enumerate() {
+                    if let RecvArg::Var(v) = a {
+                        b.extend_from_slice(b"unrecv");
+                        self.name(b, "(", chan, ", XX-1, ");
+                        write!(b, "{i}, ").unwrap();
+                        self.read_var(b, v);
+                        let fully = if i == 0 { 1 } else { 0 };
+                        write!(b, ", {fully});\n\t\t").unwrap();
+                    }
+                }
+                for a in args {
+                    if let RecvArg::Var(v) = a {
+                        self.nocast = true;
+                        self.read_var(b, v);
+                        self.nocast = false;
+                        bup.bup_restore_suffix(b);
+                        b.extend_from_slice(b";\n\t\t");
+                    }
+                }
             }
             // 'c' guard / assert: `check_proc(lft)` — emit a `delproc`/`p_restor` for
             // any `run`/`@` the expression contains (pangen4.c:170/191).
@@ -840,6 +935,36 @@ mod tests {
         );
         // valTpe: 2 + getNid(dummy=1) = 3.
         assert_eq!(ctx.valtpe(&ElNode::Stmt(send)), 3);
+    }
+
+    #[test]
+    fn recv_store_emits_qlen_and_qrecv() {
+        // p104.1 case 5: `inp?cargo` — global short chan, local short store var.
+        let src = "chan inp = [16] of { short };\nproctype split() { short cargo; inp?cargo }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g);
+        let mut ctx = PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0);
+        let mut bup = CaseBackup::default();
+        let recv = Stmt::Recv {
+            chan: var("inp"),
+            args: vec![RecvArg::Var(var("cargo"))],
+            random: false,
+            poll: false,
+        };
+        let mut b = Vec::new();
+        ctx.stmt(&mut b, &mut bup, &recv);
+        let out = String::from_utf8(b).unwrap();
+        assert!(
+            out.starts_with("if (q_len(now.inp) == 0) continue;\n\n\t\tXX=1"),
+            "got: {out}"
+        );
+        assert!(out.contains("(trpt+1)->bup.oval = ((P0 *)_this)->cargo;"));
+        assert!(out.contains("((P0 *)_this)->cargo = qrecv(now.inp, XX-1, 0, 1);"));
+        assert!(out.contains("char simtmp[32];"));
+        // valTpe: 2 + DELTA(500) + getNid(inp=1) = 503.
+        assert_eq!(ctx.valtpe(&ElNode::Stmt(recv)), 503);
     }
 
     #[test]

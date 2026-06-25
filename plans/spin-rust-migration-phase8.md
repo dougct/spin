@@ -57,9 +57,9 @@
 |---|---|---|
 | `pan.p` | **78/78** ✅ | invariant template (8.1b) |
 | `gen.txt` | **77/78** ✅ | the 78th (patterns.pml) is an oracle quirk — a malformed `!R& X(...)` formula leaks a token id; correctly not reproduced |
-| `pan.t` | **10/78** | hello, p94, p95.1, p95.2, p96.1, p96.2, ex_3b, ex_1a, ex_4, loops |
-| `pan.m` | **10/78** | same 10 |
-| `pan.b` | **10/78** | same 10 |
+| `pan.t` | **16/78** | the 10 below + ex_3c, p116, p320, manna_pnueli, peterson, welfare (assert) |
+| `pan.m` | **16/78** | same 16 |
+| `pan.b` | **17/78** | the 16 + sat.pml (backward moves match; its pan.t/m still diverge) |
 | `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
@@ -77,7 +77,16 @@ ex_3a, bakery). (✅ = byte-exact/landed · 🟡 = partial · ⬜ = not started)
 `3493c76` S1–S5 walker refactor (`Walk`/`CaseBackup`, byte-identical) · `3b59179`
 `ElNode::Break` (branch phase 1) · `32ee14e` fsm multi-edge build (phase 2) ·
 `6267faf` `put_seq` + incr/decr (phase 3a, 7→9: ex_1a/ex_4) · `adfb077` `has_lab` +
-if-join order (phase 3b, 9→10: loops).
+if-join order (phase 3b, 9→10: loops) · `3cc4ab2` assert (10→16: +ex_3c, p116,
+p320, manna_pnueli, peterson, welfare).
+
+**Remaining blockers (models still bailing, with overlap):** send 43 · recv 43 ·
+atomic/d_step 37 · never-claim 19 · chan/remote-expr 11 · print-chanarg 2 · printm 1
+· set_p 1. The next big Stage-E chunks are **channels** (8.E10-E12, largest group
+but most channel models also need atomic and/or never-claims), **atomic/d_step**
+(8.E14 `put_sub`), and **never-claim generation** (LTL→Büchi, unlocks the 5
+emit-but-diverge LTL models + frees ex_3a/bakery). `sat.pml` is a near-miss (pan.b
+matches; pan.t/m diverge).
 
 | Stage | Step | Status |
 |---|---|---|
@@ -96,7 +105,7 @@ if-join order (phase 3b, 9→10: loops).
 | E | 8.E2 unary/binary | ✅ |
 | E | 8.E3 ASGN + undo | ✅ |
 | E | 8.E4 `'c'` / ELSE | ✅ `'c'` (incl. `(1)` skip-true), ELSE (generic case 2 — C4 done) |
-| E | 8.E5 ASSERT | ⬜ (blocks ex_3c) |
+| E | 8.E5 ASSERT | ✅ `spin_assert(<exec>, "<terse>", II, tt, t)` (+6 models) |
 | E | 8.E6 PRINT / PRINTM | 🟡 PRINT (±args) ✅; PRINTM gated out (C1) |
 | E | 8.E7 `.`/BREAK/GOTO/`@` | ✅ `@`, `.`(`.(goto)`), `do` break-target (`ElNode::Break`), `goto`/`break` (generic case 1 via `huntele`) |
 | E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) still ⬜ |

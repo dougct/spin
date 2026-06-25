@@ -41,8 +41,11 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
-    let merge = MergeFacts::analyze(&g, syms, facts.merger);
     let meta = ProcMeta::build(program, &g);
+    // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
+    // merge analysis and the settr `g` flag — build it before `analyze` so the two
+    // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
+    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;

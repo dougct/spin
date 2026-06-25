@@ -7,18 +7,24 @@
 //! transition as global. `ProcMeta` supplies the proctype index and the
 //! parameter-padding count a `run` needs to emit `addproc(...)`.
 
-use spin_ast::{Expr, Program, Stmt, Unit, VarRef};
+use std::collections::HashSet;
+
+use spin_ast::{Expr, Init, Proctype, Program, Sequence, StepKind, Stmt, Unit, VarDecl, VarRef};
 use spin_flow::{ElNode, FlowGraph};
 use spin_sym::SymbolTable;
 
 /// Per-model run/proctype facts: the declaration-order proctype list (so
-/// `fproc(name)` is its index) and `Npars` (the max formal-parameter count across
-/// all proctypes — what a `run` pads its argument list to).
+/// `fproc(name)` is its index), `Npars` (the max formal-parameter count across
+/// all proctypes — what a `run` pads its argument list to), and the set of
+/// "unsafe" proctypes (those whose `run X(...)` is a global transition).
 pub(crate) struct ProcMeta {
     /// Declaration order (matches `FlowGraph::procs` / C's `p->tn`).
     names: Vec<String>,
     /// `Npars` — `max` parameter count over all proctypes (`sched.c:105`).
     npars: i32,
+    /// `proc_is_safe`'s `unsafe` flag (`spin.y:160`): proctypes whose final
+    /// `has_ini == 1`, so `has_global(run X)` is 1 (pangen2.c:2253-2260).
+    unsafe_procs: HashSet<String>,
 }
 
 impl ProcMeta {
@@ -33,7 +39,19 @@ impl ProcMeta {
             })
             .max()
             .unwrap_or(0);
-        ProcMeta { names, npars }
+        let unsafe_procs = prog
+            .0
+            .iter()
+            .filter_map(|u| match u {
+                Unit::Proc(p) if proc_unsafe_flag(p) => Some(p.name.clone()),
+                _ => None,
+            })
+            .collect();
+        ProcMeta {
+            names,
+            npars,
+            unsafe_procs,
+        }
     }
 
     /// `fproc(name)` (pangen2.c:124): the proctype's index, or -1 if unknown.
@@ -47,39 +65,136 @@ impl ProcMeta {
     pub(crate) fn npars(&self) -> i32 {
         self.npars
     }
+
+    /// `proc_is_safe(run X)` (pangen2.c:2253): whether proctype `name` is "unsafe"
+    /// (`p->unsafe != 0`), which makes `has_global(run X)` return 1. A proctype not
+    /// found (e.g. a forward reference resolved elsewhere) is treated as safe, as in
+    /// C's loop fall-through.
+    pub(crate) fn proc_unsafe(&self, name: &str) -> bool {
+        self.unsafe_procs.contains(name)
+    }
+}
+
+/// `unsafe`/`has_ini` (spin.y:136-160): a proctype is unsafe when the **last**
+/// initializer parsed in its body classifies as `has_ini == 1`. The classifier
+/// (spin.y:451/463-467/488):
+/// - channel (`= [n] of {…}`) or array (`= {…}`) init → 1 (always "global");
+/// - scalar `= expr`: a `CONST` or a bare local-variable `NAME` → 2 (local, safe),
+///   anything else (a global read, an arithmetic expr, …) → 1.
+///
+/// `has_ini` is overwritten per initializer in source/parse order, so the *last*
+/// initializer wins; a body with no initializers stays at 0 (safe). Parameters
+/// cannot carry initializers (spin.y:139), so only body declarations matter — but
+/// their names join the local set for the scalar-`NAME` test.
+fn proc_unsafe_flag(p: &Proctype) -> bool {
+    let mut locals: HashSet<&str> = HashSet::new();
+    for d in &p.params {
+        for v in &d.vars {
+            locals.insert(v.name.as_str());
+        }
+    }
+    walk_decls(&p.body, &mut |v| {
+        locals.insert(v.name.as_str());
+    });
+
+    let mut has_ini = 0;
+    walk_decls(&p.body, &mut |v| {
+        if let Some(init) = &v.init {
+            has_ini = init_class(init, &locals);
+        }
+    });
+    has_ini == 1
+}
+
+/// The `has_ini` value a single initializer sets (see [`proc_unsafe_flag`]).
+fn init_class(init: &Init, locals: &HashSet<&str>) -> i32 {
+    match init {
+        // `= [n] of {…}` / `= {…}`: spin.y:451 / 488 set has_ini = 1 unconditionally.
+        Init::Chan(_) | Init::Array(_) => 1,
+        // `= expr`: CONST or a local NAME is a local init (2); else possibly global (1).
+        Init::Scalar(e) => match &**e {
+            Expr::Const(_) => 2,
+            Expr::Var(v) if locals.contains(v.name.as_str()) => 2,
+            _ => 1,
+        },
+    }
+}
+
+/// Visit every `VarDecl` in a sequence in source/parse order, descending into
+/// nested blocks (if/do options, atomic/d_step/`{…}`, `for`, labelled bodies,
+/// `unless`) so a declaration in a branch is seen where C's parser would set
+/// `has_ini`. Decls within a step precede the step's nested sequences (matching
+/// the bottom-up reduction order), so the closure sees initializers in source
+/// order and "last wins" holds.
+fn walk_decls<'a>(seq: &'a Sequence, f: &mut impl FnMut(&'a VarDecl)) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => {
+                for v in &d.vars {
+                    f(v);
+                }
+            }
+            StepKind::Stmt(s) => walk_decls_stmt(s, f),
+            StepKind::Xu { .. } => {}
+        }
+    }
+}
+
+fn walk_decls_stmt<'a>(s: &'a Stmt, f: &mut impl FnMut(&'a VarDecl)) {
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            for o in opts {
+                walk_decls(o, f);
+            }
+        }
+        Stmt::Atomic(b, ..)
+        | Stmt::DStep(b, ..)
+        | Stmt::Block(b, ..)
+        | Stmt::For { body: b, .. } => walk_decls(b, f),
+        Stmt::Label { body: Some(b), .. } => walk_decls_stmt(b, f),
+        Stmt::Unless { body, escape } => {
+            walk_decls_stmt(body, f);
+            walk_decls_stmt(escape, f);
+        }
+        _ => {}
+    }
 }
 
 /// `has_global(e->n)` for an element node. `all_global` is the proctype's
 /// `AllGlobal` (set by a `provided` clause), which forces every transition global.
+/// `meta` supplies `proc_is_safe` for a `run` target.
 pub(crate) fn has_global_node(
     syms: &SymbolTable,
     ctx: Option<&str>,
     all_global: bool,
+    meta: &ProcMeta,
     node: &ElNode,
 ) -> bool {
     if all_global {
         return true;
     }
     match node {
-        ElNode::Stmt(s) => has_global_stmt(syms, ctx, s),
+        ElNode::Stmt(s) => has_global_stmt(syms, ctx, meta, s),
         // '@' (pangen2.c:2329 -> 0), '.'/GOTO -> 0, branches not walked.
         _ => false,
     }
 }
 
-fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
+fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &Stmt) -> bool {
     match s {
         // 'c': has_global(lft).
-        Stmt::Expr(e) => has_global_expr(syms, ctx, e),
+        Stmt::Expr(e) => has_global_expr(syms, ctx, meta, e),
         // ASGN: has_global(lft) || has_global(rgt).
-        Stmt::Assign(lhs, rhs) => has_global_var(syms, ctx, lhs) || has_global_expr(syms, ctx, rhs),
+        Stmt::Assign(lhs, rhs) => {
+            has_global_var(syms, ctx, lhs) || has_global_expr(syms, ctx, meta, rhs)
+        }
         // `i++`/`i--` lower to `i = (i ± 1)`: global iff the var is global.
         Stmt::Incr(v) | Stmt::Decr(v) => has_global_var(syms, ctx, v),
         // PRINT / PRINTM: any global arg.
-        Stmt::Print { args, .. } => args.iter().any(|a| has_global_expr(syms, ctx, a)),
-        Stmt::Printm(e) => has_global_expr(syms, ctx, e),
+        Stmt::Print { args, .. } => args.iter().any(|a| has_global_expr(syms, ctx, meta, a)),
+        Stmt::Printm(e) => has_global_expr(syms, ctx, meta, e),
         // ASSERT: has_global(lft).
-        Stmt::Assert(e) => has_global_expr(syms, ctx, e),
+        Stmt::Assert(e) => has_global_expr(syms, ctx, meta, e),
         // SEND `'s'` (pangen2.c:2288): `glob_args || (xu&(XS|XX)) != XS`. With no
         // `xr`/`xs` exclusivity (xu == 0) this is always 1 — the common corpus case.
         Stmt::Send { .. } => true,
@@ -91,20 +206,23 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt) -> bool {
     }
 }
 
-fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr) -> bool {
+fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &Expr) -> bool {
     match e {
         Expr::Var(v) => has_global_var(syms, ctx, v),
-        Expr::Bin(_, l, r) => has_global_expr(syms, ctx, l) || has_global_expr(syms, ctx, r),
-        Expr::Un(_, x) => has_global_expr(syms, ctx, x),
-        Expr::Cond(c, t, f) => {
-            has_global_expr(syms, ctx, c)
-                || has_global_expr(syms, ctx, t)
-                || has_global_expr(syms, ctx, f)
+        Expr::Bin(_, l, r) => {
+            has_global_expr(syms, ctx, meta, l) || has_global_expr(syms, ctx, meta, r)
         }
-        // RUN -> proc_is_safe == the target's `unsafe` flag, which is set only for
-        // a proctype whose local initializer can reference a global (spin.y:160).
-        // No corpus run-target has such an init, so this is 0 here (pangen2.c:2253).
-        Expr::Run { .. } => false,
+        Expr::Un(_, x) => has_global_expr(syms, ctx, meta, x),
+        Expr::Cond(c, t, f) => {
+            has_global_expr(syms, ctx, meta, c)
+                || has_global_expr(syms, ctx, meta, t)
+                || has_global_expr(syms, ctx, meta, f)
+        }
+        // RUN -> proc_is_safe (pangen2.c:2253): the target proctype's `unsafe` flag,
+        // set when its body's last initializer is a channel/array init or a scalar
+        // init that may read a global (spin.y:160). `child = [n] of {…}` makes the
+        // fact/ack-style run targets unsafe -> 1 (p105.2/p108/p248).
+        Expr::Run { name, .. } => meta.proc_unsafe(name),
         // Unconditionally global primitives (pangen2.c:2310-2329).
         Expr::Enabled(_)
         | Expr::PcValue(_)
@@ -137,5 +255,110 @@ pub(crate) fn expr_has_run(e: &Expr) -> bool {
         }
         Expr::Cond(c, t, f) => expr_has_run(c) || expr_has_run(t) || expr_has_run(f),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(src: &str) -> ProcMeta {
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let g = spin_flow::build(&prog);
+        ProcMeta::build(&prog, &g)
+    }
+
+    // p105.2/p108: `fact`/`ack` declare a local `chan child = [1] of {int}` ->
+    // has_ini = 1 -> unsafe -> has_global(run) = 1.
+    #[test]
+    fn run_target_with_chan_init_is_unsafe() {
+        let m = meta(
+            "proctype fact(int n; chan p) { int result; chan child = [1] of { int }; p!1 }\n\
+             init { chan c = [1] of {int}; run fact(7, c) }\n",
+        );
+        assert!(m.proc_unsafe("fact"));
+    }
+
+    // p95.2's `A` has only typed params, no local initializers -> safe.
+    #[test]
+    fn run_target_without_init_is_safe() {
+        let m = meta(
+            "proctype A(byte state; short set) { (state==1) -> state = set }\n\
+             init { run A(1,3) }\n",
+        );
+        assert!(!m.proc_unsafe("A"));
+    }
+
+    // `int x = 5` (const) -> has_ini = 2 (safe); `int y = g` (global) -> has_ini = 1
+    // (unsafe). A bare local NAME init is also has_ini = 2 (safe).
+    #[test]
+    fn scalar_const_or_local_safe_global_unsafe() {
+        assert!(!meta("proctype S() { int x = 5; skip }\ninit { run S() }\n").proc_unsafe("S"));
+        assert!(
+            meta("byte g; proctype U() { int y = g; skip }\ninit { run U() }\n").proc_unsafe("U")
+        );
+        assert!(
+            !meta("proctype L() { int a = 5; int b = a; skip }\ninit { run L() }\n")
+                .proc_unsafe("L")
+        );
+    }
+
+    // `has_ini` is overwritten per initializer in source order, so the LAST one
+    // decides: chan(1) then const(2) -> safe; const(2) then chan(1) -> unsafe.
+    #[test]
+    fn last_initializer_wins() {
+        assert!(!meta(
+            "proctype P() { chan c = [1] of {int}; int x = 5; skip }\ninit { run P() }\n"
+        )
+        .proc_unsafe("P"));
+        assert!(meta(
+            "proctype Q() { int x = 5; chan c = [1] of {int}; skip }\ninit { run Q() }\n"
+        )
+        .proc_unsafe("Q"));
+    }
+
+    // A declaration nested in an `if` option still feeds `has_ini` (DFS source order).
+    #[test]
+    fn nested_initializer_counts() {
+        assert!(meta(
+            "proctype N() { if :: chan c = [1] of {int}; skip :: skip fi }\ninit { run N() }\n"
+        )
+        .proc_unsafe("N"));
+    }
+
+    // The wiring: `has_global` of a `run` guard element consults `proc_unsafe` —
+    // true for the chan-init `fact`, false for an unknown/safe target.
+    #[test]
+    fn has_global_run_uses_proc_unsafe() {
+        let src = "proctype fact(int n; chan p) { int result; chan child = [1] of {int}; p!1 }\n\
+                   init { chan c = [1] of {int}; run fact(7, c) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let m = ProcMeta::build(&prog, &g);
+        let run_guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
+            name: "fact".into(),
+            args: vec![Expr::Const(7), Expr::Var(VarRef::scalar("c"))],
+            priority: 0,
+        })));
+        assert!(has_global_node(
+            &syms,
+            Some(":init:"),
+            false,
+            &m,
+            &run_guard
+        ));
+        let run_safe = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
+            name: "nope".into(),
+            args: vec![],
+            priority: 0,
+        })));
+        assert!(!has_global_node(
+            &syms,
+            Some(":init:"),
+            false,
+            &m,
+            &run_safe
+        ));
     }
 }

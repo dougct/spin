@@ -89,7 +89,14 @@ pub(crate) struct MergeFacts {
 
 impl MergeFacts {
     /// `ana_src(dataflow=1, merger)` (pangen5.c:713): analyse each proctype's FSM.
-    pub(crate) fn analyze(g: &FlowGraph, syms: &SymbolTable, merger: bool) -> Self {
+    /// `meta` supplies `proc_is_safe` for `has_global` of a `run` target (the same
+    /// classification `putproc` uses for the settr `g` flag — they must agree).
+    pub(crate) fn analyze(
+        g: &FlowGraph,
+        syms: &SymbolTable,
+        meta: &globals::ProcMeta,
+        merger: bool,
+    ) -> Self {
         let mut per_el: HashMap<ElId, ElFacts> = HashMap::new();
         // Default facts for every element (so `get` always succeeds).
         for (eid, _) in g.els.iter().enumerate() {
@@ -105,7 +112,7 @@ impl MergeFacts {
             fsm_ana(&mut fsm, g, &mut per_el);
 
             if merger {
-                fsm_merger(&fsm, g, syms, ctx, all_global, &mut per_el);
+                fsm_merger(&fsm, g, syms, ctx, all_global, meta, &mut per_el);
                 // ana_src: the start state is always reachable (merge_in = 1).
                 if let Some(start) = hunt_start(g, p.body) {
                     per_el.get_mut(&start).unwrap().merge_in = 1;
@@ -580,12 +587,14 @@ fn good_dead(g: &FlowGraph, step: ElId, u: &UseVar) -> bool {
 
 // ---- FSM_MERGER: merge-chain discovery ----
 
+#[allow(clippy::too_many_arguments)]
 fn fsm_merger(
     fsm: &HashMap<i32, FsmState>,
     g: &FlowGraph,
     syms: &SymbolTable,
     ctx: Option<&str>,
     all_global: bool,
+    meta: &globals::ProcMeta,
     per_el: &mut HashMap<ElId, ElFacts>,
 ) {
     // Deterministic order (the per-element result is order-independent: merge_in /
@@ -607,18 +616,20 @@ fn fsm_merger(
             if is_blocking(lt) {
                 continue; // 'c'/'r'/'s' handled in the 2nd scan
             }
-            if !eligible(fsm, g, syms, ctx, all_global, *from) {
+            if !eligible(fsm, g, syms, ctx, all_global, meta, *from) {
                 continue;
             }
             let g_ok = fsm
                 .get(&t.to)
-                .is_some_and(|_| eligible(fsm, g, syms, ctx, all_global, t.to));
+                .is_some_and(|_| eligible(fsm, g, syms, ctx, all_global, meta, t.to));
             if !g_ok {
                 per_el.get_mut(&step).unwrap().merge_single = t.to;
                 continue;
             }
             let mut stack = Vec::new();
-            build_step(fsm, g, syms, ctx, all_global, *from, &mut stack, per_el);
+            build_step(
+                fsm, g, syms, ctx, all_global, meta, *from, &mut stack, per_el,
+            );
         }
     }
 
@@ -640,7 +651,7 @@ fn fsm_merger(
             if !opens {
                 continue;
             }
-            if !canfill_in(fsm, g, syms, ctx, all_global, *from) {
+            if !canfill_in(fsm, g, syms, ctx, all_global, meta, *from) {
                 continue;
             }
             let Some(gstate) = fsm.get(&t.to) else {
@@ -674,6 +685,7 @@ fn build_step(
     syms: &SymbolTable,
     ctx: Option<&str>,
     all_global: bool,
+    meta: &globals::ProcMeta,
     st: i32,
     stack: &mut Vec<i32>,
     per_el: &mut HashMap<ElId, ElFacts>,
@@ -687,14 +699,14 @@ fn build_step(
     if per_el[&step].merge != 0 {
         return per_el[&step].merge;
     }
-    if !eligible(fsm, g, syms, ctx, all_global, st) {
+    if !eligible(fsm, g, syms, ctx, all_global, meta, st) {
         return -1;
     }
     if stack.contains(&st) {
         return -1; // cycle (pushbuild)
     }
     stack.push(st);
-    let r = build_step(fsm, g, syms, ctx, all_global, to, stack, per_el);
+    let r = build_step(fsm, g, syms, ctx, all_global, meta, to, stack, per_el);
     let m = if r == -1 { to } else { r };
     per_el.get_mut(&step).unwrap().merge = m;
     stack.pop();
@@ -702,12 +714,14 @@ fn build_step(
 }
 
 /// `eligible` (pangen5.c:122): may this step be merged into a following one?
+#[allow(clippy::too_many_arguments)]
 fn eligible(
     fsm: &HashMap<i32, FsmState>,
     g: &FlowGraph,
     syms: &SymbolTable,
     ctx: Option<&str>,
     all_global: bool,
+    meta: &globals::ProcMeta,
     st: i32,
 ) -> bool {
     let Some(state) = fsm.get(&st) else {
@@ -733,7 +747,8 @@ fn eligible(
         return false;
     }
     // Not inside an atomic chain -> must be safe (no global reference).
-    if el.status & (ATOM | L_ATOM) == 0 && globals::has_global_node(syms, ctx, all_global, &el.node)
+    if el.status & (ATOM | L_ATOM) == 0
+        && globals::has_global_node(syms, ctx, all_global, meta, &el.node)
     {
         return false;
     }
@@ -742,12 +757,14 @@ fn eligible(
 
 /// `canfill_in` (pangen5.c:161): like `eligible` but without the node-kind veto —
 /// a blocking guard can *precede* a chain even though it cannot be merged into one.
+#[allow(clippy::too_many_arguments)]
 fn canfill_in(
     fsm: &HashMap<i32, FsmState>,
     g: &FlowGraph,
     syms: &SymbolTable,
     ctx: Option<&str>,
     all_global: bool,
+    meta: &globals::ProcMeta,
     st: i32,
 ) -> bool {
     let Some(state) = fsm.get(&st) else {
@@ -760,7 +777,8 @@ fn canfill_in(
         return false;
     }
     let el = g.el(edge.step);
-    if el.status & (ATOM | L_ATOM) == 0 && globals::has_global_node(syms, ctx, all_global, &el.node)
+    if el.status & (ATOM | L_ATOM) == 0
+        && globals::has_global_node(syms, ctx, all_global, meta, &el.node)
     {
         return false;
     }
@@ -803,7 +821,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let merger = !facts_has_provided(&prog);
-        let mf = MergeFacts::analyze(&g, &syms, merger);
+        let meta = globals::ProcMeta::build(&prog, &g);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, merger);
         (g, syms, mf)
     }
 
@@ -906,7 +925,8 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let mf = MergeFacts::analyze(&g, &syms, false);
+        let meta = globals::ProcMeta::build(&prog, &g);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, false);
         for (eid, _) in g.els.iter().enumerate() {
             assert_eq!(mf.get(eid).merge_start, 0);
             assert_eq!(mf.get(eid).merge, 0);

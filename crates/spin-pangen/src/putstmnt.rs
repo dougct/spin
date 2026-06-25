@@ -204,7 +204,7 @@ impl<'a> PutCtx<'a> {
 
     /// `has_global(e->n)` for this element in this proctype — the `settr` `g` flag.
     pub(crate) fn has_global(&self, node: &ElNode) -> bool {
-        globals::has_global_node(self.syms, self.ctx, self.all_global, node)
+        globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)
     }
 
     /// `putstmnt` — render an expression as executable C (`pangen2.c:2398`).

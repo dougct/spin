@@ -24,10 +24,13 @@ const FLOOR_PAN_H: usize = 0;
 // labels + the if-join attached to each option's `last`, so it emits between options).
 // #11-#16 add `assert` (8.E5): ex_3c, p116, p320, manna_pnueli, peterson, welfare.
 // #17 is ex_1f (channel async send `ch!val` — 8.E10). Channel async store-form recv
-// `ch?var` (8.E11) then adds several (p104.1, p104.2, p99-family, …). The per-file
-// counts differ: a few models match pan.m/pan.b but not pan.t (channel-status guard
-// `tpe` — next sub-step) and wordcount matches pan.t but not pan.m/pan.b.
-const FLOOR_PAN_T: usize = 21;
+// `ch?var` (8.E11) then adds several (p104.1, p104.2, p99-family, …). p105.2/p108/p248
+// (recv + `run` of a chan-init proctype) then close the pan.t gap once `has_global`'s
+// `proc_is_safe` makes `run fact/ack(...)` global (the settr `g` flag = 1): the FSM
+// merger and the settr flag share the same `has_global`, so the empirical pan.t diff
+// for these three was the `Global_ref` field, not the `tpe` the STATUS had guessed.
+// wordcount still matches pan.t but not pan.m/pan.b (a separate near-miss).
+const FLOOR_PAN_T: usize = 24;
 const FLOOR_PAN_M: usize = 23;
 const FLOOR_PAN_B: usize = 24;
 const FLOOR_PAN_P: usize = 78;

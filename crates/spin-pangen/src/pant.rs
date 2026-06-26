@@ -57,7 +57,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
 
-    prologue(b, facts.nr_rdy);
+    prologue(b, facts.nr_rdy, merge.merger);
     // The walk state: graph/merge facts + the shared `uniq` case counter (3 after the
     // predefined moves 0/1/2) + the `merge_mark` map (persists across elements).
     let mut walk = Walk {
@@ -86,6 +86,42 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     b.tm.extend_from_slice(b"#undef rand\n\t}\n\n");
     b.tb.extend_from_slice(b"\t}\n\n");
     ntimes(&mut b.tt, 0, 1, TAIL);
+
+    // The `provided()` enabler at the pan.t tail (pangen1.c:289-308 + put_pinit
+    // 1156-1166) — only when the model has a `provided` clause (i.e. merger=0).
+    if !merge.merger {
+        emit_provided(b, &g, syms, &meta, tst_only);
+    }
+}
+
+/// `provided(int II, …)` (pangen1.c:289-308): one `case <tn>:` per proctype, in
+/// `ready` (reverse-declaration) order. A proctype with a `provided (expr)` clause
+/// emits `if (<expr>) return 1; break;`; one without emits a bare `return 1;`; the
+/// `default` returns 1 (a claim). Emitted at the pan.t tail only for `has_provided`.
+fn emit_provided(
+    b: &mut Buffers,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    meta: &ProcMeta,
+    tst_only: bool,
+) {
+    b.tt.extend_from_slice(
+        b"\nint\nprovided(int II, unsigned char ot, int tt, Trans *t)\n{\n\tswitch(ot) {\n",
+    );
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        b.tt.extend_from_slice(format!("\tcase {tn}: /* {} */\n\t\t", p.name).as_bytes());
+        if let Some(prov) = &p.provided {
+            let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, true, meta);
+            b.tt.extend_from_slice(b"if (");
+            ctx.expr(&mut b.tt, prov);
+            b.tt.extend_from_slice(b")\n\t\t\t");
+        }
+        b.tt.extend_from_slice(b"return 1;\n");
+        if p.provided.is_some() {
+            b.tt.extend_from_slice(b"\t\tbreak;\n");
+        }
+    }
+    b.tt.extend_from_slice(b"\tdefault: return 1; /* e.g., a claim */\n\t}\n\treturn 0;\n}\n");
 }
 
 /// Which element kinds the walker can emit byte-exactly: leaf statements whose every
@@ -257,18 +293,19 @@ impl Walk<'_> {
         let tn = self.tn;
         let e = self.g.el(eid);
         let mark = e.status & ATOM;
-        // Branch head/option `g` is the `I_GLOB` bit (pangen2.c:2030-2031,2061-2065).
-        // C's `mark_seq` sets `I_GLOB` on every element of a global-referencing
-        // atomic, including branch heads/options; we emulate that with the forced
-        // `AllGlobal` state (`set_all_global`). Outside such an atomic it is 0, so
-        // existing top-level branches are unchanged. (Remote-ref CHECK2 `I_GLOB`, and
-        // the head-vs-option distinction C draws for a non-uniform mark, await a real
-        // `mark_seq`/`I_GLOB` pass — review A2; the uniform stand-in suffices today.)
-        let glob = ctx.all_global() as i32;
+        // Branch head/option `g` is the `I_GLOB` bit ONLY (pangen2.c:2030-2031,
+        // 2061-2065 use `(status&I_GLOB)?1:0`, NOT `has_global`). `ctx.mark()` is the
+        // `mark_seq` stand-in: 1 inside a global-referencing atomic, 0 otherwise — so a
+        // `provided` clause (which sets `AllGlobal` for *leaves* via `has_global`, not
+        // for branch heads) correctly does NOT mark these. (Remote-ref CHECK2 `I_GLOB`
+        // and the head-vs-option distinction for a non-uniform mark await a real
+        // `mark_seq` pass; the uniform stand-in suffices for the corpus.)
+        let glob = ctx.mark() as i32;
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
         comment_node(&mut b.tt, &e.node); // "IF" / "DO"
         b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
+        self.blurb(&mut b.tt, eid); // pangen2.c:2032
 
         let n = options.len();
         for (i, &os) in options.iter().enumerate() {
@@ -286,6 +323,7 @@ impl Walk<'_> {
             b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
             comment_node(&mut b.tt, &e.node); // same "IF"/"DO" comment
             b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
+            self.blurb(&mut b.tt, eid); // pangen2.c:2066
         }
 
         for &os in options {
@@ -330,7 +368,11 @@ impl Walk<'_> {
         // inner element I_GLOB, so the head `g` flag is 1 and the inner statements are
         // forced global. NON_ATOMIC is never marked (pangen2.c:1199).
         let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, body);
-        let iglob = scan as i32;
+        // Head `g` is the `I_GLOB` bit: this atomic's own mark (`scan`) OR the inherited
+        // mark of an enclosing atomic — `mark_seq` recursively marks nested wrapper heads
+        // too (pangen2.c:2125-2134). `ctx.mark()` here is the *outer* mark (set before the
+        // inner walk below), so a top-level wrapper is unchanged (`mark()=false`).
+        let iglob = (ctx.mark() || scan) as i32;
         // typ_seq -> TPE: the op-class passed to the inner walk (ATOMIC) and used for
         // the second head edge; NON_ATOMIC inherits Tt0/Tt1.
         let (tpe0, tpe1) = self.typ_seq(ctx, body);
@@ -346,21 +388,19 @@ impl Walk<'_> {
         b.tt.extend_from_slice(format!("settr({global},{atom},0,0,0,\"").as_bytes());
         comment_node(&mut b.tt, &e.node); // "ATOMIC" / "sub-sequence"
         b.tt.extend_from_slice(format!("\", {iglob}, {tt0}, {tt1});\n").as_bytes());
-        // head edge 2 (to the first inner state a): tpe = TPE (ATOMIC) / Tt0,Tt1.
+        self.blurb(&mut b.tt, eid); // pangen2.c:1265
+                                    // head edge 2 (to the first inner state a): tpe = TPE (ATOMIC) / Tt0,Tt1.
         b.tt.extend_from_slice(format!("\tT->nxt\t= settr({global},{atom},{a},0,0,\"").as_bytes());
         comment_node(&mut b.tt, &e.node);
         b.tt.extend_from_slice(format!("\", {iglob}, {e0}, {e1});\n").as_bytes());
+        self.blurb(&mut b.tt, eid); // pangen2.c:1275/1279
 
         // Inner walk. When the atomic references a global, mark_seq forces every inner
         // element global — replicated by forcing AllGlobal for the inner scope.
-        let saved = if scan {
-            ctx.set_all_global(true)
-        } else {
-            false
-        };
+        let saved = if scan { ctx.set_mark(true) } else { false };
         self.put_seq(b, ctx, body, e0, e1);
         if scan {
-            ctx.set_all_global(saved);
+            ctx.set_mark(saved);
         }
     }
 
@@ -421,13 +461,40 @@ impl Walk<'_> {
                 .as_bytes(),
         );
 
-        // pan.t: the single `/*->*/` settr (D_ATOM, forw == back == casenr).
+        // pan.t: the tr_map source map (merger=0 only, before the line — pangen2.c:1241),
+        // then the single `/*->*/` settr (D_ATOM, forw == back == casenr).
+        self.tr_map(&mut b.tt, casenr, eid);
         b.tt.extend_from_slice(
             format!(
                 "/*->*/\ttrans[{tn}][{seqno}]\t= settr({global},{atom},{a},{casenr},{casenr},\"D_STEP{line}\", {iglob}, {tpe0}, {tpe1});\n"
             )
             .as_bytes(),
         );
+    }
+
+    /// `blurb` (pangen2.c:19-20): the `/* file:ln */` source annotation emitted after
+    /// a branch/atomic settr **when `!merger`** (a `provided` model). The settr line's
+    /// trailing `\n` is already emitted by the caller, so this adds only the comment
+    /// line; a no-op (byte-identical) for merged models.
+    fn blurb(&self, tt: &mut Vec<u8>, eid: ElId) {
+        if !self.merge.merger {
+            let e = self.g.el(eid);
+            let file = e.file.as_deref().unwrap_or("-");
+            tt.extend_from_slice(format!("\t\t/* {file}:{} */\n", e.line).as_bytes());
+        }
+    }
+
+    /// `tr_map` (pangen2.c:21-22): the `tr_2_src(m, "file", ln)` transition→source map
+    /// entry emitted **when `!merger`** — after a leaf settr (`m = casenr`, pangen2.c:
+    /// 1959) or before a d_step settr (`m = uniq-1`, 1241). No-op for merged models.
+    fn tr_map(&self, tt: &mut Vec<u8>, m: i32, eid: ElId) {
+        if !self.merge.merger {
+            let e = self.g.el(eid);
+            let file = e.file.as_deref().unwrap_or("-");
+            tt.extend_from_slice(
+                format!("\t\ttr_2_src({m}, \"{file}\", {});\n", e.line).as_bytes(),
+            );
+        }
     }
 
     /// `scan_seq` (pangen2.c:2198): does any element in the sequence (recursively,
@@ -543,7 +610,7 @@ impl Walk<'_> {
                 generic_casenr(&e.node)
             }
         };
-        match generic {
+        let casenr = match generic {
             Some(casenr) => {
                 // putskip(e.seqno): the state needs no `reached[]`/pan.m/pan.b case; it
                 // is added to the C `skip` list (feeds pan.c C9, not emitted here).
@@ -551,13 +618,13 @@ impl Walk<'_> {
                 b.tt.extend_from_slice(
                     format!("settr({},{},{a},{casenr},0,\"", e.global, e.status & ATOM).as_bytes(),
                 );
+                casenr
             }
-            None => {
-                if self.case_cache(b, ctx, eid, a) {
-                    return; // unreachable merge-chain state: full stub settr emitted
-                }
-            }
-        }
+            None => match self.case_cache(b, ctx, eid, a) {
+                None => return, // unreachable merge-chain state: full stub settr emitted
+                Some(casenr) => casenr,
+            },
+        };
 
         // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
         // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
@@ -584,9 +651,17 @@ impl Walk<'_> {
             b.tt.extend_from_slice(format!("\treached{tn}[{a}] = 1;").as_bytes());
         }
         b.tt.extend_from_slice(b"\n");
+        // tr_map(casenr, e) for a real case (pangen2.c:1958-1959): the transition->
+        // source map entry, emitted only when !merger (so a no-op for merged models).
+        if casenr > 2 {
+            self.tr_map(&mut b.tt, casenr, eid);
+        }
     }
 
-    fn case_cache(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, a: i32) -> bool {
+    /// Emit the settr prefix for a non-generic leaf, returning the case number for
+    /// the caller's `tr_map` (or `None` if the state is unreachable and a full stub
+    /// settr was emitted — the caller then returns).
+    fn case_cache(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId, a: i32) -> Option<i32> {
         let tn = self.tn;
         let e = self.g.el(eid);
         let m = self.merge.get(eid);
@@ -606,14 +681,14 @@ impl Walk<'_> {
             if matches!(&e.node, ElNode::Nop | ElNode::Goto { .. }) {
                 b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
                 b.tt.extend_from_slice(format!("settr({},{mark},{a},1,0,\"", e.global).as_bytes());
-                return false;
+                return Some(1); // casenr=1 (a goto/`.`), so no tr_map
             }
             b.tt.extend_from_slice(
                 format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
             );
             comment_node(&mut b.tt, &e.node);
             b.tt.extend_from_slice(b"\",0,0,0);\n");
-            return true;
+            return None; // unreachable stub — caller returns
         }
 
         let casenr = self.uniq;
@@ -744,7 +819,7 @@ impl Walk<'_> {
         b.tt.extend_from_slice(
             format!("settr({},{mark},{j},{casenr},{bupcase},\"", e.global).as_bytes(),
         );
-        false
+        Some(casenr)
     }
 
     /// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`) followed by
@@ -938,7 +1013,7 @@ fn np_demon(b: &mut Buffers) {
     );
 }
 
-fn prologue(b: &mut Buffers, nr_rdy: i32) {
+fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
     b.tt.extend_from_slice(
         b"#ifdef PEG\n\
           struct T_SRC {\n\
@@ -954,8 +1029,16 @@ fn prologue(b: &mut Buffers, nr_rdy: i32) {
           {\tprintf(\"%5d\ttrans %4d \", m, n);\n\
           \tprintf(\"%s:%d\\n\",\n\
           \t\tT_SRC[n].fl, T_SRC[n].ln);\n\
-          }\n\
-          #endif\n\n\
+          }\n",
+    );
+    // merger=0 (a `provided` model): the settr tails emit `tr_2_src(...)` calls, so
+    // when PEG is off they need a no-op macro (pangen2.c:531-534). Merged models emit
+    // no such calls, so the `#else` is omitted.
+    if !merger {
+        b.tt.extend_from_slice(b"#else\n#define tr_2_src(m,f,l)\n");
+    }
+    b.tt.extend_from_slice(
+        b"#endif\n\n\
           void\n\
           settable(void)\n\
           {\tTrans *T;\n\
@@ -1384,6 +1467,41 @@ mod tests {
             "branch g=1 inside marked atomic:\n{t}"
         );
         assert!(!t.contains("\"IF\", 0,"), "no branch g=0 expected:\n{t}");
+    }
+
+    // Batch F (#4): a `provided` clause turns merging off (merger=0). The pan.t then
+    // carries the `#else #define tr_2_src` PEG prelude, per-settr `blurb`/`tr_2_src`
+    // source annotations, and a `provided()` enabler tail. Crucially the branch head
+    // `g` is the I_GLOB bit (0 here, NOT forced by `provided` — that only makes the
+    // *leaf* `has_global` 1, pangen2.c:2272), while the `provided()` body renders the
+    // clause expr (`now.x==0`).
+    #[test]
+    fn provided_model_merger0_annotations_and_tail() {
+        let src = "byte x;\nactive proctype P() provided (x == 0) { do :: x = 1 od }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        // merger=0 PEG prelude.
+        assert!(
+            t.contains("#else\n#define tr_2_src(m,f,l)\n#endif"),
+            "merger=0 tr_2_src prelude:\n{t}"
+        );
+        // tr_map source annotation on the (non-merged) `x = 1` leaf.
+        assert!(t.contains("tr_2_src("), "leaf tr_map:\n{t}");
+        // The DO branch head is g=0 (I_GLOB only) — `provided` does NOT force it.
+        assert!(
+            t.contains("\"DO\", 0,"),
+            "DO branch g=0 under provided:\n{t}"
+        );
+        assert!(!t.contains("\"DO\", 1,"), "DO must not be g=1:\n{t}");
+        // provided() enabler tail with the rendered clause and the claim default.
+        assert!(
+            t.contains("provided(int II, unsigned char ot, int tt, Trans *t)")
+                && t.contains("case 0: /* P */")
+                && t.contains("if ((((int)now.x)==0))") // byte read -> (int) cast
+                && t.contains("default: return 1; /* e.g., a claim */"),
+            "provided() tail:\n{t}"
+        );
     }
 
     // #1 / case_cache (pangen2.c:1689-1708): a nominally-unreachable `.`(Nop) or

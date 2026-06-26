@@ -735,23 +735,10 @@ impl Walk<'_> {
             m.merge
         };
         if ntarget != 0 {
-            let mut f = eid;
-            loop {
-                f = match next_el(self.g, f, ntarget) {
-                    Some(n) => n,
-                    None => break,
-                };
+            let mut chain = MergeChain::new(self.g, self.merge, eid, ntarget);
+            for f in chain.by_ref() {
                 let fe = self.g.el(f);
-                if fe.seqno == ntarget {
-                    break;
-                }
                 let fm = self.merge.get(f);
-                if fm.merge == 0 && fm.merge_single == 0 {
-                    b.tm.extend_from_slice(
-                        format!("/* stop at bad hop {}, {ntarget} */\n\t\t", fe.seqno).as_bytes(),
-                    );
-                    break;
-                }
                 b.tm.extend_from_slice(b"/* merge: ");
                 comment_node(&mut b.tm, &fe.node);
                 b.tm.extend_from_slice(
@@ -766,6 +753,11 @@ impl Walk<'_> {
                 if self.merge.get(f).merge_in == 1 {
                     *self.marks.entry(f).or_insert(0) += 1;
                 }
+            }
+            if let Some(badseq) = chain.bad_hop {
+                b.tm.extend_from_slice(
+                    format!("/* stop at bad hop {badseq}, {ntarget} */\n\t\t").as_bytes(),
+                );
             }
         }
 
@@ -871,6 +863,8 @@ impl Walk<'_> {
 
     /// `lastfirst` (pangen2.c:1618): undo the merged steps in reverse chain order
     /// before the original step, so backtracking restores values last-written-first.
+    /// The C recursion (walk to the chain tail, then `dobackward` on the unwind) is
+    /// just the merge chain iterated in reverse — collect it forward, undo it backward.
     fn lastfirst(
         &mut self,
         tb: &mut Vec<u8>,
@@ -880,15 +874,10 @@ impl Walk<'_> {
         fin: ElId,
         casenr: i32,
     ) {
-        let Some(f) = next_el(self.g, fin, stopat) else {
-            return;
-        };
-        let fm = self.merge.get(f);
-        if self.g.el(f).seqno == stopat || (fm.merge == 0 && fm.merge_single == 0) {
-            return;
+        let chain: Vec<ElId> = MergeChain::new(self.g, self.merge, fin, stopat).collect();
+        for &f in chain.iter().rev() {
+            self.dobackward(tb, ctx, bup, f, casenr);
         }
-        self.lastfirst(tb, ctx, bup, stopat, f, casenr);
-        self.dobackward(tb, ctx, bup, f, casenr);
     }
 
     /// `dobackward` (pangen2.c:1581): emit one step's backward move — restore any
@@ -964,8 +953,71 @@ fn next_el(g: &FlowGraph, eid: ElId, stopat: i32) -> Option<ElId> {
     }
 }
 
+/// Forward walk of a merge chain from `start` toward `stopat`, yielding each merged
+/// step in order (`start` itself is never yielded). This is the single place that
+/// owns C's shared `more:` chain rule (pangen2.c:1492-1500 / 1622-1629 /
+/// 1796-1801): advance with [`next_el`] (a `goto` `huntele`s through control-flow
+/// elements toward `stopat`), then stop *before* reaching `stopat`, before a "bad
+/// hop" (a step that neither merges nor is a `merge_single` — cannot happen for a
+/// well-formed chain), or when the chain runs out. The three consumers — the
+/// `case_cache` merge loop, [`nrhops`], and [`Walk::lastfirst`] — all drive this
+/// instead of re-rolling the loop. After the walk, `bad_hop` holds the seqno of the
+/// element that triggered a bad-hop stop (if any), so `case_cache` can emit its
+/// `/* stop at bad hop */` diagnostic.
+struct MergeChain<'a> {
+    g: &'a FlowGraph,
+    merge: &'a MergeFacts,
+    cur: ElId,
+    stopat: i32,
+    bad_hop: Option<i32>,
+    done: bool,
+}
+
+impl<'a> MergeChain<'a> {
+    fn new(g: &'a FlowGraph, merge: &'a MergeFacts, start: ElId, stopat: i32) -> Self {
+        MergeChain {
+            g,
+            merge,
+            cur: start,
+            stopat,
+            bad_hop: None,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for MergeChain<'_> {
+    type Item = ElId;
+
+    fn next(&mut self) -> Option<ElId> {
+        if self.done {
+            return None;
+        }
+        let Some(f) = next_el(self.g, self.cur, self.stopat) else {
+            self.done = true;
+            return None;
+        };
+        // Reaching `stopat` ends the chain: the target itself is not a merged step.
+        // (Checked before the bad-hop test, matching C — `stopat` is never a bad hop.)
+        if self.g.el(f).seqno == self.stopat {
+            self.done = true;
+            return None;
+        }
+        // A step that neither merges nor is a merge_single is a "bad hop": stop and
+        // record its seqno (cannot happen for a well-formed chain; case_cache notes it).
+        let fm = self.merge.get(f);
+        if fm.merge == 0 && fm.merge_single == 0 {
+            self.bad_hop = Some(self.g.el(f).seqno);
+            self.done = true;
+            return None;
+        }
+        self.cur = f;
+        Some(f)
+    }
+}
+
 /// `nrhops` (pangen2.c:1476): total backups over the merge chain from `e` to its
-/// `merge_start`/`merge` target.
+/// `merge_start`/`merge` target — the start element plus every merged step.
 fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
     let m = merge.get(eid);
     let stopat = if m.merge_start != 0 {
@@ -973,22 +1025,9 @@ fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
     } else {
         m.merge
     };
-    let mut cnt = 0;
-    let mut f = eid;
-    loop {
+    let mut cnt = nr_bup(&g.el(eid).node, &merge.get(eid).dead);
+    for f in MergeChain::new(g, merge, eid, stopat) {
         cnt += nr_bup(&g.el(f).node, &merge.get(f).dead);
-        f = match next_el(g, f, stopat) {
-            Some(n) => n,
-            None => break,
-        };
-        let fm = merge.get(f);
-        let fseq = g.el(f).seqno;
-        if fm.merge == 0 && fm.merge_single == 0 && fseq != stopat {
-            break; // bad hop (cannot happen for a well-formed chain)
-        }
-        if fseq == stopat {
-            break;
-        }
     }
     cnt
 }

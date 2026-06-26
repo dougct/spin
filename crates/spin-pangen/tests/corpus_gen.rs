@@ -48,7 +48,11 @@ const FLOOR_PAN_H: usize = 0;
 // send/recv non-global (has_global xu clause) -> the merger reshapes, and the
 // q_R_check/q_S_check forward blocks emit. The other 8 xu models still need XX /
 // never-claims / other features (pftp needs XX from len() in its LTL claim).
-const FLOOR_PAN_T: usize = 31;
+// #32 (pan.t) is pathfinder (8.F, merger=0): its `provided` clause turns merging off,
+// so the settr `g` flags are the real I_GLOB (de-hacked from `provided`), each settr
+// carries a blurb/tr_2_src source annotation, and a `provided()` enabler tail is
+// emitted. pathfinder pan.m/pan.b need the hidden-variable AST-slicing (Stage C/G).
+const FLOOR_PAN_T: usize = 32;
 const FLOOR_PAN_M: usize = 28;
 const FLOOR_PAN_B: usize = 29;
 const FLOOR_PAN_P: usize = 78;

@@ -10,6 +10,18 @@
 //!
 //! Only `pan.m` is written here; the wrapper's pan.t `settr` and pan.b
 //! `sv_restor()` case are emitted by the caller ([`crate::pant::Walk::put_dstep`]).
+//!
+//! ## C ↔ Rust cross-reference (`Src/dstep.c`)
+//!
+//! | Rust | C | role |
+//! |---|---|---|
+//! | [`Dstep::putcode`] | `putcode` (dstep.c:205) | d_step entry: guard prefix, preamble, body, exit label |
+//! | [`Dstep::put_code`] | `putCode` (dstep.c:315) | emit a sequence as inline structured code |
+//! | [`Dstep::sourced`] | `Sourced` (dstep.c:25) | record an emitted `S_n_0` label + its `Special` flag |
+//! | [`Dstep::dested`] | `Dested` (dstep.c:38) | record a `goto S_n_0` target, set `LastGoto` |
+//! | [`Dstep::first_time`] | `FirstTime` (dstep.c:93) | has `S_n_0` not yet been a body label? |
+//! | [`Dstep::mopup`] | `Mopup` (dstep.c:52) | warn on escaping gotos, trim tables to exit-labels |
+//! | [`Dstep::collect_guards`] | `CollectGuards` (dstep.c:147) | OR an if/do head's option guards (WIP stub) |
 
 use std::collections::HashSet;
 
@@ -17,6 +29,16 @@ use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
 
 use crate::fsm::huntele;
 use crate::putstmnt::{CaseBackup, PutCtx};
+
+// d_step label-emit markers — **byte-exact required output** (the trailing `/* N */`
+// on each `S_NNN_K:` label, not an internal comment). C tags each label with the
+// emit site that produced it (dstep.c:301/334/406); these name those three sites.
+/// `/* 1 */` (dstep.c:301): the d_step's exit/next label — the successor element.
+const MARK_EXIT: &str = "/* 1 */";
+/// `/* 2 */` (dstep.c:334): an in-d_step body element label.
+const MARK_BODY: &str = "/* 2 */";
+/// `/* 3 */` (dstep.c:406): a branch (if/do) option's join label.
+const MARK_OPTION: &str = "/* 3 */";
 
 /// d_step label bookkeeping (C's `Tojump`/`Jumpto`/`Special`/`Tj`/`Jt`/`LastGoto`/
 /// `bno` statics + the `DONE2` status bit). **One instance per [`crate::pant::Walk`],
@@ -143,7 +165,7 @@ impl<'a> Dstep<'a> {
             // (no D_ATOM), so the exit label is still emitted.
             let n_in_dstep = self.g.el(n).status & spin_flow::D_ATOM != 0;
             if self.first_time(ng) && (!self.done2.contains(&n) || !n_in_dstep) {
-                tm.extend_from_slice(format!("S_{ng:03}_0: /* 1 */\n").as_bytes());
+                tm.extend_from_slice(format!("S_{ng:03}_0: {MARK_EXIT}\n").as_bytes());
                 self.done2.insert(n);
                 self.last_goto = false;
             }
@@ -195,7 +217,7 @@ impl<'a> Dstep<'a> {
                 break;
             }
 
-            tm.extend_from_slice(format!("S_{eg:03}_0: /* 2 */\n").as_bytes());
+            tm.extend_from_slice(format!("S_{eg:03}_0: {MARK_BODY}\n").as_bytes());
             self.last_goto = false;
             self.sourced(eg, 0);
 
@@ -214,7 +236,7 @@ impl<'a> Dstep<'a> {
                         };
                         self.put_code(tm, ctx, ofrst, oextent, n, true);
                         ctx.pop_nextlab();
-                        tm.extend_from_slice(format!("{lab}: /* 3 */\n").as_bytes());
+                        tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
                         self.last_goto = false;
                     }
                     if !self.last_goto {

@@ -67,6 +67,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         uniq: 3,
         tn: 0,
         done: std::collections::HashSet::new(),
+        dstep: crate::dstep::Dstep::new(&g),
     };
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
@@ -220,6 +221,11 @@ struct Walk<'a> {
     /// join reached from several branches must not re-emit; element ids are unique
     /// across proctypes, so one set spans the whole walk.
     done: std::collections::HashSet<ElId>,
+    /// The d_step emitter, owned at `Walk` scope so its `bno` counter, `Mopup`-trimmed
+    /// exit-labels, and `DONE2` set persist across **every** `put_dstep` — mirroring
+    /// C's `putCode` file-statics (`Tojump`/`Special`/`bno`, dstep.c). A second d_step's
+    /// blocking-sel is then `nr.1`, not a re-reset `nr.0` (G.2).
+    dstep: crate::dstep::Dstep<'a>,
 }
 
 impl Walk<'_> {
@@ -446,8 +452,7 @@ impl Walk<'_> {
             format!("\tcase {casenr}: // STATE {seqno} - {file}:{line} - [D_STEP{line}]\n\t\t")
                 .as_bytes(),
         );
-        let mut ds = crate::dstep::Dstep::new(self.g);
-        let last_goto = ds.putcode(&mut b.tm, ctx, body, enxt, seqno);
+        let last_goto = self.dstep.putcode(&mut b.tm, ctx, body, enxt, seqno);
         if !last_goto {
             b.tm.extend_from_slice(
                 b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n\t\t",
@@ -1567,6 +1572,28 @@ mod tests {
         assert!(
             !t.contains("settr(0,0,0,0,0,\".(goto)\""),
             "merged .(goto) join wrongly stubbed unreachable:\n{t}"
+        );
+    }
+
+    // G.2: `bno` ("blocking sel in d_step nr.N") is a `putCode` function-static in
+    // C, so it continues across ALL d_steps in the file (dstep.c). The Walk owns one
+    // persistent Dstep, so a second d_step's blocking `if` is `nr.1`, not a re-reset
+    // `nr.0`. LATENT (the corpus has a single d_step); pinned against the oracle,
+    // which emits `nr.0` then `nr.1` for this exact 2-d_step model.
+    #[test]
+    fn dstep_bno_continues_across_two_dsteps() {
+        let src = "byte x;\ninit {\n\td_step { x == 0 -> x = 1; if :: x == 1 -> x = 2 fi };\n\
+                   \td_step { x == 2 -> x = 3; if :: x == 3 -> x = 4 fi }\n}\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(
+            m.contains("blocking sel in d_step (nr.0,"),
+            "first d_step blocking-sel is nr.0:\n{m}"
+        );
+        assert!(
+            m.contains("blocking sel in d_step (nr.1,"),
+            "second d_step bno must continue to nr.1 (not reset to nr.0):\n{m}"
         );
     }
 

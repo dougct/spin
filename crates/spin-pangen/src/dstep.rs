@@ -18,10 +18,13 @@ use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
 use crate::fsm::huntele;
 use crate::putstmnt::{CaseBackup, PutCtx};
 
-/// Per-d_step label bookkeeping (C's `Tojump`/`Jumpto`/`Special`/`Tj`/`Jt`/
-/// `LastGoto`/`bno` statics + the `DONE2` status bit). One instance per d_step;
-/// the corpus has a single d_step (life.pml), so `bno` starting at 0 matches C's
-/// otherwise-global counter.
+/// d_step label bookkeeping (C's `Tojump`/`Jumpto`/`Special`/`Tj`/`Jt`/`LastGoto`/
+/// `bno` statics + the `DONE2` status bit). **One instance per [`crate::pant::Walk`],
+/// reused for every d_step** so these fields persist with C's file-static lifetime:
+/// `bno` continues across d_steps (a second blocking-sel is `nr.1`), the `Mopup`-
+/// trimmed exit-labels survive into a later d_step's `FirstTime` check, and `done2`
+/// (the `DONE2` element bit) is set once per element graph-wide (G.2). The corpus has
+/// a single d_step (life.pml), so this is byte-identical there and LATENT otherwise.
 pub(crate) struct Dstep<'a> {
     g: &'a FlowGraph,
     /// `Tojump[]`: emitted source labels (by global Seqno); `Special[]` parallel.
@@ -34,7 +37,8 @@ pub(crate) struct Dstep<'a> {
     /// `e->status & DONE2`: elements already emitted (so a do loop-back becomes a
     /// `goto` to the existing label instead of re-emitting it).
     done2: HashSet<ElId>,
-    /// `bno`: the "blocking sel in d_step (nr.N…)" counter.
+    /// `bno`: the "blocking sel in d_step (nr.N…)" counter — a `putCode` file-static
+    /// in C, so it continues across every d_step (not reset per block).
     bno: i32,
 }
 

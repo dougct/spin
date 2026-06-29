@@ -339,7 +339,16 @@ impl<'a> Dstep<'a> {
         // No goto escapes the corpus d_step and there is no deferred break-dest, so
         // C's Mopup emits nothing here; the table trim only matters across multiple
         // d_steps (none in the corpus).
-        self.tojump.retain(|&(_, s)| s != 0);
+        //
+        // Keep only the exit-labels (Special != 0) and rewrite their Special to 2
+        // (dstep.c:79-88), so a later d_step that shares the successor sees them via
+        // `first_time` as already-emitted (Special > 1) and does not re-emit the
+        // label (which would be an invalid duplicate C label).
+        self.tojump.retain_mut(|e| {
+            let keep = e.1 != 0;
+            e.1 = 2;
+            keep
+        });
         self.jumpto.clear();
     }
 

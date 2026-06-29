@@ -499,8 +499,16 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
             }
         }
         Stmt::Assert(e) | Stmt::Return(e) => reads_expr(syms, ctx, e, reads),
-        // PRINT (realread=0) and PRINTM (direct varref, no trapwonly): NOT reads.
-        Stmt::Print { .. } | Stmt::Printm(_) => {}
+        // PRINT sets realread=0 around its args (spin.y:681-682) -> nothing is read.
+        Stmt::Print { .. } => {}
+        // PRINTM does NOT reset realread (spin.y:683), so the *index* of a `printm(arr[g])`
+        // is read via expr:varref (spin.y:548/852) — but the printm varref *base* is a
+        // bare varref non-terminal (not trapwonly'd), like an assignment target.
+        Stmt::Printm(e) => {
+            if let Expr::Var(v) = e.as_ref() {
+                reads_varref_indices(syms, ctx, v, reads);
+            }
+        }
         Stmt::SetPriority(a, b) => {
             reads_expr(syms, ctx, a, reads);
             reads_expr(syms, ctx, b, reads);
@@ -603,6 +611,16 @@ mod tests {
             !m.is_hidden("mutex"),
             "mutex read in `mutex==free` guards -> not hidden"
         );
+    }
+
+    // review A2: `printm` does NOT reset `realread` (spin.y:683), so the index `g` in
+    // `printm(arr[g])` is read via its index expr (expr:varref) and must NOT be
+    // auto-hidden (the oracle renders `now.g`); only the printm *base* `arr` is not a
+    // read. Verified vs `spin -a`.
+    #[test]
+    fn printm_index_is_read_not_hidden() {
+        let m = meta("byte g; byte arr[2];\nactive proctype P() { printm(arr[g]) }\n");
+        assert!(!m.is_hidden("g"), "printm index `g` is read -> not hidden");
     }
 
     // p105.2/p108: `fact`/`ack` declare a local `chan child = [1] of {int}` ->

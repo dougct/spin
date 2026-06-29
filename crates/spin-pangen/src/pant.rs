@@ -1596,6 +1596,32 @@ mod tests {
         );
     }
 
+    // G.2 review A1: two d_steps as `if` options share a successor (`x = 3`). C's
+    // `Mopup` rewrites a retained exit-label to `Special=2` so a later d_step's
+    // `FirstTime()` does not re-emit it (dstep.c:79-98); without that rewrite the
+    // shared `S_NNN_0: /* 1 */` label is emitted TWICE — an invalid duplicate C
+    // label. LATENT (no corpus model has this shape); verified once vs `spin -a`.
+    #[test]
+    fn dstep_shared_successor_exit_label_emitted_once() {
+        let src = "byte x;\ninit {\n\tif\n\t:: d_step { x == 0 -> x = 1 }\n\
+                   \t:: d_step { x == 1 -> x = 2 }\n\tfi;\n\tx = 3\n}\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        let mut counts: HashMap<String, i32> = HashMap::new();
+        for line in m.lines() {
+            let l = line.trim();
+            if l.ends_with(": /* 1 */") {
+                *counts.entry(l.to_string()).or_insert(0) += 1;
+            }
+        }
+        assert!(!counts.is_empty(), "expected a d_step exit label:\n{m}");
+        assert!(
+            counts.values().all(|&c| c == 1),
+            "a d_step exit label was emitted more than once: {counts:?}\n{m}"
+        );
+    }
+
     // G.2: `bno` ("blocking sel in d_step nr.N") is a `putCode` function-static in
     // C, so it continues across ALL d_steps in the file (dstep.c). The Walk owns one
     // persistent Dstep, so a second d_step's blocking `if` is `nr.1`, not a re-reset

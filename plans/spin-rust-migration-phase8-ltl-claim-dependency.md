@@ -81,3 +81,33 @@ The **predicate** is identical (verified: translate's `(A && !B)` ≡ golden's
 
 **Net: not ready to "just wire it up" — step 1 (claim-mode emission) is the focused
 prerequisite, and it is bounded because the engine is already shared and validated.**
+
+---
+
+## UPDATE — steps 1 & 2-feasibility landed; step-2 wiring hit a perf wall
+
+- **Step 1 DONE** (commit `9d27ba5`): `spin_ltl::translate_claim(name, formula)` emits
+  the named `never <name> {`, validated byte-exact vs `spin -a`'s `_spin_nvr.tmp` for
+  ltl_example (safety) + diskhead (liveness). `-f` mode unchanged.
+- **Step 2 feasibility DONE** (commit `cd1277f`): render(f)→`!(fm)`→translate_claim→
+  parse→flow yields a claim proctype whose `maxel` == the oracle `_nstatesN`
+  (ltl_example c6=11, diskhead p=14). The chain is correct.
+- **Step 2 production wiring (lower_ltl in generate + re-land H5): BLOCKED on a
+  `spin_ltl` performance gap.** Wiring it makes `generate()` call `translate_claim`
+  for every `ltl` formula. For **patterns.pml (55 LTL-pattern formulas)** that takes
+  **>240s** (timed out) vs the **oracle's 67s** for the whole `spin -a patterns.pml`.
+  No single formula blows up (each <4s individually), but spin_ltl runs ~3-6× slower
+  *per formula* than C, and 55 of them compound past 240s — unacceptable for the test
+  gates (corpus_gen/panh_section/panc_section each call `generate()` per model).
+  Other multi-ltl models (train, leader_pre, leader) are fast. The wiring was reverted
+  (tree green at floor 68); the code is correct, just gated on perf.
+
+### Next focused task: spin_ltl performance pass
+Profile the Büchi translation (`crates/spin-ltl/src/tl.rs`) on patterns' formulas and
+close the ~3-6× per-formula gap vs the oracle. Likely suspects: the canonical-form
+cache (`stored`, linear `Vec` + `insert(0)`) and the node-algebra comparisons
+(`isequal`/`ismatch`) being re-walked without memoization on deeply nested formulas
+(the golden_ltl corpus is all tiny, so this was never exercised). Once translate is
+competitive (or at least bounded), re-land the wiring + H5 (+ the non-claim H5 fixes:
+for/select state-count, the `find_min` subtlety, patterns). H5's `states`/`find_min`/
+`find_max` are written and proven (corpus prefix gate) — re-applying them is mechanical.

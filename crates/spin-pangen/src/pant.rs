@@ -1575,6 +1575,27 @@ mod tests {
         );
     }
 
+    // chanaccess auto-hide end-to-end: a write-only global renders BARE (no `now.`),
+    // matching SPIN's hidden-variable demotion (pangen1.c:855). `g` is only ever
+    // assigned, so it is hidden; its bup read, assignment, and logval drop `now.`.
+    #[test]
+    fn write_only_global_renders_bare() {
+        let src = "byte g;\nactive proctype P() { do :: g = 1 od }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(m.contains("\t\tg = 1;"), "assign renders bare:\n{m}");
+        // The bup read still gets the sub-`short` `(int)` cast, but on a bare `g`.
+        assert!(
+            m.contains("(trpt+1)->bup.oval = ((int)g);"),
+            "bup reads bare (no now.):\n{m}"
+        );
+        assert!(
+            !m.contains("now.g"),
+            "write-only global must not be now.-qualified:\n{m}"
+        );
+    }
+
     // G.2: `bno` ("blocking sel in d_step nr.N") is a `putCode` function-static in
     // C, so it continues across ALL d_steps in the file (dstep.c). The Walk owns one
     // persistent Dstep, so a second d_step's blocking `if` is `nr.1`, not a re-reset

@@ -418,9 +418,12 @@ impl<'a> PutCtx<'a> {
             } else if predef == Some(Predef::Global) {
                 b.extend_from_slice(b"now.");
             } else if predef.is_none() {
-                // Ordinary symbol: a visible (non-hidden) global gets `now.`.
+                // Ordinary global: a visible global gets `now.`; a `hidden` (explicit
+                // keyword) or auto-hidden (write-only, `chanaccess`) global renders
+                // bare — a C scratch global outside the state vector (pangen1.c:855).
                 let s = sym.expect("ordinary name has a symbol");
-                if s.vis != Vis::Hidden && vr.name != "_" {
+                let hidden = s.vis == Vis::Hidden || self.meta.is_hidden(&s.name);
+                if !hidden && vr.name != "_" {
                     b.extend_from_slice(b"now.");
                 }
             }
@@ -1315,7 +1318,9 @@ mod tests {
     fn pid_is_process_local_predef_with_cast() {
         // `_pid` is a predefined PREDEF process-local: read form
         // `((int)((P0 *)_this)->_pid)`, lvalue (nocast) form `((P0 *)_this)->_pid`.
-        let src = "bool flag[2];\nactive [2] proctype user() { flag[_pid] = true }\n";
+        // `flag` is read (the assert), so it is a visible global — not `chanaccess`-hidden.
+        let src =
+            "bool flag[2];\nactive [2] proctype user() { flag[_pid] = true; assert(flag[0]) }\n";
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
@@ -1350,8 +1355,9 @@ mod tests {
 
     #[test]
     fn global_byte_read_uses_now_with_cast() {
-        // A global byte → `((int)now.g)`; a global short → `now.h` (no cast).
-        let src = "byte g; short h;\ninit { g = 1; h = 2 }\n";
+        // A global byte → `((int)now.g)`; a global short → `now.h` (no cast). g/h are
+        // read (the assert), so they are visible globals — not `chanaccess`-hidden.
+        let src = "byte g; short h;\ninit { g = 1; h = 2; assert(g + h > 0) }\n";
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);
@@ -1367,8 +1373,9 @@ mod tests {
 
     #[test]
     fn global_array_const_index_vs_index_macro() {
-        // Const in-bounds → `now.a[2]`; a variable index → `Index(...)`.
-        let src = "byte a[3]; byte i;\ninit { a[0] = 1 }\n";
+        // Const in-bounds → `now.a[2]`; a variable index → `Index(...)`. a/i are read
+        // (the assert), so they are visible globals — not `chanaccess`-hidden.
+        let src = "byte a[3]; byte i;\ninit { a[0] = 1; assert(a[i] > 0) }\n";
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);

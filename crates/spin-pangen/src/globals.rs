@@ -9,9 +9,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use spin_ast::{Expr, Init, Proctype, Program, Sequence, StepKind, Stmt, Unit, VarDecl, VarRef};
+use spin_ast::{
+    Expr, ForRange, Init, Proctype, Program, RecvArg, Sequence, StepKind, Stmt, Unit, VarDecl,
+    VarRef,
+};
 use spin_flow::{ElNode, FlowGraph};
-use spin_sym::SymbolTable;
+use spin_sym::{SymbolTable, BIT, BYTE, INT, MTYPE, SHORT, UNSIGNED};
 
 // XU exclusive-channel bits (`Src/spin.h:236-238`). A channel named in `xr ch`
 // gets `XR`, `xs ch` gets `XS`; `XX` (set only when a never claim polls the
@@ -39,6 +42,10 @@ pub(crate) struct ProcMeta {
     chan_xu: HashMap<(Option<String>, String), u8>,
     /// `has_xu` (`pangen2.c:55`): the spec contains any `xr`/`xs` assertion.
     has_xu: bool,
+    /// Auto-hidden GLOBAL scalar names (`chanaccess`, sym.c:665-680): a global of
+    /// scalar type that is never *read* anywhere. These render without the `now.`
+    /// prefix (pangen1.c:855) — bare C scratch globals outside the state vector.
+    hidden: HashSet<String>,
 }
 
 impl ProcMeta {
@@ -84,13 +91,21 @@ impl ProcMeta {
             }
         }
         let has_xu = !chan_xu.is_empty();
+        let hidden = hidden_globals(prog, syms);
         ProcMeta {
             names,
             npars,
             unsafe_procs,
             chan_xu,
             has_xu,
+            hidden,
         }
+    }
+
+    /// `sp->hidden & 1` (pangen1.c:855): is global variable `name` auto-hidden
+    /// (write-only, so demoted out of the state vector and rendered bare)?
+    pub(crate) fn is_hidden(&self, name: &str) -> bool {
+        self.hidden.contains(name)
     }
 
     /// `has_xu` (`pangen2.c:55`): does the model contain any `xr`/`xs` assertion?
@@ -319,6 +334,217 @@ fn has_global_var(syms: &SymbolTable, ctx: Option<&str>, v: &VarRef) -> bool {
         .is_some_and(|s| s.context.is_none())
 }
 
+// ---- Auto-hide read analysis (`chanaccess`, sym.c:665-680) ------------------
+
+/// The scalar types `chanaccess` considers for auto-hiding (sym.c:670-676): the
+/// integer/mtype kinds. CHAN/STRUCT/PROCTYPE are never hidden.
+fn is_scalar(type_code: i32) -> bool {
+    matches!(type_code, MTYPE | BIT | BYTE | SHORT | INT | UNSIGNED)
+}
+
+/// `chanaccess` auto-hide (sym.c:665-680): the GLOBAL scalar variables that are
+/// never *read*, so SPIN demotes them out of the state vector (rendered bare, no
+/// `now.`). "Read" follows `realread`/`trapwonly` (spin.y): any varref used as a
+/// value — guards, RHS, conditions, array indices, assert/send/run args, recv store
+/// & eval args, `for`/`select` control vars, and the `provided` clause — but NOT an
+/// assignment/incr/decr *target* base (only its index is read), and NOT a
+/// `print`/`printm` argument (realread=0 / direct varref). The corpus always meets
+/// C's other preconditions (`deadvar` on, `!separate`, `!has_code`), so no flag is
+/// threaded for them here.
+fn hidden_globals(prog: &Program, syms: &SymbolTable) -> HashSet<String> {
+    let mut reads: HashSet<String> = HashSet::new();
+    for u in &prog.0 {
+        match u {
+            Unit::Proc(p) => {
+                let ctx = Some(p.name.as_str());
+                if let Some(pv) = &p.provided {
+                    reads_expr(syms, ctx, pv, &mut reads);
+                }
+                reads_seq(syms, ctx, &p.body, &mut reads);
+            }
+            Unit::Init(i) => reads_seq(syms, Some(":init:"), &i.body, &mut reads),
+            Unit::Never(n) => {
+                let ctx = n.name.as_deref().unwrap_or(":never:");
+                reads_seq(syms, Some(ctx), &n.body, &mut reads);
+            }
+            _ => {}
+        }
+    }
+    syms.globals()
+        .filter(|s| is_scalar(s.type_code) && !reads.contains(&s.name))
+        .map(|s| s.name.clone())
+        .collect()
+}
+
+/// Mark `name` (resolved in `ctx`) as read **iff it resolves to a global** — a local
+/// read or a predef never marks a global as used (C `trapwonly` marks the *resolved*
+/// symbol, main.c:1295-1313).
+fn mark_read(syms: &SymbolTable, ctx: Option<&str>, name: &str, reads: &mut HashSet<String>) {
+    if matches!(name, "_pid" | "_" | "_priority") {
+        return;
+    }
+    if syms.lookup(ctx, name).is_some_and(|s| s.context.is_none()) {
+        reads.insert(name.to_string());
+    }
+}
+
+/// A varref used as a *value*: the base name is read, plus every index expression
+/// (the base's `[index]` and each `.field` index).
+fn reads_varref(syms: &SymbolTable, ctx: Option<&str>, v: &VarRef, reads: &mut HashSet<String>) {
+    mark_read(syms, ctx, &v.name, reads);
+    reads_varref_indices(syms, ctx, v, reads);
+}
+
+/// Only the index expressions of a varref — for an assignment/incr/decr/channel
+/// *target*, whose base is written (not read) but whose `[index]` still is.
+fn reads_varref_indices(
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    v: &VarRef,
+    reads: &mut HashSet<String>,
+) {
+    if let Some(ix) = &v.index {
+        reads_expr(syms, ctx, ix, reads);
+    }
+    if let Some(f) = &v.field {
+        reads_varref_indices(syms, ctx, f, reads);
+    }
+}
+
+fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashSet<String>) {
+    match e {
+        Expr::Var(v) => reads_varref(syms, ctx, v, reads),
+        Expr::Bin(_, l, r) => {
+            reads_expr(syms, ctx, l, reads);
+            reads_expr(syms, ctx, r, reads);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            reads_expr(syms, ctx, x, reads)
+        }
+        Expr::Cond(c, t, f) => {
+            reads_expr(syms, ctx, c, reads);
+            reads_expr(syms, ctx, t, reads);
+            reads_expr(syms, ctx, f, reads);
+        }
+        Expr::Run { args, .. } => {
+            for a in args {
+                reads_expr(syms, ctx, a, reads);
+            }
+        }
+        // A channel reference read by `len`/a status probe / a poll. Channels are
+        // non-scalar (never hidden), but mark for fidelity and to read any `[index]`.
+        Expr::Len(v) | Expr::Probe(_, v) => reads_varref(syms, ctx, v, reads),
+        Expr::Recv { chan, args, .. } => {
+            reads_varref(syms, ctx, chan, reads);
+            for a in args {
+                reads_recvarg(syms, ctx, a, reads);
+            }
+        }
+        Expr::RemoteLabel { index, .. } => {
+            if let Some(ix) = index {
+                reads_expr(syms, ctx, ix, reads);
+            }
+        }
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
+    }
+}
+
+fn reads_recvarg(syms: &SymbolTable, ctx: Option<&str>, a: &RecvArg, reads: &mut HashSet<String>) {
+    match a {
+        // A plain store-var recv arg IS marked read in C (trapwonly, spin.y:982), so a
+        // recv target is never hidden; an eval arg reads its expr; a const just matches.
+        RecvArg::Var(v) => reads_varref(syms, ctx, v, reads),
+        RecvArg::Eval(e) => reads_expr(syms, ctx, e, reads),
+        RecvArg::Const(_) => {}
+    }
+}
+
+fn reads_seq(syms: &SymbolTable, ctx: Option<&str>, seq: &Sequence, reads: &mut HashSet<String>) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => {
+                for v in &d.vars {
+                    // A scalar initializer `= expr` reads its operands (array/chan
+                    // inits are constant lists / buffer sizes — no scalar var reads).
+                    if let Some(Init::Scalar(e)) = &v.init {
+                        reads_expr(syms, ctx, e, reads);
+                    }
+                }
+            }
+            StepKind::Stmt(s) => reads_stmt(syms, ctx, s, reads),
+            StepKind::Xu { .. } => {} // `xr`/`xs` name a channel (non-scalar)
+        }
+    }
+}
+
+fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashSet<String>) {
+    match s {
+        Stmt::Expr(e) => reads_expr(syms, ctx, e, reads),
+        // ASGN/incr/decr: the *target* base is written, not read — only its index is.
+        Stmt::Assign(lhs, rhs) => {
+            reads_varref_indices(syms, ctx, lhs, reads);
+            reads_expr(syms, ctx, rhs, reads);
+        }
+        Stmt::Incr(v) | Stmt::Decr(v) => reads_varref_indices(syms, ctx, v, reads),
+        Stmt::Send { chan, args, .. } => {
+            reads_varref_indices(syms, ctx, chan, reads);
+            for a in args {
+                reads_expr(syms, ctx, a, reads);
+            }
+        }
+        Stmt::Recv { chan, args, .. } => {
+            reads_varref_indices(syms, ctx, chan, reads);
+            for a in args {
+                reads_recvarg(syms, ctx, a, reads);
+            }
+        }
+        Stmt::Assert(e) | Stmt::Return(e) => reads_expr(syms, ctx, e, reads),
+        // PRINT (realread=0) and PRINTM (direct varref, no trapwonly): NOT reads.
+        Stmt::Print { .. } | Stmt::Printm(_) => {}
+        Stmt::SetPriority(a, b) => {
+            reads_expr(syms, ctx, a, reads);
+            reads_expr(syms, ctx, b, reads);
+        }
+        Stmt::InlineCall { args, .. } => {
+            for a in args {
+                reads_expr(syms, ctx, a, reads);
+            }
+        }
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            for o in opts {
+                reads_seq(syms, ctx, o, reads);
+            }
+        }
+        Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
+            reads_seq(syms, ctx, b, reads)
+        }
+        // `for`/`select` control vars ARE read (trapwonly, spin.y:579/609).
+        Stmt::For { var, range, body } => {
+            reads_varref(syms, ctx, var, reads);
+            match range {
+                ForRange::Range(lo, hi) => {
+                    reads_expr(syms, ctx, lo, reads);
+                    reads_expr(syms, ctx, hi, reads);
+                }
+                ForRange::In(arr) => reads_varref(syms, ctx, arr, reads),
+            }
+            reads_seq(syms, ctx, body, reads);
+        }
+        Stmt::Select { var, from, to } => {
+            reads_varref(syms, ctx, var, reads);
+            reads_expr(syms, ctx, from, reads);
+            reads_expr(syms, ctx, to, reads);
+        }
+        Stmt::Unless { body, escape } => {
+            reads_stmt(syms, ctx, body, reads);
+            reads_stmt(syms, ctx, escape, reads);
+        }
+        Stmt::Label { body: Some(b), .. } => reads_stmt(syms, ctx, b, reads),
+        // goto/break/else/bare-label: no reads.
+        _ => {}
+    }
+}
+
 /// `any_oper(e, RUN)` (pangen4.c:218) — does an expression contain a `run`? Shared
 /// by the FSM dead/merge analysis (`fsm.rs`) and the walker's `any_undo` (`pant.rs`).
 pub(crate) fn expr_has_run(e: &Expr) -> bool {
@@ -342,6 +568,41 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         ProcMeta::build(&prog, &g, &syms)
+    }
+
+    // chanaccess auto-hide (sym.c:665-680): a global scalar that is never *read*
+    // anywhere is hidden (rendered bare). pathfinder's `l_state` is only ever
+    // assigned (writes) -> hidden; `h_state` is read in `provided (h_state==idle)`
+    // -> not hidden; `mutex` is read in `mutex==free` guards -> not hidden.
+    #[test]
+    fn pathfinder_auto_hides_only_write_only_global() {
+        let src = "mtype = { free, busy, idle, waiting, running };\n\
+                   show mtype h_state = idle;\n\
+                   show mtype l_state = idle;\n\
+                   show mtype mutex = free;\n\
+                   active proctype high() {\n\
+                   end: do :: h_state = waiting;\n\
+                     atomic { mutex == free -> mutex = busy };\n\
+                     h_state = running;\n\
+                     atomic { h_state = idle; mutex = free } od }\n\
+                   active proctype low() provided (h_state == idle) {\n\
+                   end: do :: l_state = waiting;\n\
+                     atomic { mutex == free -> mutex = busy};\n\
+                     l_state = running;\n\
+                     atomic { l_state = idle; mutex = free } od }\n";
+        let m = meta(src);
+        assert!(
+            m.is_hidden("l_state"),
+            "l_state is write-only -> auto-hidden"
+        );
+        assert!(
+            !m.is_hidden("h_state"),
+            "h_state read in `provided` -> not hidden"
+        );
+        assert!(
+            !m.is_hidden("mutex"),
+            "mutex read in `mutex==free` guards -> not hidden"
+        );
     }
 
     // p105.2/p108: `fact`/`ack` declare a local `chan child = [1] of {int}` ->

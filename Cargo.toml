@@ -18,3 +18,12 @@ insta = "1"
 assert_cmd = "2"
 predicates = "3"
 pretty_assertions = "1"
+
+# The LTL->never translation (`spin-ltl`) builds a Büchi automaton; for the hard
+# corpus formulas (patterns.pml's Dwyer catalog) this is inherently heavy — the C
+# oracle itself takes ~40s on the worst one. Optimize this one leaf crate even in
+# dev/test builds so the corpus gates that translate it aren't ~5x slower than the
+# oracle (it is unoptimized debug codegen, not an algorithmic gap). Fast to compile
+# (small leaf crate); the rest of the workspace stays debug for quick iteration.
+[profile.dev.package.spin-ltl]
+opt-level = 3

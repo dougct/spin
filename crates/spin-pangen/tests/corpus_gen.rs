@@ -51,10 +51,15 @@ const FLOOR_PAN_H: usize = 0;
 // #32 (pan.t) is pathfinder (8.F, merger=0): its `provided` clause turns merging off,
 // so the settr `g` flags are the real I_GLOB (de-hacked from `provided`), each settr
 // carries a blurb/tr_2_src source annotation, and a `provided()` enabler tail is
-// emitted. pathfinder pan.m/pan.b need the hidden-variable AST-slicing (Stage C/G).
+// emitted.
+// pan.m 28->30 / pan.b 29->32 is the hidden-variable auto-hide (`chanaccess`,
+// sym.c:665-680): a GLOBAL scalar that is never *read* is demoted out of the state
+// vector and rendered bare (no `now.`). New passes: pathfinder (pan.m+pan.b — its
+// `l_state` is write-only), wordcount (pan.m+pan.b), priorities (pan.b). pan.t is
+// unaffected (its settr comments carry source text, not a `now.`-qualified ref).
 const FLOOR_PAN_T: usize = 32;
-const FLOOR_PAN_M: usize = 28;
-const FLOOR_PAN_B: usize = 29;
+const FLOOR_PAN_M: usize = 30;
+const FLOOR_PAN_B: usize = 32;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

@@ -98,6 +98,10 @@ pub struct Tl {
     // driver (tl_main.c)
     uform: String,
     out: String,
+    /// `claim_name` (tl_main.c:24/653): the `-c <name>` claim name. Empty in the
+    /// default `spin -f` mode (`never  {`); set in claim mode so the output is
+    /// `never <name> {` — what `spin -a`'s inline `ltl name {…}` emits (main.c:1217).
+    claim_name: String,
 }
 
 /// Tableau node (tl_trans.c `Graph`). Obligation lists use `Vec<NodeId>` (the
@@ -169,6 +173,7 @@ impl Tl {
             tcnt: 0,
             uform: String::new(),
             out: String::new(),
+            claim_name: String::new(),
         }
     }
 
@@ -2137,7 +2142,10 @@ impl Tl {
         }
         self.mergestates(0);
 
-        self.emit("never  {    /* ");
+        // C: `fprintf(tl_out, "never %s {    /* ", claim_name?claim_name:"")` —
+        // unnamed (`never  {`, two spaces) in `-f` mode; `never <name> {` in claim mode.
+        let claim = self.claim_name.clone();
+        self.emit(&format!("never {claim} {{    /* "));
         let uform = self.uform.clone();
         self.emit(&uform);
         self.emit(" */\n");
@@ -2348,10 +2356,23 @@ fn cat_slist(a: &[String], b: &[String]) -> Vec<String> {
     }
 }
 
-/// Translate an LTL formula to a never claim via the faithful arena translator.
+/// Translate an LTL formula to a never claim via the faithful arena translator
+/// (`spin -f` mode: unnamed `never  {`).
 pub fn translate(formula: &str) -> Result<String, String> {
+    translate_named(formula, "")
+}
+
+/// Translate to a **named** never claim (`spin -a`'s claim mode, `tl_main -c <name>`):
+/// the output opens `never <name> {`. The caller passes the already-negated formula
+/// `!(fm)` and the claim name, mirroring `ltl_list` (`Src/main.c:1217-1224`).
+pub fn translate_claim(name: &str, formula: &str) -> Result<String, String> {
+    translate_named(formula, name)
+}
+
+fn translate_named(formula: &str, claim_name: &str) -> Result<String, String> {
     let mut t = Tl::new();
     t.uform = formula.to_string();
+    t.claim_name = claim_name.to_string();
     let p = t.parse(formula)?;
     t.trans(p);
     if t.too_many_untils {

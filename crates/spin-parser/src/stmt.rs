@@ -104,17 +104,28 @@ impl Parser {
             ));
         }
         let st = self.stmt()?;
+        // A bare-expression guard (`c`) and `assert` take their line from the
+        // expression, not the statement's first token — C's `nn(ZN, t, expr, ZN)`
+        // (spin.y:685/712) uses the expr's `nn` line (its rightmost leaf = the
+        // expression's last token). Only differs for a multi-line expression; an
+        // assignment/send/recv keeps its head (LHS/channel) line, which is `line`.
+        let expr_headed = matches!(st, Stmt::Expr(_) | Stmt::Assert(_));
+        let stmt_line = if expr_headed { self.last_line } else { line };
         let kind = if *self.peek() == Tok::Unless {
             self.bump();
             let escape = self.stmt()?;
-            StepKind::Stmt(Stmt::Unless {
-                body: Box::new(st),
-                escape: Box::new(escape),
-            })
+            return Ok(Step::new_at(
+                line,
+                file,
+                StepKind::Stmt(Stmt::Unless {
+                    body: Box::new(st),
+                    escape: Box::new(escape),
+                }),
+            ));
         } else {
             StepKind::Stmt(st)
         };
-        Ok(Step::new_at(line, file, kind))
+        Ok(Step::new_at(stmt_line, file, kind))
     }
 
     /// A declaration begins with a visibility keyword, a `TYPE` token, or a

@@ -202,13 +202,20 @@ impl Parser {
     }
 
     /// `claim : CLAIM optname body` — a `never` claim.
+    ///
+    /// An anonymous claim is named `never_<nclaims>` exactly as `spin.y`'s
+    /// `optname` empty production does (`sprintf(tb, "never_%d", nclaims)`),
+    /// reading `nclaims` *before* the `claim` rule's `nclaims++`. Every claim,
+    /// named or not, advances the counter — so a model's second claim is
+    /// `never_1` whether or not the first was named.
     fn never_unit(&mut self) -> Result<Never, String> {
         self.bump(); // never
         let name = if matches!(self.peek(), Tok::Name(_)) {
             Some(self.name()?)
         } else {
-            None
+            Some(format!("never_{}", self.nclaims))
         };
+        self.nclaims += 1;
         let (body, end_line, end_file) = self.body_end_loc()?;
         Ok(Never {
             name,

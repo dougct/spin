@@ -83,6 +83,10 @@ struct Parser {
     lex_err: Option<String>,
     /// Identifier classification table (the lexer-hack's symbol-table half).
     syms: HashMap<String, NameKind>,
+    /// Number of `never`/claim units seen so far (`spin.y`'s `nclaims`). Read by
+    /// an anonymous claim to synthesize its `never_<n>` name, then incremented —
+    /// for every claim, named or not.
+    nclaims: u32,
 }
 
 impl Parser {
@@ -95,6 +99,7 @@ impl Parser {
             in_seq: 0,
             lex_err: None,
             syms: HashMap::new(),
+            nclaims: 0,
         }
     }
 

@@ -32,6 +32,7 @@ mod panc;
 mod panh;
 mod pant;
 mod putstmnt;
+mod srcmap;
 mod templates;
 mod walk;
 

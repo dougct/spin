@@ -75,6 +75,7 @@ pub fn emit_tables(
         tn: 0,
         done: std::collections::HashSet::new(),
         dstep: crate::dstep::Dstep::new(&g),
+        srcmap: crate::srcmap::SrcMap::default(),
     };
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
@@ -90,6 +91,11 @@ pub fn emit_tables(
     // Final transition count for pan.h `_T5`/`_T2` (C reads `uniq` here, after the
     // walk, before tm_predef_np's two `uniq++`s).
     let final_uniq = walk.uniq;
+
+    // pan.c C7 post-loop (pangen2.c:614-630): the np_ `reached`/`loopstate`, then
+    // `src_all[]`/`flref[]`, in `ready` (reverse-declaration) order.
+    let ready_tns: Vec<i32> = (0..g.procs.len() as i32).rev().collect();
+    crate::srcmap::post_loop(&mut b.tc, &ready_tns, g.procs.len() as i32);
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
     np_demon(b);
@@ -237,6 +243,10 @@ struct Walk<'a> {
     /// C's `putCode` file-statics (`Tojump`/`Special`/`bno`, dstep.c). A second d_step's
     /// blocking-sel is then `nr.1`, not a re-reset `nr.0` (G.2).
     dstep: crate::dstep::Dstep<'a>,
+    /// The pan.c C7 source-map accumulator (C's per-proc `frst`/`skip` lists): the
+    /// current proctype's state→line/file records (`putsrc`) and reached pre-marks
+    /// (`putskip`), flushed by `dump` after each `putproc`.
+    srcmap: crate::srcmap::SrcMap,
 }
 
 impl Walk<'_> {
@@ -253,6 +263,10 @@ impl Walk<'_> {
         // Top-level transitions are local: Tt0=2, Tt1=0 (pangen2.c put_seq call from
         // putproc). `put_sub` re-passes the atomic's TPE to the inner walk.
         self.put_seq(b, ctx, body, 2, 0);
+
+        // dumpsrc/dumpskip (pangen2.c:1030): the pan.c C7 source-map arrays for this
+        // proctype, emitted after its transition walk (clears `srcmap` for the next).
+        self.srcmap.dump(&mut b.tc, tn, maxel);
     }
 
     /// `put_seq` (pangen2.c:1994): walk a sequence (frst→nxt, stop after `last`, skip
@@ -270,6 +284,16 @@ impl Walk<'_> {
                 continue;
             }
             self.done.insert(eid);
+
+            // putsrc(e) (pangen2.c:2011): record this state's source line/file for the
+            // pan.c `src_ln`/`src_file` arrays (C guards on a nonzero line).
+            let (seqno, line, file) = {
+                let e = self.g.el(eid);
+                (e.seqno, e.line, e.file.clone())
+            };
+            if line != 0 {
+                self.srcmap.putsrc(seqno, line, file);
+            }
 
             match &self.g.el(eid).node {
                 ElNode::Branch { options, .. } => {
@@ -329,6 +353,9 @@ impl Walk<'_> {
             let Some(f) = self.g.seq(os).frst else {
                 continue;
             };
+            // putskip(h->this->frst->seqno) (pangen2.c:2034): the option's RAW first
+            // state (before `huntstart`) need not be reached.
+            self.srcmap.putskip(self.g.el(f).seqno);
             let gel = crate::fsm::huntstart(self.g, f);
             let a = self.g.el(gel).seqno;
             // `T = T->nxt =` for every option but the last, which uses `    T->nxt =`.
@@ -366,6 +393,13 @@ impl Walk<'_> {
         if kind == SeqKind::DStep {
             self.put_dstep(b, ctx, eid, body);
             return;
+        }
+        // putskip(s->frst->seqno) (pangen2.c:1193): the atomic/block sub-sequence's
+        // first state need not be reached. (d_step does this too but immediately
+        // `unskip`s it — dstep.c:310 — a net no-op, so the early return above suffices.)
+        if let Some(f) = self.g.seq(body).frst {
+            let sub_first = self.g.el(f).seqno;
+            self.srcmap.putskip(sub_first);
         }
         let (seqno, global) = (e.seqno, e.global);
         // `(e->n->ntyp == ATOMIC) ? ATOM : 0` — NON_ATOMIC has no atom bit.
@@ -671,6 +705,13 @@ impl Walk<'_> {
         // source map entry, emitted only when !merger (so a no-op for merged models).
         if casenr > 2 {
             self.tr_map(&mut b.tt, casenr, eid);
+        }
+
+        // putskip(e->seqno) (pangen2.c:1904/1910/1926): the generic-case states
+        // (else / `.` / goto / break / skip-true, non-merged) need no `reached[]` mark.
+        // `generic.is_some()` is exactly that condition (it already excludes merged ones).
+        if generic.is_some() {
+            self.srcmap.putskip(e.seqno);
         }
     }
 

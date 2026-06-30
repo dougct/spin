@@ -1,23 +1,45 @@
-//! Section gate for pan.c **C1-C6** (the `gensrc` pan.c head, up to the `Index`
-//! bound-check macro). Our emitted pan.c currently ends at that macro, so for a
-//! correctly-handled model it must be an exact **prefix** of the golden pan.c.
-//! Stage-D analogue of `panh_section.rs`; ratchets as C7/C9 (8.7/8.8) and the
-//! gen* sections (Stage G) land. The whole-file pan.c gate (`corpus_gen.rs`) only
-//! turns green at the end of Stage G.
+//! Section gate for pan.c, two tiers (each ratchets as Stage G lands; the whole-file
+//! pan.c gate in `corpus_gen.rs` only turns green at the end of Stage G). Each tier
+//! compares the golden against a deeper prefix of our emitted pan.c, so a deeper tier
+//! is stricter (its match count is ≤ the shallower one's):
+//!
+//! * **C1-C6** — the `gensrc` pan.c head up to and including the `Index` bound-check
+//!   macro. Compared against our pan.c **truncated at the `Index` macro**, so this tier
+//!   stays immune to the C7+ sections that now follow.
+//! * **C1-C7** — adds the per-proctype source-map arrays `src_ln`/`src_file`/`reached`/
+//!   `loopstate` + the post-loop `src_all`/`flref` ([`spin_pangen`]'s `srcmap`). Full
+//!   emitted pan.c, walked models only (a bailed walk emits no C7).
 
 use std::fs;
 use std::path::Path;
 
 // The pan.c head is model-invariant except the banner path and the per-proctype
-// locinit count, so all 78 match. Raised as 8.7/8.8 extend the emitted prefix.
-const FLOOR: usize = 78;
+// locinit count, so all 78 match. Unchanged by C7 (truncated at the Index macro).
+const FLOOR_C6: usize = 78;
+
+// C1-C7 prefix (full emitted, walked models only). The source-map arrays derive
+// faithfully from the walker's per-state line/file (`putsrc`) + the `putskip`
+// reached-set; a model matches only when BOTH already agree with C through C7. Two
+// pre-existing, separately-tracked limiters cap this below the 36 walked models:
+//   * the flow gives a `do` loop-back `.` target `next_line`, but C gives it the `do`'s
+//     own line (flow.c:446) — a flow line-assignment issue C7 newly exposes (the `.` is
+//     a generic state, so it never showed in pan.m). A flow-crate fix, its own batch.
+//   * `reached` for d_step inner gotos (putskip site pangen2.c:3293 + the dstep.c:310
+//     unskip) is deferred, so d_step models miss until that lands.
+// Neither can cause a false match (a wrong byte breaks the prefix). Ratchets up as each
+// limiter closes.
+const FLOOR_C7: usize = 17;
+
+const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
+// C7 is present iff the walk ran and emitted the per-proctype source-map arrays.
+const C7_MARK: &[u8] = b"short src_ln";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
 }
 
 #[test]
-fn panc_head_is_golden_prefix_ratchet() {
+fn panc_prefix_ratchet() {
     let root = root();
     let gdir = format!("{root}/tests/golden");
     if !Path::new(&gdir).exists() {
@@ -28,7 +50,7 @@ fn panc_head_is_golden_prefix_ratchet() {
         fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0;
-    let mut ok = 0;
+    let (mut ok_c6, mut ok_c7) = (0usize, 0usize);
     let mut first_miss: Option<String> = None;
 
     for line in manifest.lines() {
@@ -55,15 +77,24 @@ fn panc_head_is_golden_prefix_ratchet() {
         };
         total += 1;
 
-        // Sanity: we always emit through the Index macro.
+        // Sanity: we always emit at least through the Index macro.
         assert!(
-            pan.pan_c.ends_with(b"\t#define Index(x, y)\tx\n#endif\n"),
-            "{base}: emitted pan.c does not end at the Index macro"
+            find_sub(&pan.pan_c, INDEX_END).is_some(),
+            "{base}: emitted pan.c is missing the Index macro"
         );
 
-        if golden.starts_with(&pan.pan_c) {
-            ok += 1;
-        } else if first_miss.is_none() {
+        // C1-C6 tier: compare the golden against our pan.c truncated at the Index macro.
+        let c6_end = find_sub(&pan.pan_c, INDEX_END)
+            .map(|i| i + INDEX_END.len())
+            .unwrap_or(pan.pan_c.len());
+        if golden.starts_with(&pan.pan_c[..c6_end]) {
+            ok_c6 += 1;
+        }
+
+        // C1-C7 tier: full emitted pan.c (only models that actually emitted C7).
+        if find_sub(&pan.pan_c, C7_MARK).is_some() && golden.starts_with(&pan.pan_c) {
+            ok_c7 += 1;
+        } else if first_miss.is_none() && find_sub(&pan.pan_c, C7_MARK).is_some() {
             let n = pan
                 .pan_c
                 .iter()
@@ -71,24 +102,34 @@ fn panc_head_is_golden_prefix_ratchet() {
                 .position(|(a, b)| a != b)
                 .unwrap_or(pan.pan_c.len().min(golden.len()));
             let around = |buf: &[u8]| {
-                let s = n.saturating_sub(20);
-                let e = (n + 20).min(buf.len());
+                let s = n.saturating_sub(30);
+                let e = (n + 30).min(buf.len());
                 String::from_utf8_lossy(&buf[s..e]).into_owned()
             };
             first_miss = Some(format!(
-                "{base}: first diff at byte {n}\n  got:  {:?}\n  want: {:?}",
+                "{base}: first C7 diff at byte {n}\n  got:  {:?}\n  want: {:?}",
                 around(&pan.pan_c),
                 around(&golden)
             ));
         }
     }
 
-    eprintln!("pan.c C1-C6 prefix: {ok}/{total} match");
+    eprintln!("pan.c C1-C6 prefix: {ok_c6}/{total} match");
+    eprintln!("pan.c C1-C7 prefix: {ok_c7}/{total} match");
     if let Some(m) = &first_miss {
         eprintln!("{m}");
     }
     assert!(
-        ok >= FLOOR,
-        "pan.c C1-C6 prefix coverage regressed: {ok} < floor {FLOOR}"
+        ok_c6 >= FLOOR_C6,
+        "pan.c C1-C6 prefix regressed: {ok_c6} < floor {FLOOR_C6}"
     );
+    assert!(
+        ok_c7 >= FLOOR_C7,
+        "pan.c C1-C7 prefix regressed: {ok_c7} < floor {FLOOR_C7}"
+    );
+}
+
+/// First index of `needle` in `hay`.
+fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }

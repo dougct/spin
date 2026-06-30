@@ -28,8 +28,8 @@ const FLOOR_C6: usize = 78;
 // three separately-tracked categories:
 //   * `reached`/putskip differences (ltl_gen, sort, werkplaats; life via the deferred
 //     d_step inner-control putskip pangen2.c:3293 + dstep.c:310 unskip).
-//   * remaining `src_ln` subtleties (salesman1: a run of states that carry a line in C
-//     but are gaps here; sat: a single off line) — further line-attribution work.
+//   * remaining `src_ln` subtleties (salesman1/2: a run of states that carry a line in
+//     C but are gaps here; sat: a single off line) — further line-attribution work.
 //   * patterns: its `pc10` is untranslatable, so the claim is not injected.
 // Ratchets up as each is closed.
 const FLOOR_C7: usize = 31;

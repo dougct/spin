@@ -619,11 +619,21 @@ impl Builder {
             self.breaks.push(label);
         }
 
-        // Options numbered first, in source order.
+        // Options numbered first, in source order. An option's last statement looks
+        // ahead to the NEXT option's first line (C's `lineno` after the option's last
+        // token is the next `::`), or to the construct's close (`end_line`) for the
+        // last option — this is the line a trailing nested `if`/`do`'s `.` join /
+        // loop-back target takes (C numbers it via `lineno` at `if_seq`).
         let opt_seqs: Vec<SeqId> = opts
             .iter()
-            .map(|o| {
-                let s = self.build_seq_with_next(o, end_line, end_file.clone());
+            .enumerate()
+            .map(|(i, o)| {
+                let (nl, nf) = opts
+                    .get(i + 1)
+                    .and_then(|next| next.0.first())
+                    .map(|s| (s.line, s.file.clone()))
+                    .unwrap_or((end_line, end_file.clone()));
+                let s = self.build_seq_with_next(o, nl, nf);
                 self.g.add_seq(s)
             })
             .collect();

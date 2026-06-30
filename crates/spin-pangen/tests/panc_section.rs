@@ -20,17 +20,16 @@ const FLOOR_C6: usize = 78;
 // C1-C7 prefix (full emitted, walked models only). The source-map arrays derive
 // faithfully from the walker's per-state line/file (`putsrc`) + the `putskip`
 // reached-set; a model matches only when BOTH already agree with C through C7. The
-// `do` break-target line fix (flow.c:447) took this 17->29; the claim `_spin_nvr.tmp`
-// origin fix (lineno 0 + file, main.c:1171) took it 29->30. The remaining limiters cap
-// it below the 36 walked models — all MISS-only (a wrong/short byte breaks
-// `starts_with`, so none can false-match):
-//   * macro-using models (e.g. ex_6's `#define inc(x) …`) drift a per-statement line
-//     number — a lexer/preprocessor line-tracking issue, its own batch.
+// `do` break-target line (flow.c:447) took this 17->29; the claim `_spin_nvr.tmp`
+// origin (lineno 0 + file, main.c:1171) 29->30; the bare-condition expr line
+// (nn, spin.y:712) + the option-last `next_line` lookahead (flow `if_seq`) 30->31. The
+// remaining limiters cap it below the 36 walked models — all MISS-only (a wrong/short
+// byte breaks `starts_with`, so none can false-match):
 //   * `reached` for d_step inner CONTROL states (the putstmnt putskip, pangen2.c:3293,
 //     covering `.`/goto/break inside a d_step, plus the dstep.c:310 unskip) is deferred;
 //     the lone d_step model (life) misses.
 // Ratchets up as each limiter closes.
-const FLOOR_C7: usize = 30;
+const FLOOR_C7: usize = 31;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.

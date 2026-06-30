@@ -405,8 +405,8 @@ impl Parser {
             }
             Tok::Snd => self.send_stmt(vr, false),
             Tok::OSnd => self.send_stmt(vr, true),
-            Tok::Rcv => self.recv_stmt(vr, false),
-            Tok::RRcv => self.recv_stmt(vr, true),
+            Tok::Rcv => self.recv_stmt(vr, false, head_line),
+            Tok::RRcv => self.recv_stmt(vr, true, head_line),
             // otherwise it is the start of a guard expression. This `varref`-led path
             // bypasses `nud`, so seed the C `nn` origin with the varref's head line
             // (`nn(ZN,'c',varref,ZN)` → the varref's line); `led_loop` overrides it with
@@ -441,12 +441,13 @@ impl Parser {
 
     /// `varref (RCV|R_RCV) [ '<' ] rargs [ '>' ]` — receive statement. The
     /// `ch?[..]` bracketed form is a *poll expression* handled in `varref_led`'s
-    /// fallthrough (it is parsed as a guard), not here.
-    fn recv_stmt(&mut self, chan: VarRef, random: bool) -> Result<Stmt, String> {
+    /// fallthrough (it is parsed as a guard), not here. `head_line` is the
+    /// channel varref's HEAD line, threaded through for the poll path's `nn`.
+    fn recv_stmt(&mut self, chan: VarRef, random: bool, head_line: u32) -> Result<Stmt, String> {
         // a bracketed `?[` is the poll *expression* — treat the whole thing as a
         // guard rather than a receive statement.
         if *self.peek_at(1) == Tok::Char('[') {
-            let e = self.expr_from_varref(chan)?;
+            let e = self.expr_from_varref(chan, head_line)?;
             return Ok(Stmt::Expr(Box::new(e)));
         }
         self.bump(); // ? or ??
@@ -469,15 +470,20 @@ impl Parser {
 }
 
 impl Parser {
-    /// Resume expression parsing from an already-consumed `varref` that turned out
-    /// to begin a receive-poll expression (`ch?[..]`).
-    fn expr_from_varref(&mut self, chan: VarRef) -> Result<Expr, String> {
+    /// Resume expression parsing from an already-consumed `varref` (its HEAD line
+    /// is `head_line`) that turned out to begin a receive-poll expression
+    /// (`ch?[..]`).
+    fn expr_from_varref(&mut self, chan: VarRef, head_line: u32) -> Result<Expr, String> {
         let random = *self.peek() == Tok::RRcv;
         self.bump(); // ? or ??
         self.expect_char('[')?;
         let args = self.recv_args()?;
         self.expect_char(']')?;
         let poll = Expr::Recv { chan, args, random };
+        // `nn($1,'R',$1,$5)` -> s = the channel HEAD line. Seed it before `led_loop`
+        // so a bare `ch?[x]` keeps the head and a `ch?[x] && b` is overridden by the
+        // right operand (mirrors `name_or_recv_poll`'s ordering).
+        self.nn_line = head_line;
         self.led_loop(poll, 0)
     }
 }

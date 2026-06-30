@@ -407,6 +407,31 @@ fn guard_line_follows_nn_origin() {
 
     // `assert` takes the expr's nn line too: `b` (line 3), not the `)` (line 4).
     assert_eq!(step0_line("{\nassert(a &&\nb\n)\n}"), 3);
+
+    // a BARE poll-recv guard `ch?[x]`: `nn($1,'R',$1,$5)` -> s = the channel HEAD
+    // (line 2), not the bracketed args (line 3). This path is parsed via
+    // `varref_led_stmt` -> `recv_stmt` -> `expr_from_varref`, which bypasses `nud`.
+    assert_eq!(step0_line("{\nch?\n[x]\n}"), 2);
+    // random poll `ch??[x]` behaves identically.
+    assert_eq!(step0_line("{\nch??\n[x]\n}"), 2);
+    // poll-recv + infix: the right operand `c` (line 3) overrides the channel head,
+    // matching the binary-inherits-rl rule (`led_loop` runs after the head seed).
+    assert_eq!(step0_line("{\nch?[x] &&\nc\n}"), 3);
+}
+
+/// Each `if`/`do` option records its `::` (SEP) marker line on its first step —
+/// distinct from the first statement's line when they differ (C's `lineno` after the
+/// option, used to number a trailing nested if/do's join target).
+#[test]
+fn option_marker_is_the_sep_line() {
+    // `::` on line 2, its statement `x` on line 3; `:: else` both on line 4.
+    let st = parse_stmt("do\n::\nx -> skip\n:: else\nod").unwrap();
+    let Stmt::Do(opts, ..) = st else {
+        panic!("expected do")
+    };
+    assert_eq!(opts[0].0[0].opt_marker, Some(2));
+    assert_eq!(opts[0].0[0].line, 3);
+    assert_eq!(opts[1].0[0].opt_marker, Some(4));
 }
 
 #[test]

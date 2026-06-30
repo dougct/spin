@@ -10,9 +10,12 @@
 //!   H5 boundary** (`extern S_F_MAP src_file0[];` + its trailing blank), so this tier
 //!   stays immune to H6a regressions.
 //! * **H1-H6a** — adds the post-walk `T_ID`/`_T5`/`_T2`/`WS`/`SYNC`/`ASYNC`/`NCORE`
-//!   block ([`panh::header_defs`]). Counts only models that actually emit H6a (the
-//!   walk completed) AND whose **full** emitted pan.h is a golden prefix — i.e. real
-//!   H6a progress, not the bailed models that trivially prefix-match at H5.
+//!   block ([`panh::header_defs`]). Compared against our pan.h **truncated at the NCORE
+//!   block end**, and counted only for models that actually emit H6a (the walk
+//!   completed). Insulated from H6b regressions.
+//! * **H1-H6b** — adds the per-proctype `P`-structs + `Pclaim`/`NCLAIMS` tail
+//!   ([`panh::structs`]). Full emitted pan.h, walked models only. Currently the
+//!   local-free skeleton, so only fully local-free, typedef-free models match.
 
 use std::fs;
 use std::path::Path;
@@ -32,11 +35,16 @@ const FLOOR_H1H4: usize = 68;
 // ltl_example, leader, salesman, …) DO match. Ratchets up as the above are fixed.
 const FLOOR_H5: usize = 63;
 
-// H1-H6a prefix (full emitted pan.h, walked models only). H6a's `_T5`/`_T2` need the
-// walker's transition count, so only models the walker fully supports can match; of
-// those, the count and `T_ID`/`SYNC`/`ASYNC` must also agree. This lands at the same 36
-// as the fully-walked pan.t set. Ratchets up with Stage E.
-const FLOOR_H6: usize = 36;
+// H1-H6a prefix (truncated at the NCORE block end, so independent of H6b). H6a's
+// `_T5`/`_T2` need the walker's transition count, so only models the walker fully
+// supports can match; of those, the count and `T_ID`/`SYNC`/`ASYNC` must also agree.
+// Lands at the same 36 as the fully-walked pan.t set. Ratchets up with Stage E.
+const FLOOR_H6A: usize = 36;
+
+// H1-H6b prefix (full emitted pan.h, walked models only). The local-free skeleton:
+// the 17 fully local-free, typedef-free models among the 36. Ratchets up as `typ2c`
+// local/typedef rendering (H6b-2) lands.
+const FLOOR_H6B: usize = 17;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 // End of H5: the last `extern S_F_MAP src_fileN[]` is `src_file0` (reverse loop ends at
@@ -44,6 +52,8 @@ const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 const H5_END: &[u8] = b"extern S_F_MAP src_file0[];\n\n";
 // H6a's static block opener — present iff the walk completed and H6a was emitted.
 const H6_MARK: &[u8] = b"#ifndef NCORE\n";
+// End of H6a: the full static NCORE block. H6b (the P-structs) begins immediately after.
+const NCORE_END: &[u8] = b"#ifndef NCORE\n\t#ifdef DUAL_CORE\n\t\t#define NCORE\t2\n\t#elif QUAD_CORE\n\t\t#define NCORE\t4\n\t#else\n\t\t#define NCORE\t1\n\t#endif\n#endif\n\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -61,8 +71,8 @@ fn panh_prefix_ratchet() {
         fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0;
-    let (mut ok_h4, mut ok_h5, mut ok_h6) = (0usize, 0usize, 0usize);
-    let mut h6_misses: Vec<String> = Vec::new();
+    let (mut ok_h4, mut ok_h5, mut ok_h6a, mut ok_h6b) = (0usize, 0usize, 0usize, 0usize);
+    let mut h6b_misses: Vec<String> = Vec::new();
 
     for line in manifest.lines() {
         let line = line.trim();
@@ -110,20 +120,31 @@ fn panh_prefix_ratchet() {
             ok_h5 += 1;
         }
 
-        // H1-H6a tier: only models that actually emitted H6a (walk completed), and
-        // whose full emitted pan.h is a golden prefix — real H6a progress.
-        if find_sub(&pan.pan_h, H6_MARK).is_some() && golden.starts_with(&pan.pan_h) {
-            ok_h6 += 1;
+        // The H6a/H6b tiers count only models that actually emitted H6a (walk completed).
+        let emits_h6 = find_sub(&pan.pan_h, H6_MARK).is_some();
+
+        // H1-H6a tier: truncate at the NCORE block end (independent of H6b).
+        let h6a_end = find_sub(&pan.pan_h, NCORE_END)
+            .map(|i| i + NCORE_END.len())
+            .unwrap_or(pan.pan_h.len());
+        if emits_h6 && golden.starts_with(&pan.pan_h[..h6a_end]) {
+            ok_h6a += 1;
+        }
+
+        // H1-H6b tier: the full emitted pan.h must be a golden prefix.
+        if emits_h6 && golden.starts_with(&pan.pan_h) {
+            ok_h6b += 1;
         } else {
-            h6_misses.push(base.to_string());
+            h6b_misses.push(base.to_string());
         }
     }
 
     eprintln!("pan.h H1-H4 prefix:  {ok_h4}/{total} match");
     eprintln!("pan.h H1-H5 prefix:  {ok_h5}/{total} match");
-    eprintln!("pan.h H1-H6a prefix: {ok_h6}/{total} match");
-    if !h6_misses.is_empty() {
-        eprintln!("H6a misses: {h6_misses:?}");
+    eprintln!("pan.h H1-H6a prefix: {ok_h6a}/{total} match");
+    eprintln!("pan.h H1-H6b prefix: {ok_h6b}/{total} match");
+    if !h6b_misses.is_empty() {
+        eprintln!("H6b misses: {h6b_misses:?}");
     }
     assert!(
         ok_h4 >= FLOOR_H1H4,
@@ -134,8 +155,12 @@ fn panh_prefix_ratchet() {
         "pan.h H1-H5 prefix regressed: {ok_h5} < floor {FLOOR_H5}"
     );
     assert!(
-        ok_h6 >= FLOOR_H6,
-        "pan.h H1-H6a prefix regressed: {ok_h6} < floor {FLOOR_H6}"
+        ok_h6a >= FLOOR_H6A,
+        "pan.h H1-H6a prefix regressed: {ok_h6a} < floor {FLOOR_H6A}"
+    );
+    assert!(
+        ok_h6b >= FLOOR_H6B,
+        "pan.h H1-H6b prefix regressed: {ok_h6b} < floor {FLOOR_H6B}"
     );
 }
 

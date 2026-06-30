@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 
-use spin_flow::{ElId, ElNode, FlowGraph, SeqId};
+use spin_flow::{ElId, ElNode, FlowGraph, ProcKind, SeqId};
 
 use crate::emit::{define, emit_lines};
 use crate::facts::ModelFacts;
@@ -301,6 +301,90 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
     );
 }
 
+/// pan.h H6b: the per-proctype `P`-structs (`genheader`/`put_ptype`, pangen1.c:76-192)
+/// — the `Pinit`/`P{name}` self pointer macro, the `typedef struct P{tn}` with the
+/// process header fields, the `Air{tn}` size macro, then the `Pclaim`/`NCLAIMS` tail.
+///
+/// Currently emits the **local-free skeleton** only: no `dolocal` local members and no
+/// `putunames` typedef structs yet, so only fully local-free, typedef-free models match
+/// (the `Air` uses the `k == 0` form). Local/typedef rendering (`typ2c`) is H6b-2.
+/// `nclaims > 1` (the multi-claim state struct) is also deferred; the corpus's
+/// local-free models are all `nclaims <= 1`.
+pub fn structs(b: &mut Vec<u8>, g: &FlowGraph) {
+    let nr_rdy = g.procs.len() as i32;
+    let m1 = nr_rdy + 1; // `_t` width arg: blog(nrRdy+1)
+                         // `mstp` (pangen2.c:515): the max `maxel` over all ready procs — the `_p` width arg.
+    let mstp = g
+        .procs
+        .iter()
+        .map(|p| g.seq(p.body).maxel)
+        .max()
+        .unwrap_or(0);
+
+    // putunames (typedef structs) — deferred (typedef-free models only).
+
+    // P-structs in `ready` (reverse declaration) order, then the np_ pseudo-proctype.
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        let def = match p.kind {
+            ProcKind::Init => PDefine::Init,
+            ProcKind::Proctype => PDefine::Named,
+            ProcKind::Never => PDefine::None, // claims get no self-pointer macro
+        };
+        put_ptype(b, &p.name, tn as i32, def, m1, mstp);
+    }
+    put_ptype(b, "np_", nr_rdy, PDefine::None, m1, mstp);
+
+    // Pclaim / NCLAIMS tail (genheader's `nclaims <= 1` branch, pangen1.c:187-190).
+    b.extend_from_slice(b"#define Pclaim\tP0\n#ifndef NCLAIMS\n\t#define NCLAIMS 1\n#endif\n");
+}
+
+/// The `Pinit`/`P{name}` self-pointer macro a `put_ptype` emits before the struct.
+enum PDefine {
+    /// `:init:` → `#define Pinit ((P{tn} *)_this)` (b == I_PROC).
+    Init,
+    /// A proctype → `#define P{name} ((P{tn} *)_this)` (b == P_PROC | A_PROC).
+    Named,
+    /// A never claim or the np_ demon → no macro.
+    None,
+}
+
+/// `put_ptype` (pangen1.c:990-1046): one process's `P{tn}` struct — self-pointer macro,
+/// the `_pid`/`_t`/`_p`/`_priority` header fields (widths `blog(m1)`/`blog(m0)`), and the
+/// `Air{tn}` size macro. This is the local-free form: `dolocal` adds no members, so the
+/// `Air` is the `k == 0` case (`sizeof(P{tn})` minus the header byte count).
+fn put_ptype(b: &mut Vec<u8>, name: &str, tn: i32, def: PDefine, m1: i32, m0: i32) {
+    match def {
+        PDefine::Init => writeln!(b, "#define Pinit\t((P{tn} *)_this)").unwrap(),
+        PDefine::Named => writeln!(b, "#define P{name}\t((P{tn} *)_this)").unwrap(),
+        PDefine::None => {}
+    }
+    writeln!(b, "typedef struct P{tn} {{ /* {name} */").unwrap();
+    b.extend_from_slice(b"\tunsigned _pid : 8;  /* 0..255 */\n");
+    writeln!(b, "\tunsigned _t   : {}; /* proctype */", blog(m1)).unwrap();
+    writeln!(b, "\tunsigned _p   : {}; /* state    */", blog(m0)).unwrap();
+    b.extend_from_slice(b"#ifdef HAS_PRIORITY\n\tunsigned _priority : 8; /* 0..255 */\n#endif\n");
+    writeln!(b, "}} P{tn};").unwrap();
+    // `Air` for the no-locals case (k == 0): `nBits` is just the header fields, and the
+    // padding macro subtracts the header byte count from `sizeof` (pangen1.c:1016-1018).
+    let nbits = 8 + blog(m1) + blog(m0);
+    writeln!(
+        b,
+        "#define Air{tn}\t(sizeof(P{tn}) - {})\n",
+        (nbits + 7) / 8
+    )
+    .unwrap();
+}
+
+/// `blog` (pangen1.c:68-74): bits to hold values `0..n` — `1 + ceil(log2(max(n,2)))`.
+fn blog(n: i32) -> i32 {
+    let (mut m, mut r) = (1, 2);
+    while r < n {
+        m += 1;
+        r *= 2;
+    }
+    1 + m
+}
+
 /// `find_max` (guided.c:113-120): the last element's **global** `Seqno` (the Rust
 /// `Element::global`, not the per-proc `seqno`).
 fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
@@ -374,6 +458,50 @@ mod tests {
              \t#endif\n\
              #endif\n\n"
         );
+    }
+
+    #[test]
+    fn blog_matches_c() {
+        // pangen1.c blog: 1 + ceil(log2(max(n,2))).
+        assert_eq!(blog(1), 2);
+        assert_eq!(blog(2), 2);
+        assert_eq!(blog(3), 3);
+        assert_eq!(blog(4), 3);
+        assert_eq!(blog(5), 4);
+        assert_eq!(blog(8), 4);
+        assert_eq!(blog(9), 5);
+    }
+
+    #[test]
+    fn put_ptype_matches_hello_init_struct() {
+        // hello.pml golden P0: m1=2 (blog->2 = _t width), m0=4 (blog->3 = _p width),
+        // nBits = 8+2+3 = 13 -> (13+7)/8 = 2 -> Air (sizeof(P0) - 2).
+        let mut b = Vec::new();
+        put_ptype(&mut b, ":init:", 0, PDefine::Init, 2, 4);
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "#define Pinit\t((P0 *)_this)\n\
+             typedef struct P0 { /* :init: */\n\
+             \tunsigned _pid : 8;  /* 0..255 */\n\
+             \tunsigned _t   : 2; /* proctype */\n\
+             \tunsigned _p   : 3; /* state    */\n\
+             #ifdef HAS_PRIORITY\n\
+             \tunsigned _priority : 8; /* 0..255 */\n\
+             #endif\n\
+             } P0;\n\
+             #define Air0\t(sizeof(P0) - 2)\n\n"
+        );
+    }
+
+    #[test]
+    fn put_ptype_claim_and_np_omit_self_pointer() {
+        // A never claim (PDefine::None) emits no `#define P...` macro, just the struct.
+        let mut b = Vec::new();
+        put_ptype(&mut b, "never_0", 2, PDefine::None, 2, 4);
+        let s = String::from_utf8(b).unwrap();
+        assert!(s.starts_with("typedef struct P2 { /* never_0 */\n"));
+        assert!(!s.contains("#define P"));
+        assert!(s.contains("} P2;\n#define Air2\t(sizeof(P2) - 2)\n\n"));
     }
 
     #[test]

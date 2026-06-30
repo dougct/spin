@@ -1,29 +1,41 @@
-//! Section gate for pan.h **H1-H4** (the `gensrc` prologue up to and including the
-//! `S_F_MAP` typedef). Our emitted pan.h currently ends at `S_F_MAP`, so for a
-//! correctly-handled model it must be an exact **prefix** of the golden pan.h.
-//! This is the Stage-C analogue of `pp_exact.rs`; it ratchets as feature flags
-//! land. The whole-file pan.h gate (in `corpus_gen.rs`) only turns green at
-//! Stage H. Models with not-yet-computed flags (ltl/claims/timeouts/remote/…)
-//! diverge in the prefix and are counted below the floor until their step lands.
+//! Section gate for pan.h, two tiers (both ratchet as features land; the whole-file
+//! pan.h gate in `corpus_gen.rs` turns green only at Stage H):
+//!
+//! * **H1-H4** — the `gensrc` prologue up to and including the `S_F_MAP` typedef. We
+//!   compare the golden against our emitted pan.h **truncated at `} S_F_MAP;`**, so
+//!   this tier is unaffected by the H5+ sections that now follow.
+//! * **H1-H4 + H5** — the per-proctype state inventory + `extern` source-map decls
+//!   ([`spin_pangen`]'s `panh::states`). Compares the **full** emitted pan.h as a
+//!   golden prefix. A claim-bearing model needs its `ltl`→never claim lowered (so
+//!   `g.procs` has the claim proctype); a model whose flags/claims aren't yet computed
+//!   diverges and is counted below the H5 floor until its step lands.
 
 use std::fs;
 use std::path::Path;
 
-// Models whose H1-H4 prefix matches today. The 10 that still diverge need a flag
-// that depends on deferred work:
-//   * 8 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS counting the
-//     `proc@label` refs inside their `ltl` formulas, which the AST keeps as raw
-//     text -> completed with the ltl renderer (8.I0).
-//   * 2 (priorities, rtos1): HAS_PRIORITY (multi-source count) -> a focused step.
-//   * 1 (leader_trace): EVENT_TRACE -> trace/notrace support (8.E17).
-const FLOOR: usize = 68;
+// H1-H4 prefix (unchanged by H5). The 10 below diverge on a deferred flag:
+//   * 8 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS (proc@label in ltl).
+//   * 2 (priorities, rtos1): HAS_PRIORITY (multi-source count).
+//   * 1 (leader_trace): EVENT_TRACE (trace/notrace support, 8.E17).
+const FLOOR_H1H4: usize = 68;
+
+// H1-H4 + H5 prefix. Below the H1-H4 floor by the H5-specific divergers (a deeper
+// prefix is stricter): the 10 above PLUS find_min on the pftp family (App.F.pftp,
+// p337.pftp.ses, p123 — a latent atomic-wrapper global-Seqno numbering subtlety),
+// for/select state-count (for_select_example), unnamed-never naming (werkplaats),
+// and patterns (its `pc10` is untranslatable, so its claim set is incomplete). The
+// ltl claim models (diskhead, ltl_example, leader, salesman, …) DO match — the claim
+// injection gives them the right `_nstatesN`. Ratchets up as the above are fixed.
+const FLOOR_H5: usize = 62;
+
+const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
 }
 
 #[test]
-fn panh_preamble_is_golden_prefix_ratchet() {
+fn panh_prefix_ratchet() {
     let root = root();
     let gdir = format!("{root}/tests/golden");
     if !Path::new(&gdir).exists() {
@@ -34,9 +46,8 @@ fn panh_preamble_is_golden_prefix_ratchet() {
         fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0;
-    let mut ok = 0;
-    let mut misses: Vec<String> = Vec::new();
-    let mut first_miss: Option<String> = None;
+    let (mut ok_h4, mut ok_h5) = (0usize, 0usize);
+    let mut h5_misses: Vec<String> = Vec::new();
 
     for line in manifest.lines() {
         let line = line.trim();
@@ -62,47 +73,45 @@ fn panh_preamble_is_golden_prefix_ratchet() {
         };
         total += 1;
 
-        // Sanity: we always emit through the S_F_MAP typedef.
+        // Sanity: H5 now follows S_F_MAP; the full emitted pan.h ends at the H5 extern
+        // decls (`src_file0[]`, since the reverse `ready` loop ends at tn=0).
         assert!(
-            pan.pan_h.ends_with(b"} S_F_MAP;\n"),
-            "{base}: emitted pan.h does not end at S_F_MAP"
+            pan.pan_h.ends_with(b"extern S_F_MAP src_file0[];\n\n"),
+            "{base}: emitted pan.h does not end at the H5 extern decls"
         );
 
-        if golden.starts_with(&pan.pan_h) {
-            ok += 1;
-        } else {
-            misses.push(base.to_string());
+        // H1-H4 tier: compare the golden against our pan.h truncated at S_F_MAP.
+        let h4_end = find_sub(&pan.pan_h, SFMAP_END)
+            .map(|i| i + SFMAP_END.len())
+            .unwrap_or(pan.pan_h.len());
+        if golden.starts_with(&pan.pan_h[..h4_end]) {
+            ok_h4 += 1;
         }
-        if !golden.starts_with(&pan.pan_h) && first_miss.is_none() {
-            // Locate the first differing byte for a useful hint.
-            let n = pan
-                .pan_h
-                .iter()
-                .zip(golden.iter())
-                .position(|(a, b)| a != b)
-                .unwrap_or(pan.pan_h.len().min(golden.len()));
-            let around = |buf: &[u8]| {
-                let s = n.saturating_sub(20);
-                let e = (n + 20).min(buf.len());
-                String::from_utf8_lossy(&buf[s..e]).into_owned()
-            };
-            first_miss = Some(format!(
-                "{base}: first diff at byte {n}\n  got:  {:?}\n  want: {:?}",
-                around(&pan.pan_h),
-                around(&golden)
-            ));
+
+        // H1-H4 + H5 tier: the full emitted pan.h must be a golden prefix.
+        if golden.starts_with(&pan.pan_h) {
+            ok_h5 += 1;
+        } else {
+            h5_misses.push(base.to_string());
         }
     }
 
-    eprintln!("pan.h H1-H4 prefix: {ok}/{total} match");
-    if !misses.is_empty() {
-        eprintln!("misses: {misses:?}");
-    }
-    if let Some(m) = &first_miss {
-        eprintln!("{m}");
+    eprintln!("pan.h H1-H4 prefix:    {ok_h4}/{total} match");
+    eprintln!("pan.h H1-H4+H5 prefix: {ok_h5}/{total} match");
+    if !h5_misses.is_empty() {
+        eprintln!("H5 misses: {h5_misses:?}");
     }
     assert!(
-        ok >= FLOOR,
-        "pan.h H1-H4 prefix coverage regressed: {ok} < floor {FLOOR}"
+        ok_h4 >= FLOOR_H1H4,
+        "pan.h H1-H4 prefix regressed: {ok_h4} < floor {FLOOR_H1H4}"
     );
+    assert!(
+        ok_h5 >= FLOOR_H5,
+        "pan.h H1-H4+H5 prefix regressed: {ok_h5} < floor {FLOOR_H5}"
+    );
+}
+
+/// First index of `needle` in `hay`.
+fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }

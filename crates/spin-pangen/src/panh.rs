@@ -2,9 +2,18 @@
 //! `PAN_H` guard, version/source/width macros, BFS_PAR/BFS boilerplate, the
 //! model-specific feature `#define`s, the `#ifdef NP` block, and the `S_F_MAP`
 //! typedef. Byte-for-byte against the goldens' pan.h prefix (up to and including
-//! `} S_F_MAP;`). The per-proctype/state-vector sections H5+ follow in later steps.
+//! `} S_F_MAP;`).
+//!
+//! H5 ([`states`]): the per-proctype state inventory — `_nstatesN`/`minseqN`/
+//! `maxseqN`/`_endstateN` (`putproc`, pangen2.c:996-1007) in `ready` (reverse
+//! declaration) order, then the post-loop `extern src_lnN[]`/`src_fileN[]` decls
+//! (pangen2.c:606-612). Stops before `T_ID`/`_T5` (which need the walker's final
+//! transition count). The P-structs / state-vector / `Head*` (H6-H12) follow later.
 
+use std::collections::HashSet;
 use std::io::Write;
+
+use spin_flow::{ElId, ElNode, FlowGraph, SeqId};
 
 use crate::emit::{define, emit_lines};
 use crate::facts::ModelFacts;
@@ -217,4 +226,82 @@ fn push_source(b: &mut Vec<u8>, source: &str) {
         }
         b.push(c);
     }
+}
+
+/// pan.h H5: the per-proctype state inventory + the post-loop `extern` source-map
+/// declarations. `ready` order is reverse declaration (`g.procs` reversed), keyed by
+/// the declaration index `tn` — matching the Stage-E walker. The np_ pseudo-proctype
+/// is NOT in `ready`, so it gets no `_nstatesN` here (its P-struct is emitted later,
+/// by `genheader`).
+pub fn states(b: &mut Vec<u8>, g: &FlowGraph) {
+    // putproc inventory (pangen2.c:996-1007), reverse declaration order.
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        let body = p.body;
+        let maxel = g.seq(body).maxel;
+        let mut seen = HashSet::new();
+        let min = find_min(g, body, &mut seen);
+        let max = find_max(g, body);
+        let endstate = g.seq(body).last.map(|l| g.el(l).seqno).unwrap_or(0);
+        writeln!(b, "\n#define _nstates{tn}\t{maxel}\t/* {} */", p.name).unwrap();
+        writeln!(b, "#define minseq{tn}\t{min}").unwrap();
+        writeln!(b, "#define maxseq{tn}\t{max}").unwrap();
+        // NOTE: `#define nstates_event _nstatesN` (pangen2.c:1004-1005) only for the
+        // event-trace map proctype — lands with trace support (8.E17).
+        writeln!(b, "#define _endstate{tn}\t{endstate}").unwrap();
+    }
+
+    // Post-loop extern source-map decls (pangen2.c:606-612), `ready` order.
+    b.push(b'\n');
+    for tn in (0..g.procs.len()).rev() {
+        writeln!(b, "extern short src_ln{tn}[];").unwrap();
+    }
+    for tn in (0..g.procs.len()).rev() {
+        writeln!(b, "extern S_F_MAP src_file{tn}[];").unwrap();
+    }
+    b.push(b'\n');
+}
+
+/// `find_max` (guided.c:113-120): the last element's **global** `Seqno` (the Rust
+/// `Element::global`, not the per-proc `seqno`).
+fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
+    g.seq(seq).last.map(|l| g.el(l).global).unwrap_or(0)
+}
+
+/// `find_min` (guided.c:79-111): the minimum **global** `Seqno` over the sequence,
+/// recursing into atomic/`{…}`/d_step bodies (counted only, like C's `e->n->sl`) and
+/// branch/`unless` sub-sequences (counted in addition to the element's own `Seqno`,
+/// like C's `e->sub`). A visited set mirrors C's `status & 512`, so a `do` loop-back
+/// terminates.
+fn find_min(g: &FlowGraph, seq: SeqId, seen: &mut HashSet<ElId>) -> i32 {
+    let mut min = i32::MAX;
+    let mut cur = g.seq(seq).frst;
+    while let Some(eid) = cur {
+        let nxt = g.el(eid).nxt;
+        if !seen.insert(eid) {
+            cur = nxt;
+            continue;
+        }
+        let node = &g.el(eid).node;
+        match node {
+            // ATOMIC/NON_ATOMIC/D_STEP: recurse the body (do NOT count the wrapper).
+            ElNode::Seq { body, .. } => min = min.min(find_min(g, *body, seen)),
+            // Any other element contributes its own global Seqno.
+            _ => min = min.min(g.el(eid).global),
+        }
+        // `e->sub`: the branch options / unless arms (separate from a Seq body).
+        match node {
+            ElNode::Branch { options, .. } => {
+                for &o in options {
+                    min = min.min(find_min(g, o, seen));
+                }
+            }
+            ElNode::Unless { normal, escape } => {
+                min = min.min(find_min(g, *normal, seen));
+                min = min.min(find_min(g, *escape, seen));
+            }
+            _ => {}
+        }
+        cur = nxt;
+    }
+    min
 }

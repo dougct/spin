@@ -1,0 +1,105 @@
+//! Lower `ltl name { f }` formulas to never-claim proctypes, as `spin -a` does
+//! (`Src/main.c:1202` `ltl_list`): render `f` to C's `recursive()` form `fm`, build
+//! `!(fm)`, run `spin_ltl::translate_claim(name, …)` (the `tl_main -c name -f` path),
+//! and parse the resulting `never name { … }` back into a `Unit::Never`.
+//!
+//! The generated claims are appended **after** all source units, in ltl-declaration
+//! order — matching C, which re-reads `_spin_nvr.tmp` *after* the main file, so every
+//! claim's `tn` follows the user proctypes (and the last-declared claim is the
+//! default, `claimnr`). The original `Unit::Ltl`s are kept (they still drive the
+//! gen.txt echo and the H1-H4 `has_claim`/`NCLAIMS` facts); `spin_flow` ignores them
+//! and flows only the injected `Unit::Never`s, so `g.procs` gains the claim proctypes
+//! that pan.h H5 / pan.t/m/b need.
+//!
+//! ## Translation cache
+//! A few hard formulas (patterns.pml's Dwyer catalog) build inherently large Büchi
+//! automata — ~55s each, matching the C oracle's own cost. To keep the corpus gates
+//! (which call `generate()` per model, across several test processes) fast, the Büchi
+//! result is cached on disk under the OS temp dir, content-addressed by the exact
+//! `translate_claim` input plus a version salt. Writes are atomic (temp + rename) so
+//! parallel test binaries can share it safely; any I/O failure falls back to a direct
+//! translate (the cache is a pure speedup, never a source of truth).
+
+use std::path::PathBuf;
+
+use spin_ast::{Program, Unit};
+
+/// Bump if `spin_ltl::translate_claim`'s output ever changes, to invalidate stale
+/// cache entries (the key includes this, so a bump simply misses the old files).
+const CLAIM_CACHE_VERSION: u32 = 1;
+
+/// A program with each `ltl` formula's never claim appended as a `Unit::Never`.
+/// Models without `ltl` are returned structurally unchanged (no claims appended).
+pub(crate) fn lower_ltl(program: &Program) -> Program {
+    let mut units = program.0.clone();
+    let mut claims: Vec<Unit> = Vec::new();
+    let mut nltl = 0u32; // unnamed `ltl { }` counter (matches gentxt naming)
+
+    for u in &program.0 {
+        let Unit::Ltl(p) = u else { continue };
+        // Claim name = the ltl name, or `ltl_N` for an unnamed `ltl { }` (spin.y optname2).
+        let name = match &p.name {
+            Some(n) => n.clone(),
+            None => {
+                let s = format!("ltl_{nltl}");
+                nltl += 1;
+                s
+            }
+        };
+        // render -> `!(fm)` -> claim-mode translate. A formula spin_ltl can't yet
+        // translate (e.g. patterns.pml's `pc10`) is skipped: no claim is injected, so
+        // that model keeps diverging until the gap closes — never a wrong claim.
+        let Some(fm) = crate::gentxt::render_formula(&p.formula) else {
+            continue;
+        };
+        let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
+            continue;
+        };
+        let Ok(parsed) = spin_parser::parse_program(&never_text) else {
+            continue;
+        };
+        claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
+    }
+
+    units.extend(claims);
+    Program(units)
+}
+
+/// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).
+fn cached_translate_claim(name: &str, neg: &str) -> Result<String, String> {
+    let key = format!(
+        "v{CLAIM_CACHE_VERSION}_{:016x}",
+        fnv1a(&format!("{name}\0{neg}"))
+    );
+    let dir = cache_dir();
+    let path = dir.join(format!("{key}.nvr"));
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        return Ok(s);
+    }
+    let out = spin_ltl::tl::translate_claim(name, neg)?;
+    // Best-effort atomic publish; ignore errors (the cache is optional).
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, out.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+    Ok(out)
+}
+
+fn cache_dir() -> PathBuf {
+    let mut d = std::env::temp_dir();
+    d.push("spin_ltl_claim_cache");
+    d
+}
+
+/// FNV-1a (64-bit) — a tiny deterministic content hash for cache filenames. The
+/// formula population is small, so a 64-bit key has negligible collision risk.
+fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}

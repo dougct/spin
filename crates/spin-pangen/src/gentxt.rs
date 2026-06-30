@@ -103,6 +103,17 @@ fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
     }
 }
 
+/// Render an ltl formula string to C's `recursive()` form — the `fm` text spin's
+/// parser passes to `ltl_list` (`Src/main.c:1217`). `None` if it does not parse.
+/// Shared with the claim lowering ([`crate::claims`]), which wraps it `!(fm)` for
+/// `spin_ltl::translate_claim`.
+pub(crate) fn render_formula(formula: &str) -> Option<String> {
+    let tree = spin_parser::parse_ltl(formula).ok()?;
+    let mut b = Vec::new();
+    render_ltl(&mut b, &tree);
+    String::from_utf8(b).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

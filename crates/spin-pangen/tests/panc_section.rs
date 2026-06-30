@@ -20,15 +20,18 @@ const FLOOR_C6: usize = 78;
 // C1-C7 prefix (full emitted, walked models only). The source-map arrays derive
 // faithfully from the walker's per-state line/file (`putsrc`) + the `putskip`
 // reached-set; a model matches only when BOTH already agree with C through C7. The
-// `do` break-target line (flow.c:447) took this 17->29; the claim `_spin_nvr.tmp`
-// origin (lineno 0 + file, main.c:1171) 29->30; the bare-condition expr line
-// (nn, spin.y:712) + the option-last `next_line` lookahead (flow `if_seq`) 30->31. The
-// remaining limiters cap it below the 36 walked models — all MISS-only (a wrong/short
-// byte breaks `starts_with`, so none can false-match):
-//   * `reached` for d_step inner CONTROL states (the putstmnt putskip, pangen2.c:3293,
-//     covering `.`/goto/break inside a d_step, plus the dstep.c:310 unskip) is deferred;
-//     the lone d_step model (life) misses.
-// Ratchets up as each limiter closes.
+// Line fixes took this 17->31: `do` break-target line (flow.c:447, 17->29), the claim
+// `_spin_nvr.tmp` origin (lineno 0 + file, main.c:1171, 29->30), and the bare-condition
+// expr line (nn, spin.y:712) + the option-last `next_line` lookahead (flow `if_seq`,
+// 30->31, closing ex_6). The remaining misses cap it below the walked set — all
+// MISS-only (a wrong/short byte breaks `starts_with`, so none can false-match), in
+// three separately-tracked categories:
+//   * `reached`/putskip differences (ltl_gen, sort, werkplaats; life via the deferred
+//     d_step inner-control putskip pangen2.c:3293 + dstep.c:310 unskip).
+//   * remaining `src_ln` subtleties (salesman1: a run of states that carry a line in C
+//     but are gaps here; sat: a single off line) — further line-attribution work.
+//   * patterns: its `pc10` is untranslatable, so the claim is not injected.
+// Ratchets up as each is closed.
 const FLOOR_C7: usize = 31;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";

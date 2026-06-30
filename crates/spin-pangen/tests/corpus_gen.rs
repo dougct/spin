@@ -57,7 +57,12 @@ const FLOOR_PAN_H: usize = 0;
 // vector and rendered bare (no `now.`). New passes: pathfinder (pan.m+pan.b — its
 // `l_state` is write-only), wordcount (pan.m+pan.b), priorities (pan.b). pan.t is
 // unaffected (its settr comments carry source text, not a `now.`-qualified ref).
-const FLOOR_PAN_T: usize = 32;
+// pan.t 32->35 is the LTL->never-claim injection: an `ltl name { f }` is lowered to
+// its claim proctype (claims::lower_ltl), so the claim's settr transitions now emit.
+// New passes: ltl_always_eventually, salesman1, salesman2 (their claims are
+// walker-supported). Verified no regression: the prior 32 (pathfinder/sort/life/…)
+// all still match. pan.m/pan.b unchanged (those claims diverge in the forward/back C).
+const FLOOR_PAN_T: usize = 35;
 const FLOOR_PAN_M: usize = 30;
 const FLOOR_PAN_B: usize = 32;
 const FLOOR_PAN_P: usize = 78;

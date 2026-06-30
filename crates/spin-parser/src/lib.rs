@@ -87,11 +87,13 @@ struct Parser {
     /// an anonymous claim to synthesize its `never_<n>` name, then incremented —
     /// for every claim, named or not.
     nclaims: u32,
-    /// Source line of the most recently consumed token. A bare-expression guard
-    /// (`c`) and `assert` take their line from the expression — C's `nn(ZN, t, expr,
-    /// ZN)` (spin.y:685/712) uses the expr's `nn` line, i.e. its rightmost leaf, which
-    /// in this grammar is the expression's last token — not the statement's start.
-    last_line: u32,
+    /// The C `nn` origin line of the most-recently-parsed expression — the line C's
+    /// `nn(s, t, ll, rl)` (main.c:1344-1356) would stamp: the first non-null of
+    /// `s`/`rl`/`ll`. A bare-expression guard (`c`) and `assert` take this line
+    /// (`nn(ZN, t, expr, ZN)`, spin.y:685/712), not the statement's start. Set by the
+    /// expression parser at each leaf/head; binary inherits its right operand (rl),
+    /// prefix/paren/ternary/`enabled`-family their operand (ll).
+    nn_line: u32,
 }
 
 impl Parser {
@@ -115,7 +117,7 @@ impl Parser {
             lex_err: None,
             syms: HashMap::new(),
             nclaims: 0,
-            last_line: 0,
+            nn_line: 0,
         }
     }
 
@@ -196,11 +198,7 @@ impl Parser {
     /// Advance, returning the consumed token, and update ASI state.
     fn bump(&mut self) -> Tok {
         self.ensure(1);
-        let tok = self.buf.pop_front();
-        if let Some(t) = &tok {
-            self.last_line = t.line;
-        }
-        let t = tok.map(|t| t.tok).unwrap_or(Tok::Eof);
+        let t = self.buf.pop_front().map(|t| t.tok).unwrap_or(Tok::Eof);
         match t {
             Tok::Char('(') => self.par_cnt += 1,
             Tok::Char(')') => self.par_cnt -= 1,

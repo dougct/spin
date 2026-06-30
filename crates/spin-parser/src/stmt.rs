@@ -105,12 +105,12 @@ impl Parser {
         }
         let st = self.stmt()?;
         // A bare-expression guard (`c`) and `assert` take their line from the
-        // expression, not the statement's first token — C's `nn(ZN, t, expr, ZN)`
-        // (spin.y:685/712) uses the expr's `nn` line (its rightmost leaf = the
-        // expression's last token). Only differs for a multi-line expression; an
-        // assignment/send/recv keeps its head (LHS/channel) line, which is `line`.
+        // expression — C's `nn(ZN, t, expr, ZN)` (spin.y:685/712) uses the expr's `nn`
+        // origin line (`Parser::nn_line`, set per C's nn rule by the expression parser).
+        // An assignment/send/recv keeps its head (LHS/channel) line, which is `line`.
+        // Only differs for a multi-line expression.
         let expr_headed = matches!(st, Stmt::Expr(_) | Stmt::Assert(_));
-        let stmt_line = if expr_headed { self.last_line } else { line };
+        let stmt_line = if expr_headed { self.nn_line } else { line };
         let kind = if *self.peek() == Tok::Unless {
             self.bump();
             let escape = self.stmt()?;
@@ -384,6 +384,7 @@ impl Parser {
     /// A statement that begins with a `varref`: assignment, incr/decr, send,
     /// receive, or (falling through) a guard expression.
     fn varref_led_stmt(&mut self) -> Result<Stmt, String> {
+        let head_line = self.peek_line();
         let vr = self.cmpnd()?;
         match self.peek().clone() {
             Tok::Asgn => {
@@ -402,8 +403,12 @@ impl Parser {
             Tok::OSnd => self.send_stmt(vr, true),
             Tok::Rcv => self.recv_stmt(vr, false),
             Tok::RRcv => self.recv_stmt(vr, true),
-            // otherwise it is the start of a guard expression
+            // otherwise it is the start of a guard expression. This `varref`-led path
+            // bypasses `nud`, so seed the C `nn` origin with the varref's head line
+            // (`nn(ZN,'c',varref,ZN)` → the varref's line); `led_loop` overrides it with
+            // the right operand's line if an infix operator follows.
             _ => {
+                self.nn_line = head_line;
                 let e = self.led_loop(Expr::Var(vr), 0)?;
                 Ok(Stmt::Expr(Box::new(e)))
             }

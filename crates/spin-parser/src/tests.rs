@@ -376,6 +376,39 @@ fn s(src: &str) -> Stmt {
     parse_stmt(src).unwrap()
 }
 
+/// A bare-expression guard / `assert` takes its line from the expression's C `nn`
+/// origin (`nn(ZN,'c'|ASSERT,expr,ZN)` → the expr's `nn` line = first non-null of
+/// s/rl/ll → recursively the rightmost-relevant leaf / the `s`-head), NOT the last
+/// token or the statement's first token.
+#[test]
+fn guard_line_follows_nn_origin() {
+    let step0_line = |src: &str| parse_body(src).unwrap().0[0].line;
+
+    // multi-line binary `a && b`: rl = the right operand -> `b`'s line (3).
+    assert_eq!(step0_line("{\n(a &&\nb)\n}"), 3);
+
+    // parenthesised tail with the `)` on its OWN line: `nn` uses the inner leaf `b`
+    // (line 3), NOT the `)` (line 4) — the case the "last token" shortcut got wrong.
+    assert_eq!(step0_line("{\n(a &&\nb\n)\n}"), 3);
+
+    // ternary `( c -> t : e )`: `nn` resolves to the else branch `e` (line 4).
+    assert_eq!(step0_line("{\n(c ->\nt :\ne)\n}"), 4);
+
+    // bare `run`: `nn($2,RUN,$5,ZN)` → s = the proctype-name HEAD (line 2), not the
+    // args' closing `)` (line 3).
+    assert_eq!(step0_line("{\nrun P(\n0)\n}"), 2);
+
+    // a BARE indexed-varref guard (no infix): `nn(ZN,'c',varref,ZN)` -> the varref
+    // HEAD line (2), not the index `i` (line 3).
+    assert_eq!(step0_line("{\na[\ni]\n}"), 2);
+
+    // a single-line guard is unchanged (start == nn line).
+    assert_eq!(step0_line("{\nx == 1\n}"), 2);
+
+    // `assert` takes the expr's nn line too: `b` (line 3), not the `)` (line 4).
+    assert_eq!(step0_line("{\nassert(a &&\nb\n)\n}"), 3);
+}
+
 #[test]
 fn assignment_and_incr_decr() {
     assert_eq!(

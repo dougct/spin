@@ -122,6 +122,11 @@ impl Parser {
 
     /// Null-denotation: leaves and prefix operators.
     fn nud(&mut self) -> Result<Expr, String> {
+        // Default C `nn` origin = this leaf/operator's own first token. Binary inherits
+        // its right operand (rl) via `led_loop`; prefix/paren/ternary/`enabled`-family
+        // inherit their operand (ll) via the recursive parse below; the `s`-headed forms
+        // (run/poll-recv/varref/remote, and the `ll`-operand `len`/probe) override it.
+        self.nn_line = self.peek_line();
         match self.peek().clone() {
             // parenthesised expression, or the conditional `( c -> a : b )`
             Tok::Char('(') => {
@@ -167,8 +172,10 @@ impl Parser {
             Tok::Len => {
                 self.bump();
                 self.expect_char('(')?;
+                let vline = self.peek_line();
                 let vr = self.cmpnd()?;
                 self.expect_char(')')?;
+                self.nn_line = vline; // nn(.., LEN, varref, ..) -> the varref's line
                 Ok(Expr::Len(vr))
             }
             Tok::Enabled => Ok(Expr::Enabled(Box::new(self.paren_expr_after_kw()?))),
@@ -192,8 +199,10 @@ impl Parser {
     fn probe(&mut self, kind: ProbeKind) -> Result<Expr, String> {
         self.bump();
         self.expect_char('(')?;
+        let vline = self.peek_line();
         let vr = self.cmpnd()?;
         self.expect_char(')')?;
+        self.nn_line = vline; // nn(.., FULL/.., varref, ..) -> the varref's line
         Ok(Expr::Probe(kind, vr))
     }
 
@@ -209,6 +218,7 @@ impl Parser {
     /// `RUN aname l_par args r_par Opt_priority`.
     fn run_expr(&mut self) -> Result<Expr, String> {
         self.bump(); // run
+        let name_line = self.peek_line();
         let name = match self.bump() {
             Tok::Name(s) => s,
             other => {
@@ -230,6 +240,9 @@ impl Parser {
         } else {
             0
         };
+        // nn($2, RUN, $5, ZN) -> s = the proctype name -> its line (the HEAD), not the
+        // args parsed above.
+        self.nn_line = name_line;
         Ok(Expr::Run {
             name,
             args,
@@ -250,6 +263,10 @@ impl Parser {
     /// A `varref`, possibly followed by a remote label ref `@label` or a
     /// receive-poll `?[args]` / `??[args]`.
     fn name_or_recv_poll(&mut self) -> Result<Expr, String> {
+        // All three forms (varref, `P@label`, poll-recv) are `nn($1, .., $1, ..)` in
+        // C — `s` = the head (varref / proc / channel), so the line is the head's, not
+        // any index/args parsed by `cmpnd`/`recv_args` below.
+        let head_line = self.peek_line();
         let chan = self.cmpnd()?;
         // Remote label reference `PNAME[index]@label` — `spin.y:866-871` allows
         // `@` only after a `PNAME`/`PNAME[expr]`, never a compound `a.b@L`, so
@@ -259,6 +276,7 @@ impl Parser {
         if *self.peek() == Tok::Char('@') && chan.field.is_none() {
             self.bump();
             let label = self.name()?;
+            self.nn_line = head_line;
             return Ok(Expr::RemoteLabel {
                 proc: chan.name,
                 index: chan.index,
@@ -268,12 +286,16 @@ impl Parser {
         let random = match self.peek() {
             Tok::Rcv => false,
             Tok::RRcv => true,
-            _ => return Ok(Expr::Var(chan)),
+            _ => {
+                self.nn_line = head_line;
+                return Ok(Expr::Var(chan));
+            }
         };
         self.bump(); // ? or ??
         self.expect_char('[')?;
         let args = self.recv_args()?;
         self.expect_char(']')?;
+        self.nn_line = head_line; // nn($1, 'R', $1, args) -> s = channel's line
         Ok(Expr::Recv { chan, args, random })
     }
 

@@ -31,6 +31,9 @@ pub fn build(prog: &Program) -> FlowGraph {
         remote_labels: collect_remote_labels(prog),
         ..Default::default()
     };
+    // C names an anonymous source `never {}` `never_<n>` (spin.y:226-231), 0-based in
+    // claim-declaration order. Named claims (incl. the ltl-lowered ones) keep their name.
+    let mut anon_never = 0u32;
     for unit in &prog.0 {
         match unit {
             Unit::Proc(p) => {
@@ -66,8 +69,16 @@ pub fn build(prog: &Program) -> FlowGraph {
             Unit::Never(n) => {
                 let t0 = b.for_temp;
                 let body = b.build_body(&n.body, n.end_line, n.end_file.clone());
+                let name = match &n.name {
+                    Some(nm) => nm.clone(),
+                    None => {
+                        let s = format!("never_{anon_never}");
+                        anon_never += 1;
+                        s
+                    }
+                };
                 b.g.procs.push(ProcEntry {
-                    name: n.name.clone().unwrap_or_else(|| ":never:".into()),
+                    name,
                     kind: ProcKind::Never,
                     body,
                     active: 0,

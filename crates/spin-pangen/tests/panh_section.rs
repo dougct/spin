@@ -20,11 +20,11 @@ use std::path::Path;
 const FLOOR_H1H4: usize = 68;
 
 // H1-H4 + H5 prefix. Below the H1-H4 floor by the H5-specific divergers (a deeper
-// prefix is stricter): the 10 above PLUS find_min on the pftp family (App.F.pftp,
-// p337.pftp.ses, p123 — a latent atomic-wrapper global-Seqno numbering subtlety),
-// for/select state-count (for_select_example), unnamed-never naming (werkplaats),
-// and patterns (its `pc10` is untranslatable, so its claim set is incomplete). The
-// ltl claim models (diskhead, ltl_example, leader, salesman, …) DO match — the claim
+// prefix is stricter): the 10 above PLUS the pftp family (App.F.pftp, p337.pftp.ses,
+// p123) — a pre-existing flow global-Seqno off-by-one (`_nstates`/`maxseq`/`_endstate`
+// differ; `minseq`/find_min MATCHES), for/select state-count (for_select_example), and
+// patterns (its `pc10` is untranslatable, so its claim set is incomplete). The ltl
+// claim models (diskhead, ltl_example, leader, salesman, …) DO match — the claim
 // injection gives them the right `_nstatesN`. Ratchets up as the above are fixed.
 const FLOOR_H5: usize = 62;
 

@@ -261,6 +261,46 @@ pub fn states(b: &mut Vec<u8>, g: &FlowGraph) {
     b.push(b'\n');
 }
 
+/// pan.h H6a: the post-walk transition-id / word-size block — `T_ID` (gated by the
+/// global element count `Unique`), the np_ demon's `_T5`/`_T2` ids (the post-walk
+/// `uniq` and `uniq+1`), `WS`/`SYNC`/`ASYNC`, and the static `NCORE` block.
+/// Sources: `Src/pangen2.c:637-643` (T_ID), `:167-168` (`_T5`/`_T2`), and
+/// `Src/pangen1.c:85-96` (WS/SYNC/ASYNC/NCORE). Emitted only after the transition
+/// walk, since `_T5`/`_T2` read its final `uniq`.
+pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_async: i32) {
+    // T_ID width: `unsigned char` if Unique < 2^8, `unsigned short` if < 2^16, else
+    // `unsigned int` (pangen2.c:637-643).
+    let t_id = if unique < (1 << 8) {
+        "unsigned char"
+    } else if unique < (1 << 16) {
+        "unsigned short"
+    } else {
+        "unsigned int"
+    };
+    writeln!(b, "#define T_ID\t{t_id}").unwrap();
+    // np_ demon transition ids: `_T5 = uniq++`, `_T2 = uniq++` (pangen2.c:167-168).
+    writeln!(b, "#define _T5\t{uniq}").unwrap();
+    writeln!(b, "#define _T2\t{}", uniq + 1).unwrap();
+    // WS = sizeof(void*) on the 64-bit oracle (pangen1.c:85, plan D6); SYNC/ASYNC are
+    // the rendezvous/buffered channel counts.
+    b.extend_from_slice(b"#define WS\t\t8 /* word size in bytes */\n");
+    writeln!(b, "#define SYNC\t{u_sync}").unwrap();
+    writeln!(b, "#define ASYNC\t{u_async}").unwrap();
+    b.push(b'\n');
+    // Static NCORE selection block (pangen1.c:88-96).
+    b.extend_from_slice(
+        b"#ifndef NCORE\n\
+          \t#ifdef DUAL_CORE\n\
+          \t\t#define NCORE\t2\n\
+          \t#elif QUAD_CORE\n\
+          \t\t#define NCORE\t4\n\
+          \t#else\n\
+          \t\t#define NCORE\t1\n\
+          \t#endif\n\
+          #endif\n\n",
+    );
+}
+
 /// `find_max` (guided.c:113-120): the last element's **global** `Seqno` (the Rust
 /// `Element::global`, not the per-proc `seqno`).
 fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
@@ -304,4 +344,49 @@ fn find_min(g: &FlowGraph, seq: SeqId, seen: &mut HashSet<ElId>) -> i32 {
         cur = nxt;
     }
     min
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_defs_matches_hello_golden_block() {
+        // Values read from tests/golden/hello.pml/pan.h: T_ID unsigned char (small
+        // graph), _T5 5 / _T2 6 (uniq=5 after the walk), SYNC 0 / ASYNC 0 (no chans).
+        let mut b = Vec::new();
+        header_defs(&mut b, 7, 5, 0, 0);
+        assert_eq!(
+            String::from_utf8(b).unwrap(),
+            "#define T_ID\tunsigned char\n\
+             #define _T5\t5\n\
+             #define _T2\t6\n\
+             #define WS\t\t8 /* word size in bytes */\n\
+             #define SYNC\t0\n\
+             #define ASYNC\t0\n\n\
+             #ifndef NCORE\n\
+             \t#ifdef DUAL_CORE\n\
+             \t\t#define NCORE\t2\n\
+             \t#elif QUAD_CORE\n\
+             \t\t#define NCORE\t4\n\
+             \t#else\n\
+             \t\t#define NCORE\t1\n\
+             \t#endif\n\
+             #endif\n\n"
+        );
+    }
+
+    #[test]
+    fn header_defs_t_id_widens_with_unique() {
+        let tid = |unique: usize| {
+            let mut b = Vec::new();
+            header_defs(&mut b, unique, 3, 0, 0);
+            let s = String::from_utf8(b).unwrap();
+            s.lines().next().unwrap().to_string()
+        };
+        assert_eq!(tid(255), "#define T_ID\tunsigned char");
+        assert_eq!(tid(256), "#define T_ID\tunsigned short");
+        assert_eq!(tid(65535), "#define T_ID\tunsigned short");
+        assert_eq!(tid(65536), "#define T_ID\tunsigned int");
+    }
 }

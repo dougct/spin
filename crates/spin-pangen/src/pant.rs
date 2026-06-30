@@ -42,11 +42,18 @@ use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::templates::TAIL;
 
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
-/// is not yet supported.
-pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, program: &Program) {
+/// is not yet supported. Returns the final `uniq` (the post-walk transition-case
+/// counter, `3 + #transitions`) so the caller can emit pan.h's `_T5`/`_T2` (H6a);
+/// `None` when the walk bailed on an unsupported kind (no reliable count, so no H6a).
+pub fn emit_tables(
+    b: &mut Buffers,
+    facts: &ModelFacts,
+    syms: &SymbolTable,
+    program: &Program,
+) -> Option<i32> {
     let g = spin_flow::build(program);
     if !g.els.iter().all(|e| node_supported(&e.node)) {
-        return; // unsupported kind -> leave pan.t/m/b empty (no regression)
+        return None; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
@@ -80,6 +87,9 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
         walk.tn = tn as i32;
         walk.putproc(b, &mut ctx, p.body, &p.name);
     }
+    // Final transition count for pan.h `_T5`/`_T2` (C reads `uniq` here, after the
+    // walk, before tm_predef_np's two `uniq++`s).
+    let final_uniq = walk.uniq;
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
     np_demon(b);
@@ -93,6 +103,7 @@ pub fn emit_tables(b: &mut Buffers, facts: &ModelFacts, syms: &SymbolTable, prog
     if !merge.merger {
         emit_provided(b, &g, syms, &meta, tst_only);
     }
+    Some(final_uniq)
 }
 
 /// `provided(int II, …)` (pangen1.c:289-308): one `case <tn>:` per proctype, in

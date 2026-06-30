@@ -620,10 +620,12 @@ impl Builder {
         }
 
         // Options numbered first, in source order. An option's last statement looks
-        // ahead to the NEXT option's first line (C's `lineno` after the option's last
-        // token is the next `::`), or to the construct's close (`end_line`) for the
+        // ahead to the NEXT option's `::` MARKER line (C's `lineno` after an option's
+        // last token is the next `::`), or to the construct's close (`end_line`) for the
         // last option — this is the line a trailing nested `if`/`do`'s `.` join /
-        // loop-back target takes (C numbers it via `lineno` at `if_seq`).
+        // loop-back target takes (C numbers it via `lineno` at `if_seq`). The marker is
+        // recorded on each option's first step (`opt_marker`); it differs from the first
+        // statement's line only when a comment/blank follows the `::`.
         let opt_seqs: Vec<SeqId> = opts
             .iter()
             .enumerate()
@@ -631,7 +633,7 @@ impl Builder {
                 let (nl, nf) = opts
                     .get(i + 1)
                     .and_then(|next| next.0.first())
-                    .map(|s| (s.line, s.file.clone()))
+                    .map(|s| (s.opt_marker.unwrap_or(s.line), s.file.clone()))
                     .unwrap_or((end_line, end_file.clone()));
                 let s = self.build_seq_with_next(o, nl, nf);
                 self.g.add_seq(s)

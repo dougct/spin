@@ -282,8 +282,9 @@ impl Parser {
     fn options(&mut self) -> Result<Vec<Sequence>, String> {
         let mut opts = Vec::new();
         while *self.peek() == Tok::Sep {
+            let marker = self.peek_line(); // the option's `::` (SEP) line
             self.bump(); // ::
-            let seq = self.sequence()?;
+            let mut seq = self.sequence()?;
             // Every `::` arm must contain at least one step (spin.y:766: an
             // `option` is `SEP sequence`, and `sequence` is non-empty) — so
             // `if :: fi` and `do :: :: break od` are syntax errors. (Empty `{ }`
@@ -291,6 +292,9 @@ impl Parser {
             if seq.0.is_empty() {
                 return Err(format!("empty option sequence, found {:?}", self.peek()));
             }
+            // Record the `::` marker line on the option's first step (its C `lineno`
+            // after the previous option, for a trailing nested if/do's join target).
+            seq.0[0].opt_marker = Some(marker);
             opts.push(seq);
         }
         if opts.is_empty() {

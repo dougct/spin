@@ -110,6 +110,12 @@ pub struct Step {
     /// Source file of the step's first token after cpp `# line` mapping.
     pub file: Option<String>,
     pub kind: StepKind,
+    /// For the FIRST step of an `if`/`do` option only: the option's `::` (SEP) marker
+    /// line. C's `lineno` after that option (used to number a trailing nested `if`/`do`'s
+    /// join target, flow `if_seq`) is the *next* option's `::`, which can differ from
+    /// its first statement's line when a comment/blank follows the `::`. `None` for any
+    /// other step.
+    pub opt_marker: Option<u32>,
 }
 
 /// The content of a [`Step`].
@@ -135,10 +141,16 @@ impl Step {
             line,
             file: None,
             kind,
+            opt_marker: None,
         }
     }
     pub fn new_at(line: u32, file: Option<String>, kind: StepKind) -> Self {
-        Step { line, file, kind }
+        Step {
+            line,
+            file,
+            kind,
+            opt_marker: None,
+        }
     }
     /// A statement step at unknown line (test/construction convenience).
     pub fn stmt(s: Stmt) -> Self {

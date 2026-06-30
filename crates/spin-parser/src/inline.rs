@@ -50,6 +50,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                             line: def.start_line,
                             file: def.start_file.clone(),
                             kind: StepKind::Stmt(block),
+                            opt_marker: step.opt_marker,
                         });
                     }
                     // Unknown inline / recursion cap: keep the call as a no-op.
@@ -57,6 +58,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                         line: step.line,
                         file: step.file,
                         kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
+                        opt_marker: step.opt_marker,
                     }),
                 }
             }
@@ -66,12 +68,14 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                     line: step.line,
                     file: step.file,
                     kind: StepKind::Stmt(s),
+                    opt_marker: step.opt_marker,
                 });
             }
             other => out.push(Step {
                 line: step.line,
                 file: step.file,
                 kind: other,
+                opt_marker: step.opt_marker,
             }),
         }
     }

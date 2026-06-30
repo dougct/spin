@@ -630,7 +630,7 @@ impl Builder {
 
         // Guard (the `if`/`do` line), then `.` join target (the next line).
         self.cur_line = line;
-        self.cur_file = file;
+        self.cur_file = file.clone();
         let guard = self.new_el(ElNode::Branch {
             kind,
             options: opt_seqs.clone(),
@@ -665,6 +665,12 @@ impl Builder {
                 // Loop-back target first (so it links to the guard), then a fresh
                 // break-target element, then guard + break-target into the seq.
                 self.append(seq, target); // target -> nxt = guard (loop back)
+                                          // The break-target carries the `do`'s OWN line/file: C builds it with
+                                          // `new_el(nn(n, BREAK, ...))` (flow.c:447) and `nn` copies the source
+                                          // node's `ln`/`fn` (main.c:1344) — not the next statement's line. (Only
+                                          // observable in pan.c `src_ln`; the break-target is a generic state.)
+                self.cur_line = line;
+                self.cur_file = file.clone();
                 let brk = self.new_el(ElNode::Break);
                 let label = self.breaks.pop().unwrap();
                 self.labels.insert(label, brk);

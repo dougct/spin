@@ -26,7 +26,7 @@ const FLOOR_H1H4: usize = 68;
 // patterns (its `pc10` is untranslatable, so its claim set is incomplete). The ltl
 // claim models (diskhead, ltl_example, leader, salesman, …) DO match — the claim
 // injection gives them the right `_nstatesN`. Ratchets up as the above are fixed.
-const FLOOR_H5: usize = 62;
+const FLOOR_H5: usize = 63;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 

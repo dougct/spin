@@ -62,7 +62,9 @@ const FLOOR_PAN_H: usize = 0;
 // New passes: ltl_always_eventually, salesman1, salesman2 (their claims are
 // walker-supported). Verified no regression: the prior 32 (pathfinder/sort/life/…)
 // all still match. pan.m/pan.b unchanged (those claims diverge in the forward/back C).
-const FLOOR_PAN_T: usize = 35;
+// #36 (pan.t) is werkplaats: naming its anonymous `never {}` `never_0` (review A1)
+// fixes its claim's `/* CLAIM never_0 */` comment.
+const FLOOR_PAN_T: usize = 36;
 const FLOOR_PAN_M: usize = 30;
 const FLOOR_PAN_B: usize = 32;
 const FLOOR_PAN_P: usize = 78;

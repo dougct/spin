@@ -13,9 +13,10 @@
 //!   block ([`panh::header_defs`]). Compared against our pan.h **truncated at the NCORE
 //!   block end**, and counted only for models that actually emit H6a (the walk
 //!   completed). Insulated from H6b regressions.
-//! * **H1-H6b** — adds the per-proctype `P`-structs + `Pclaim`/`NCLAIMS` tail
-//!   ([`panh::structs`]). Full emitted pan.h, walked models only. Currently the
-//!   local-free skeleton, so only fully local-free, typedef-free models match.
+//! * **H1-H6b** — adds the per-proctype `P`-structs (header fields + `dolocal`
+//!   locals + `Air`), the `putunames` typedef structs, and the `Pclaim`/`NCLAIMS`
+//!   tail ([`panh::structs`]). Full emitted pan.h, walked models only — now capped
+//!   by H6a (every walked H6a match also renders its full P-struct section).
 
 use std::fs;
 use std::path::Path;
@@ -41,10 +42,10 @@ const FLOOR_H5: usize = 63;
 // Lands at the same 36 as the fully-walked pan.t set. Ratchets up with Stage E.
 const FLOOR_H6A: usize = 36;
 
-// H1-H6b prefix (full emitted pan.h, walked models only). The local-free skeleton:
-// the 17 fully local-free, typedef-free models among the 36. Ratchets up as `typ2c`
-// local/typedef rendering (H6b-2) lands.
-const FLOOR_H6B: usize = 17;
+// H1-H6b prefix (full emitted pan.h, walked models only). With `typ2c`/`dolocal`
+// local rendering + `putunames`, every walked H6a match also renders its full
+// P-struct section, so this is capped by H6a at 36. Rises with the H6a floor.
+const FLOOR_H6B: usize = 36;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 // End of H5: the last `extern S_F_MAP src_fileN[]` is `src_file0` (reverse loop ends at

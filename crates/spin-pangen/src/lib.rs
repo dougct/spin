@@ -130,9 +130,9 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
             facts.u_sync,
             facts.u_async,
         );
-        // pan.h H6b — the per-proctype `P`-structs + `Pclaim`/`NCLAIMS` tail. Local-free
-        // skeleton for now (locals/typedefs land in H6b-2).
-        panh::structs(&mut bufs.th, &flow);
+        // pan.h H6b — the per-proctype `P`-structs (header fields + `dolocal` locals +
+        // `Air`) + `putunames` typedef structs + the `Pclaim`/`NCLAIMS` tail.
+        panh::structs(&mut bufs.th, &flow, &syms);
     }
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models

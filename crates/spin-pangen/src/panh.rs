@@ -13,7 +13,9 @@
 use std::collections::HashSet;
 use std::io::Write;
 
+use spin_ast::Vis;
 use spin_flow::{ElId, ElNode, FlowGraph, ProcKind, SeqId};
+use spin_sym::{Field, Symbol, SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, STRUCT, UNSIGNED};
 
 use crate::emit::{define, emit_lines};
 use crate::facts::ModelFacts;
@@ -302,15 +304,13 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
 }
 
 /// pan.h H6b: the per-proctype `P`-structs (`genheader`/`put_ptype`, pangen1.c:76-192)
-/// — the `Pinit`/`P{name}` self pointer macro, the `typedef struct P{tn}` with the
-/// process header fields, the `Air{tn}` size macro, then the `Pclaim`/`NCLAIMS` tail.
+/// — the `putunames` typedef structs, then per process the `Pinit`/`P{name}` self
+/// pointer macro, the `typedef struct P{tn}` (process header fields + `dolocal` locals),
+/// and the `Air{tn}` size macro, then the `Pclaim`/`NCLAIMS` tail.
 ///
-/// Currently emits the **local-free skeleton** only: no `dolocal` local members and no
-/// `putunames` typedef structs yet, so only fully local-free, typedef-free models match
-/// (the `Air` uses the `k == 0` form). Local/typedef rendering (`typ2c`) is H6b-2.
-/// `nclaims > 1` (the multi-claim state struct) is also deferred; the corpus's
-/// local-free models are all `nclaims <= 1`.
-pub fn structs(b: &mut Vec<u8>, g: &FlowGraph) {
+/// `nclaims > 1` (the multi-claim state struct) is deferred; the corpus models that
+/// currently reach here are all `nclaims <= 1`.
+pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable) {
     let nr_rdy = g.procs.len() as i32;
     let m1 = nr_rdy + 1; // `_t` width arg: blog(nrRdy+1)
                          // `mstp` (pangen2.c:515): the max `maxel` over all ready procs — the `_p` width arg.
@@ -321,7 +321,9 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph) {
         .max()
         .unwrap_or(0);
 
-    // putunames (typedef structs) — deferred (typedef-free models only).
+    // putunames: the typedef structs (their `typ2c` side effects on nBits/LstSet are
+    // scratch — each `put_ptype` resets them, pangen1.c:1006).
+    putunames(b, syms);
 
     // P-structs in `ready` (reverse declaration) order, then the np_ pseudo-proctype.
     for (tn, p) in g.procs.iter().enumerate().rev() {
@@ -330,9 +332,9 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph) {
             ProcKind::Proctype => PDefine::Named,
             ProcKind::Never => PDefine::None, // claims get no self-pointer macro
         };
-        put_ptype(b, &p.name, tn as i32, def, m1, mstp);
+        put_ptype(b, syms, &p.name, tn as i32, def, m1, mstp);
     }
-    put_ptype(b, "np_", nr_rdy, PDefine::None, m1, mstp);
+    put_ptype(b, syms, "np_", nr_rdy, PDefine::None, m1, mstp);
 
     // Pclaim / NCLAIMS tail (genheader's `nclaims <= 1` branch, pangen1.c:187-190).
     b.extend_from_slice(b"#define Pclaim\tP0\n#ifndef NCLAIMS\n\t#define NCLAIMS 1\n#endif\n");
@@ -349,10 +351,17 @@ enum PDefine {
 }
 
 /// `put_ptype` (pangen1.c:990-1046): one process's `P{tn}` struct — self-pointer macro,
-/// the `_pid`/`_t`/`_p`/`_priority` header fields (widths `blog(m1)`/`blog(m0)`), and the
-/// `Air{tn}` size macro. This is the local-free form: `dolocal` adds no members, so the
-/// `Air` is the `k == 0` case (`sizeof(P{tn})` minus the header byte count).
-fn put_ptype(b: &mut Vec<u8>, name: &str, tn: i32, def: PDefine, m1: i32, m0: i32) {
+/// the `_pid`/`_t`/`_p`/`_priority` header fields (widths `blog(m1)`/`blog(m0)`), the
+/// `dolocal` local members, and the `Air{tn}` size macro.
+fn put_ptype(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    name: &str,
+    tn: i32,
+    def: PDefine,
+    m1: i32,
+    m0: i32,
+) {
     match def {
         PDefine::Init => writeln!(b, "#define Pinit\t((P{tn} *)_this)").unwrap(),
         PDefine::Named => writeln!(b, "#define P{name}\t((P{tn} *)_this)").unwrap(),
@@ -363,16 +372,194 @@ fn put_ptype(b: &mut Vec<u8>, name: &str, tn: i32, def: PDefine, m1: i32, m0: i3
     writeln!(b, "\tunsigned _t   : {}; /* proctype */", blog(m1)).unwrap();
     writeln!(b, "\tunsigned _p   : {}; /* state    */", blog(m0)).unwrap();
     b.extend_from_slice(b"#ifdef HAS_PRIORITY\n\tunsigned _priority : 8; /* 0..255 */\n#endif\n");
+
+    // `nBits` starts at the header fields (pangen1.c:1007); `dolocal` adds the locals.
+    let nbits0 = 8 + blog(m1) + blog(m0);
+    let (k, nbits, lstset) = dolocal(b, syms, name, nbits0);
+
     writeln!(b, "}} P{tn};").unwrap();
-    // `Air` for the no-locals case (k == 0): `nBits` is just the header fields, and the
-    // padding macro subtracts the header byte count from `sizeof` (pangen1.c:1016-1018).
-    let nbits = 8 + blog(m1) + blog(m0);
-    writeln!(
-        b,
-        "#define Air{tn}\t(sizeof(P{tn}) - {})\n",
-        (nbits + 7) / 8
-    )
-    .unwrap();
+    air(b, tn, k, nbits, lstset.as_ref());
+}
+
+/// `dolocal` PUTV path (pangen1.c:582-614): emit `context`'s locals as struct members,
+/// grouped by `Types[]` order then scalar-before-array, declaration order within each
+/// group. Returns the member count `k` and the final `nbits`/`lstset` for [`air`].
+fn dolocal(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    context: &str,
+    mut nbits: i32,
+) -> (i32, i32, Option<LstSet>) {
+    // `Types[]` (pangen1.c:41) — the type-group emission order.
+    const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
+    let mut k = 0;
+    let mut lstset = None;
+    for &tc in &TYPES {
+        for want_array in [false, true] {
+            for s in syms
+                .syms
+                .iter()
+                .filter(|s| s.context.as_deref() == Some(context))
+            {
+                let is_arr = s.nel > 1 || s.is_array;
+                if s.type_code == tc && is_arr == want_array {
+                    typ2c(b, &Member::from(s), &mut nbits, &mut lstset);
+                    k += 1;
+                }
+            }
+        }
+    }
+    (k, nbits, lstset)
+}
+
+/// `putunames`/`putUname` (structs.c:51-69): each `typedef` as a C `struct`, its fields
+/// via `typ2c`, in declaration order. The `nbits`/`lstset` are scratch here.
+fn putunames(b: &mut Vec<u8>, syms: &SymbolTable) {
+    for sd in &syms.structs {
+        writeln!(b, "struct {} {{ /* user defined type */", sd.name).unwrap();
+        let (mut nbits, mut lstset) = (0, None);
+        for f in &sd.fields {
+            typ2c(b, &Member::from(f), &mut nbits, &mut lstset);
+        }
+        b.extend_from_slice(b"};\n");
+    }
+}
+
+/// The `Air`-relevant `LstSet` (pangen1.c global): the last member `typ2c` emitted.
+struct LstSet {
+    name: String,
+    type_code: i32,
+    nel: i32,
+}
+
+/// The `typ2c` inputs shared by a proctype local ([`Symbol`]) and a typedef field
+/// ([`Field`]).
+struct Member<'a> {
+    name: &'a str,
+    type_code: i32,
+    nbits: i32,
+    nel: i32,
+    is_array: bool,
+    user_type: Option<&'a str>,
+    hidden: bool,
+}
+
+impl<'a> From<&'a Symbol> for Member<'a> {
+    fn from(s: &'a Symbol) -> Self {
+        Member {
+            name: &s.name,
+            type_code: s.type_code,
+            nbits: s.nbits,
+            nel: s.nel,
+            is_array: s.is_array,
+            user_type: s.user_type.as_deref(),
+            hidden: s.vis == Vis::Hidden,
+        }
+    }
+}
+
+impl<'a> From<&'a Field> for Member<'a> {
+    fn from(f: &'a Field) -> Self {
+        Member {
+            name: &f.name,
+            type_code: f.type_code,
+            nbits: f.nbits,
+            nel: f.nel,
+            is_array: f.is_array,
+            user_type: f.user_type.as_deref(),
+            hidden: false, // struct fields carry no visibility
+        }
+    }
+}
+
+/// `typ2c` (pangen1.c:1278-1338): emit one struct member, updating the running
+/// `nbits`/`lstset` the [`air`] macro needs. `LstSet` is set to the member for every
+/// type except `STRUCT` (which clears it, so `Air` falls back to `0`/`Offsetof`).
+fn typ2c(b: &mut Vec<u8>, m: &Member, nbits: &mut i32, lstset: &mut Option<LstSet>) {
+    const WSBITS: i32 = 64; // sizeof(long)*8 on the 64-bit oracle
+    let set = LstSet {
+        name: m.name.to_string(),
+        type_code: m.type_code,
+        nel: m.nel,
+    };
+    match m.type_code {
+        UNSIGNED => {
+            if m.hidden {
+                write!(b, "\tuchar {};", m.name).unwrap();
+            } else {
+                write!(b, "\tunsigned {} : {}", m.name, m.nbits).unwrap();
+            }
+            *lstset = Some(set);
+            // Pad to a word boundary if this bit-field would straddle one.
+            if *nbits % WSBITS > 0 && WSBITS - *nbits % WSBITS < m.nbits {
+                *nbits += WSBITS - *nbits % WSBITS;
+            }
+            *nbits += m.nbits;
+        }
+        BIT if m.nel == 1 && !m.is_array && !m.hidden => {
+            write!(b, "\tunsigned {} : 1", m.name).unwrap();
+            *lstset = Some(set);
+            *nbits += 1;
+        }
+        // BIT array (falls through in C), MTYPE, BYTE, CHAN → a `uchar`.
+        BIT | MTYPE | BYTE | CHAN => {
+            if m.type_code == BIT {
+                *nbits += 8 * m.nel; // bit-array mapped onto uchars
+            }
+            write!(b, "\tuchar {}", m.name).unwrap();
+            *lstset = Some(set);
+        }
+        SHORT => {
+            write!(b, "\tshort {}", m.name).unwrap();
+            *lstset = Some(set);
+        }
+        INT => {
+            write!(b, "\tint {}", m.name).unwrap();
+            *lstset = Some(set);
+        }
+        STRUCT => {
+            let snm = m.user_type.expect("STRUCT member carries its typedef name");
+            write!(b, "\tstruct {} {}", snm, m.name).unwrap();
+            *lstset = None; // a struct can't be the `Air` tail var
+        }
+        // PREDEF / CODE_FRAG emit nothing (typ2c returns). No corpus local hits this.
+        _ => return,
+    }
+    if m.nel > 1 || m.is_array {
+        write!(b, "[{}]", m.nel).unwrap();
+    }
+    b.extend_from_slice(b";\n");
+}
+
+/// `Air{tn}` (pangen1.c:1012-1045): the byte padding from the last real field to the end
+/// of `P{tn}`. With no locals (`k == 0`) or a scalar bit-field tail, it is `sizeof` minus
+/// the header byte count; otherwise it is `sizeof - Offsetof(last) - nel*sizeof(type)`.
+/// `has_state` (c_state vars, which force `Air 0`) is not in the corpus.
+fn air(b: &mut Vec<u8>, tn: i32, k: i32, nbits: i32, lstset: Option<&LstSet>) {
+    if lstset.is_none() && k > 0 {
+        // The last local was a struct (LstSet cleared): C emits a bare `0`.
+        write!(b, "#define Air{tn}\t0\n\n").unwrap();
+        return;
+    }
+    let bytes = (nbits + 7) / 8;
+    write!(b, "#define Air{tn}\t(sizeof(P{tn}) - ").unwrap();
+    if k == 0 {
+        write!(b, "{bytes}").unwrap();
+    } else {
+        let ls = lstset.expect("k > 0 with a non-struct tail keeps LstSet set");
+        if (ls.type_code != BIT && ls.type_code != UNSIGNED) || ls.nel != 1 {
+            write!(b, "Offsetof(P{tn}, {}) - {}*sizeof(", ls.name, ls.nel).unwrap();
+        }
+        match ls.type_code {
+            UNSIGNED => write!(b, "{bytes}").unwrap(),
+            BIT if ls.nel == 1 => write!(b, "{bytes}").unwrap(),
+            BIT | MTYPE | BYTE | CHAN => b.extend_from_slice(b"uchar)"),
+            SHORT => b.extend_from_slice(b"short)"),
+            INT => b.extend_from_slice(b"int)"),
+            _ => {} // STRUCT clears LstSet, so it never reaches here
+        }
+    }
+    b.extend_from_slice(b")\n\n");
 }
 
 /// `blog` (pangen1.c:68-74): bits to hold values `0..n` — `1 + ceil(log2(max(n,2)))`.
@@ -475,9 +662,10 @@ mod tests {
     #[test]
     fn put_ptype_matches_hello_init_struct() {
         // hello.pml golden P0: m1=2 (blog->2 = _t width), m0=4 (blog->3 = _p width),
-        // nBits = 8+2+3 = 13 -> (13+7)/8 = 2 -> Air (sizeof(P0) - 2).
+        // nBits = 8+2+3 = 13 -> (13+7)/8 = 2 -> Air (sizeof(P0) - 2). No locals.
+        let syms = SymbolTable::new();
         let mut b = Vec::new();
-        put_ptype(&mut b, ":init:", 0, PDefine::Init, 2, 4);
+        put_ptype(&mut b, &syms, ":init:", 0, PDefine::Init, 2, 4);
         assert_eq!(
             String::from_utf8(b).unwrap(),
             "#define Pinit\t((P0 *)_this)\n\
@@ -496,8 +684,9 @@ mod tests {
     #[test]
     fn put_ptype_claim_and_np_omit_self_pointer() {
         // A never claim (PDefine::None) emits no `#define P...` macro, just the struct.
+        let syms = SymbolTable::new();
         let mut b = Vec::new();
-        put_ptype(&mut b, "never_0", 2, PDefine::None, 2, 4);
+        put_ptype(&mut b, &syms, "never_0", 2, PDefine::None, 2, 4);
         let s = String::from_utf8(b).unwrap();
         assert!(s.starts_with("typedef struct P2 { /* never_0 */\n"));
         assert!(!s.contains("#define P"));

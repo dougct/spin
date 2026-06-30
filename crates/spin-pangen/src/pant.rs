@@ -86,7 +86,8 @@ pub fn emit_tables(
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
             .with_chans(facts.mpars, facts.u_async, facts.u_sync);
         walk.tn = tn as i32;
-        walk.putproc(b, &mut ctx, p.body, &p.name);
+        let is_claim = matches!(p.kind, spin_flow::ProcKind::Never);
+        walk.putproc(b, &mut ctx, p.body, &p.name, is_claim);
     }
     // Final transition count for pan.h `_T5`/`_T2` (C reads `uniq` here, after the
     // walk, before tm_predef_np's two `uniq++`s).
@@ -250,7 +251,14 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn putproc(&mut self, b: &mut Buffers, ctx: &mut PutCtx, body: usize, name: &str) {
+    fn putproc(
+        &mut self,
+        b: &mut Buffers,
+        ctx: &mut PutCtx,
+        body: usize,
+        name: &str,
+        is_claim: bool,
+    ) {
         let tn = self.tn;
         let maxel = self.g.seq(body).maxel;
         b.tt.extend_from_slice(format!("\n\t/* proctype {tn}: {name} */\n\n").as_bytes());
@@ -266,7 +274,7 @@ impl Walk<'_> {
 
         // dumpsrc/dumpskip (pangen2.c:1030): the pan.c C7 source-map arrays for this
         // proctype, emitted after its transition walk (clears `srcmap` for the next).
-        self.srcmap.dump(&mut b.tc, tn, maxel);
+        self.srcmap.dump(&mut b.tc, tn, maxel, is_claim);
     }
 
     /// `put_seq` (pangen2.c:1994): walk a sequence (frst→nxt, stop after `last`, skip

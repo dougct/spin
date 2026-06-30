@@ -19,15 +19,19 @@ const FLOOR_C6: usize = 78;
 
 // C1-C7 prefix (full emitted, walked models only). The source-map arrays derive
 // faithfully from the walker's per-state line/file (`putsrc`) + the `putskip`
-// reached-set; a model matches only when BOTH already agree with C through C7. Two
-// pre-existing, separately-tracked limiters cap this below the 36 walked models:
-//   * the flow gives a `do` loop-back `.` target `next_line`, but C gives it the `do`'s
-//     own line (flow.c:446) — a flow line-assignment issue C7 newly exposes (the `.` is
-//     a generic state, so it never showed in pan.m). A flow-crate fix, its own batch.
-//   * `reached` for d_step inner gotos (putskip site pangen2.c:3293 + the dstep.c:310
-//     unskip) is deferred, so d_step models miss until that lands.
-// Neither can cause a false match (a wrong byte breaks the prefix). Ratchets up as each
-// limiter closes.
+// reached-set; a model matches only when BOTH already agree with C through C7. Three
+// pre-existing, separately-tracked limiters cap this below the 36 walked models — all
+// MISS-only (a wrong/short byte breaks `starts_with`, so none can false-match):
+//   * (majority) the flow gives a `do` loop-back `.` target `next_line`, but C gives it
+//     the `do`'s own line (flow.c:445) — a flow line-assignment issue C7 newly exposes
+//     (the `.` is a generic state, so it never showed in pan.m). Incl. `select`-expanded
+//     loops. A flow-crate fix, its own batch.
+//   * claim/LTL proctypes need claim-specific line numbering for their `src_ln`/
+//     `src_file`; until that lands (the never-claim sub-plan) claim models miss.
+//   * `reached` for d_step inner CONTROL states (the putstmnt putskip, pangen2.c:3293,
+//     covering `.`/goto/break inside a d_step, plus the dstep.c:310 unskip) is deferred;
+//     the lone d_step model (life) misses — though it is also do-`.`-blocked.
+// Ratchets up as each limiter closes.
 const FLOOR_C7: usize = 17;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";

@@ -25,12 +25,19 @@ pub struct SrcMap {
     src: HashMap<i32, (u32, Option<String>)>,
     /// `putskip`/`unskip`: the states that "need not be reached".
     skip: BTreeSet<i32>,
+    /// `did_claim` (pangen3.c:204, a file-static): `short *src_claim;` is emitted once,
+    /// after the first claim proctype's src arrays. Persists across proctypes (NOT
+    /// cleared by [`SrcMap::dump`]); a fresh `SrcMap` per model resets it.
+    did_claim: bool,
 }
 
 impl SrcMap {
-    /// `putsrc` (pangen3.c:121): record state `seqno`'s source line and file.
+    /// `putsrc` (pangen3.c:121): record state `seqno`'s source line and file. C keeps
+    /// the FIRST record for a seqno (it returns on a match); each element has a unique
+    /// seqno and is visited once, so this is inert, but `or_insert` keeps that
+    /// keep-first invariant exact.
     pub fn putsrc(&mut self, seqno: i32, line: u32, file: Option<String>) {
-        self.src.insert(seqno, (line, file));
+        self.src.entry(seqno).or_insert((line, file));
     }
 
     /// `putskip` (pangen3.c:77): mark state `seqno` as one that need not be reached.
@@ -41,7 +48,8 @@ impl SrcMap {
     /// `dumpsrc` + `dumpskip` (pangen3.c:199/162): emit this proctype's `src_ln`,
     /// `src_file`, `reached`, and `loopstate` arrays, then clear for the next proctype.
     /// `maxel` is the proctype's state count (`p->s->maxel`); states run `0..=maxel`.
-    pub fn dump(&mut self, b: &mut Vec<u8>, tn: i32, maxel: i32) {
+    /// `is_claim` (`pid_is_claim`) adds the one-time `short *src_claim;` after `src_file`.
+    pub fn dump(&mut self, b: &mut Vec<u8>, tn: i32, maxel: i32, is_claim: bool) {
         // src_ln{tn}[]: one line number per state (0 for gaps).
         write!(b, "\nshort src_ln{tn} [] = {{\n\t").unwrap();
         let mut col = 0;
@@ -64,6 +72,13 @@ impl SrcMap {
         }
         run.flush(b, maxel + 1);
         b.extend_from_slice(b"};\n");
+
+        // `short *src_claim;` once, after the first claim proctype's src_file
+        // (pangen3.c:246-249); `did_claim` persists across the remaining proctypes.
+        if is_claim && !self.did_claim {
+            b.extend_from_slice(b"short *src_claim;\n");
+            self.did_claim = true;
+        }
 
         // reached{tn}[]: 1 for each state in the skip set.
         write!(b, "uchar reached{tn} [] = {{\n\t").unwrap();
@@ -157,7 +172,7 @@ mod tests {
         m.putsrc(1, 2, hello.clone());
         m.putsrc(2, 3, hello);
         let mut b = Vec::new();
-        m.dump(&mut b, 0, 3);
+        m.dump(&mut b, 0, 3, false);
         assert_eq!(
             String::from_utf8(b).unwrap(),
             "\nshort src_ln0 [] = {\n\
@@ -179,9 +194,24 @@ mod tests {
         let mut m = SrcMap::default();
         m.putskip(2);
         let mut b = Vec::new();
-        m.dump(&mut b, 0, 3);
+        m.dump(&mut b, 0, 3, false);
         let s = String::from_utf8(b).unwrap();
         assert!(s.contains("uchar reached0 [] = {\n\t  0,   0,   1,   0, };\n"));
+    }
+
+    /// A claim proctype (`is_claim`) emits `short *src_claim;` once — after its
+    /// `src_file`, before `reached` — and not again for later proctypes.
+    #[test]
+    fn dump_emits_src_claim_once_for_claims() {
+        let mut m = SrcMap::default();
+        let mut b = Vec::new();
+        m.dump(&mut b, 1, 3, true); // the claim proctype
+        let s = String::from_utf8(b).unwrap();
+        assert!(s.contains("};\nshort *src_claim;\nuchar reached1 [] = {"));
+        // A following proctype does not repeat it.
+        let mut b2 = Vec::new();
+        m.dump(&mut b2, 0, 3, false);
+        assert!(!String::from_utf8(b2).unwrap().contains("src_claim"));
     }
 
     /// hello.pml post-loop: np_ reached/loopstate (index 1), then src_all/flref for the

@@ -471,8 +471,7 @@ pub fn build(prog: &Program) -> SymbolTable {
             }
             Unit::Init(i) => collect_locals(&mut syms, ":init:", &i.body),
             Unit::Never(n) => {
-                let ctx = n.name.as_deref().unwrap_or(":never:");
-                collect_locals(&mut syms, ctx, &n.body);
+                collect_locals(&mut syms, &n.name, &n.body);
             }
             Unit::Typedef(t) => {
                 let mut tsym = Symbol::new(t.name.clone(), STRUCT);

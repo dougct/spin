@@ -66,10 +66,8 @@ pub fn build(prog: &Program) -> FlowGraph {
             Unit::Never(n) => {
                 let t0 = b.for_temp;
                 let body = b.build_body(&n.body, n.end_line, n.end_file.clone());
-                // The parser names every claim (anonymous ones as `never_<nclaims>`,
-                // per spin.y `optname`), so `n.name` is always set.
                 b.g.procs.push(ProcEntry {
-                    name: n.name.clone().unwrap_or_default(),
+                    name: n.name.clone(),
                     kind: ProcKind::Never,
                     body,
                     active: 0,

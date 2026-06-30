@@ -674,7 +674,7 @@ fn never_claim_named_and_anon() {
     assert_eq!(
         u,
         Unit::Never(Never {
-            name: Some("never_0".into()),
+            name: "never_0".into(),
             body: parse_body("{ skip }").unwrap(),
             end_line: 1,
             end_file: None,
@@ -682,7 +682,7 @@ fn never_claim_named_and_anon() {
     );
     let u = parse_unit("never watcher { skip }").unwrap();
     let Unit::Never(n) = u else { panic!() };
-    assert_eq!(n.name, Some("watcher".into()));
+    assert_eq!(n.name, "watcher");
 }
 
 #[test]
@@ -691,7 +691,7 @@ fn never_claim_nclaims_counter() {
     // `optname` empty production *before* its own `nclaims++` (spin.y:214,228).
     // So a named claim still advances the counter: an anonymous claim that
     // follows a named one is `never_1`, not `never_0`.
-    let names = |src: &str| -> Vec<Option<String>> {
+    let names = |src: &str| -> Vec<String> {
         parse_program(src)
             .unwrap()
             .0
@@ -704,11 +704,11 @@ fn never_claim_nclaims_counter() {
     };
     assert_eq!(
         names("never watcher { skip } never { skip }"),
-        vec![Some("watcher".into()), Some("never_1".into())]
+        ["watcher", "never_1"]
     );
     assert_eq!(
         names("never { skip } never { skip }"),
-        vec![Some("never_0".into()), Some("never_1".into())]
+        ["never_0", "never_1"]
     );
 }
 

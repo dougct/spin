@@ -106,10 +106,12 @@ pub struct InitProc {
     pub end_file: Option<String>,
 }
 
-/// A `never { ... }` claim (`claim`), with its optional name (`optname`).
+/// A `never { ... }` claim (`claim`). The parser always assigns a name (`optname`):
+/// the given name, or `never_<nclaims>` synthesized for an anonymous claim — exactly
+/// as `spin.y` does, so the name is never absent post-parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Never {
-    pub name: Option<String>,
+    pub name: String,
     pub body: Sequence,
     pub end_line: u32,
     pub end_file: Option<String>,

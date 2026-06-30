@@ -364,8 +364,7 @@ fn hidden_globals(prog: &Program, syms: &SymbolTable) -> HashSet<String> {
             }
             Unit::Init(i) => reads_seq(syms, Some(":init:"), &i.body, &mut reads),
             Unit::Never(n) => {
-                let ctx = n.name.as_deref().unwrap_or(":never:");
-                reads_seq(syms, Some(ctx), &n.body, &mut reads);
+                reads_seq(syms, Some(&n.name), &n.body, &mut reads);
             }
             _ => {}
         }

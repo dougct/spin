@@ -407,11 +407,7 @@ fn find_body<'a>(prog: &'a Program, context: &str, kind: ProcKind) -> Option<&'a
         match (kind, unit) {
             (ProcKind::Proctype, Unit::Proc(p)) if p.name == context => return Some(&p.body),
             (ProcKind::Init, Unit::Init(i)) => return Some(&i.body),
-            (ProcKind::Never, Unit::Never(n))
-                if n.name.as_deref().unwrap_or(":never:") == context =>
-            {
-                return Some(&n.body)
-            }
+            (ProcKind::Never, Unit::Never(n)) if n.name == context => return Some(&n.body),
             _ => {}
         }
     }

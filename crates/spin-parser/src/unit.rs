@@ -211,9 +211,9 @@ impl Parser {
     fn never_unit(&mut self) -> Result<Never, String> {
         self.bump(); // never
         let name = if matches!(self.peek(), Tok::Name(_)) {
-            Some(self.name()?)
+            self.name()?
         } else {
-            Some(format!("never_{}", self.nclaims))
+            format!("never_{}", self.nclaims)
         };
         self.nclaims += 1;
         let (body, end_line, end_file) = self.body_end_loc()?;

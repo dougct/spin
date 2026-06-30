@@ -111,3 +111,41 @@ cache (`stored`, linear `Vec` + `insert(0)`) and the node-algebra comparisons
 competitive (or at least bounded), re-land the wiring + H5 (+ the non-claim H5 fixes:
 for/select state-count, the `find_min` subtlety, patterns). H5's `states`/`find_min`/
 `find_max` are written and proven (corpus prefix gate) — re-applying them is mechanical.
+
+---
+
+## UPDATE 2 — wiring + H5 re-landed & PROVEN (then reverted pending a FLOOR decision)
+
+With translate fast (opt-level, `c12fab4`), I re-applied the full wiring (`claims::lower_ltl`
++ generate() on the lowered program: flow/syms lowered, facts/gen.txt on the original) +
+re-landed H5, and ran `panh_section`. **The claim injection works** — the ltl claim models
+(diskhead, ltl_example, ltl_always_eventually, leader, leader_pre, salesman1/2, …) that
+previously diverged in H5 now MATCH (their injected claim proctype gives the right
+`_nstatesN`). Result: **62/77** (patterns skipped for cost). The remaining misses:
+
+- **10 pre-existing H1-H4 divergers** (REM_REFS: ex_3a/bakery/mobile1/2/petersonN/train/zune;
+  HAS_PRIORITY: priorities/rtos1; EVENT_TRACE: leader_trace) — unrelated to H5.
+- **3 `find_min` (pftp family: App.F.pftp, p337.pftp.ses, p123)** — a latent atomic-wrapper
+  **global-Seqno numbering** difference. pftp `init = atomic { run×11 }`: spin-flow numbers
+  the atomic WRAPPER *after* its body (wrapper global 295, runs 284-294); C numbers the
+  wrapper *first* (284, runs 285+). `find_min` recurses the wrapper (uncounted), so C's min
+  is 285, ours 284. **Fixing this changes spin-flow's atomic global numbering — risky** (could
+  shift life.pml's dstep `S_NNN` labels), so it needs careful TDD against life's pan.t/m/b.
+- **1 for/select (for_select_example)** — `_nstates0` 77 vs 81: spin-flow's `for`/`select`
+  lowering emits fewer states than C.
+- **1 werkplaats** — a hand-written unnamed `never {}` is `:never:` in spin-flow but `never_0`
+  in C (`spin.y` names unnamed claims `never_N`).
+
+### THE BLOCKER IS A POLICY DECISION (FLOOR), not code
+H5 is a *deeper* prefix than H1-H4. **patterns matched H1-H4 (it was in the 68) but cannot
+match H5** — its `pc10` formula is untranslatable by spin_ltl (a real gap, like the 10
+H1-H4 gap-models), so its claim set is incomplete. **Therefore landing H5 forces the
+panh floor 68 → 67** (the count of H1-H4+H5-capable models, after the 5 fixes above).
+
+This is not a coverage regression (it ADDS H5 depth to 67 models; patterns joins the
+documented "diverges until its gap closes" set) — but it *does* lower the FLOOR NUMBER,
+which is the user's explicit guardrail. **So the re-land is gated on the user's OK to move
+the panh floor 68→67 with H5**, plus the 3 non-claim fixes (find_min is the risky one).
+
+Everything is reverted to green (floor 68, corpus 32/30/32). The wiring/H5 code is captured
+above and in git history (`cd1277f` feasibility) — re-applying is mechanical.

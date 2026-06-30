@@ -19,20 +19,19 @@ const FLOOR_C6: usize = 78;
 
 // C1-C7 prefix (full emitted, walked models only). The source-map arrays derive
 // faithfully from the walker's per-state line/file (`putsrc`) + the `putskip`
-// reached-set; a model matches only when BOTH already agree with C through C7. Three
-// pre-existing, separately-tracked limiters cap this below the 36 walked models — all
-// MISS-only (a wrong/short byte breaks `starts_with`, so none can false-match):
-//   * (majority) the flow gives a `do` loop-back `.` target `next_line`, but C gives it
-//     the `do`'s own line (flow.c:445) — a flow line-assignment issue C7 newly exposes
-//     (the `.` is a generic state, so it never showed in pan.m). Incl. `select`-expanded
-//     loops. A flow-crate fix, its own batch.
+// reached-set; a model matches only when BOTH already agree with C through C7. The
+// `do` break-target line fix (flow.c:447) lifted this from 17 to 29. The remaining
+// limiters cap it below the 36 walked models — all MISS-only (a wrong/short byte
+// breaks `starts_with`, so none can false-match):
+//   * macro-using models (e.g. ex_6's `#define inc(x) …`) drift their per-statement
+//     line numbers by +1 — a lexer/preprocessor line-tracking issue, its own batch.
 //   * claim/LTL proctypes need claim-specific line numbering for their `src_ln`/
 //     `src_file`; until that lands (the never-claim sub-plan) claim models miss.
 //   * `reached` for d_step inner CONTROL states (the putstmnt putskip, pangen2.c:3293,
 //     covering `.`/goto/break inside a d_step, plus the dstep.c:310 unskip) is deferred;
-//     the lone d_step model (life) misses — though it is also do-`.`-blocked.
+//     the lone d_step model (life) misses.
 // Ratchets up as each limiter closes.
-const FLOOR_C7: usize = 17;
+const FLOOR_C7: usize = 29;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.

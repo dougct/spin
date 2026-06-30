@@ -22,6 +22,21 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     Ok(prog)
 }
 
+/// Parse a whole program whose lexer starts at an explicit line/file — for
+/// re-parsing a generated file the way C does (e.g. the never-claim `_spin_nvr.tmp`
+/// re-read, `Src/main.c:1171-1172`: `lineno = 0; Fname = "_spin_nvr.tmp"`).
+pub fn parse_program_with_origin(
+    src: &str,
+    line: u32,
+    file: Option<String>,
+) -> Result<Program, String> {
+    let mut p = Parser::with_origin(src, line, file);
+    let mut prog = p.program()?;
+    p.finish()?;
+    crate::inline::expand_inlines(&mut prog);
+    Ok(prog)
+}
+
 /// Parse a single top-level unit.
 pub fn parse_unit(src: &str) -> Result<Unit, String> {
     let mut p = Parser::new(src);

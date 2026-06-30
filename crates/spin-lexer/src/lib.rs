@@ -103,6 +103,18 @@ impl Lexer {
         }
     }
 
+    /// Like [`Lexer::new`] but with an explicit starting line and source file —
+    /// mirroring C's `lineno = N; Fname = lookup(file)` before re-reading a file
+    /// (`Src/main.c:1171-1172` sets `lineno = 0` / `_spin_nvr.tmp` for the never-claim
+    /// re-read, so its first physical line is line 0). The line increments per `\n` as
+    /// usual.
+    pub fn with_origin(input: &str, line: u32, file: Option<String>) -> Self {
+        let mut lx = Self::new(input);
+        lx.line = line;
+        lx.file = file;
+        lx
+    }
+
     /// The current 1-based line number (for error reporting).
     pub fn line(&self) -> u32 {
         self.line

@@ -55,7 +55,12 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
             continue;
         };
-        let Ok(parsed) = spin_parser::parse_program(&never_text) else {
+        // C re-reads the claim from `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172),
+        // so the claim's states are numbered from the file's first physical line as line
+        // 0 and carry file `_spin_nvr.tmp` — reproduce that origin here.
+        let Ok(parsed) =
+            spin_parser::parse_program_with_origin(&never_text, 0, Some("_spin_nvr.tmp".into()))
+        else {
             continue;
         };
         claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));

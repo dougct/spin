@@ -27,7 +27,7 @@ mod tests;
 
 pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
-pub use unit::{parse_program, parse_unit};
+pub use unit::{parse_program, parse_program_with_origin, parse_unit};
 
 use std::collections::{HashMap, VecDeque};
 
@@ -91,8 +91,18 @@ struct Parser {
 
 impl Parser {
     fn new(src: &str) -> Self {
+        Self::with_lexer(Lexer::new(src))
+    }
+
+    /// A parser whose lexer starts at an explicit line/file — for re-parsing a
+    /// generated file the way C does (`lineno = N; Fname = file`).
+    fn with_origin(src: &str, line: u32, file: Option<String>) -> Self {
+        Self::with_lexer(Lexer::with_origin(src, line, file))
+    }
+
+    fn with_lexer(lx: Lexer) -> Self {
         Parser {
-            lx: Lexer::new(src),
+            lx,
             buf: VecDeque::new(),
             last: Tok::Eof,
             par_cnt: 0,

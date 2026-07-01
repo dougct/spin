@@ -104,9 +104,16 @@ pub enum ForRange {
 /// effect — `is_send` distinguishes `xs` from `xr`).
 #[derive(Debug, Clone)]
 pub struct Step {
-    /// Source line of the step's first token (1-based, cpp-mapped). Used to emit
-    /// the simulator's `file:line (state N)` lines. `0` means "unknown".
+    /// The step's *state* line (1-based, cpp-mapped) — C's node `->ln`, i.e. the
+    /// `nn` origin for an expr/assert guard, else the step's first-token line. Used
+    /// for the simulator's `file:line (state N)` and pan.c `src_ln`. `0` = unknown.
     pub line: u32,
+    /// The step's HEAD (first-token) line. Equals `line` except for a multi-line
+    /// expr/assert guard, whose state line is the deeper `nn` origin. C's `lineno`
+    /// after the *previous* construct — the value it stamps on that construct's
+    /// `if`/`do` join target (`nn(ZN,'.',ZN,ZN)`, flow.c:394) — is the next
+    /// statement's HEAD line, so the flow builder reads this for join lookahead.
+    pub head_line: u32,
     /// Source file of the step's first token after cpp `# line` mapping.
     pub file: Option<String>,
     pub kind: StepKind,
@@ -139,6 +146,7 @@ impl Step {
     pub fn new(line: u32, kind: StepKind) -> Self {
         Step {
             line,
+            head_line: line,
             file: None,
             kind,
             opt_marker: None,
@@ -147,6 +155,7 @@ impl Step {
     pub fn new_at(line: u32, file: Option<String>, kind: StepKind) -> Self {
         Step {
             line,
+            head_line: line,
             file,
             kind,
             opt_marker: None,

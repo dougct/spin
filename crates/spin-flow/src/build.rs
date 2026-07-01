@@ -435,9 +435,14 @@ impl Builder {
         let saved_next = self.next_line;
         let saved_next_file = self.next_file.clone();
         for (i, step) in steps.0.iter().enumerate() {
-            // The next step's line is what C's lookahead stamps on join targets;
-            // for the last step keep the enclosing context's `next_line`.
-            self.next_line = steps.0.get(i + 1).map(|s| s.line).unwrap_or(saved_next);
+            // The next step's HEAD line is what C's lookahead stamps on join targets
+            // (`lineno` at if_seq = the next statement's first token, not its deeper
+            // `nn` state line); for the last step keep the enclosing `next_line`.
+            self.next_line = steps
+                .0
+                .get(i + 1)
+                .map(|s| s.head_line)
+                .unwrap_or(saved_next);
             self.next_file = steps
                 .0
                 .get(i + 1)
@@ -633,7 +638,7 @@ impl Builder {
                 let (nl, nf) = opts
                     .get(i + 1)
                     .and_then(|next| next.0.first())
-                    .map(|s| (s.opt_marker.unwrap_or(s.line), s.file.clone()))
+                    .map(|s| (s.opt_marker.unwrap_or(s.head_line), s.file.clone()))
                     .unwrap_or((end_line, end_file.clone()));
                 let s = self.build_seq_with_next(o, nl, nf);
                 self.g.add_seq(s)
@@ -861,6 +866,16 @@ impl Builder {
     /// break od` (`sel_index`: a `<` guard and a non-deterministic break, no
     /// loop body and no `else`).
     fn build_select(&mut self, var: &VarRef, from: &Expr, to: &Expr, seq: &mut Sequence) -> ElId {
+        // C's `sel_index`/`for_body` build every node either from the select's
+        // tokens (var/lo/hi — all on the select's line) or with `nn(ZN,..)` that
+        // falls back to `lineno` (the select line). So the whole expansion carries
+        // the select's source line/file: the condition, increment, break, the
+        // do-guard, the loop-back join, and the break-target. Pin cur/next line +
+        // file to it throughout (the synthetic `Step`s, and `next_line`, would
+        // otherwise be 0 / the following statement's line).
+        let line = self.cur_line;
+        let file = self.cur_file.clone();
+
         let init = Stmt::Assign(var.clone(), Box::new(from.clone()));
         let entry = self.build_stmt(&init, seq).unwrap();
 
@@ -869,16 +884,32 @@ impl Builder {
             Box::new(Expr::Var(var.clone())),
             Box::new(to.clone()),
         )));
-        let opt1 = vec![Step::stmt(guard), Step::stmt(Stmt::Incr(var.clone()))];
-        let opt2 = vec![Step::stmt(Stmt::Break)];
+        let opt1 = vec![
+            Step::new_at(line, file.clone(), StepKind::Stmt(guard)),
+            Step::new_at(line, file.clone(), StepKind::Stmt(Stmt::Incr(var.clone()))),
+        ];
+        let opt2 = vec![Step::new_at(
+            line,
+            file.clone(),
+            StepKind::Stmt(Stmt::Break),
+        )];
 
+        // The inner do's loop-back join is `lineno` (the select line) in C, not the
+        // following statement's line — pin next_line/file across `build_branch`.
+        let saved_next = self.next_line;
+        let saved_next_file = self.next_file.clone();
+        self.next_line = line;
+        self.next_file = file.clone();
         let guard_el = self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
-            self.next_line,
-            self.next_file.clone(),
+            line,
+            file,
             seq,
         );
+        self.next_line = saved_next;
+        self.next_file = saved_next_file;
+
         // `for_body(..., with_else=0)` numbers the body before the break, but
         // links the break option first in the DO option list.
         if let ElNode::Branch { options, .. } = &mut self.g.els[guard_el].node {

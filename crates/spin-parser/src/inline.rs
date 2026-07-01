@@ -48,6 +48,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                         let def = &defs[&name];
                         out.push(Step {
                             line: def.start_line,
+                            head_line: def.start_line,
                             file: def.start_file.clone(),
                             kind: StepKind::Stmt(block),
                             opt_marker: step.opt_marker,
@@ -56,6 +57,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                     // Unknown inline / recursion cap: keep the call as a no-op.
                     None => out.push(Step {
                         line: step.line,
+                        head_line: step.head_line,
                         file: step.file,
                         kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
                         opt_marker: step.opt_marker,
@@ -66,6 +68,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                 expand_stmt(&mut s, defs, depth);
                 out.push(Step {
                     line: step.line,
+                    head_line: step.head_line,
                     file: step.file,
                     kind: StepKind::Stmt(s),
                     opt_marker: step.opt_marker,
@@ -73,6 +76,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
             }
             other => out.push(Step {
                 line: step.line,
+                head_line: step.head_line,
                 file: step.file,
                 kind: other,
                 opt_marker: step.opt_marker,

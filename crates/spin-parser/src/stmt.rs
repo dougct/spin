@@ -125,7 +125,12 @@ impl Parser {
         } else {
             StepKind::Stmt(st)
         };
-        Ok(Step::new_at(stmt_line, file, kind))
+        // `line` is the state line (nn for an expr/assert guard); `head_line` is the
+        // first-token line, which C's parser lookahead stamps on a *preceding*
+        // if/do's join target. They differ only for a multi-line expr/assert guard.
+        let mut step = Step::new_at(stmt_line, file, kind);
+        step.head_line = line;
+        Ok(step)
     }
 
     /// A declaration begins with a visibility keyword, a `TYPE` token, or a

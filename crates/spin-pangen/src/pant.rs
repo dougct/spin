@@ -924,6 +924,20 @@ impl Walk<'_> {
             }
         }
         tm.extend_from_slice(b";\n\t\t");
+
+        // putskip(m) (pangen2.c:3293, putstmnt's `.`/BREAK/GOTO case): a control state's
+        // forward move emits no code but marks it need-not-be-reached. This is how a
+        // merge-chain-internal `.` join / goto / break (folded into a case body via
+        // `doforward`, here and at the chain-walk site) lands in the `skip` list —
+        // distinct from `put_el`'s generic-case putskip, which fires only for a
+        // NON-merged control state (one routed to the predefined case 1/2).
+        if matches!(
+            self.g.el(eid).node,
+            ElNode::Nop | ElNode::Break | ElNode::Goto { .. }
+        ) {
+            let seqno = self.g.el(eid).seqno;
+            self.srcmap.putskip(seqno);
+        }
     }
 
     /// `lastfirst` (pangen2.c:1618): undo the merged steps in reverse chain order

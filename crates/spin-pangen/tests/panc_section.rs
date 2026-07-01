@@ -23,16 +23,18 @@ const FLOOR_C6: usize = 78;
 // Line fixes took this 17->31: `do` break-target line (flow.c:447, 17->29), the claim
 // `_spin_nvr.tmp` origin (lineno 0 + file, main.c:1171, 29->30), and the bare-condition
 // expr line (nn, spin.y:712) + the option-last `next_line` lookahead (flow `if_seq`,
-// 30->31, closing ex_6). The remaining misses cap it below the walked set — all
-// MISS-only (a wrong/short byte breaks `starts_with`, so none can false-match), in
-// three separately-tracked categories:
-//   * `reached`/putskip differences (ltl_gen, sort, werkplaats; life via the deferred
-//     d_step inner-control putskip pangen2.c:3293 + dstep.c:310 unskip).
-//   * remaining `src_ln` subtleties (salesman1/2: a run of states that carry a line in
-//     C but are gaps here; sat: a single off line) — further line-attribution work.
+// 30->31, closing ex_6). Then 31->37: the `select` desugaring pins every expansion
+// state to the select's line (sel_index/for_body, salesman1/2), the if/do join target
+// takes the NEXT statement's HEAD line not its nn state line (`Step::head_line`,
+// flow.c:394), and a merge-chain-internal `.`/goto/break is `putskip`ed via `doforward`
+// (putstmnt pangen2.c:3293), closing sat/sort/werkplaats/ltl_gen. The remaining misses
+// cap it below the walked set — all MISS-only (a wrong/short byte breaks `starts_with`,
+// so none can false-match):
+//   * life: the deferred d_step inner-control putskip (pangen2.c:3293 emitted inside a
+//     d_step block + the dstep.c:310 unskip of the block's first state).
 //   * patterns: its `pc10` is untranslatable, so the claim is not injected.
 // Ratchets up as each is closed.
-const FLOOR_C7: usize = 31;
+const FLOOR_C7: usize = 37;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.

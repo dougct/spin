@@ -388,10 +388,29 @@ impl<'a> PutCtx<'a> {
                 }
                 b.push(b')');
             }
-            // Channel ops and remote refs render with later stages; the walker's
+            // `len(ch)` and the channel-status probes render as C's q_len/q_full
+            // predicates (pangen2.c:2508-2565). The channel ref goes through putname
+            // (`now.q` / `((Pn *)_this)->q`), exactly matching C's
+            // `putname(fd, "q_len(", now->lft, m, ")")` pre/suff bracketing.
+            //
+            // NB: the `!TestOnly && has_xu` XUSAFE `q_R_check`/`q_S_check` prefix
+            // (pangen2.c:2509-2564) is deferred (8.E12b). It appears ONLY in this
+            // executable (`!terse`) form, so a has_xu model with a channel-status op
+            // emits-but-diverges on pan.m while its pan.t (terse settr comment) and
+            // pan.b (undo, no guard) still match — like the rendezvous recv boq
+            // handshake. Not gated: the emitted bytes are correct except the missing
+            // pan.m prefix.
+            Expr::Len(chan) => self.name(b, "q_len(", chan, ")"),
+            Expr::Probe(kind, chan) => match kind {
+                ProbeKind::Full => self.name(b, "q_full(", chan, ")"),
+                ProbeKind::Empty => self.name(b, "(q_len(", chan, ")==0)"),
+                ProbeKind::Nfull => self.name(b, "(!q_full(", chan, "))"),
+                ProbeKind::Nempty => self.name(b, "(q_len(", chan, ")>0)"),
+            },
+            // Channel poll and remote refs render with later stages; the walker's
             // node_supported gate keeps them out of the executable path for now, so
             // reaching here is a wiring bug, not a model feature.
-            Expr::Len(_) | Expr::Probe(..) | Expr::Recv { .. } | Expr::RemoteLabel { .. } => {
+            Expr::Recv { .. } | Expr::RemoteLabel { .. } => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
         }
@@ -1518,6 +1537,29 @@ mod tests {
         assert_eq!(ctx.tpe(&guard(Expr::Len(var("a")))), (2, 0));
         // Stop (`@`, process deletion) -> 7*DELTA.
         assert_eq!(ctx.tpe(&ElNode::Stop), (7 * D, 0));
+    }
+
+    #[test]
+    fn channel_status_ops_render_executable() {
+        // Oracle-confirmed forms (`Src/spin -a`, pangen2.c:2508-2565): a global chan
+        // `q` renders `now.q`; len/full/empty/nfull/nempty map to the q_len/q_full C
+        // predicates.
+        let src = "chan q = [2] of { byte };\nproctype A() { skip }\n";
+        let go = |e: Expr| render(src, |c, _bup, b| c.expr(b, &e));
+        assert_eq!(go(Expr::Len(var("q"))), "q_len(now.q)");
+        assert_eq!(go(Expr::Probe(ProbeKind::Full, var("q"))), "q_full(now.q)");
+        assert_eq!(
+            go(Expr::Probe(ProbeKind::Empty, var("q"))),
+            "(q_len(now.q)==0)"
+        );
+        assert_eq!(
+            go(Expr::Probe(ProbeKind::Nfull, var("q"))),
+            "(!q_full(now.q))"
+        );
+        assert_eq!(
+            go(Expr::Probe(ProbeKind::Nempty, var("q"))),
+            "(q_len(now.q)>0)"
+        );
     }
 
     #[test]

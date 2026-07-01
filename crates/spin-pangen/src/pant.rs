@@ -234,8 +234,13 @@ fn expr_supported(e: &Expr) -> bool {
         }
         Expr::Cond(c, t, f) => expr_supported(c) && expr_supported(t) && expr_supported(f),
         Expr::Run { args, .. } => args.iter().all(expr_supported),
-        // Channel ops / remote refs land with their own stages.
-        Expr::Len(_) | Expr::Probe(..) | Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
+        // `len(ch)` and channel-status probes (8.E12) render as q_len/q_full; the
+        // channel ref must itself be renderable. The has_xu XUSAFE prefix (8.E12b) is
+        // pan.m-only, so a has_xu model emits-but-diverges there (pan.t/pan.b match) —
+        // not gated (see the `expr()` Len/Probe arm).
+        Expr::Len(v) | Expr::Probe(_, v) => varref_supported(v),
+        // Channel poll / remote refs land with their own stages.
+        Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
     }
 }
 
@@ -1585,14 +1590,29 @@ mod tests {
         assert!(!node_supported(&ElNode::Stmt(Stmt::Printm(Box::new(
             Expr::Const(1)
         )))));
-        // C6: an array index that is a channel op (len) is unrenderable.
-        let chan_idx = VarRef {
+        // C6: an array index that is a still-unrenderable channel op (a poll `q?[..]`)
+        // is unrenderable.
+        let poll_idx = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Recv {
+                chan: VarRef::scalar("q"),
+                args: vec![],
+                random: false,
+            })),
+            field: None,
+        };
+        assert!(!node_supported(&ElNode::Stmt(Stmt::Assign(
+            poll_idx,
+            Box::new(Expr::Const(1))
+        ))));
+        // 8.E12: a `len(ch)` index IS now renderable (channel-status ops supported).
+        let len_idx = VarRef {
             name: "a".into(),
             index: Some(Box::new(Expr::Len(VarRef::scalar("q")))),
             field: None,
         };
-        assert!(!node_supported(&ElNode::Stmt(Stmt::Assign(
-            chan_idx,
+        assert!(node_supported(&ElNode::Stmt(Stmt::Assign(
+            len_idx,
             Box::new(Expr::Const(1))
         ))));
         // sanity: a plain assign and a const-index assign are supported.

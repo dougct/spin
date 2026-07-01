@@ -46,12 +46,18 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
                 s
             }
         };
-        // render -> `!(fm)` -> claim-mode translate. A formula spin_ltl can't yet
-        // translate (e.g. patterns.pml's `pc10`) is skipped: no claim is injected, so
-        // that model keeps diverging until the gap closes — never a wrong claim.
+        // render -> `!(fm)` -> claim-mode translate. A formula that does not PARSE is
+        // skipped: no claim is injected (never a wrong one). The corpus case is
+        // patterns.pml's `ltl pc10`, whose `!R&` is a bitwise `&` (a typo for `&&`)
+        // immediately followed by the temporal `X(...)`; C leniently embeds it as a
+        // garbage ProMeLa leaf, which we deliberately do NOT reproduce (see the
+        // panc_section note). A genuinely-unsupported-but-valid formula would land
+        // here too and is a real gap to close later.
         let Some(fm) = crate::gentxt::render_formula(&p.formula) else {
             continue;
         };
+        // A parseable formula that spin_ltl cannot yet translate is likewise skipped
+        // (a real gap, closed as spin_ltl grows) — never a wrong claim.
         let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
             continue;
         };

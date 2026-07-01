@@ -32,8 +32,16 @@ const FLOOR_C6: usize = 78;
 // and `unskip`s the block's first state (dstep.c:310), closing life. The remaining
 // miss caps it below the walked set — MISS-only (a wrong/short byte breaks
 // `starts_with`, so it can't false-match):
-//   * patterns: its `pc10` claim is not injected (a claim-translation gap), so the
-//     proctype count and per-proctype src arrays are off by one.
+//   * patterns: a permanent divergence on a MALFORMED formula, not a fixable gap.
+//     Its `ltl pc10` has `!R&` (a bitwise `&`, evidently a typo for `&&`) immediately
+//     followed by the temporal `X(...)`. C leniently scans the leaf as a raw ProMeLa
+//     expression and embeds `X(...)` as a garbage sub-expression (renders
+//     `(!(R)&337)`, an undeclared-name artifact), keeping the claim; our LTL parser
+//     correctly rejects the propositional/temporal mix, so we inject one fewer claim
+//     and the proctype numbering shifts. Every OTHER patterns formula parses; only
+//     pc10 diverges. Reproducing C's `337` byte-for-byte would mean porting C's
+//     malformed-leaf embedding + exact symbol numbering — garbage-in/garbage-out from
+//     a typo, so it is deliberately NOT reproduced.
 // Ratchets up as each is closed.
 const FLOOR_C7: usize = 38;
 

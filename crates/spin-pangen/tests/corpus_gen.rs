@@ -70,7 +70,12 @@ const FLOOR_PAN_H: usize = 0;
 // bare-mtype-as-const-match (8.E12a). New pan.t: the async recv models (p102/p107/p108/
 // p248/p312/snoopy/leader0/… and, for pan.t topology only, the rendezvous models
 // whose pan.m still lacks the boq handshake).
-const FLOOR_PAN_T: usize = 50;
+// 50->52: the full Tpe/EPT settr type-pair (8.E16) values a `timeout` guard as
+// 6*DELTA (valTpe, pangen2.c:1134) instead of the placeholder 2 the simplified
+// `valtpe` returned. Closes ex_6.pml and p347.pftp.ses5.pml — both have a
+// `(timeout)` transition whose settr tpe0 was wrong. (The pair's probe/non-mixing
+// paths are now faithful too, but have no NEW corpus win yet.)
+const FLOOR_PAN_T: usize = 52;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.

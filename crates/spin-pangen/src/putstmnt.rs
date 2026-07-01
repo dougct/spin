@@ -393,13 +393,17 @@ impl<'a> PutCtx<'a> {
             // (`now.q` / `((Pn *)_this)->q`), exactly matching C's
             // `putname(fd, "q_len(", now->lft, m, ")")` pre/suff bracketing.
             //
-            // NB: the `!TestOnly && has_xu` XUSAFE `q_R_check`/`q_S_check` prefix
-            // (pangen2.c:2509-2564) is deferred (8.E12b). It appears ONLY in this
-            // executable (`!terse`) form, so a has_xu model with a channel-status op
+            // NB: the XUSAFE `q_R_check`/`q_S_check` prefix (pangen2.c:2509-2564) is
+            // deferred (8.E12b). C emits it only when `!terse && !TestOnly && has_xu`,
+            // and with a per-op asymmetry: LEN/FULL/EMPTY emit BOTH checks, NFULL emits
+            // only `q_S_check` (&2), NEMPTY only `q_R_check` (&1). It appears ONLY in
+            // this executable (`!terse`) form, so a `has_xu` model (that is not also
+            // `TestOnly`/d_step — currently gated out) with a channel-status op
             // emits-but-diverges on pan.m while its pan.t (terse settr comment) and
             // pan.b (undo, no guard) still match — like the rendezvous recv boq
             // handshake. Not gated: the emitted bytes are correct except the missing
-            // pan.m prefix.
+            // pan.m prefix. 8.E12b must reproduce the `!terse && !TestOnly && has_xu`
+            // condition and the per-op asymmetry.
             Expr::Len(chan) => self.name(b, "q_len(", chan, ")"),
             Expr::Probe(kind, chan) => match kind {
                 ProbeKind::Full => self.name(b, "q_full(", chan, ")"),
@@ -1559,6 +1563,25 @@ mod tests {
         assert_eq!(
             go(Expr::Probe(ProbeKind::Nempty, var("q"))),
             "(q_len(now.q)>0)"
+        );
+
+        // A LOCAL channel renders through the process pointer (oracle-confirmed).
+        let local = "proctype A() { chan c = [1] of { byte }; skip }\n";
+        assert_eq!(
+            render(local, |c, _bup, b| c.expr(b, &Expr::Len(var("c")))),
+            "q_len(((P0 *)_this)->c)"
+        );
+
+        // A channel-array element carries its index through putname: `now.a[1]`.
+        let arr = "chan a[2] = [1] of { byte };\nproctype A() { skip }\n";
+        let a1 = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::Const(1))),
+            field: None,
+        };
+        assert_eq!(
+            render(arr, |c, _bup, b| c.expr(b, &Expr::Len(a1.clone()))),
+            "q_len(now.a[1])"
         );
     }
 

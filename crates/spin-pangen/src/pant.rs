@@ -42,7 +42,7 @@ use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
 use crate::fsm::{DeadVar, MergeFacts};
 use crate::globals::{self, ProcMeta};
-use crate::putstmnt::{CaseBackup, PutCtx};
+use crate::putstmnt::{ept_pair, CaseBackup, PutCtx};
 use crate::templates::TAIL;
 
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
@@ -626,21 +626,13 @@ impl Walk<'_> {
 
     /// `typ_seq`/`cnt_seq`/`addTpe` (pangen2.c:1033-1072): the atomic's `TPE`
     /// op-class. Each element contributes its `valTpe` (EPT[0]; EPT[1] is 0 without
-    /// channel-status mixing). Distinct values `> 2` accumulate; more than two
-    /// distinct types makes the whole block "non-mixing" (`5*DELTA`). Local-only
-    /// atomics (every value `== 2`) yield `(2, 0)`.
+    /// channel-status mixing). Distinct values `> 2` accumulate; the shared
+    /// [`ept_pair`] collapse then applies the `> 2 distinct → 5*DELTA` non-mixing rule.
+    /// Local-only atomics (every value `== 2`) yield `(2, 0)`.
     fn typ_seq(&self, ctx: &PutCtx, seq: SeqId) -> (i32, i32) {
-        const DELTA: i32 = 500;
         let mut seen: Vec<i32> = Vec::new();
         self.cnt_seq(ctx, seq, &mut seen);
-        if seen.len() > 2 {
-            (5 * DELTA, 0)
-        } else {
-            (
-                seen.first().copied().unwrap_or(2),
-                seen.get(1).copied().unwrap_or(0),
-            )
-        }
+        ept_pair(&seen)
     }
 
     fn cnt_seq(&self, ctx: &PutCtx, seq: SeqId, seen: &mut Vec<i32>) {

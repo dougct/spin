@@ -814,27 +814,28 @@ impl<'a> PutCtx<'a> {
     /// partial-order class(es) that make a selection global. A leaf statement is `2`
     /// (local); `@` is `7*DELTA`; a send adds the channel `Nid` (`2 + getNid`), a recv
     /// `2 + DELTA + getNid`. A `'c'` **guard** is classified by the channel-status
-    /// probes it *hides* ([`Self::hidden`]): 0 probes → `(2, 0)`; 1 or 2 → their
-    /// `valTpe`s; more than 2 → `(5*DELTA, 0)` (non-mixing). `len(ch)` is deliberately
-    /// NOT a probe here (C's `hidden` omits `LEN`), so a `len`-only guard stays local.
+    /// probes it *hides* ([`hidden`]): 0 probes → `(2, 0)`; 1 or 2 → their `valTpe`s;
+    /// more than 2 → `(5*DELTA, 0)` (non-mixing). `len(ch)` is deliberately NOT a probe
+    /// here (C's `hidden` omits `LEN`), so a `len`-only guard stays local.
+    ///
+    /// NB: the probe (`full`/`empty`/`nfull`/`nempty`) and non-mixing arms are not yet
+    /// reachable on the real generation path — the walker's `expr_supported` gate bails
+    /// on a probe/`len` guard, so such models emit an empty pan.t. Only `timeout`
+    /// (`6*DELTA`), sends, recvs and `@` are corpus-reachable today; the probe arms are
+    /// a faithful port-ahead, exercised by `tpe_guard_probes_and_non_mixing`.
     pub(crate) fn tpe(&self, node: &ElNode) -> (i32, i32) {
         const DELTA: i32 = 500;
         match node {
             ElNode::Stop => (7 * DELTA, 0),
             ElNode::Stmt(Stmt::Send { chan, .. }) => (2 + self.chan_nid(chan), 0),
             ElNode::Stmt(Stmt::Recv { chan, .. }) => (2 + DELTA + self.chan_nid(chan), 0),
-            // 'c' guard: gather the FULL/EMPTY/NFULL/NEMPTY/TIMEOUT sub-nodes.
+            // 'c' guard: gather the FULL/EMPTY/NFULL/NEMPTY/TIMEOUT sub-nodes, then
+            // collapse their valTpes into the (EPT[0], EPT[1]) pair.
             ElNode::Stmt(Stmt::Expr(e)) => {
                 let mut probes = Vec::new();
                 hidden(e, &mut probes);
-                if probes.len() > 2 {
-                    (5 * DELTA, 0)
-                } else {
-                    (
-                        probes.first().map_or(2, |p| self.val_tpe(p)),
-                        probes.get(1).map_or(0, |p| self.val_tpe(p)),
-                    )
-                }
+                let vals: Vec<i32> = probes.iter().map(|p| self.val_tpe(p)).collect();
+                ept_pair(&vals)
             }
             _ => (2, 0),
         }
@@ -1038,6 +1039,23 @@ fn hidden<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             hidden(f, out);
         }
         _ => {}
+    }
+}
+
+/// Collapse a list of `EPT` type values into the settr `(tpe0, tpe1)` pair — shared
+/// by [`PutCtx::tpe`] (a `'c'` guard's hidden probes) and `typ_seq` (an atomic
+/// block's accumulated classes). 0/1/2 values → `(first or 2, second or 0)`; more
+/// than two classes make the whole selection "non-mixing" → `(5*DELTA, 0)`
+/// (`Tpe`:1152 / `typ_seq`:1068, pangen2.c).
+pub(crate) fn ept_pair(vals: &[i32]) -> (i32, i32) {
+    const DELTA: i32 = 500;
+    if vals.len() > 2 {
+        (5 * DELTA, 0)
+    } else {
+        (
+            vals.first().copied().unwrap_or(2),
+            vals.get(1).copied().unwrap_or(0),
+        )
     }
 }
 

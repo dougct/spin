@@ -80,10 +80,18 @@ impl ModelFacts {
                     if p.provided.is_some() {
                         f.has_provided = true;
                     }
+                    // `Opt_priority: PRIORITY CONST { has_priority++ }` on a proctype
+                    // header (spin.y:876; via lines 142/192).
+                    if p.priority != 0 {
+                        f.has_priority += 1;
+                    }
                     f.scan_body(&p.body, true);
                 }
                 Unit::Init(i) => {
                     f.nr_rdy += 1;
+                    if i.priority != 0 {
+                        f.has_priority += 1;
+                    }
                     f.scan_body(&i.body, true);
                 }
                 Unit::Never(n) => {
@@ -199,11 +207,25 @@ impl ModelFacts {
     /// is false for claim bodies, whose timeouts move to `Ntimeouts` (NTIM), not
     /// `Etimeouts` (ETIM) -- the corpus has none, so it only affects ETIM here.
     fn scan_body(&mut self, body: &Sequence, countable: bool) {
-        let (mut run, mut etim, mut en, mut remote) = (false, 0i32, false, 0i32);
+        let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         seq_visit(body, &mut |e| match e {
-            Expr::Run { .. } => run = true,
+            // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). A
+            // bare `run` (priority 0) does not.
+            Expr::Run { priority, .. } => {
+                run = true;
+                if *priority != 0 {
+                    prio += 1;
+                }
+            }
             Expr::Timeout => etim += 1,
             Expr::Enabled(_) => en = true,
+            // `get_priority(x)` -> `has_priority++` (spin.y:842).
+            Expr::GetPriority(_) => prio += 1,
+            // a `_priority` reference -> `has_priority++` (spinlex.c:1848). (The
+            // SET_P statement, spin.y:680, also bumps it; its only corpus user is
+            // rtos1, which the walker gates out on `set_priority`, so it is counted
+            // once that statement's renderer lands.)
+            Expr::Var(v) if v.name == "_priority" => prio += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
             // The `proc:var` remote-var form (REM_VARS) is absent in the corpus
             // and not modelled in the AST.
@@ -216,6 +238,7 @@ impl ModelFacts {
         if en {
             self.has_enabled = true;
         }
+        self.has_priority += prio;
         self.has_remote += remote;
         if countable {
             self.e_timeouts += etim;
@@ -256,5 +279,17 @@ mod tests {
         assert!(!f.runstmnts);
         assert!(f.merger);
         assert!(!f.has_ltl);
+    }
+
+    /// `has_priority` counts each `run X() priority N` (Opt_priority, spin.y:876) —
+    /// e.g. priorities.pml's four runs -> `#define HAS_PRIORITY 4`. A bare `run`
+    /// (priority 0) does not bump it.
+    #[test]
+    fn has_priority_counts_run_priorities() {
+        let src = "proctype A() { skip }\n\
+                   init {\n  run A() priority 1;\n  run A() priority 2;\n  run A()\n}\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let f = ModelFacts::analyze(&prog);
+        assert_eq!(f.has_priority, 2); // two `priority N` runs; the bare run does not count
     }
 }

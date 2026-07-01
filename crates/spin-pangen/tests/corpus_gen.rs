@@ -67,7 +67,10 @@ const FLOOR_PAN_H: usize = 0;
 // `/* CLAIM never_0 */` comment.
 const FLOOR_PAN_T: usize = 36;
 const FLOOR_PAN_M: usize = 30;
-const FLOOR_PAN_B: usize = 32;
+// 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
+// name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
+// models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
+const FLOOR_PAN_B: usize = 37;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

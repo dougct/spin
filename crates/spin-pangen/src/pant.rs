@@ -265,8 +265,12 @@ impl Walk<'_> {
         b.tt.extend_from_slice(
             format!("\ttrans[{tn}] = (Trans **) emalloc({maxel}*sizeof(Trans *));\n\n").as_bytes(),
         );
-        b.tm.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
-        b.tb.extend_from_slice(format!("\n\t\t /* PROC {name} */\n").as_bytes());
+        // pangen2.c:1009-1015: a claim (N_CLAIM / E_TRACE / N_TRACE) heads its pan.m
+        // and pan.b blocks with `/* CLAIM name */`, every other proctype with `/* PROC
+        // name */`.
+        let kind = if is_claim { "CLAIM" } else { "PROC" };
+        b.tm.extend_from_slice(format!("\n\t\t /* {kind} {name} */\n").as_bytes());
+        b.tb.extend_from_slice(format!("\n\t\t /* {kind} {name} */\n").as_bytes());
 
         // Top-level transitions are local: Tt0=2, Tt1=0 (pangen2.c put_seq call from
         // putproc). `put_sub` re-passes the atomic's TPE to the inner walk.

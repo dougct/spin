@@ -140,7 +140,7 @@ matches; pan.t/m diverge).
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 expr renderers exist (enabled/pc_value/get_priority/timeout/np_), untested; remote `'p'`/`'q'` ⬜ |
 | E | 8.E14 atomic/d_step | 🟡 ATOMIC + NON_ATOMIC (`put_sub` 2-edge head + inner walk, `Tt0`/`Tt1` threading, `typ_seq`/`scan_seq`/`mark_seq`) ✅ (p97.1/p97.2/ex_5/priorities); d_step (`putcode`) ⬜; sort/pathfinder emit-but-diverge |
 | E | 8.E15 comment/comwork sweep | 🟡 comwork + printf/`'c'`/ASGN/run done; full sweep (`sr_mesg`/`symbolic` mtype names, chan) ⬜ |
-| E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 `valtpe` simplified (2/3500, non-chan); full `Tpe`/`EPT`/`cnt_seq` + I_GLOB ⬜ |
+| E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global` (remote refs gated until 8.E13) ⬜ |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |

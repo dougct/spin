@@ -320,6 +320,12 @@ impl<'a> Dstep<'a> {
                     isguard = false;
                     self.last_goto = false;
                 }
+                // LATENT (pre-existing, unreachable by the corpus — life's d_step has
+                // no nested blocks): a nested `atomic{}`/`{}`/`d_step{}` or `unless`
+                // inside a d_step. C's `default:` case would putskip an ATOMIC/D_STEP
+                // and `putstmnt` it, and recurse a NON_ATOMIC's sub-sequence; this
+                // catch-all no-ops instead. Revisit if a d_step-with-nested-block model
+                // is added.
                 ElNode::Stop | ElNode::Seq { .. } | ElNode::Unless { .. } => {}
             }
 

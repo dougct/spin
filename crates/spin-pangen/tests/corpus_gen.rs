@@ -86,14 +86,22 @@ const FLOOR_PAN_T: usize = 52;
 // 32->38: the full async receive statement (8.E12) closes pan.m for the async recv
 // models (p102/p107/p108/p248/p312/snoopy/…). Rendezvous recv models match pan.t/pan.b
 // but NOT pan.m (their boq handshake is a separate feature), so they don't count here.
-const FLOOR_PAN_M: usize = 38;
+// 38->39: channel-status ops (len/full/empty/nfull/nempty, 8.E12) render as the
+// q_len/q_full executable predicates (pangen2.c:2508-2565), closing hajek's pan.m.
+const FLOOR_PAN_M: usize = 39;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
 // 37->53: the full async receive statement (8.E12). pan.b (undo: unrecv + restore) has
 // no boq handshake, so it matches for BOTH async recv models AND rendezvous recv models
 // (whose pan.m still diverges) — the biggest single jump.
-const FLOOR_PAN_B: usize = 53;
+// 53->56: channel-status ops (8.E12) — hajek (no xu; its pan.m also closes),
+// ltl_example (the `len(q)` guard in its LTL claim), and cambridge. cambridge is a
+// has_xu model: its undo (pan.b) has no channel-status guard, so the deferred `!terse
+// && has_xu` XUSAFE prefix (pangen2.c:2509-2564, 8.E12b) does not affect pan.b — only
+// its pan.m diverges (emit-but-diverge). This is why the channel-status op is NOT gated
+// on has_xu: gating would have lost cambridge's (correct) pan.b.
+const FLOOR_PAN_B: usize = 56;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

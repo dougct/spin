@@ -1586,6 +1586,32 @@ mod tests {
     }
 
     #[test]
+    fn builtin_expr_renderers_match_oracle() {
+        // Oracle-confirmed executable forms (`Src/spin -a`, pangen2.c:2422-2506,
+        // separate != 2 / !old_priority_rules). These renderers predate 8.E13 but were
+        // untested and have no corpus user, so lock them here.
+        let src = "proctype A() { skip }\n";
+        let go = |e: Expr| render(src, |c, _bup, b| c.expr(b, &e));
+        assert_eq!(go(Expr::Timeout), "((trpt->tau)&1)");
+        assert_eq!(
+            go(Expr::Nonprogress),
+            "(!(trpt->o_pm&4) && !(trpt->tau&128))"
+        );
+        assert_eq!(
+            go(Expr::Enabled(Box::new(Expr::Const(0)))),
+            "enabled(II, 0)"
+        );
+        assert_eq!(
+            go(Expr::PcValue(Box::new(Expr::Const(0)))),
+            "((P0 *) Pptr(0+BASE))->_p"
+        );
+        assert_eq!(
+            go(Expr::GetPriority(Box::new(Expr::Const(0)))),
+            "get_priority(0)"
+        );
+    }
+
+    #[test]
     fn recv_all_const_emits_match_test_and_qflds() {
         // abp-style `ch?7` (all const, no store var, `j == 0`): a match test against
         // the queue front, the `q_flds` field-count check, then a bare dequeue qrecv —

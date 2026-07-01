@@ -32,6 +32,16 @@ mod tests {
     }
 
     #[test]
+    fn proc_labels_map_to_element_seqno() {
+        // `find_lab`/`remotelab` input: a user label resolves to its element's
+        // per-proctype seqno. Oracle (`Src/spin -a`): L's seqno is 1 here.
+        let g = graph("byte x;\nactive [2] proctype p() { L: x = 1; goto L }\n");
+        let p = g.procs.iter().find(|pr| pr.name == "p").unwrap();
+        let &elid = p.labels.get("L").expect("label L recorded");
+        assert_eq!(g.el(elid).seqno, 1);
+    }
+
+    #[test]
     fn declarations_consume_no_seqno() {
         // `int a = 5;` is not a flow element; first state is `a = a+1`.
         // (Validated against `spin -p`: state 1 = [a = (a+1)], state 2 = printf.)

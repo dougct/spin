@@ -7,6 +7,8 @@
 //! subsequences live in the [`ElNode`] variant itself (`Branch`/`Unless`/`Seq`),
 //! the escape subsequences `esc` (for `unless`), and the atomic/end status bits.
 
+use std::collections::HashMap;
+
 use spin_ast::Stmt;
 
 /// Index of an [`Element`] in [`FlowGraph::els`].
@@ -163,6 +165,11 @@ pub struct ProcEntry {
     /// Synthetic local variables this proctype's lowering introduced (the
     /// `for (x in …)` counter temps); the runtime registers them as INT locals.
     pub synth_locals: Vec<String>,
+    /// User label name → the element it marks, for THIS proctype (C's `labtab`
+    /// entries scoped to this context). Used by `find_lab` to resolve a remote
+    /// label reference `proc[i]@label` to the target element's `seqno`
+    /// (`remotelab`, sched.c:1119).
+    pub labels: HashMap<String, ElId>,
 }
 
 /// The whole-program control-flow graph: element + sequence arenas plus the

@@ -48,6 +48,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     priority: if p.priority == 0 { 1 } else { p.priority },
                     provided: p.provided.as_deref().cloned(),
                     synth_locals: synth_local_names(t0, b.for_temp),
+                    labels: b.labels.clone(),
                 });
             }
             Unit::Init(i) => {
@@ -61,6 +62,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     priority: if i.priority == 0 { 1 } else { i.priority },
                     provided: None,
                     synth_locals: synth_local_names(t0, b.for_temp),
+                    labels: b.labels.clone(),
                 });
             }
             Unit::Never(n) => {
@@ -74,6 +76,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     priority: 1,
                     provided: None,
                     synth_locals: synth_local_names(t0, b.for_temp),
+                    labels: b.labels.clone(),
                 });
             }
             _ => {}

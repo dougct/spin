@@ -75,7 +75,9 @@ const FLOOR_PAN_H: usize = 0;
 // `valtpe` returned. Closes ex_6.pml and p347.pftp.ses5.pml — both have a
 // `(timeout)` transition whose settr tpe0 was wrong. (The pair's probe/non-mixing
 // paths are now faithful too, but have no NEW corpus win yet.)
-const FLOOR_PAN_T: usize = 52;
+// 52->53: remote label refs (8.E13b) — `proc[i]@label` decomposes to
+// `(proc[i]._p==label)` in the settr comment (C's rem_lab), closing bakery's pan.t.
+const FLOOR_PAN_T: usize = 53;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -101,7 +103,11 @@ const FLOOR_PAN_M: usize = 39;
 // && has_xu` XUSAFE prefix (pangen2.c:2509-2564, 8.E12b) does not affect pan.b — only
 // its pan.m diverges (emit-but-diverge). This is why the channel-status op is NOT gated
 // on has_xu: gating would have lost cambridge's (correct) pan.b.
-const FLOOR_PAN_B: usize = 56;
+// 56->60: remote label refs (8.E13b) — bakery, ex_3a, petersonN, zune. Their claims
+// reference `proc[i]@label`, decomposed to `proc[i]._p==<seqno>`; their undo (pan.b)
+// now matches (bakery's pan.t too). pan.m of these still diverges elsewhere, so no
+// pan.m floor bump. (train/mobile1/mobile2/p123 still bail on other features.)
+const FLOOR_PAN_B: usize = 60;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

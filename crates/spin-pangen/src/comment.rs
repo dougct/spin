@@ -24,6 +24,19 @@ pub trait NameStyle {
     fn put_field(&self, b: &mut Vec<u8>, name: &str) {
         self.put(b, name);
     }
+
+    /// The `pre(operand)` spelling of a prefix operator. `comwork`/`comment()`
+    /// (pangen3.c:301-303) emits `!(`/`-(`/`~(`; `putstmnt` (pangen2.c:2399-2401)
+    /// prefixes each with a SPACE. The two renderers are otherwise identical for
+    /// terse output, so a style override is all that distinguishes them. Defaults to
+    /// the comwork form (used by the settr `"txt"` and the ltl echo).
+    fn unary(&self, op: UnOp) -> &'static [u8] {
+        match op {
+            UnOp::Not => b"!(",
+            UnOp::Neg => b"-(",
+            UnOp::BitNot => b"~(",
+        }
+    }
 }
 
 /// The default: emit the name verbatim (terse, no prefix, no simplify).
@@ -32,6 +45,31 @@ impl NameStyle for Plain {
     fn put(&self, b: &mut Vec<u8>, name: &str) {
         b.extend_from_slice(name.as_bytes());
     }
+}
+
+/// `putstmnt` in terse mode (pangen2.c, `terse = nocast = 1`): identical to [`Plain`]
+/// (verbatim names, full parenthesisation) except each prefix operator carries a
+/// leading space. C renders the `spin_assert(...)` source-text argument this way
+/// (pangen2.c:3282-3284) — same expression printer as the executable body, just with
+/// plain names — so `assert(!(a))` echoes as `" !(a)"`, not comwork's `"!(a)"`.
+pub struct PutstmntTerse;
+impl NameStyle for PutstmntTerse {
+    fn put(&self, b: &mut Vec<u8>, name: &str) {
+        b.extend_from_slice(name.as_bytes());
+    }
+    fn unary(&self, op: UnOp) -> &'static [u8] {
+        match op {
+            UnOp::Not => b" !(",
+            UnOp::Neg => b" -(",
+            UnOp::BitNot => b" ~(",
+        }
+    }
+}
+
+/// Render a ProMeLa expression as C's `putstmnt`-terse would (the `spin_assert`
+/// source-text form): like [`comwork`] but with space-prefixed unary operators.
+pub fn comwork_assert_src(b: &mut Vec<u8>, e: &Expr) {
+    comwork_styled(b, e, &PutstmntTerse);
 }
 
 /// Render a ProMeLa expression into `b`, matching C `comwork` in terse mode.
@@ -54,11 +92,7 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
             b.push(b')');
         }
         Expr::Un(op, x) => {
-            b.extend_from_slice(match op {
-                UnOp::Not => b"!(".as_slice(),
-                UnOp::Neg => b"-(",
-                UnOp::BitNot => b"~(",
-            });
+            b.extend_from_slice(style.unary(*op));
             comwork_styled(b, x, style);
             b.push(b')');
         }
@@ -201,5 +235,36 @@ pub(crate) fn binop(op: BinOp) -> &'static str {
         Or => "||",
         Shl => "<<",
         Shr => ">>",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spin_ast::UnOp;
+
+    fn render<F: Fn(&mut Vec<u8>, &Expr)>(f: F, e: &Expr) -> String {
+        let mut b = Vec::new();
+        f(&mut b, e);
+        String::from_utf8(b).unwrap()
+    }
+
+    /// `!(a && !b)`: comwork (settr/ltl-echo) uses `!(`; the assert source-text form
+    /// (putstmnt-terse) space-prefixes every unary op. Binary ops render identically.
+    #[test]
+    fn unary_spacing_differs_between_comwork_and_assert_src() {
+        let e = Expr::Un(
+            UnOp::Not,
+            Box::new(Expr::Bin(
+                spin_ast::BinOp::And,
+                Box::new(Expr::Var(VarRef::scalar("a"))),
+                Box::new(Expr::Un(
+                    UnOp::Not,
+                    Box::new(Expr::Var(VarRef::scalar("b"))),
+                )),
+            )),
+        );
+        assert_eq!(render(comwork, &e), "!((a&&!(b)))");
+        assert_eq!(render(comwork_assert_src, &e), " !((a&& !(b)))");
     }
 }

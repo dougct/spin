@@ -520,7 +520,10 @@ impl<'a> PutCtx<'a> {
                 b.extend_from_slice(b"spin_assert(");
                 self.expr(b, e);
                 b.extend_from_slice(b", \"");
-                crate::comment::comwork(b, e);
+                // C renders the source-text arg with putstmnt in terse mode
+                // (pangen2.c:3282-3284 `terse=nocast=1`), which space-prefixes unary
+                // operators — unlike comwork (the settr `"txt"`/ltl-echo renderer).
+                crate::comment::comwork_assert_src(b, e);
                 b.extend_from_slice(b"\", II, tt, t)");
             }
             // printf: `Printf("fmt", args...)`.

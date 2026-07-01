@@ -66,7 +66,10 @@ const FLOOR_PAN_H: usize = 0;
 // (spin.y `optname`, via the `nclaims` counter), fixing its claim's
 // `/* CLAIM never_0 */` comment.
 const FLOOR_PAN_T: usize = 36;
-const FLOOR_PAN_M: usize = 30;
+// 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
+// (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
+// comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
+const FLOOR_PAN_M: usize = 31;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

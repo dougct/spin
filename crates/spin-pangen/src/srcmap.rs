@@ -45,6 +45,14 @@ impl SrcMap {
         self.skip.insert(seqno);
     }
 
+    /// `unskip` (pangen3.c:105): a state that needs to be reached after all — undo a
+    /// prior `putskip`. Used for a d_step's first state (dstep.c:310): the body walk
+    /// putskips it as a leaf, but the block's entry IS reached. No-op if not present
+    /// (C searches the ordered list and stops), so it never removes a live state.
+    pub fn unskip(&mut self, seqno: i32) {
+        self.skip.remove(&seqno);
+    }
+
     /// `dumpsrc` + `dumpskip` (pangen3.c:199/162): emit this proctype's `src_ln`,
     /// `src_file`, `reached`, and `loopstate` arrays, then clear for the next proctype.
     /// `maxel` is the proctype's state count (`p->s->maxel`); states run `0..=maxel`.
@@ -197,6 +205,22 @@ mod tests {
         m.dump(&mut b, 0, 3, false);
         let s = String::from_utf8(b).unwrap();
         assert!(s.contains("uchar reached0 [] = {\n\t  0,   0,   1,   0, };\n"));
+    }
+
+    /// `unskip` removes a state from the skip set (a d_step's first state, which was
+    /// putskip'd as a leaf but IS reached). A no-op for a state not in the set.
+    #[test]
+    fn unskip_removes_a_skipped_state() {
+        let mut m = SrcMap::default();
+        m.putskip(2);
+        m.putskip(3);
+        m.unskip(2);
+        m.unskip(9); // not present: no-op
+        let mut b = Vec::new();
+        m.dump(&mut b, 0, 3, false);
+        let s = String::from_utf8(b).unwrap();
+        // state 2 unskipped -> 0, state 3 still skipped -> 1.
+        assert!(s.contains("uchar reached0 [] = {\n\t  0,   0,   0,   1, };\n"));
     }
 
     /// A claim proctype (`is_claim`) emits `short *src_claim;` once — after its

@@ -29,6 +29,7 @@ use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
 
 use crate::fsm::huntele;
 use crate::putstmnt::{CaseBackup, PutCtx};
+use crate::srcmap::SrcMap;
 
 // d_step label-emit markers — **byte-exact required output** (the trailing `/* N */`
 // on each `S_NNN_K:` label, not an internal comment). C tags each label with the
@@ -111,6 +112,7 @@ impl<'a> Dstep<'a> {
         &mut self,
         tm: &mut Vec<u8>,
         ctx: &mut PutCtx,
+        srcmap: &mut SrcMap,
         body: SeqId,
         nxt: Option<ElId>,
         seqno: i32,
@@ -155,7 +157,7 @@ impl<'a> Dstep<'a> {
         tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
 
         // The recursive body.
-        self.put_code(tm, ctx, Some(frst), extent, nxt, false);
+        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false);
 
         // Exit-label for the d_step's successor (dstep.c:302-310).
         if let Some(n) = nxt {
@@ -172,6 +174,9 @@ impl<'a> Dstep<'a> {
             self.sourced(ng, 1);
             self.mopup(tm);
         }
+        // unskip(s->frst->seqno) (dstep.c:310): the body walk putskip'd the first
+        // state as a leaf, but the d_step's entry state IS reached — undo it.
+        srcmap.unskip(self.g.el(frst).seqno);
         self.last_goto
     }
 
@@ -179,10 +184,14 @@ impl<'a> Dstep<'a> {
     /// in-d_step element gets an `S_{Seqno}_0:` label; leaves render through the
     /// `GenCode` putstmnt, branches fan out into per-option `S_{Seqno}_K:` blocks
     /// with `NextLab`-driven guard bailouts and a trailing "blocking sel" `Uerror`.
+    // Mirrors C's `putCode(fd, f, last, next, isguard)` cursor signature (+ tm/ctx/
+    // srcmap sinks); all args are load-bearing, so keep the flat parameter list.
+    #[allow(clippy::too_many_arguments)]
     fn put_code(
         &mut self,
         tm: &mut Vec<u8>,
         ctx: &mut PutCtx,
+        srcmap: &mut SrcMap,
         frst: Option<ElId>,
         last: Option<ElId>,
         next: Option<ElId>,
@@ -234,7 +243,7 @@ impl<'a> Dstep<'a> {
                             let s = self.g.seq(os);
                             (s.frst, s.extent)
                         };
-                        self.put_code(tm, ctx, ofrst, oextent, n, true);
+                        self.put_code(tm, ctx, srcmap, ofrst, oextent, n, true);
                         ctx.pop_nextlab();
                         tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
                         self.last_goto = false;
@@ -296,6 +305,12 @@ impl<'a> Dstep<'a> {
                 }
                 // Leaf statement: render via the GenCode putstmnt.
                 ElNode::Stmt(s) => {
+                    // putskip(e->seqno) (dstep.c:382, putCode's `default:` case): every
+                    // non-control state emitted inside a d_step need not be reached —
+                    // the whole block collapses to one atomic transition. (The `.`/goto/
+                    // break/branch arms above are control-flow, not leaves, so they do
+                    // NOT putskip, exactly as C's dedicated cases skip the default.)
+                    srcmap.putskip(self.g.el(eid).seqno);
                     ctx.set_gencode(true, isguard);
                     tm.extend_from_slice(b"\t\t");
                     let mut bup = CaseBackup::default(); // unused: GenCode skips backup

@@ -27,14 +27,15 @@ const FLOOR_C6: usize = 78;
 // state to the select's line (sel_index/for_body, salesman1/2), the if/do join target
 // takes the NEXT statement's HEAD line not its nn state line (`Step::head_line`,
 // flow.c:394), and a merge-chain-internal `.`/goto/break is `putskip`ed via `doforward`
-// (putstmnt pangen2.c:3293), closing sat/sort/werkplaats/ltl_gen. The remaining misses
-// cap it below the walked set — all MISS-only (a wrong/short byte breaks `starts_with`,
-// so none can false-match):
-//   * life: the deferred d_step inner-control putskip (pangen2.c:3293 emitted inside a
-//     d_step block + the dstep.c:310 unskip of the block's first state).
-//   * patterns: its `pc10` is untranslatable, so the claim is not injected.
+// (putstmnt pangen2.c:3293), closing sat/sort/werkplaats/ltl_gen. Then 37->38: the
+// d_step body `putskip`s each in-block leaf (dstep.c:382, putCode's `default:` case)
+// and `unskip`s the block's first state (dstep.c:310), closing life. The remaining
+// miss caps it below the walked set — MISS-only (a wrong/short byte breaks
+// `starts_with`, so it can't false-match):
+//   * patterns: its `pc10` claim is not injected (a claim-translation gap), so the
+//     proctype count and per-proctype src arrays are off by one.
 // Ratchets up as each is closed.
-const FLOOR_C7: usize = 37;
+const FLOOR_C7: usize = 38;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.

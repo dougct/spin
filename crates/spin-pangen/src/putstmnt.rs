@@ -411,9 +411,30 @@ impl<'a> PutCtx<'a> {
                 ProbeKind::Nfull => self.name(b, "(!q_full(", chan, "))"),
                 ProbeKind::Nempty => self.name(b, "(q_len(", chan, ")>0)"),
             },
-            // Channel poll and remote refs render with later stages; the walker's
-            // node_supported gate keeps them out of the executable path for now, so
-            // reaching here is a wiring bug, not a model feature.
+            // Decomposed remote-label ref (8.E13b): C's `putremote` (pangen2.c:3461)
+            // for the `_p` access and `remotelab` (3246) for the state number.
+            //   RemotePc{proc,idx} -> ((int)((P<fproc> *)Pptr(BASE+idx))->_p),
+            //     or f_pid(<fproc>) when there is no pid.
+            //   RemoteLabelNum{proc,label} -> the label's seqno.
+            // `_p` is a uchar (< SHORT), so putremote always adds the `((int)` cast.
+            Expr::RemotePc { proc, index } => {
+                let fp = self.meta.fproc(proc);
+                write!(b, "((int)((P{fp} *)Pptr(").unwrap();
+                match index {
+                    Some(idx) => {
+                        b.extend_from_slice(b"BASE+");
+                        self.expr(b, idx);
+                    }
+                    None => write!(b, "f_pid({fp})").unwrap(),
+                }
+                b.extend_from_slice(b"))->_p)");
+            }
+            Expr::RemoteLabelNum { proc, label } => {
+                write!(b, "{}", self.meta.find_lab(proc, label)).unwrap();
+            }
+            // Channel poll and the undecomposed remote ref render with later stages;
+            // the walker's node_supported gate keeps them out of the executable path,
+            // so reaching here is a wiring bug, not a model feature.
             Expr::Recv { .. } | Expr::RemoteLabel { .. } => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
@@ -1582,6 +1603,41 @@ mod tests {
         assert_eq!(
             render(arr, |c, _bup, b| c.expr(b, &Expr::Len(a1.clone()))),
             "q_len(now.a[1])"
+        );
+    }
+
+    #[test]
+    fn remote_pc_and_labelnum_render_executable() {
+        // Oracle-confirmed (`Src/spin -a`): `p[0]@L` decomposes to
+        // `(((int)((P0 *)Pptr(BASE+0))->_p)==1)` (L is seqno 1); `p@L` (no pid) uses
+        // `f_pid(0)`. RemotePc/RemoteLabelNum are the decomposed halves.
+        let src = "byte x;\nactive [2] proctype p() { L: x = 1; goto L }\n";
+        let pc = Expr::RemotePc {
+            proc: "p".into(),
+            index: Some(Box::new(Expr::Const(0))),
+        };
+        assert_eq!(
+            render(src, |c, _bup, b| c.expr(b, &pc)),
+            "((int)((P0 *)Pptr(BASE+0))->_p)"
+        );
+        let pc_nopid = Expr::RemotePc {
+            proc: "p".into(),
+            index: None,
+        };
+        assert_eq!(
+            render(src, |c, _bup, b| c.expr(b, &pc_nopid)),
+            "((int)((P0 *)Pptr(f_pid(0)))->_p)"
+        );
+        let ln = Expr::RemoteLabelNum {
+            proc: "p".into(),
+            label: "L".into(),
+        };
+        assert_eq!(render(src, |c, _bup, b| c.expr(b, &ln)), "1");
+        // Full decomposed EQ renders the whole predicate.
+        let eq = Expr::Bin(BinOp::Eq, Box::new(pc), Box::new(ln));
+        assert_eq!(
+            render(src, |c, _bup, b| c.expr(b, &eq)),
+            "(((int)((P0 *)Pptr(BASE+0))->_p)==1)"
         );
     }
 

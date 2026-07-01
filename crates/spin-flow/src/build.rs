@@ -315,6 +315,16 @@ fn collect_expr_remote_labels(e: &Expr, out: &mut HashSet<String>) {
                 collect_expr_remote_labels(i, out);
             }
         }
+        // Decomposed remote-label form (spin_pangen pass): the label must stay
+        // visible for goto fixup exactly as `RemoteLabel` above.
+        Expr::RemoteLabelNum { label, .. } => {
+            out.insert(label.clone());
+        }
+        Expr::RemotePc { index, .. } => {
+            if let Some(i) = index {
+                collect_expr_remote_labels(i, out);
+            }
+        }
         Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
     }
 }

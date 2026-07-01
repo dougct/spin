@@ -32,6 +32,7 @@ mod panc;
 mod panh;
 mod pant;
 mod putstmnt;
+mod remote;
 mod srcmap;
 mod templates;
 mod walk;
@@ -93,6 +94,11 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
     // proctypes; gen.txt/facts stay on the original (they key off the `ltl` units).
     let lowered = claims::lower_ltl(program);
+    // Decompose remote label refs `proc[i]@label` -> `EQ(_p, seqno)` (C's rem_lab),
+    // before flow build so ElNodes carry the decomposed expr the settr/pan.m
+    // renderers need. gen.txt echoes the ORIGINAL `program` (kept `@`); this only
+    // touches the `lowered` copy that feeds sym/flow/codegen (8.E13b).
+    let lowered = remote::decompose(lowered);
 
     // The static symbol table (typed/scoped names + mtype numbering); the Stage E
     // walker uses it to classify each variable reference (global `now.x` vs local

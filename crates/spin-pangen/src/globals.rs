@@ -46,6 +46,10 @@ pub(crate) struct ProcMeta {
     /// scalar type that is never *read* anywhere. These render without the `now.`
     /// prefix (pangen1.c:855) — bare C scratch globals outside the state vector.
     hidden: HashSet<String>,
+    /// `(proctype, label)` → target element `seqno`, from each `ProcEntry.labels`.
+    /// C's `find_lab`/`remotelab` (sched.c:1119): resolves a remote label reference
+    /// `proc[i]@label` to the target state number.
+    label_seqno: HashMap<(String, String), i32>,
 }
 
 impl ProcMeta {
@@ -92,6 +96,14 @@ impl ProcMeta {
         }
         let has_xu = !chan_xu.is_empty();
         let hidden = hidden_globals(prog, syms);
+        // `labtab` (main.c) flattened to (proctype, label) -> target seqno, from the
+        // per-proctype label maps `spin_flow` records.
+        let mut label_seqno = HashMap::new();
+        for p in &g.procs {
+            for (label, &elid) in &p.labels {
+                label_seqno.insert((p.name.clone(), label.clone()), g.el(elid).seqno);
+            }
+        }
         ProcMeta {
             names,
             npars,
@@ -99,7 +111,17 @@ impl ProcMeta {
             chan_xu,
             has_xu,
             hidden,
+            label_seqno,
         }
+    }
+
+    /// `find_lab`/`remotelab` (sched.c:1119): the state number of `label` in
+    /// proctype `proc`, or 0 if unknown (C fatals; every corpus remote ref resolves).
+    pub(crate) fn find_lab(&self, proc: &str, label: &str) -> i32 {
+        self.label_seqno
+            .get(&(proc.to_string(), label.to_string()))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// `sp->hidden & 1` (pangen1.c:855): is global variable `name` auto-hidden
@@ -439,11 +461,13 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
                 reads_recvarg(syms, ctx, a, reads);
             }
         }
-        Expr::RemoteLabel { index, .. } => {
+        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
             if let Some(ix) = index {
                 reads_expr(syms, ctx, ix, reads);
             }
         }
+        // A label-number is a compile-time constant (its seqno): reads nothing.
+        Expr::RemoteLabelNum { .. } => {}
         Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
     }
 }

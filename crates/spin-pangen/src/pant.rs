@@ -239,7 +239,13 @@ fn expr_supported(e: &Expr) -> bool {
         // pan.m-only, so a has_xu model emits-but-diverges there (pan.t/pan.b match) —
         // not gated (see the `expr()` Len/Probe arm).
         Expr::Len(v) | Expr::Probe(_, v) => varref_supported(v),
-        // Channel poll / remote refs land with their own stages.
+        // Remote label ref, decomposed form (8.E13b): `proc[i]._p == <seqno>`. The
+        // remote `_p` access needs its pid index renderable; the label-number is a
+        // constant. The undecomposed `RemoteLabel` should not survive the pre-flow
+        // decomposition pass — keep it gated as a safety net.
+        Expr::RemotePc { index, .. } => index.as_deref().is_none_or(expr_supported),
+        Expr::RemoteLabelNum { .. } => true,
+        // Channel poll lands with its own stage; undecomposed remote refs bail.
         Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
     }
 }

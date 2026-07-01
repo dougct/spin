@@ -109,11 +109,29 @@ pub enum Expr {
     /// when process `proc` (instance `index`) is at control point `label`. The
     /// `proc:var` remote *variable* form needs PNAME classification and is
     /// deferred.
+    ///
+    /// This is the *source* form, kept for the gen.txt LTL echo (`@`). For codegen
+    /// it is decomposed — exactly as C's `rem_lab` (spin.y:867/main.c:1420) does at
+    /// parse time — into `Bin(Eq, RemotePc, RemoteLabelNum)` by the
+    /// `spin_pangen` remote-decomposition pass before flow build.
     RemoteLabel {
         proc: String,
         index: Option<Box<Expr>>,
         label: String,
     },
+    /// The `_p` (control state) of remote process `proc[index]` — C's `'p'` node
+    /// with `sym == _p` (main.c:1426-1428). Renders `((int)((P<fproc> *)Pptr(
+    /// BASE+<index> | f_pid(<fproc>)))->_p)` (pangen2.c:3461 `putremote`), terse
+    /// `proc[index]._p`. Produced only by the remote-label decomposition; never
+    /// parsed directly.
+    RemotePc {
+        proc: String,
+        index: Option<Box<Expr>>,
+    },
+    /// The state number of `label` in proctype `proc` — C's `'q'` node (main.c:1430,
+    /// resolved by `remotelab`/`find_lab`). Renders the integer `seqno` (pangen2.c:
+    /// 3246), terse the label name. Produced only by the remote-label decomposition.
+    RemoteLabelNum { proc: String, label: String },
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

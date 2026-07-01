@@ -1909,6 +1909,13 @@ pub(crate) fn render_expr(e: &Expr) -> String {
             Some(i) => format!("({proc}[{}]@{label})", render_expr(i)),
             None => format!("({proc}@{label})"),
         },
+        // Decomposed remote-label form — produced only by the spin_pangen codegen
+        // pass, so the simulator never renders these; kept total for robustness.
+        Expr::RemotePc { proc, index } => match index {
+            Some(i) => format!("{proc}[{}]._p", render_expr(i)),
+            None => format!("{proc}._p"),
+        },
+        Expr::RemoteLabelNum { label, .. } => label.clone(),
         // A receive poll: `chan?[args]` / `chan??[args]`.
         Expr::Recv { chan, args, random } => {
             let q = if *random { "??" } else { "?" };

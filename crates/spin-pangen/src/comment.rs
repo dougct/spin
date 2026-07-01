@@ -79,6 +79,21 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
             b.extend_from_slice(label.as_bytes());
             b.push(b')');
         }
+        // Decomposed remote-label terse forms (`putremote` terse, pangen2.c:3465;
+        // `'q'` terse, 3243). `RemotePc` -> `proc[i]._p`; `RemoteLabelNum` -> the
+        // label name. These render the settr `"txt"` / `//STATE` / assert-src text.
+        Expr::RemotePc { proc, index } => {
+            b.extend_from_slice(proc.as_bytes());
+            if let Some(i) = index {
+                b.push(b'[');
+                comwork_styled(b, i, style);
+                b.push(b']');
+            }
+            b.extend_from_slice(b"._p");
+        }
+        Expr::RemoteLabelNum { label, .. } => {
+            b.extend_from_slice(label.as_bytes());
+        }
         Expr::Len(v) => {
             b.extend_from_slice(b"len(");
             put_varref(b, v, style);
@@ -225,6 +240,27 @@ mod tests {
         let mut b = Vec::new();
         comwork(&mut b, &e);
         assert_eq!(String::from_utf8(b).unwrap(), "!(a)");
+    }
+
+    /// The decomposed remote-label halves render their terse source text
+    /// (pangen2.c:3465/3243): `RemotePc` -> `proc[i]._p`, `RemoteLabelNum` -> the
+    /// label name. Oracle settr comment for `p[0]@L` is `(p[0]._p==L)`.
+    #[test]
+    fn comwork_decomposed_remote_label() {
+        let eq = Expr::Bin(
+            spin_ast::BinOp::Eq,
+            Box::new(Expr::RemotePc {
+                proc: "p".into(),
+                index: Some(Box::new(Expr::Const(0))),
+            }),
+            Box::new(Expr::RemoteLabelNum {
+                proc: "p".into(),
+                label: "L".into(),
+            }),
+        );
+        let mut b = Vec::new();
+        comwork(&mut b, &eq);
+        assert_eq!(String::from_utf8(b).unwrap(), "(p[0]._p==L)");
     }
 
     /// The recv-arg renderer (`rarg`) prints a const-match arg bare (number / mtype

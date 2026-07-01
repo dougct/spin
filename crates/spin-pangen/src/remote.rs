@@ -1,0 +1,114 @@
+//! Decompose remote label references `proc[i]@label` into the C-literal form
+//! `EQ(RemotePc, RemoteLabelNum)` — exactly as C's `rem_lab` (spin.y:867,
+//! main.c:1420) does at parse time. Run on the *lowered* program before flow
+//! build, so the flow's `ElNode`s carry the decomposed expression the settr
+//! `"txt"` / `//STATE` / assert-src renderers need.
+//!
+//! The gen.txt LTL echo keeps the source `@` form because `generate()` echoes the
+//! ORIGINAL program (this pass only rewrites the `lowered` copy), and `spin_flow`
+//! ignores `Unit::Ltl` — so the two forms stay separate exactly as in C.
+//!
+//! An undecomposed `RemoteLabel` that this pass misses (e.g. nested in a varref
+//! index — absurd for a pid) is not a correctness hazard: `expr_supported` gates it
+//! out, so the model bails rather than emitting wrong bytes.
+
+use spin_ast::{BinOp, Expr, Program, RecvArg, Sequence, StepKind, Stmt, Unit};
+
+/// Rewrite every `proc[i]@label` in the flowed units (proctypes/init/never) to the
+/// decomposed `_p == seqno` form.
+pub(crate) fn decompose(mut prog: Program) -> Program {
+    for unit in &mut prog.0 {
+        match unit {
+            Unit::Proc(p) => decompose_seq(&mut p.body),
+            Unit::Init(i) => decompose_seq(&mut i.body),
+            Unit::Never(n) => decompose_seq(&mut n.body),
+            _ => {}
+        }
+    }
+    prog
+}
+
+fn decompose_seq(seq: &mut Sequence) {
+    for step in &mut seq.0 {
+        if let StepKind::Stmt(s) = &mut step.kind {
+            decompose_stmt(s);
+        }
+    }
+}
+
+fn decompose_stmt(s: &mut Stmt) {
+    match s {
+        Stmt::Assign(_, e)
+        | Stmt::Assert(e)
+        | Stmt::Expr(e)
+        | Stmt::Printm(e)
+        | Stmt::Return(e) => decompose_expr(e),
+        Stmt::SetPriority(a, b) => {
+            decompose_expr(a);
+            decompose_expr(b);
+        }
+        Stmt::Send { args, .. } | Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
+            args.iter_mut().for_each(decompose_expr)
+        }
+        Stmt::Recv { args, .. } => args.iter_mut().for_each(decompose_rarg),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => decompose_stmt(inner),
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter_mut().for_each(decompose_seq),
+        Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => decompose_seq(seq),
+        Stmt::Unless { body, escape } => {
+            decompose_stmt(body);
+            decompose_stmt(escape);
+        }
+        Stmt::For { body, .. } => decompose_seq(body),
+        Stmt::Select { from, to, .. } => {
+            decompose_expr(from);
+            decompose_expr(to);
+        }
+        _ => {}
+    }
+}
+
+fn decompose_rarg(a: &mut RecvArg) {
+    match a {
+        RecvArg::Eval(e) | RecvArg::Const(e) => decompose_expr(e),
+        RecvArg::Var(_) => {}
+    }
+}
+
+fn decompose_expr(e: &mut Expr) {
+    match e {
+        Expr::Bin(_, l, r) => {
+            decompose_expr(l);
+            decompose_expr(r);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            decompose_expr(x)
+        }
+        Expr::Cond(c, t, f) => {
+            decompose_expr(c);
+            decompose_expr(t);
+            decompose_expr(f);
+        }
+        Expr::Run { args, .. } => args.iter_mut().for_each(decompose_expr),
+        Expr::Recv { args, .. } => args.iter_mut().for_each(decompose_rarg),
+        Expr::RemoteLabel { .. } => {
+            // Decompose the pid index first (in place), then split the node into
+            // `EQ(RemotePc{proc,index}, RemoteLabelNum{proc,label})`.
+            if let Expr::RemoteLabel { index: Some(i), .. } = e {
+                decompose_expr(i);
+            }
+            if let Expr::RemoteLabel { proc, index, label } = std::mem::replace(e, Expr::Const(0)) {
+                *e = Expr::Bin(
+                    BinOp::Eq,
+                    Box::new(Expr::RemotePc {
+                        proc: proc.clone(),
+                        index,
+                    }),
+                    Box::new(Expr::RemoteLabelNum { proc, label }),
+                );
+            }
+        }
+        _ => {}
+    }
+}

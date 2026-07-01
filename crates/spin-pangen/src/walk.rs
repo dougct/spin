@@ -94,13 +94,17 @@ fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
             vref_visit(chan, visit);
             args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Expr::RemoteLabel { index, .. } => {
+        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
             if let Some(i) = index {
                 expr_visit(i, visit);
             }
         }
         Expr::Var(v) => vref_visit(v, visit),
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
+        Expr::Const(_)
+        | Expr::Mtype(_)
+        | Expr::Timeout
+        | Expr::Nonprogress
+        | Expr::RemoteLabelNum { .. } => {}
     }
 }
 

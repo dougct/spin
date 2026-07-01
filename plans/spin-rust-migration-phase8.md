@@ -136,7 +136,7 @@ matches; pan.t/m diverge).
 | E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |
 | E | 8.E10 send `'s'` | 🟡 async `ch!args` ✅ (`q_full`/`qsend`/`unsend`, +ex_1f); sorted `!!` untested, rendezvous `u_sync` ⬜ |
 | E | 8.E11 recv `'r'`/`'R'` | 🟡 async store-form `ch?var` ✅ (`q_len`/`qrecv`/`unrecv`, +recv models); const/eval match, `??`/poll, `_` sink ⬜ |
-| E | 8.E12 LEN/FULL/EMPTY/… | ⬜ channel ops gated out |
+| E | 8.E12 LEN/FULL/EMPTY/… | 🟡 executable `q_len`/`q_full` forms ✅ (+hajek pan.m/b, ltl_example/cambridge pan.b); has_xu XUSAFE `q_R_check`/`q_S_check` prefix (8.E12b, `!terse && !TestOnly && has_xu`) ⬜ (emit-but-diverge on pan.m) |
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 expr renderers exist (enabled/pc_value/get_priority/timeout/np_), untested; remote `'p'`/`'q'` ⬜ |
 | E | 8.E14 atomic/d_step | 🟡 ATOMIC + NON_ATOMIC (`put_sub` 2-edge head + inner walk, `Tt0`/`Tt1` threading, `typ_seq`/`scan_seq`/`mark_seq`) ✅ (p97.1/p97.2/ex_5/priorities); d_step (`putcode`) ⬜; sort/pathfinder emit-but-diverge |
 | E | 8.E15 comment/comwork sweep | 🟡 comwork + printf/`'c'`/ASGN/run done; full sweep (`sr_mesg`/`symbolic` mtype names, chan) ⬜ |

@@ -24,7 +24,7 @@
 
 use std::io::Write;
 
-use spin_ast::{BinOp, Expr, RecvArg, Stmt, UnOp, VarRef, Vis};
+use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, Stmt, UnOp, VarRef, Vis};
 use spin_flow::ElNode;
 use spin_sym::{SymbolTable, CHAN, SHORT};
 
@@ -810,15 +810,52 @@ impl<'a> PutCtx<'a> {
         b.extend_from_slice(b"\n\t\t}\n#endif\n\t\t");
     }
 
-    /// `valTpe`/`Tpe` (pangen2.c:1113/1141): the settr type tag. Local statements are
-    /// `2`; `@` is `7*DELTA`; a send adds the channel's `Nid` (`2 + getNid`), a recv
-    /// `2 + DELTA + getNid` — the partial-order class for the queue condition.
-    pub(crate) fn valtpe(&self, node: &ElNode) -> i32 {
+    /// `Tpe` (pangen2.c:1141): the settr type tag pair `(EPT[0], EPT[1])` — the
+    /// partial-order class(es) that make a selection global. A leaf statement is `2`
+    /// (local); `@` is `7*DELTA`; a send adds the channel `Nid` (`2 + getNid`), a recv
+    /// `2 + DELTA + getNid`. A `'c'` **guard** is classified by the channel-status
+    /// probes it *hides* ([`Self::hidden`]): 0 probes → `(2, 0)`; 1 or 2 → their
+    /// `valTpe`s; more than 2 → `(5*DELTA, 0)` (non-mixing). `len(ch)` is deliberately
+    /// NOT a probe here (C's `hidden` omits `LEN`), so a `len`-only guard stays local.
+    pub(crate) fn tpe(&self, node: &ElNode) -> (i32, i32) {
         const DELTA: i32 = 500;
         match node {
-            ElNode::Stop => 7 * DELTA,
-            ElNode::Stmt(Stmt::Send { chan, .. }) => 2 + self.chan_nid(chan),
-            ElNode::Stmt(Stmt::Recv { chan, .. }) => 2 + DELTA + self.chan_nid(chan),
+            ElNode::Stop => (7 * DELTA, 0),
+            ElNode::Stmt(Stmt::Send { chan, .. }) => (2 + self.chan_nid(chan), 0),
+            ElNode::Stmt(Stmt::Recv { chan, .. }) => (2 + DELTA + self.chan_nid(chan), 0),
+            // 'c' guard: gather the FULL/EMPTY/NFULL/NEMPTY/TIMEOUT sub-nodes.
+            ElNode::Stmt(Stmt::Expr(e)) => {
+                let mut probes = Vec::new();
+                hidden(e, &mut probes);
+                if probes.len() > 2 {
+                    (5 * DELTA, 0)
+                } else {
+                    (
+                        probes.first().map_or(2, |p| self.val_tpe(p)),
+                        probes.get(1).map_or(0, |p| self.val_tpe(p)),
+                    )
+                }
+            }
+            _ => (2, 0),
+        }
+    }
+
+    /// `valTpe` (pangen2.c:1112) of a single channel-status / timeout node — the value
+    /// `hidden` feeds into `EPT`. `FULL`=`2+3D+nid`, `EMPTY`=`2+2D+nid`,
+    /// `NEMPTY`=`2+1D+nid`, `NFULL`=`2+nid`, `TIMEOUT`=`6D`.
+    fn val_tpe(&self, e: &Expr) -> i32 {
+        const DELTA: i32 = 500;
+        match e {
+            Expr::Timeout => 6 * DELTA,
+            Expr::Probe(kind, chan) => {
+                let base = match kind {
+                    ProbeKind::Full => 2 + 3 * DELTA,
+                    ProbeKind::Empty => 2 + 2 * DELTA,
+                    ProbeKind::Nempty => 2 + DELTA,
+                    ProbeKind::Nfull => 2,
+                };
+                base + self.chan_nid(chan)
+            }
             _ => 2,
         }
     }
@@ -979,6 +1016,28 @@ impl<'a> PutCtx<'a> {
     /// `n->lft->ntyp == CONST && n->lft->val < s->nel` (else `Index(...)`).
     fn const_in_bounds(&self, ix: &Expr, nel: i32) -> bool {
         matches!(ix, Expr::Const(v) if *v < nel as i64)
+    }
+}
+
+/// `hidden` (pangen2.c:1074): collect the channel-status probes (`full`/`empty`/
+/// `nfull`/`nempty`) and `timeout` sub-nodes of a guard expression, in source order —
+/// these are what set the settr's partial-order `EPT` class. C recurses through unary
+/// and binary operators (and the ternary) but NOT into `len(...)` or the `enabled`/
+/// `pc_value`/`get_priority` builtins, so probes nested in those are not gathered.
+fn hidden<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Probe(..) | Expr::Timeout => out.push(e),
+        Expr::Un(_, x) => hidden(x, out),
+        Expr::Bin(_, l, r) => {
+            hidden(l, out);
+            hidden(r, out);
+        }
+        Expr::Cond(c, t, f) => {
+            hidden(c, out);
+            hidden(t, out);
+            hidden(f, out);
+        }
+        _ => {}
     }
 }
 
@@ -1360,8 +1419,8 @@ mod tests {
             out.ends_with("qsend(((P0 *)_this)->dummy, 0, 85, 1)"),
             "got: {out}"
         );
-        // valTpe: 2 + getNid(dummy=1) = 3.
-        assert_eq!(ctx.valtpe(&ElNode::Stmt(send)), 3);
+        // Tpe: send -> (2 + getNid(dummy=1), 0) = (3, 0).
+        assert_eq!(ctx.tpe(&ElNode::Stmt(send)), (3, 0));
     }
 
     #[test]
@@ -1390,8 +1449,57 @@ mod tests {
         assert!(out.contains("(trpt+1)->bup.oval = ((P0 *)_this)->cargo;"));
         assert!(out.contains("((P0 *)_this)->cargo = qrecv(now.inp, XX-1, 0, 1);"));
         assert!(out.contains("char simtmp[32];"));
-        // valTpe: 2 + DELTA(500) + getNid(inp=1) = 503.
-        assert_eq!(ctx.valtpe(&ElNode::Stmt(recv)), 503);
+        // Tpe: recv -> (2 + DELTA(500) + getNid(inp=1), 0) = (503, 0).
+        assert_eq!(ctx.tpe(&ElNode::Stmt(recv)), (503, 0));
+    }
+
+    #[test]
+    fn tpe_guard_probes_and_non_mixing() {
+        // Two channels so probes carry distinct Nids (a=1, b=2), plus a proctype for ctx.
+        let src = "chan a = [1] of { byte };\nchan b = [1] of { byte };\nproctype A() { skip }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g, &syms);
+        let ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
+
+        const D: i32 = 500;
+        let guard = |e: Expr| ElNode::Stmt(Stmt::Expr(Box::new(e)));
+        let probe = |k: ProbeKind, ch: &str| Expr::Probe(k, var(ch));
+        let and = |l: Expr, r: Expr| Expr::Bin(BinOp::And, Box::new(l), Box::new(r));
+
+        // A probe-free guard is local: (2, 0).
+        assert_eq!(ctx.tpe(&guard(Expr::Const(1))), (2, 0));
+        // valTpe of each single probe (base + chan Nid): full=2+3D, empty=2+2D,
+        // nempty=2+D, nfull=2 (pangen2.c:1126-1131).
+        assert_eq!(
+            ctx.tpe(&guard(probe(ProbeKind::Full, "a"))),
+            (2 + 3 * D + 1, 0)
+        );
+        assert_eq!(
+            ctx.tpe(&guard(probe(ProbeKind::Empty, "a"))),
+            (2 + 2 * D + 1, 0)
+        );
+        assert_eq!(
+            ctx.tpe(&guard(probe(ProbeKind::Nempty, "b"))),
+            (2 + D + 2, 0)
+        );
+        assert_eq!(ctx.tpe(&guard(probe(ProbeKind::Nfull, "b"))), (2 + 2, 0));
+        // timeout -> 6*DELTA.
+        assert_eq!(ctx.tpe(&guard(Expr::Timeout)), (6 * D, 0));
+        // Two probes -> the (EPT[0], EPT[1]) pair, in source order.
+        let two = and(probe(ProbeKind::Full, "a"), probe(ProbeKind::Empty, "b"));
+        assert_eq!(ctx.tpe(&guard(two)), (2 + 3 * D + 1, 2 + 2 * D + 2));
+        // More than two probes -> non-mixing (5*DELTA, 0) (typ_seq/Tpe:1152).
+        let three = and(
+            probe(ProbeKind::Full, "a"),
+            and(probe(ProbeKind::Empty, "b"), probe(ProbeKind::Nfull, "a")),
+        );
+        assert_eq!(ctx.tpe(&guard(three)), (5 * D, 0));
+        // `len()` is deliberately NOT a probe (C's hidden omits LEN) -> stays local.
+        assert_eq!(ctx.tpe(&guard(Expr::Len(var("a")))), (2, 0));
+        // Stop (`@`, process deletion) -> 7*DELTA.
+        assert_eq!(ctx.tpe(&ElNode::Stop), (7 * D, 0));
     }
 
     #[test]

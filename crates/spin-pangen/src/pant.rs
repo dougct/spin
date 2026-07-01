@@ -649,10 +649,12 @@ impl Walk<'_> {
         let mut cur = s.frst;
         while let Some(eid) = cur {
             let e = self.g.el(eid);
-            // addTpe(EPT[0]); addTpe(EPT[1]=0): keep distinct values > 2.
-            let x = ctx.valtpe(&e.node);
-            if x > 2 && !seen.contains(&x) {
-                seen.push(x);
+            // addTpe(EPT[0]); addTpe(EPT[1]): keep distinct values > 2 (pangen2.c:1053).
+            let (t0, t1) = ctx.tpe(&e.node);
+            for x in [t0, t1] {
+                if x > 2 && !seen.contains(&x) {
+                    seen.push(x);
+                }
             }
             for sub in child_seqs(&e.node) {
                 self.cnt_seq(ctx, sub, seen);
@@ -729,7 +731,7 @@ impl Walk<'_> {
         let (tpe0, tpe1) = if tt0 != 2 {
             (tt0, tt1)
         } else {
-            (ctx.valtpe(&e.node), 0)
+            ctx.tpe(&e.node)
         };
         b.tt.extend_from_slice(format!("{tpe0}, {tpe1});").as_bytes());
 

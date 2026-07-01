@@ -19,14 +19,15 @@
 //! control elements via the predefined moves 1/2 — see [`generic_casenr`]); the
 //! `_pid`/`_p`/`_priority` predef locals; **`if`/`do` branches** (recursive
 //! [`Walk::put_seq`] + multi-edge [`Walk::put_branch`] + `huntele` + `DONE`);
-//! **async channel send** (`ch!val` → `q_full`/`qsend`/`unsend`) and **async
-//! store-form recv** (`ch?var` → `q_len`/`qrecv`/`unrecv`); and **atomic / `{…}`
-//! blocks** ([`Walk::put_sub`]). Corpus floor: pan.t/m/b = 28/26/27.
+//! **async channel send** (`ch!val` → `q_full`/`qsend`/`unsend`) and the **full async
+//! receive** (`ch?…` → `q_len`/`qrecv`/`unrecv`: store vars, const/eval *match* fields,
+//! and the `_` sink); and **atomic / `{…}` blocks** ([`Walk::put_sub`]).
 //!
 //! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP),
-//! channel-status guard expressions (`full`/`empty`/`len`), const/eval recv-match
-//! and the `_` sink, random/poll recv (`??`/`<…>`), rendezvous (`u_sync`),
-//! `unless`, and never-claims.
+//! channel-status guard expressions (`full`/`empty`/`len`), random/poll recv
+//! (`??`/`<…>`), rendezvous (`u_sync` boq handshake — note a rendezvous recv model
+//! still *emits*, its pan.t/pan.b matching while pan.m awaits the handshake), `unless`,
+//! and never-claims.
 
 use std::collections::HashMap;
 
@@ -174,19 +175,24 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Assert(e) => expr_supported(e),
         // channel send: the chan ref and each message arg must be renderable.
         Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
-        // channel recv: the async store form only — no `??`/poll, and every arg a
-        // plain store var (const/eval *match* args and the `_` sink land later).
+        // channel recv (async, `val == 0`): store vars, const/eval *match* args, and
+        // the `_` sink — but no `??` random / poll (`val != 0`), whose `Q_has` and
+        // `XX` backup are a separate path. Rendezvous (`u_sync`) recv needs the boq
+        // handshake, gated at the model level (see [`emit_tables`]).
         Stmt::Recv {
             chan,
             args,
             random,
             poll,
-        } => !*random
-            && !*poll
-            && varref_supported(chan)
-            && args.iter().all(
-                |a| matches!(a, spin_ast::RecvArg::Var(v) if v.name != "_" && varref_supported(v)),
-            ),
+        } => {
+            !*random
+                && !*poll
+                && varref_supported(chan)
+                && args.iter().all(|a| match a {
+                    spin_ast::RecvArg::Var(v) => varref_supported(v),
+                    spin_ast::RecvArg::Const(e) | spin_ast::RecvArg::Eval(e) => expr_supported(e),
+                })
+        }
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
         // to `ElNode::Goto`, so they don't appear here.)
         Stmt::Else => true,

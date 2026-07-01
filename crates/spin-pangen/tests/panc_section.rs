@@ -43,7 +43,11 @@ const FLOOR_C6: usize = 78;
 //     malformed-leaf embedding + exact symbol numbering — garbage-in/garbage-out from
 //     a typo, so it is deliberately NOT reproduced.
 // Ratchets up as each is closed.
-const FLOOR_C7: usize = 38;
+// 38->52: the full async receive statement (8.E12) lets the recv models walk instead
+// of bailing, so their pan.c C7 source-map arrays (`src_ln`/`src_file`/reached) are now
+// emitted — matching for every model whose walk completes byte-exactly (async recv +
+// rendezvous recv, whose C7 topology is walk-driven and handshake-independent).
+const FLOOR_C7: usize = 52;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.

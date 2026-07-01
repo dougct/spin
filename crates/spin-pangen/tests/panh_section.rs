@@ -25,7 +25,7 @@ use std::path::Path;
 //   * 8 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS (proc@label in ltl).
 //   * 2 (priorities, rtos1): HAS_PRIORITY (multi-source count).
 //   * 1 (leader_trace): EVENT_TRACE (trace/notrace support, 8.E17).
-const FLOOR_H1H4: usize = 68;
+const FLOOR_H1H4: usize = 69;
 
 // H1-H5 prefix (truncated at the H5 boundary, so independent of H6a). Below the H1-H4
 // floor by the H5-specific divergers (a deeper prefix is stricter): the 10 above PLUS
@@ -34,18 +34,20 @@ const FLOOR_H1H4: usize = 68;
 // for/select state-count (for_select_example), and patterns (its `pc10` is
 // untranslatable, so its claim set is incomplete). The ltl claim models (diskhead,
 // ltl_example, leader, salesman, …) DO match. Ratchets up as the above are fixed.
-const FLOOR_H5: usize = 63;
+const FLOOR_H5: usize = 64;
 
 // H1-H6a prefix (truncated at the NCORE block end, so independent of H6b). H6a's
 // `_T5`/`_T2` need the walker's transition count, so only models the walker fully
 // supports can match; of those, the count and `T_ID`/`SYNC`/`ASYNC` must also agree.
-// Lands at the same 36 as the fully-walked pan.t set. Ratchets up with Stage E.
-const FLOOR_H6A: usize = 36;
+// 36->53 with the async receive statement (8.E12): every newly-walked recv model (async
+// AND rendezvous — H6a is walk-count-driven, handshake-independent) now emits H6a.
+const FLOOR_H6A: usize = 53;
 
 // H1-H6b prefix (full emitted pan.h, walked models only). With `typ2c`/`dolocal`
-// local rendering + `putunames`, every walked H6a match also renders its full
-// P-struct section, so this is capped by H6a at 36. Rises with the H6a floor.
-const FLOOR_H6B: usize = 36;
+// local rendering + `putunames`, most walked H6a matches also render their full
+// P-struct section; slightly below H6a (51 vs 53) where a struct-local render still
+// diverges. Rises with the H6a floor.
+const FLOOR_H6B: usize = 51;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 // End of H5: the last `extern S_F_MAP src_fileN[]` is `src_file0` (reverse loop ends at

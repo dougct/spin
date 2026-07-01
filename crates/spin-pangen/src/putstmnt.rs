@@ -13,12 +13,14 @@
 //! **Scope.** CONST/mtype/varref/unary/binary expressions, the `'c'` guard, `else`,
 //! `ASGN`/`incr`/`decr` (with `bup.oval` backup + `undostmnt` restore), `printf`,
 //! `assert` (`spin_assert`), `run` (`addproc`), and **async channel send/recv**
-//! (`ch!val` → `q_full`/`qsend`/`unsend`; `ch?var` → `q_len`/`qrecv`/`unrecv`, store
-//! form). Channel-status expressions, const/eval recv-match, rendezvous, and remote
-//! refs land with later stages; until then the walker's
-//! [`crate::pant::node_supported`] gate keeps those out (their arms are
-//! `unreachable!`). The merger (8.F1/8.F2) assembles these fragments into whole
-//! pan.m cases; standalone they are validated against golden *fragments*.
+//! (`ch!val` → `q_full`/`qsend`/`unsend`; `ch?…` → `q_len`/`qrecv`/`unrecv`, the full
+//! `val == 0` receive: store vars, const/eval *match* fields with a queue-front test +
+//! `q_flds` count, and the `_` sink). Channel-status expressions, rendezvous (the
+//! `u_sync` boq handshake), random/poll recv (`val != 0`), and remote refs land with
+//! later stages; until then the walker's [`crate::pant::node_supported`] gate keeps
+//! those out (their arms are `unreachable!`). The merger (8.F1/8.F2) assembles these
+//! fragments into whole pan.m cases; standalone they are validated against golden
+//! *fragments*.
 
 use std::io::Write;
 
@@ -665,11 +667,15 @@ impl<'a> PutCtx<'a> {
         write!(b, ", {})", args.len()).unwrap();
     }
 
-    /// `case 'r'` (pangen2.c:2671), the corpus async / val==0 / store path: block
-    /// while the queue is empty, back up each store var (`bup.oval`), `qrecv` the
-    /// field into it (`fully`=1 only on the last), `VAR_RANGES` log, then the
-    /// `HAS_CODE` `%d?` echo. Const/eval *match* args, random/poll, rendezvous, and
-    /// the `_` sink are gated out by [`crate::pant::stmt_supported`].
+    /// `case 'r'` (pangen2.c:2671), the corpus async / val==0 path: block while the
+    /// queue is empty, verify each const/eval *match* field against the queue front,
+    /// back up each store var (`bup.oval`), `qrecv` the fields (`fully`=1 only on the
+    /// last), `VAR_RANGES` log, then the `HAS_CODE` `%d?` echo. Handles const-match
+    /// (`ch?mtype`/`ch?N`), eval-match (`ch?eval(x)`), store vars, and the `_` sink;
+    /// random/poll (`val != 0`) and rendezvous (`u_sync`) are gated out by
+    /// [`crate::pant::stmt_supported`]/the corpus. Usertype (struct) message fields
+    /// advance C's field index by their leaf count — no corpus async recv exercises
+    /// them, so field index == arg index here (see the `i`-advance note).
     fn recv(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, chan: &VarRef, args: &[RecvArg]) {
         // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
         // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
@@ -687,41 +693,90 @@ impl<'a> PutCtx<'a> {
         b.extend_from_slice(b") == 0) ");
         self.bailout(b, "");
         b.extend_from_slice(b";\n\n\t\tXX=1");
+        // `j` (pangen2.c:2790): the number of *settable* (non-const/eval) fields.
+        let j = args.iter().filter(|a| !is_const_eval(a)).count();
+        let n = args.len();
+
+        // Const/eval match test (pangen2.c:2797-2811): for each const/eval field,
+        // peek the queue front (`qrecv(ch, 0, i, 0)`) and bail if it differs.
+        for (i, a) in args.iter().enumerate() {
+            if let Some(e) = match_expr(a) {
+                b.extend_from_slice(b";\n\t\tif (");
+                self.expr(b, e);
+                b.extend_from_slice(b" != ");
+                self.name(b, "qrecv(", chan, ", ");
+                write!(b, "0, {i}, 0)) ").unwrap();
+                self.bailout(b, "");
+            }
+        }
         if self.tst_only {
             b.extend_from_slice(b";\n\t\tif (TstOnly) return 1 /* T2 */");
         }
-        // `if (!GenCode)` (pangen2.c:2864): back up every store var's old value —
-        // skipped in a d_step, where `sv_save`/`sv_restor` undoes the whole block.
-        b.extend_from_slice(b";\n\t\t");
-        for a in args {
-            if let RecvArg::Var(v) = a {
-                if !self.gen_code {
-                    bup.bup_target(b);
-                    self.read_var(b, v);
-                    b.extend_from_slice(b";\n\t\t");
+
+        // `if (!GenCode)` (pangen2.c:2864): the `;\n\t\t` lead-in, the all-const field
+        // count check, then each store var's old-value backup — all skipped in a
+        // d_step, where `sv_save`/`sv_restor` undoes the whole block.
+        if !self.gen_code {
+            b.extend_from_slice(b";\n\t\t");
+            // q_flds check (pangen2.c:2868-2876): when no field is stored (`j == 0`),
+            // assert the message has exactly `n` fields — else the recv is malformed.
+            if j == 0 {
+                b.extend_from_slice(b"\n#ifndef BFS_PAR\n\t\tif (q_flds[((Q0 *)qptr(");
+                self.name(b, "", chan, "");
+                write!(b, "-1))->_t] != {n})\n\t\t\t").unwrap();
+                b.extend_from_slice(b"Uerror(\"wrong nr of msg fields in rcv\");\n#endif\n\t\t");
+            }
+            // backup each settable field (pangen2.c:2884-2909): a store var backs up
+            // its old value; the `_` sink backs up the received value (it has nowhere
+            // to store it, so undo re-enqueues from the backup).
+            for (i, a) in args.iter().enumerate() {
+                match a {
+                    RecvArg::Var(v) if v.name == "_" => {
+                        bup.bup_target(b);
+                        self.name(b, "qrecv(", chan, "");
+                        write!(b, ", XX-1, {i}, 0);\n\t\t").unwrap();
+                    }
+                    RecvArg::Var(v) => {
+                        bup.bup_target(b);
+                        self.read_var(b, v);
+                        b.extend_from_slice(b";\n\t\t");
+                    }
+                    _ => {} // const/eval: nothing to back up
                 }
             }
         }
-        // store each field: `<var> = qrecv(ch, XX-1, i, fully)` (+ VAR_RANGES log).
-        let n = args.len();
+
+        // store each field (pangen2.c:2927-2983): `<var> = qrecv(ch, XX-1, i, fully)`.
+        // A const/eval field that is not the last is skipped (it was matched above and
+        // is dequeued when the last field's `fully=1` qrecv fires); the `_` sink and a
+        // trailing const/eval still qrecv (to dequeue) but store nowhere.
         for (i, a) in args.iter().enumerate() {
+            let is_last = i + 1 == n;
+            if is_const_eval(a) && !is_last {
+                continue;
+            }
             b.extend_from_slice(b";\n\t\t");
+            let store = matches!(a, RecvArg::Var(v) if v.name != "_");
             if let RecvArg::Var(v) = a {
-                self.nocast = true;
-                self.read_var(b, v);
-                self.nocast = false;
-                b.extend_from_slice(b" = ");
+                if store {
+                    self.nocast = true;
+                    self.read_var(b, v);
+                    self.nocast = false;
+                    b.extend_from_slice(b" = ");
+                }
             }
             self.name(b, "qrecv(", chan, ", ");
-            let fully = if i + 1 < n { 0 } else { 1 };
+            let fully = if is_last { 1 } else { 0 };
             write!(b, "XX-1, {i}, {fully})").unwrap();
-            if let RecvArg::Var(v) = a {
-                if self.sym_typ(v) != CHAN {
-                    b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
-                    self.logval_name(b, v);
-                    b.extend_from_slice(b"\", ");
-                    self.read_var(b, v);
-                    b.extend_from_slice(b");\n#endif\n\t\t");
+            if store {
+                if let RecvArg::Var(v) = a {
+                    if self.sym_typ(v) != CHAN {
+                        b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
+                        self.logval_name(b, v);
+                        b.extend_from_slice(b"\", ");
+                        self.read_var(b, v);
+                        b.extend_from_slice(b");\n#endif\n\t\t");
+                    }
                 }
             }
         }
@@ -795,39 +850,59 @@ impl<'a> PutCtx<'a> {
                 self.name(b, "", chan, "");
                 b.push(b')');
             }
-            // channel recv undo (pangen4.c:61, store path): re-enqueue each field with
-            // `unrecv`, then restore each store var from its backup.
+            // channel recv undo (pangen4.c:61, val==0 path): re-enqueue every field with
+            // `unrecv` (const/eval re-send their matched value, a store var its received
+            // value, the `_` sink its backed-up value), then restore each store var from
+            // its backup. `ii` = the settable (non-const/eval) count.
             Stmt::Recv { chan, args, .. } => {
                 b.extend_from_slice(b"XX = 1;\n\t\t");
+                let ii = args.iter().filter(|a| !is_const_eval(a)).count() as i32;
+                let mo = bup.multi_oval();
+                // unrecv loop: re-enqueue field `i` (fully=1 only on the first, which
+                // re-creates the message slot). The ascending `jj` cursor indexes the
+                // sink's backup slot; it advances on every settable (Var/sink) field.
+                let mut jj = mo - ii - 1;
                 for (i, a) in args.iter().enumerate() {
-                    if let RecvArg::Var(v) = a {
-                        b.extend_from_slice(b"unrecv");
-                        self.name(b, "(", chan, ", XX-1, ");
-                        write!(b, "{i}, ").unwrap();
-                        self.read_var(b, v);
-                        let fully = if i == 0 { 1 } else { 0 };
-                        write!(b, ", {fully});\n\t\t").unwrap();
+                    b.extend_from_slice(b"unrecv");
+                    self.name(b, "(", chan, ", XX-1, ");
+                    write!(b, "{i}, ").unwrap();
+                    match a {
+                        RecvArg::Const(e) | RecvArg::Eval(e) => self.expr(b, e),
+                        RecvArg::Var(v) if v.name == "_" => {
+                            b.extend_from_slice(b"trpt->bup.oval");
+                            if mo > 0 {
+                                write!(b, "s[{jj}]").unwrap();
+                            }
+                        }
+                        RecvArg::Var(v) => self.read_var(b, v),
+                    }
+                    let fully = if i == 0 { 1 } else { 0 };
+                    write!(b, ", {fully});\n\t\t").unwrap();
+                    if mo > 0 && !is_const_eval(a) {
+                        jj += 1;
                     }
                 }
-                // Restore each store var (pangen4.c:127-150). Unlike ASGN's
-                // descending `bup_restore_suffix`, recv uses an **ascending** cursor
-                // `jj = multi_oval - ii - 1` (`ii` = number of store vars) — reading
-                // `bup.ovals[jj]` in source order so x/y land in the same slots the
-                // forward `bup_target` wrote — then a single bulk `multi_oval -= ii`.
-                let ii = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count() as i32;
-                let mo = bup.multi_oval();
+                // Restore each store var (pangen4.c:127-150). Unlike ASGN's descending
+                // `bup_restore_suffix`, recv reads `bup.ovals[jj]` on an **ascending**
+                // cursor `jj = multi_oval - ii - 1` so vars land in the slots the forward
+                // `bup_target` wrote — then a single bulk `multi_oval -= ii`. The `_`
+                // sink has nowhere to restore but still consumes a slot.
                 let mut jj = mo - ii - 1;
                 for a in args {
                     if let RecvArg::Var(v) = a {
-                        self.nocast = true;
-                        self.read_var(b, v);
-                        self.nocast = false;
-                        b.extend_from_slice(b" = trpt->bup.oval");
+                        if v.name != "_" {
+                            self.nocast = true;
+                            self.read_var(b, v);
+                            self.nocast = false;
+                            b.extend_from_slice(b" = trpt->bup.oval");
+                            if mo > 0 {
+                                write!(b, "s[{jj}]").unwrap();
+                            }
+                            b.extend_from_slice(b";\n\t\t");
+                        }
                         if mo > 0 {
-                            write!(b, "s[{jj}]").unwrap();
                             jj += 1;
                         }
-                        b.extend_from_slice(b";\n\t\t");
                     }
                 }
                 bup.recv_consume(ii);
@@ -897,6 +972,25 @@ impl<'a> PutCtx<'a> {
     /// `n->lft->ntyp == CONST && n->lft->val < s->nel` (else `Index(...)`).
     fn const_in_bounds(&self, ix: &Expr, nel: i32) -> bool {
         matches!(ix, Expr::Const(v) if *v < nel as i64)
+    }
+}
+
+/// A recv arg is a *match* (not a store) when it is a const or an `eval(...)`
+/// (`v->lft->ntyp == CONST || == EVAL`, pangen2.c). C keeps these two together in
+/// almost every recv branch (count `j`, skip in the set/backup loops, the match test).
+fn is_const_eval(a: &RecvArg) -> bool {
+    matches!(a, RecvArg::Const(_) | RecvArg::Eval(_))
+}
+
+/// The expression a const/eval match arg tests against: the const value
+/// (`Const(Const)`/`Const(Mtype)`) or the eval operand (`Eval(e)`) — C's `v->lft`
+/// (CONST) / `v->lft->lft` (EVAL). `None` for a store `Var`. (A usertype eval
+/// `eval((a,b))` would carry a `,`-list operand; no corpus async recv uses one, so a
+/// single operand suffices — the multi-field advance is the documented gap.)
+fn match_expr(a: &RecvArg) -> Option<&Expr> {
+    match a {
+        RecvArg::Const(e) | RecvArg::Eval(e) => Some(e),
+        RecvArg::Var(_) => None,
     }
 }
 
@@ -1291,6 +1385,150 @@ mod tests {
         assert!(out.contains("char simtmp[32];"));
         // valTpe: 2 + DELTA(500) + getNid(inp=1) = 503.
         assert_eq!(ctx.valtpe(&ElNode::Stmt(recv)), 503);
+    }
+
+    #[test]
+    fn recv_all_const_emits_match_test_and_qflds() {
+        // abp-style `ch?7` (all const, no store var, `j == 0`): a match test against
+        // the queue front, the `q_flds` field-count check, then a bare dequeue qrecv —
+        // and NO value backup (nothing settable).
+        let src = "chan ch = [1] of { byte };\nproctype P() { ch?7 }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g, &syms);
+        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
+        let mut bup = CaseBackup::default();
+        let recv = Stmt::Recv {
+            chan: var("ch"),
+            args: vec![RecvArg::Const(Box::new(Expr::Const(7)))],
+            random: false,
+            poll: false,
+        };
+        let mut b = Vec::new();
+        ctx.stmt(&mut b, &mut bup, &recv);
+        let out = String::from_utf8(b).unwrap();
+        assert!(
+            out.contains("if (7 != qrecv(now.ch, 0, 0, 0)) continue"),
+            "match test missing: {out}"
+        );
+        assert!(
+            out.contains("if (q_flds[((Q0 *)qptr(now.ch-1))->_t] != 1)\n\t\t\tUerror(\"wrong nr of msg fields in rcv\")"),
+            "q_flds check missing: {out}"
+        );
+        assert!(
+            out.contains("qrecv(now.ch, XX-1, 0, 1)"),
+            "dequeue missing: {out}"
+        );
+        assert!(
+            !out.contains("bup.oval"),
+            "no value should be backed up: {out}"
+        );
+        assert!(
+            out.contains("sprintf(simtmp, \"%d\", 7)"),
+            "echo missing: {out}"
+        );
+    }
+
+    #[test]
+    fn recv_const_and_store_matches_p107_shape() {
+        // p107 `chin?nak,i` shape (const-match field + store var), with a numeric const
+        // to stay mtype-value-independent: match the const field, back up + store the
+        // var (const field skipped in the set loop — dequeued by the last field's
+        // fully=1), no q_flds (a store var makes `j != 0`).
+        let src = "chan ch = [1] of { byte, byte };\nproctype P() { byte i; ch?7,i }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g, &syms);
+        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
+        let mut bup = CaseBackup::default();
+        bup.begin_case(1); // one settable field -> scalar bup.oval
+        let recv = Stmt::Recv {
+            chan: var("ch"),
+            args: vec![
+                RecvArg::Const(Box::new(Expr::Const(7))),
+                RecvArg::Var(var("i")),
+            ],
+            random: false,
+            poll: false,
+        };
+        let mut fwd = Vec::new();
+        ctx.stmt(&mut fwd, &mut bup, &recv);
+        let fwd = String::from_utf8(fwd).unwrap();
+        assert!(
+            fwd.contains("if (7 != qrecv(now.ch, 0, 0, 0)) continue"),
+            "{fwd}"
+        );
+        assert!(
+            fwd.contains("(trpt+1)->bup.oval = ((int)((P0 *)_this)->i);"),
+            "{fwd}"
+        );
+        assert!(
+            fwd.contains("((P0 *)_this)->i = qrecv(now.ch, XX-1, 1, 1);"),
+            "{fwd}"
+        );
+        assert!(!fwd.contains("q_flds"), "no q_flds with a store var: {fwd}");
+        assert!(
+            fwd.contains("logval(\"P:i\""),
+            "VAR_RANGES for the store var: {fwd}"
+        );
+
+        // Undo: re-enqueue both fields (const 7 with fully=1 on field 0, the var with
+        // fully=0), then restore the store var from its backup.
+        let mut back = Vec::new();
+        ctx.undostmnt(&mut back, &mut bup, &recv);
+        let back = String::from_utf8(back).unwrap();
+        assert_eq!(
+            back,
+            "XX = 1;\n\t\t\
+             unrecv(now.ch, XX-1, 0, 7, 1);\n\t\t\
+             unrecv(now.ch, XX-1, 1, ((int)((P0 *)_this)->i), 0);\n\t\t\
+             ((P0 *)_this)->i = trpt->bup.oval;\n\t\t"
+        );
+    }
+
+    #[test]
+    fn recv_sink_backs_up_and_reenqueues_from_backup() {
+        // `ch?_`: the `_` sink has nowhere to store, so the forward backs up the
+        // *received value* (`qrecv(..., 0)`) and stores nothing; the undo re-enqueues
+        // that backed-up value and restores nothing. No clean corpus model exercises an
+        // async sink recv, so this is the gate for the sink path (pangen2.c:2900 /
+        // pangen4.c:116).
+        let src = "chan ch = [1] of { byte };\nproctype P() { ch?_ }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g, &syms);
+        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
+        let mut bup = CaseBackup::default();
+        bup.begin_case(1);
+        let recv = Stmt::Recv {
+            chan: var("ch"),
+            args: vec![RecvArg::Var(var("_"))],
+            random: false,
+            poll: false,
+        };
+        let mut fwd = Vec::new();
+        ctx.stmt(&mut fwd, &mut bup, &recv);
+        let fwd = String::from_utf8(fwd).unwrap();
+        // Backup is the received value, not a variable; the set loop dequeues with no
+        // `= ` store prefix.
+        assert!(
+            fwd.contains("(trpt+1)->bup.oval = qrecv(now.ch, XX-1, 0, 0);"),
+            "{fwd}"
+        );
+        assert!(fwd.contains("\t\tqrecv(now.ch, XX-1, 0, 1)"), "{fwd}");
+        assert!(!fwd.contains("_ = qrecv"), "sink stores nowhere: {fwd}");
+        assert!(!fwd.contains("q_flds"), "sink is settable (j!=0): {fwd}");
+
+        let mut back = Vec::new();
+        ctx.undostmnt(&mut back, &mut bup, &recv);
+        let back = String::from_utf8(back).unwrap();
+        assert_eq!(
+            back,
+            "XX = 1;\n\t\tunrecv(now.ch, XX-1, 0, trpt->bup.oval, 1);\n\t\t"
+        );
     }
 
     // A1 (review Critical): a two-store-var recv `c?x,y` in a *merged* case must

@@ -65,7 +65,12 @@ const FLOOR_PAN_H: usize = 0;
 // #36 (pan.t) is werkplaats: the parser names its anonymous `never {}` `never_0`
 // (spin.y `optname`, via the `nclaims` counter), fixing its claim's
 // `/* CLAIM never_0 */` comment.
-const FLOOR_PAN_T: usize = 36;
+// 36->50: the full async receive statement (8.E12) — const-match (`ch?mtype`/`ch?N`),
+// eval-match (`ch?eval(x)`), store vars, and the `_` sink, plus the parser's faithful
+// bare-mtype-as-const-match (8.E12a). New pan.t: the async recv models (p102/p107/p108/
+// p248/p312/snoopy/leader0/… and, for pan.t topology only, the rendezvous models
+// whose pan.m still lacks the boq handshake).
+const FLOOR_PAN_T: usize = 50;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -73,11 +78,17 @@ const FLOOR_PAN_T: usize = 36;
 // spin.y:876), `get_priority`, and `_priority` ref — so priorities.pml gets the
 // `if (TstOnly) return (II+1 == now._nr_pr)` end-state guard (+ T3/T4 on its
 // assign/printf). Closes priorities' pan.m.
-const FLOOR_PAN_M: usize = 32;
+// 32->38: the full async receive statement (8.E12) closes pan.m for the async recv
+// models (p102/p107/p108/p248/p312/snoopy/…). Rendezvous recv models match pan.t/pan.b
+// but NOT pan.m (their boq handshake is a separate feature), so they don't count here.
+const FLOOR_PAN_M: usize = 38;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
-const FLOOR_PAN_B: usize = 37;
+// 37->53: the full async receive statement (8.E12). pan.b (undo: unrecv + restore) has
+// no boq handshake, so it matches for BOTH async recv models AND rendezvous recv models
+// (whose pan.m still diverges) — the biggest single jump.
+const FLOOR_PAN_B: usize = 53;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

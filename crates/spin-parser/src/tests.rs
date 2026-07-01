@@ -236,8 +236,8 @@ fn receive_poll_expression() {
             chan: VarRef::scalar("ch"),
             args: vec![
                 RecvArg::Eval(Box::new(v("y"))),
-                RecvArg::Const(3),
-                RecvArg::Const(-1),
+                RecvArg::Const(Box::new(Expr::Const(3))),
+                RecvArg::Const(Box::new(Expr::Const(-1))),
             ],
             random: false,
         }
@@ -514,6 +514,41 @@ fn receive_statements() {
             args: vec![RecvArg::Var(VarRef::scalar("x"))],
             random: false,
         }))
+    );
+}
+
+#[test]
+fn recv_bare_mtype_is_const_match() {
+    // `q?ack,x`: `ack` is an mtype, so the lexer classifies it as a `CONST` with
+    // `ismtyp` set (spinlex.c:1837) — a const *match*, NOT a variable to bind and NOT
+    // `eval(ack)`. It must parse as `Const(Mtype("ack"))` so the settr comment renders
+    // the bare name `ack` (`symbolic`, pangen3.c:381), while `x` binds as a store var.
+    let prog = parse_program(
+        "mtype = { ack, nak }\nchan q = [1] of { mtype, byte }\nproctype p() { byte x; q?ack,x }",
+    )
+    .unwrap();
+    let recv = prog
+        .0
+        .iter()
+        .find_map(|u| match u {
+            Unit::Proc(pt) => pt.body.0.iter().find_map(|st| match &st.kind {
+                StepKind::Stmt(s @ Stmt::Recv { .. }) => Some(s.clone()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("a recv statement");
+    assert_eq!(
+        recv,
+        Stmt::Recv {
+            chan: VarRef::scalar("q"),
+            args: vec![
+                RecvArg::Const(Box::new(Expr::Mtype("ack".into()))),
+                RecvArg::Var(VarRef::scalar("x")),
+            ],
+            random: false,
+            poll: false,
+        }
     );
 }
 

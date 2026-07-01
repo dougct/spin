@@ -44,11 +44,20 @@ pub enum ProbeKind {
 
 /// An element of a receive argument list (`spin.y` `rarg`, 982-995): a variable
 /// to bind, an `eval(expr)` to match, or a constant to match.
+///
+/// `Const` mirrors C's single `CONST` rarg node (`spin.y:986`): the lexer classifies
+/// a numeric literal *and* a bare mtype name as `CONST` (spinlex.c:1837 sets `ismtyp`
+/// for the latter), so both are const-*matches* here — `Const(Expr::Const(n))` for a
+/// number, `Const(Expr::Mtype(name))` for an mtype. The two render differently only in
+/// the human-readable comment (`comment()`/`symbolic`, pangen3.c:293/381): a numeric
+/// const prints its value, an mtype const its name — exactly what rendering the inner
+/// `Expr` reproduces. This is distinct from `Eval`, which the comment wraps as
+/// `eval(...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecvArg {
     Var(VarRef),
     Eval(Box<Expr>),
-    Const(i64),
+    Const(Box<Expr>),
 }
 
 /// A ProMeLa expression.

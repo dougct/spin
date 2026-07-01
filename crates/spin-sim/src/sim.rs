@@ -734,12 +734,7 @@ impl<'a> Sim<'a> {
             };
             let field = msg.get(off).copied().unwrap_or(0);
             match a {
-                RecvArg::Const(v) => {
-                    if field != *v as i32 {
-                        return false;
-                    }
-                }
-                RecvArg::Eval(e) => {
+                RecvArg::Const(e) | RecvArg::Eval(e) => {
                     if field != self.eval(pid, e) as i32 {
                         return false;
                     }
@@ -1932,7 +1927,8 @@ fn render_recv_arg(a: &spin_ast::RecvArg) -> String {
     match a {
         spin_ast::RecvArg::Var(vr) => render_varref(vr),
         spin_ast::RecvArg::Eval(e) => format!("eval({})", render_expr(e)),
-        spin_ast::RecvArg::Const(v) => v.to_string(),
+        // Const-match renders its constant bare (number or mtype name), never `eval(...)`.
+        spin_ast::RecvArg::Const(e) => render_expr(e),
     }
 }
 

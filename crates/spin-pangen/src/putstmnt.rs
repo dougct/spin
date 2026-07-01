@@ -737,7 +737,7 @@ impl<'a> PutCtx<'a> {
             b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
             match a {
                 RecvArg::Var(v) => self.read_var(b, v),
-                RecvArg::Const(c) => write!(b, "{c}").unwrap(),
+                RecvArg::Const(e) => self.expr(b, e),
                 RecvArg::Eval(e) => self.expr(b, e),
             }
             b.extend_from_slice(b"); strcat(simvals, simtmp);");

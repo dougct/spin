@@ -1287,7 +1287,9 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
                 }
                 match a {
                     spin_ast::RecvArg::Var(v) => crate::comment::comwork(b, &Expr::Var(v.clone())),
-                    spin_ast::RecvArg::Const(c) => b.extend_from_slice(format!("{c}").as_bytes()),
+                    // Const-match renders its constant bare (number or mtype name), like
+                    // comment.rs `rarg` — never `eval(...)`.
+                    spin_ast::RecvArg::Const(e) => crate::comment::comwork(b, e),
                     spin_ast::RecvArg::Eval(e) => {
                         b.extend_from_slice(b"eval(");
                         crate::comment::comwork(b, e);

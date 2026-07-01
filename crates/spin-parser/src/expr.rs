@@ -363,21 +363,23 @@ impl Parser {
             }
             Tok::Const(v) => {
                 self.bump();
-                Ok(RecvArg::Const(v))
+                Ok(RecvArg::Const(Box::new(Expr::Const(v))))
             }
             Tok::Char('-') => {
                 self.bump();
                 match self.bump() {
-                    Tok::Const(v) => Ok(RecvArg::Const(-v)),
+                    Tok::Const(v) => Ok(RecvArg::Const(Box::new(Expr::Const(-v)))),
                     other => Err(format!("expected a constant after '-', found {other:?}")),
                 }
             }
-            // An mtype name used as a receive argument is a CONST *match*
-            // (the lexer would classify it as `CONST` with `ismtyp` set), not a
-            // variable to bind (`rarg : CONST`).
+            // An mtype name used as a receive argument is a CONST *match*, not a
+            // variable to bind: the lexer classifies it as `CONST` with `ismtyp` set
+            // (spinlex.c:1837), so it is a `Const(Mtype)` — the human-readable comment
+            // renders it as the bare mtype name (`symbolic`, pangen3.c:381), NOT
+            // `eval(...)`.
             Tok::Name(name) if self.is_kind(&name, crate::NameKind::Mtype) => {
                 self.bump();
-                Ok(RecvArg::Eval(Box::new(Expr::Mtype(name))))
+                Ok(RecvArg::Const(Box::new(Expr::Mtype(name))))
             }
             Tok::Name(_) => Ok(RecvArg::Var(self.cmpnd()?)),
             other => Err(format!("expected a receive argument, found {other:?}")),

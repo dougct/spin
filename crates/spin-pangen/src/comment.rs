@@ -176,7 +176,11 @@ fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle) {
     match a {
         RecvArg::Var(v) => put_varref(b, v, style),
         RecvArg::Eval(e) => wrap(b, b"eval(", e, style),
-        RecvArg::Const(n) => b.extend_from_slice(n.to_string().as_bytes()),
+        // A const-match arg renders its constant *bare* — a number for
+        // `Const(Const)`, the mtype name for `Const(Mtype)`. This reproduces C's
+        // `symbolic` (mtype → name) / `comwork(CONST)` (number) split (pangen3.c:381),
+        // without the `eval(...)` wrapper `Eval` gets.
+        RecvArg::Const(e) => comwork_styled(b, e, style),
     }
 }
 
@@ -221,5 +225,26 @@ mod tests {
         let mut b = Vec::new();
         comwork(&mut b, &e);
         assert_eq!(String::from_utf8(b).unwrap(), "!(a)");
+    }
+
+    /// The recv-arg renderer (`rarg`) prints a const-match arg bare (number / mtype
+    /// name), never `eval(...)`: C's `symbolic` prints an mtype const's name and
+    /// `comwork(CONST)` a numeric const's value (pangen3.c:381/293), while an `Eval`
+    /// arg is wrapped `eval(...)` (pangen3.c:415). Exercised via the poll-expr form
+    /// `q?[ack,3,eval(y)]`, which routes each arg through `rarg`.
+    #[test]
+    fn recv_const_args_render_bare_not_eval() {
+        let e = Expr::Recv {
+            chan: VarRef::scalar("q"),
+            args: vec![
+                RecvArg::Const(Box::new(Expr::Mtype("ack".into()))),
+                RecvArg::Const(Box::new(Expr::Const(3))),
+                RecvArg::Eval(Box::new(Expr::Var(VarRef::scalar("y")))),
+            ],
+            random: false,
+        };
+        let mut b = Vec::new();
+        comwork(&mut b, &e);
+        assert_eq!(String::from_utf8(b).unwrap(), "q?[ack,3,eval(y)]");
     }
 }

@@ -62,6 +62,11 @@ pub(crate) struct PutCtx<'a> {
     u_sync: i32,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
+    /// C global `terse`: render names *plain* — no `now.`/`((Pn *)_this)->` prefix,
+    /// `simplify_name` applied, and a plain `[index]` (no `Index()` bounds-check).
+    /// Set (with `nocast`) for the `spin_assert(...)` source-text argument, which C
+    /// renders with `putstmnt` under `terse=nocast=1` (pangen2.c:3283).
+    terse: bool,
     /// C global `GenCode` — inside a `d_step` body the renderer emits inline
     /// structured code (no per-statement backup; guards `Bailout` to a label).
     gen_code: bool,
@@ -211,6 +216,7 @@ impl<'a> PutCtx<'a> {
             u_async: 0,
             u_sync: 0,
             nocast: false,
+            terse: false,
             gen_code: false,
             is_guard: false,
             nextlab: vec![String::from("continue")],
@@ -410,8 +416,10 @@ impl<'a> PutCtx<'a> {
         // `_p`/`_pid`/`_priority`), `now.` for a visible global (or a global predef),
         // nothing for the write-only sink `_`. A `.field` recursion (pre == ".") is
         // already qualified by its base, so it carries no prefix. Non-terse only.
+        // C gates the whole runtime-prefix block on `!terse` (pangen2.c:3360): a terse
+        // render (the assert source-text) names variables plainly.
         let is_field = pre == ".";
-        if !is_field {
+        if !is_field && !self.terse {
             let local = predef == Some(Predef::Local) || sym.is_some_and(|s| s.context.is_some());
             if local {
                 write!(b, "((P{} *)_this)->", self.pid).unwrap();
@@ -430,8 +438,14 @@ impl<'a> PutCtx<'a> {
             // Predef::Sink (`_`): no prefix.
         }
 
-        // The name itself (no simplify_name: that is terse/withprocname only).
-        b.extend_from_slice(vr.name.as_bytes());
+        // The name itself. Terse applies `simplify_name` to a non-PREDEF name
+        // (pangen2.c:3391-3396: `if (terse) ptr = simplify_name(ptr)`); PREDEF names
+        // (`_pid`/`_priority`/…) render verbatim.
+        if self.terse && predef.is_none() {
+            b.extend_from_slice(simplify_name(&vr.name).as_bytes());
+        } else {
+            b.extend_from_slice(vr.name.as_bytes());
+        }
 
         // Array element: `[k]` for an in-bounds constant (or a bare array name,
         // whose null index C renders as `0`), else `[ Index(idx, nel) ]`. Predefined
@@ -439,7 +453,10 @@ impl<'a> PutCtx<'a> {
         if let Some(sym) = sym {
             if sym.nel > 1 || sym.is_array {
                 match &vr.index {
-                    Some(ix) if self.const_in_bounds(ix, sym.nel) => {
+                    // terse (or a const-in-bounds / bare) index is plain `[idx]`; only
+                    // a non-terse variable index gets the `Index()` bound-check
+                    // (pangen2.c:3424-3444, the `terse || CONST<nel || !lft` branch).
+                    Some(ix) if self.terse || self.const_in_bounds(ix, sym.nel) => {
                         b.push(b'[');
                         self.expr(b, ix);
                         b.push(b']');
@@ -520,10 +537,16 @@ impl<'a> PutCtx<'a> {
                 b.extend_from_slice(b"spin_assert(");
                 self.expr(b, e);
                 b.extend_from_slice(b", \"");
-                // C renders the source-text arg with putstmnt in terse mode
-                // (pangen2.c:3282-3284 `terse=nocast=1`), which space-prefixes unary
-                // operators — unlike comwork (the settr `"txt"`/ltl-echo renderer).
-                crate::comment::comwork_assert_src(b, e);
+                // The source-text arg is the SAME putstmnt renderer as the executable
+                // above, under `terse = nocast = 1` (pangen2.c:3282-3284): plain names,
+                // no cast — but mtype→value, `enabled(II,…)`, `len`/probe, etc. render
+                // exactly as the executable (which comwork does NOT).
+                let (t, c) = (self.terse, self.nocast);
+                self.terse = true;
+                self.nocast = true;
+                self.expr(b, e);
+                self.terse = t;
+                self.nocast = c;
                 b.extend_from_slice(b"\", II, tt, t)");
             }
             // printf: `Printf("fmt", args...)`.
@@ -957,7 +980,7 @@ fn predef_kind(name: &str) -> Option<Predef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spin_ast::{BinOp, Program};
+    use spin_ast::{BinOp, Program, UnOp};
     use spin_flow::{ElNode, FlowGraph};
 
     fn parse(src: &str) -> Program {
@@ -1017,6 +1040,29 @@ mod tests {
         assert_eq!(
             out,
             "if (!((((int)((P0 *)_this)->state)==1)))\n\t\t\tcontinue"
+        );
+    }
+
+    #[test]
+    fn assert_source_text_is_putstmnt_terse() {
+        // `assert(!(state == 1))` with `state` a byte local. The executable arg uses
+        // the runtime prefix + `(int)` cast; the source-text arg is putstmnt under
+        // terse=nocast=1 — plain name, no cast — with the space-prefixed `!`. (comwork
+        // would render neither the cast-split nor, for mtype/enabled operands, the
+        // value/`II` forms — hence putstmnt-terse, not comwork.)
+        let out = render(P95_2, |c, bup, b| {
+            c.stmt(
+                b,
+                bup,
+                &Stmt::Assert(Box::new(Expr::Un(
+                    UnOp::Not,
+                    Box::new(eq(Expr::Var(var("state")), Expr::Const(1))),
+                ))),
+            )
+        });
+        assert_eq!(
+            out,
+            "spin_assert( !((((int)((P0 *)_this)->state)==1)), \" !((state==1))\", II, tt, t)"
         );
     }
 

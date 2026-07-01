@@ -25,15 +25,18 @@
 //!
 //! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP),
 //! channel-status guard expressions (`full`/`empty`/`len`), random/poll recv
-//! (`??`/`<…>`), rendezvous (`u_sync` boq handshake — note a rendezvous recv model
-//! still *emits*, its pan.t/pan.b matching while pan.m awaits the handshake), `unless`,
-//! and never-claims.
+//! (`??`/`<…>`), STRUCT-typed send/recv args (need C's parse-time field expansion —
+//! gated by [`seq_has_struct_chan_arg`]), `unless`, and never-claims.
+//!
+//! **Emit-but-diverge (NOT gated):** a rendezvous (`u_sync`) send/recv emits its async
+//! body, so its pan.t/pan.b match but its pan.m diverges (the boq handshake is a
+//! follow-up) — consistent with the per-file ratchet treatment of `ltl_gen`/`patterns`.
 
 use std::collections::HashMap;
 
-use spin_ast::{Expr, Program, Stmt, VarRef};
+use spin_ast::{Expr, Program, RecvArg, Stmt, VarRef};
 use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, D_ATOM, L_ATOM};
-use spin_sym::SymbolTable;
+use spin_sym::{SymbolTable, STRUCT};
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
@@ -55,6 +58,20 @@ pub fn emit_tables(
     let g = spin_flow::build(program);
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return None; // unsupported kind -> leave pan.t/m/b empty (no regression)
+    }
+    // A STRUCT-typed send/recv argument (`ch!structvar` / `ch?structvar`) must be
+    // *expanded* to one field per scalar leaf at parse time (C: `Expand_Ok`/`mk_explicit`,
+    // spin.y:588/structs.c:576) — `ch!foo` becomes `ch!foo.b,foo.i`. The parser does not
+    // yet do that expansion, so a struct arg would render with the wrong field count
+    // (`qsend`/`qrecv` arity, `q_flds`, `nr_bup`, undo). No renderer arm panics on it, so
+    // it is not caught by `node_supported`; gate it here (needs per-proctype symbol
+    // resolution). The only corpus models with struct channel fields (for_example,
+    // for_select_example) already bail on `for`/`select`, so this has zero ratchet effect
+    // today — it is the future-proof gate for when those land (Stage F).
+    for p in &g.procs {
+        if seq_has_struct_chan_arg(&g, syms, Some(&p.name), p.body) {
+            return None;
+        }
     }
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
@@ -175,10 +192,15 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Assert(e) => expr_supported(e),
         // channel send: the chan ref and each message arg must be renderable.
         Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
-        // channel recv (async, `val == 0`): store vars, const/eval *match* args, and
-        // the `_` sink — but no `??` random / poll (`val != 0`), whose `Q_has` and
-        // `XX` backup are a separate path. Rendezvous (`u_sync`) recv needs the boq
-        // handshake, gated at the model level (see [`emit_tables`]).
+        // channel recv (async `val == 0`, or the async body of a rendezvous recv):
+        // store vars, const/eval *match* args, and the `_` sink — but no `??` random /
+        // poll (`val != 0`), whose `Q_has`/`XX` backup is a separate path. NOTE this
+        // renders the ASYNC body only; a rendezvous (`u_sync`) recv additionally needs
+        // the boq handshake, which is not emitted — so a rendezvous model's pan.m
+        // diverges (its pan.t/pan.b still match). That is NOT gated here (the walker
+        // emits-but-diverges, like ltl_gen/patterns); the handshake is a follow-up.
+        // A STRUCT-typed arg IS gated, but at the model level in [`emit_tables`]
+        // (`seq_has_struct_chan_arg`) since it needs per-proctype symbol resolution.
         Stmt::Recv {
             chan,
             args,
@@ -1020,6 +1042,48 @@ fn child_seqs(node: &ElNode) -> Vec<SeqId> {
         ElNode::Seq { body, .. } => vec![*body],
         _ => Vec::new(),
     }
+}
+
+/// Does any `send`/`recv` in `seq` (recursively, through nested blocks and branch
+/// options) carry a STRUCT-typed argument? Such an argument needs C's parse-time struct
+/// expansion (one rarg per scalar leaf) that the parser does not yet do, so the walker
+/// must bail rather than emit a wrong field count. A send arg is `Expr::Var`, a recv arg
+/// `RecvArg::Var`; both resolve against the owning proctype's `ctx`.
+fn seq_has_struct_chan_arg(
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    seq: SeqId,
+) -> bool {
+    let is_struct = |vr: &VarRef| syms.resolve(ctx, vr).is_some_and(|r| r.type_code == STRUCT);
+    let s = g.seq(seq);
+    let last = s.last;
+    let mut cur = s.frst;
+    while let Some(eid) = cur {
+        let e = g.el(eid);
+        let hit = match &e.node {
+            ElNode::Stmt(Stmt::Send { args, .. }) => args
+                .iter()
+                .any(|a| matches!(a, Expr::Var(vr) if is_struct(vr))),
+            ElNode::Stmt(Stmt::Recv { args, .. }) => args
+                .iter()
+                .any(|a| matches!(a, RecvArg::Var(vr) if is_struct(vr))),
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+        for sub in child_seqs(&e.node) {
+            if seq_has_struct_chan_arg(g, syms, ctx, sub) {
+                return true;
+            }
+        }
+        if Some(eid) == last {
+            break;
+        }
+        cur = e.nxt;
+    }
+    false
 }
 
 /// The forward successor's element id when walking a merge chain toward `stopat`

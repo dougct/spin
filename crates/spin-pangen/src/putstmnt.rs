@@ -667,15 +667,19 @@ impl<'a> PutCtx<'a> {
         write!(b, ", {})", args.len()).unwrap();
     }
 
-    /// `case 'r'` (pangen2.c:2671), the corpus async / val==0 path: block while the
-    /// queue is empty, verify each const/eval *match* field against the queue front,
-    /// back up each store var (`bup.oval`), `qrecv` the fields (`fully`=1 only on the
-    /// last), `VAR_RANGES` log, then the `HAS_CODE` `%d?` echo. Handles const-match
-    /// (`ch?mtype`/`ch?N`), eval-match (`ch?eval(x)`), store vars, and the `_` sink;
-    /// random/poll (`val != 0`) and rendezvous (`u_sync`) are gated out by
-    /// [`crate::pant::stmt_supported`]/the corpus. Usertype (struct) message fields
-    /// advance C's field index by their leaf count — no corpus async recv exercises
-    /// them, so field index == arg index here (see the `i`-advance note).
+    /// `case 'r'` (pangen2.c:2671), the async / val==0 path: block while the queue is
+    /// empty, verify each const/eval *match* field against the queue front, back up each
+    /// store var (`bup.oval`), `qrecv` the fields (`fully`=1 only on the last),
+    /// `VAR_RANGES` log, then the `HAS_CODE` `%d?` echo. Handles const-match
+    /// (`ch?mtype`/`ch?N`), eval-match (`ch?eval(x)`), store vars, and the `_` sink.
+    /// NOT handled (gated / diverging): random/poll (`val != 0`, gated by
+    /// [`crate::pant::stmt_supported`]); the rendezvous boq handshake (a `u_sync` recv
+    /// emits this async body and so its pan.m diverges — not gated, emits-but-diverges);
+    /// and STRUCT-typed args, which C expands to one field per scalar leaf at parse time
+    /// so field index would advance by the leaf count — that expansion is unported and
+    /// gated at the model level ([`crate::pant`] `seq_has_struct_chan_arg`), so here every
+    /// arg is one field and field index == arg index. Usertype `eval((a,b))` comma-lists
+    /// are likewise absent (the same struct gate would need extending if they appeared).
     fn recv(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, chan: &VarRef, args: &[RecvArg]) {
         // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
         // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
@@ -728,7 +732,10 @@ impl<'a> PutCtx<'a> {
             }
             // backup each settable field (pangen2.c:2884-2909): a store var backs up
             // its old value; the `_` sink backs up the received value (it has nowhere
-            // to store it, so undo re-enqueues from the backup).
+            // to store it, so undo re-enqueues from the backup). C also `fatal()`s here
+            // on a double-entry recv (`q?x,x`, pangen2.c:2911-2925); that input-validation
+            // error is not ported (no corpus model is malformed that way, and it rejects
+            // rather than renders).
             for (i, a) in args.iter().enumerate() {
                 match a {
                     RecvArg::Var(v) if v.name == "_" => {

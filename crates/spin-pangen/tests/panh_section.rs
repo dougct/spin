@@ -21,19 +21,23 @@
 use std::fs;
 use std::path::Path;
 
-// H1-H4 prefix (unchanged by H5/H6). The 10 below diverge on a deferred flag:
-//   * 8 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS (proc@label in ltl).
-//   * 2 (priorities, rtos1): HAS_PRIORITY (multi-source count).
+// H1-H4 prefix (unchanged by H5/H6, and — being FlowGraph-only — independent of the
+// transition walk / receive rendering). The 9 below diverge on a deferred flag:
+//   * 7 (ex_3a, bakery, mobile1/2, petersonN, train, zune): REM_REFS (proc@label in ltl).
+//   * 1 (rtos1): HAS_PRIORITY (multi-source count).
 //   * 1 (leader_trace): EVENT_TRACE (trace/notrace support, 8.E17).
+// Floor 68->69: `priorities` joined the match set via the earlier has_priority work
+// (8.E9-era, commits 708853a/4904328), NOT the receive statement — the floor was stale.
 const FLOOR_H1H4: usize = 69;
 
 // H1-H5 prefix (truncated at the H5 boundary, so independent of H6a). Below the H1-H4
-// floor by the H5-specific divergers (a deeper prefix is stricter): the 10 above PLUS
+// floor by the H5-specific divergers (a deeper prefix is stricter): the 9 above PLUS
 // the pftp family (App.F.pftp, p337.pftp.ses, p123) — a pre-existing flow global-Seqno
 // off-by-one (`_nstates`/`maxseq`/`_endstate` differ; `minseq`/find_min MATCHES),
 // for/select state-count (for_select_example), and patterns (its `pc10` is
 // untranslatable, so its claim set is incomplete). The ltl claim models (diskhead,
-// ltl_example, leader, salesman, …) DO match. Ratchets up as the above are fixed.
+// ltl_example, leader, salesman, …) DO match. Floor 63->64 is the same `priorities`
+// has_priority gain (not recv). Ratchets up as the above are fixed.
 const FLOOR_H5: usize = 64;
 
 // H1-H6a prefix (truncated at the NCORE block end, so independent of H6b). H6a's

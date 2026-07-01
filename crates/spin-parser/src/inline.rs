@@ -236,11 +236,20 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
 fn subst_recv_arg(a: &mut RecvArg, map: &HashMap<String, Expr>) {
     match a {
         RecvArg::Var(vr) => {
-            // A bare param used as a receive binding may itself be an mtype
-            // argument, turning the bind into a const match.
+            // A bare param used as a receive binding is substituted textually in C
+            // and re-lexed as an rarg (spinlex.c ReDiRect + `rarg` grammar), so the
+            // ACTUAL argument's kind decides the rarg kind: an mtype/const actual is a
+            // const *match* (`ch?msg1` -> CONST-ismtyp), a variable actual is a store
+            // *binding* (`ch?x`), and anything else falls back to an eval match. The
+            // old code produced `Eval` unconditionally, which mis-rendered an mtype
+            // actual as `eval(msg1)` instead of a const match (the abp divergence).
             if vr.index.is_none() && vr.field.is_none() {
                 if let Some(rep) = map.get(&vr.name) {
-                    *a = RecvArg::Eval(Box::new(rep.clone()));
+                    *a = match rep {
+                        Expr::Mtype(_) | Expr::Const(_) => RecvArg::Const(Box::new(rep.clone())),
+                        Expr::Var(v) => RecvArg::Var(v.clone()),
+                        other => RecvArg::Eval(Box::new(other.clone())),
+                    };
                     return;
                 }
             }

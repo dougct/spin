@@ -114,7 +114,14 @@ pub struct Step {
     /// `if`/`do` join target (`nn(ZN,'.',ZN,ZN)`, flow.c:394) — is the next
     /// statement's HEAD line, so the flow builder reads this for join lookahead.
     pub head_line: u32,
-    /// Source file of the step's first token after cpp `# line` mapping.
+    /// Source file of the step's first (HEAD) token after cpp `# line` mapping.
+    /// Only a single file is tracked, so it serves as both the state file (paired
+    /// with `line`) and the head file (paired with `head_line`). C's `nn` sets a
+    /// node's `->ln`/`->fn` together, so the state's line+file always come from one
+    /// token; the two would diverge only if a single expr/assert's tokens straddled
+    /// a cpp `#line`/file boundary — impossible for any input SPIN's preprocessor
+    /// produces, and byte-exact across the corpus, so a separate `nn`/head file is
+    /// deliberately not tracked.
     pub file: Option<String>,
     pub kind: StepKind,
     /// For the FIRST step of an `if`/`do` option only: the option's `::` (SEP) marker

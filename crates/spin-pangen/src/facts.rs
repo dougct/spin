@@ -209,8 +209,12 @@ impl ModelFacts {
     fn scan_body(&mut self, body: &Sequence, countable: bool) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         seq_visit(body, &mut |e| match e {
-            // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). A
-            // bare `run` (priority 0) does not.
+            // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
+            // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
+            // value C also counts, "0 itself is allowed") is indistinguishable and not
+            // counted — a bounded gap: real priorities are 1..255 and no corpus model
+            // writes `priority 0`, so it has zero gate impact. A faithful fix would
+            // make the AST priority `Option<i64>`.
             Expr::Run { priority, .. } => {
                 run = true;
                 if *priority != 0 {
@@ -221,10 +225,15 @@ impl ModelFacts {
             Expr::Enabled(_) => en = true,
             // `get_priority(x)` -> `has_priority++` (spin.y:842).
             Expr::GetPriority(_) => prio += 1,
-            // a `_priority` reference -> `has_priority++` (spinlex.c:1848). (The
-            // SET_P statement, spin.y:680, also bumps it; its only corpus user is
-            // rtos1, which the walker gates out on `set_priority`, so it is counted
-            // once that statement's renderer lands.)
+            // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1848).
+            // KNOWN BOUNDED GAPS (all degenerate + unexercised, so zero gate impact —
+            // has_priority is only observed in a bailing model's ungated pan.h):
+            //   * an *lvalue* `_priority` (`_priority = e`, `_priority++`) is not
+            //     counted — the expr visitor surfaces rvalue `Expr::Var` but not an
+            //     assignment/incr target's base name.
+            //   * the SET_P statement (spin.y:680) is not counted (its only user,
+            //     rtos1, bails on `set_priority`).
+            // Both need a statement-level identifier pass / the set_priority renderer.
             Expr::Var(v) if v.name == "_priority" => prio += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
             // The `proc:var` remote-var form (REM_VARS) is absent in the corpus

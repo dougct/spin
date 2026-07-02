@@ -60,7 +60,7 @@
 | `pan.t` | **28/78** | leaf/merge/branch/assert + channel send/recv + p105.2/p108/p248 (`proc_is_safe` `g` flag) + atomic p97.1/p97.2/ex_5/priorities (8.E14 `put_sub`) |
 | `pan.m` | **26/78** | the pan.t set minus priorities/sat/wordcount (priorities needs `priority`-on-run; pan.t-only near-misses) |
 | `pan.b` | **27/78** | + sat.pml (backward moves match; pan.t/m diverge); atomic p97.1/p97.2/ex_5 match all three |
-| `pan.h` | 0/78 whole-file | **H1-H4 prefix 68/78** (`panh_section` gate); H5+ not emitted |
+| `pan.h` | 0/78 whole-file | **prefix tiers** (`panh_section` gate): H1-H4 **69/78**, H1-H5 **64/78**, H1-H6a **53/78**, H1-H6b **51/78** (P-structs). H8-H9 (`State`/Head*) ⬜; whole-file green at Stage H |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
 The 10 fully-matching models exercise `printf` (±args), `'c'` guards (incl. `run` and
@@ -118,8 +118,8 @@ matches; pan.t/m diverge).
 | A emit | 8.1a/b/c | ✅ ntimes, pan.p 78/78, transcription guard |
 | B gen.txt | 8.2 | ✅ empty path |
 | C pan.h | 8.3 / 8.3b (H1-H4) | ✅ preamble + feature flags (prefix 68/78) |
-| C pan.h | 8.4 (H5-H6) | ⬜ per-proctype `_nstatesN`/min/max/`_endstateN`, `T_ID`/`_T5`/`_T2` |
-| C pan.h | 8.5 (H7-H9) | ⬜ P-structs, state-vector, `Head*` templates |
+| C pan.h | 8.4 (H5-H6) | ✅ `_nstatesN`/min/max/`_endstateN` (`states`), `T_ID`/`_T5`/`_T2`/WS/SYNC/ASYNC/NCORE (`header_defs`); prefix H1-H5 64/78, H1-H6a 53/78 |
+| C pan.h | 8.5 (H7-H9) | 🟡 H7 P-structs done (`structs`: put_ptype/dolocal/typ2c/air/putunames + Pclaim/NCLAIMS; prefix H1-H6b 51/78); H8-H9 (`State` state-vector + Trans/trace types + `Head0`/`Header`/`Header0`/`Head1`) ⬜ — needs `doglobal` + Head templates |
 | D pan.c | 8.6 (C1-C6) | ✅ head (prefix 78/78) |
 | D pan.c | 8.7 (C7 Air/procname) | ⬜ resequenced after walker |
 | D pan.c | 8.8 (C9 src/reached) | ⬜ walker now produces `reached`/`putskip` inputs → ready to build |

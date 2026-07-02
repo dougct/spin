@@ -13,7 +13,10 @@ use std::path::Path;
 
 // Per-file ratchet floors. Raise each as its generation step lands; never lower.
 const FLOOR_PAN_C: usize = 0;
-const FLOOR_PAN_H: usize = 0;
+// pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
+// match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
+// structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).
+const FLOOR_PAN_H: usize = 28;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b

@@ -49,7 +49,8 @@ const FLOOR_C6: usize = 78;
 // of bailing, so their pan.c C7 source-map arrays (`src_ln`/`src_file`/reached) are now
 // emitted — matching for every model whose walk completes byte-exactly (async recv +
 // rendezvous recv, whose C7 topology is walk-driven and handshake-independent).
-const FLOOR_C7: usize = 52;
+// 52->60: lock the true actual (the floor had lagged the count).
+const FLOOR_C7: usize = 60;
 
 // C1-C8 prefix (full emitted pan.c, walked models only): adds the `code_lookup[]`
 // table + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (panc::code_lookup_and_air, file

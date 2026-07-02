@@ -139,7 +139,7 @@ matches; pan.t/m diverge).
 | E | 8.E12 LEN/FULL/EMPTY/… | 🟡 executable `q_len`/`q_full` forms ✅ (+hajek pan.m/b, ltl_example/cambridge pan.b); has_xu XUSAFE `q_R_check`/`q_S_check` prefix (8.E12b, `!terse && !TestOnly && has_xu`) ⬜ (emit-but-diverge on pan.m) |
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 builtins enabled/pc_value/get_priority/timeout/np_ ✅ tested (8.E13a); remote label `@label` ✅ C-literal decompose `EQ(RemotePc,RemoteLabelNum)` (8.E13b, +bakery/ex_3a/petersonN/zune); remote VAR `proc:var` `'p'` ⬜, SET_P ⬜ |
 | E | 8.E14 atomic/d_step | ✅ ATOMIC + NON_ATOMIC (`put_sub`, `Tt0`/`Tt1`, `typ_seq`/`scan_seq`/`mark_seq`) + d_step `putCode`/`put_dstep` — all 5 corpus atomic/d_step models byte-exact (p97.1/p97.2/ex_5/priorities/**life** t/m/b). No `unless` model in corpus (`put_escp` deferred); sort/pathfinder emit-but-diverge on XU/merger (separate steps) |
-| E | 8.E15 comment/comwork sweep | 🟡 comwork + printf/`'c'`/ASGN/run done; full sweep (`sr_mesg`/`symbolic` mtype names, chan) ⬜ |
+| E | 8.E15 comment/comwork sweep | 🟡 comwork renderer verified complete for the corpus (mtype-name sends match: leader/snoopy); inline-substituted mtype args render by NUMBER (C `ismtyp=0`, recursive over the actual) — closes abp pan.t+pan.m. No remaining corpus-driving comwork gap (remaining t=false near-misses are remote-claim/has_xu/merger, other steps) |
 | E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global` (remote refs gated until 8.E13) ⬜ |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |

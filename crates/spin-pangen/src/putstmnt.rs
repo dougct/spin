@@ -198,6 +198,15 @@ impl CaseBackup {
 }
 
 impl<'a> PutCtx<'a> {
+    /// The symbol table (for `comment_node`'s printm list-name resolution).
+    pub(crate) fn syms(&self) -> &SymbolTable {
+        self.syms
+    }
+    /// The current proctype context (`None` at global scope).
+    pub(crate) fn context(&self) -> Option<&str> {
+        self.ctx
+    }
+
     pub(crate) fn new(
         syms: &'a SymbolTable,
         pid: i32,
@@ -606,6 +615,22 @@ impl<'a> PutCtx<'a> {
                 for a in args {
                     b.extend_from_slice(b", ");
                     self.expr(b, a);
+                }
+                b.push(b')');
+            }
+            // printm: `[if(TstOnly)...] /* YY */ printm(<arg>, "<list>"|0)` (pangen2.c:3205).
+            // `self.expr` renders an mtype-constant arg as its number and a variable arg
+            // via `read_var` — exactly C's `ismtyp ? %d : putstmnt` split. The list name
+            // is the arg symbol's `mtype_name` (`, 0` when the arg is not an mtype).
+            Stmt::Printm(e) => {
+                if self.tst_only {
+                    b.extend_from_slice(b"if (TstOnly) return 1; /* T5 */\n\t\t");
+                }
+                b.extend_from_slice(b"/* YY */ printm(");
+                self.expr(b, e);
+                match crate::comment::printm_list_name(self.syms, self.ctx, e) {
+                    Some(list) => write!(b, ", \"{list}\"").unwrap(),
+                    None => b.extend_from_slice(b", 0"),
                 }
                 b.push(b')');
             }

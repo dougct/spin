@@ -9,6 +9,23 @@
 //! `(proc[idx]@label)`.
 
 use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, UnOp, VarRef};
+use spin_sym::SymbolTable;
+
+/// The mtype-list name of a `printm` argument (C `now->lft->sym->mtype_name->name`,
+/// pangen2.c:3207-3209 / pangen3.c:470-472): the declared `mtype:<list>` of a variable
+/// arg, or the list a bare mtype constant belongs to. `None` for a non-mtype arg — the
+/// caller then emits `, 0` instead of `, "<list>"`/`, '<list>'`.
+pub(crate) fn printm_list_name(
+    syms: &SymbolTable,
+    context: Option<&str>,
+    e: &Expr,
+) -> Option<String> {
+    match e {
+        Expr::Var(vr) => syms.resolve(context, vr).and_then(|ri| ri.mtype_name),
+        Expr::Mtype(name) => syms.mtypes.list_of(name).map(str::to_string),
+        _ => None,
+    }
+}
 
 /// How a bare variable name is rendered. `comwork` defaults to [`Plain`] (the
 /// name verbatim — the settr `"txt"` and ltl echo). `logval(...)` labels pass a

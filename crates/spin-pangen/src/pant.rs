@@ -192,6 +192,8 @@ fn stmt_supported(s: &Stmt) -> bool {
         // `i++`/`i--` are rendered as `i = (i ± 1)`.
         Stmt::Incr(v) | Stmt::Decr(v) => varref_supported(v),
         Stmt::Print { args, .. } => args.iter().all(expr_supported),
+        // printm renders its (mtype) expr as `printm(<arg>, "<list>"|0)`.
+        Stmt::Printm(e) => expr_supported(e),
         // assert renders its expr (`spin_assert(...)`).
         Stmt::Assert(e) => expr_supported(e),
         // channel send: the chan ref and each message arg must be renderable.
@@ -399,7 +401,7 @@ impl Walk<'_> {
         let glob = ctx.mark() as i32;
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
-        comment_node(&mut b.tt, &e.node); // "IF" / "DO"
+        comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // "IF" / "DO"
         b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
         self.blurb(&mut b.tt, eid); // pangen2.c:2032
 
@@ -420,7 +422,7 @@ impl Walk<'_> {
                 b.tt.extend_from_slice(b"\t    T->nxt\t= ");
             }
             b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
-            comment_node(&mut b.tt, &e.node); // same "IF"/"DO" comment
+            comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // same "IF"/"DO" comment
             b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
             self.blurb(&mut b.tt, eid); // pangen2.c:2066
         }
@@ -492,12 +494,12 @@ impl Walk<'_> {
         // the branch head (pangen2.c:1255). tpe = the inherited Tt0/Tt1.
         b.tt.extend_from_slice(format!("\tT = trans[ {tn}][{seqno}] = ").as_bytes());
         b.tt.extend_from_slice(format!("settr({global},{atom},0,0,0,\"").as_bytes());
-        comment_node(&mut b.tt, &e.node); // "ATOMIC" / "sub-sequence"
+        comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // "ATOMIC" / "sub-sequence"
         b.tt.extend_from_slice(format!("\", {iglob}, {tt0}, {tt1});\n").as_bytes());
         self.blurb(&mut b.tt, eid); // pangen2.c:1265
                                     // head edge 2 (to the first inner state a): tpe = TPE (ATOMIC) / Tt0,Tt1.
         b.tt.extend_from_slice(format!("\tT->nxt\t= settr({global},{atom},{a},0,0,\"").as_bytes());
-        comment_node(&mut b.tt, &e.node);
+        comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true);
         b.tt.extend_from_slice(format!("\", {iglob}, {e0}, {e1});\n").as_bytes());
         self.blurb(&mut b.tt, eid); // pangen2.c:1275/1279
 
@@ -731,7 +733,7 @@ impl Walk<'_> {
         // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
         // supported leaf kinds, so it reduces to has_global here.
         let glob = ctx.has_global(&e.node) as i32;
-        comment_node(&mut b.tt, &e.node);
+        comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true);
         b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
         // `if (Tt0 != 2) {Tt0,Tt1} else {Tpe(e->n)}` (pangen2.c put_el:1943): inside an
         // atomic the inherited TPE wins; at top level (Tt0=2) each leaf uses its own Tpe.
@@ -794,7 +796,7 @@ impl Walk<'_> {
             b.tt.extend_from_slice(
                 format!("\ttrans[{tn}][{}]\t= settr(0,0,0,0,0,\"", e.seqno).as_bytes(),
             );
-            comment_node(&mut b.tt, &e.node);
+            comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true);
             b.tt.extend_from_slice(b"\",0,0,0);\n");
             return None; // unreachable stub — caller returns
         }
@@ -817,7 +819,7 @@ impl Walk<'_> {
             .as_bytes(),
         );
         self.uniq += 1;
-        comment_node(&mut b.tm, &e.node);
+        comment_node(&mut b.tm, &e.node, ctx.syms(), ctx.context(), false);
         b.tm.extend_from_slice(
             format!(
                 "] ({}:{}:{nrbups} - {})\n\t\t",
@@ -848,7 +850,7 @@ impl Walk<'_> {
                 let fe = self.g.el(f);
                 let fm = self.merge.get(f);
                 b.tm.extend_from_slice(b"/* merge: ");
-                comment_node(&mut b.tm, &fe.node);
+                comment_node(&mut b.tm, &fe.node, ctx.syms(), ctx.context(), false);
                 b.tm.extend_from_slice(
                     format!("({}, {}, {ntarget}) */\n\t\t", fm.merge, fe.seqno).as_bytes(),
                 );
@@ -1292,8 +1294,17 @@ fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
 // human-readable `comment` side.
 
 /// `comment`/`comwork` for an element node (pangen3.c) — human-readable text for
-/// the settr `"txt"` field and the pan.m `// STATE` comment.
-fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
+/// the settr `"txt"` field and the pan.m `// STATE` comment. `syms`/`context` resolve
+/// the `printm` mtype-list name; `in_settr` is true for the settr `"txt"` (quotes the
+/// list with `'`) and false for the `// STATE` comment (quotes with `"`), matching C's
+/// `in_settr` global (pangen3.c:482-486).
+fn comment_node(
+    b: &mut Vec<u8>,
+    node: &ElNode,
+    syms: &SymbolTable,
+    context: Option<&str>,
+    in_settr: bool,
+) {
     match node {
         // printf: `printf('<fmt>',arg,...)` — the format with `"`->`'` and doubled
         // backslashes, then each argument terse, comma-joined (pangen3.c:448-467).
@@ -1385,6 +1396,23 @@ fn comment_node(b: &mut Vec<u8>, node: &ElNode) {
             b.extend_from_slice(b"assert(");
             crate::comment::comwork(b, e);
             b.push(b')');
+        }
+        // printm: `printm(<arg>, '<list>')` (settr) / `printm(<arg>, "<list>")` (STATE),
+        // or `printm(<arg>, 0)` for a non-mtype arg (pangen3.c:468-489). A bare mtype
+        // constant renders as its number (like putstmnt's ismtyp); a variable is terse.
+        ElNode::Stmt(Stmt::Printm(e)) => {
+            b.extend_from_slice(b"printm(");
+            if let Expr::Mtype(name) = e.as_ref() {
+                let v = syms.mtypes.value_of(name).unwrap_or(0);
+                b.extend_from_slice(v.to_string().as_bytes());
+            } else {
+                crate::comment::comwork(b, e);
+            }
+            match crate::comment::printm_list_name(syms, context, e) {
+                Some(list) if in_settr => b.extend_from_slice(format!(", '{list}')").as_bytes()),
+                Some(list) => b.extend_from_slice(format!(", \"{list}\")").as_bytes()),
+                None => b.extend_from_slice(b", 0)"),
+            }
         }
         ElNode::Stmt(Stmt::Else) => b.extend_from_slice(b"else"),
         // Branch / control elements (pangen3.c:517-527).
@@ -1543,7 +1571,7 @@ mod tests {
 
     fn comment(node: &ElNode) -> String {
         let mut b = Vec::new();
-        comment_node(&mut b, node);
+        comment_node(&mut b, node, &SymbolTable::default(), None, false);
         String::from_utf8(b).unwrap()
     }
 
@@ -1592,12 +1620,47 @@ mod tests {
         assert_eq!(comment(&ElNode::Stmt(p)), "printf('val %d',x)");
     }
 
-    // C1/C6: the gate must reject statements the renderer cannot handle, or the
+    // 8.E6: printm carries the arg's mtype-list name — `'list'` in the settr `"txt"`,
+    // `"list"` in the `// STATE` comment (C `in_settr`), and `, 0` for a non-mtype arg.
+    #[test]
+    fn comment_printm_list_name_and_settr_quotes() {
+        use spin_ast::Vis;
+        let mk = |name: &str, mt: Option<&str>| spin_sym::Symbol {
+            name: name.into(),
+            type_code: if mt.is_some() {
+                spin_sym::MTYPE
+            } else {
+                spin_sym::BYTE
+            },
+            nbits: 0,
+            nel: 1,
+            is_array: false,
+            context: None,
+            user_type: None,
+            mtype_name: mt.map(str::to_string),
+            vis: Vis::None,
+            nid: 0,
+        };
+        let mut syms = SymbolTable::new();
+        syms.syms.push(mk("x", Some("colors"))); // mtype:colors x
+        syms.syms.push(mk("y", None)); // plain byte y
+        let render = |v: &str, in_settr: bool| {
+            let mut b = Vec::new();
+            let node = ElNode::Stmt(Stmt::Printm(Box::new(Expr::Var(VarRef::scalar(v)))));
+            comment_node(&mut b, &node, &syms, None, in_settr);
+            String::from_utf8(b).unwrap()
+        };
+        assert_eq!(render("x", true), "printm(x, 'colors')"); // settr "txt"
+        assert_eq!(render("x", false), "printm(x, \"colors\")"); // // STATE
+        assert_eq!(render("y", true), "printm(y, 0)"); // non-mtype -> 0
+    }
+
+    // C6: the gate must reject statements the renderer cannot handle, or the
     // walker would panic (`unreachable!`) over the whole corpus.
     #[test]
-    fn gate_rejects_printm_and_unsupported_index() {
-        // C1: printm has no renderer arm.
-        assert!(!node_supported(&ElNode::Stmt(Stmt::Printm(Box::new(
+    fn gate_admits_printm_rejects_unsupported_index() {
+        // 8.E6: printm is now supported (renders `printm(<arg>, "<list>"|0)`).
+        assert!(node_supported(&ElNode::Stmt(Stmt::Printm(Box::new(
             Expr::Const(1)
         )))));
         // C6: an array index that is a still-unrenderable channel op (a poll `q?[..]`)

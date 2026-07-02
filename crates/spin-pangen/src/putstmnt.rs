@@ -723,6 +723,17 @@ impl<'a> PutCtx<'a> {
                 }
                 b.push(b')');
             }
+            // set_priority(a, b) (pangen2.c:2487, the default `!old_priority_rules`
+            // path): a TstOnly early-return then the runtime call. The `if (TstOnly)`
+            // is unconditional here (unlike the has_priority/has_enabled-gated forms) —
+            // C emits it for every SET_P.
+            Stmt::SetPriority(lhs, rhs) => {
+                b.extend_from_slice(b"if (TstOnly) return 1; /* T30 */\n\t\tset_priority(");
+                self.expr(b, lhs);
+                b.extend_from_slice(b", ");
+                self.expr(b, rhs);
+                b.push(b')');
+            }
             // Other leaf kinds (send/recv, goto, assert, …) reach the executable
             // path only with their own stages; until then the walker bails.
             _ => unreachable!("putstmnt: stmt kind not yet supported (walker should bail): {s:?}"),
@@ -1166,6 +1177,13 @@ impl<'a> PutCtx<'a> {
             // 'c' guard / assert: `check_proc(lft)` — emit a `delproc`/`p_restor` for
             // any `run`/`@` the expression contains (pangen4.c:170/191).
             Stmt::Expr(e) | Stmt::Assert(e) => self.check_proc(b, e),
+            // set_priority undo (pangen4.c:158): restore the target proc's priority from
+            // the packed `o_priority` (high byte = pid, low byte = old value).
+            Stmt::SetPriority(..) => {
+                b.extend_from_slice(
+                    b"((P0 *)pptr((trpt->o_priority >> 8)))->_priority = trpt->o_priority & 255",
+                );
+            }
             _ => {}
         }
     }

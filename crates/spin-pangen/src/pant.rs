@@ -228,8 +228,10 @@ fn stmt_supported(s: &Stmt) -> bool {
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
         // to `ElNode::Goto`, so they don't appear here.)
         Stmt::Else => true,
-        // `printm`, assert, send/recv, set_priority, … have no renderer arm yet;
-        // admitting one would panic the walker (C1). Gate them out.
+        // `set_priority(a, b)` (8.E9, C's SET_P): both args must be renderable.
+        Stmt::SetPriority(a, b) => expr_supported(a) && expr_supported(b),
+        // Other leaf kinds (send/recv, …) have no renderer arm yet; admitting one
+        // would panic the walker (C1). Gate them out.
         _ => false,
     }
 }
@@ -1471,6 +1473,14 @@ fn comment_node(
             b.extend_from_slice(label.as_bytes());
         }
         ElNode::Stop => b.extend_from_slice(b"-end-"),
+        // set_priority(a, b) source form (pangen3.c:406), both args terse.
+        ElNode::Stmt(Stmt::SetPriority(a, bexpr)) => {
+            b.extend_from_slice(b"set_priority(");
+            crate::comment::comwork(b, a);
+            b.extend_from_slice(b", ");
+            crate::comment::comwork(b, bexpr);
+            b.push(b')');
+        }
         _ => {}
     }
 }
@@ -1509,13 +1519,15 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
-        // ASGN/incr/decr restore the old value; send -> `unsend`, recv -> `unrecv`.
+        // ASGN/incr/decr restore the old value; send -> `unsend`, recv -> `unrecv`;
+        // set_priority -> restore the target's priority from `o_priority`.
         ElNode::Stmt(
             Stmt::Assign(..)
             | Stmt::Incr(_)
             | Stmt::Decr(_)
             | Stmt::Send { .. }
-            | Stmt::Recv { .. },
+            | Stmt::Recv { .. }
+            | Stmt::SetPriority(..),
         ) => true,
         ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
         ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
@@ -1936,6 +1948,33 @@ mod tests {
         assert!(
             m.contains("qrecv(now.c, 0, 0, 0) == 2"),
             "ltl poll mtype arg must render the qrecv match:\n{m}"
+        );
+    }
+
+    // 8.E9: `set_priority(a, b)` is C's SET_P node. pan.m: `if (TstOnly) return 1;
+    // /* T30 */` + `set_priority(a, b)` (pangen2.c:2487, always under the default new
+    // priority rules). pan.t comment: `set_priority(a, b)` (pangen3.c:406). pan.b undo:
+    // the fixed `((P0 *)pptr((trpt->o_priority >> 8)))->_priority = trpt->o_priority &
+    // 255` (pangen4.c:158).
+    #[test]
+    fn set_priority_renders_all_three() {
+        let src = "byte cnt;\n\
+                   active proctype p() priority 5 { set_priority(0, 8); cnt++ }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        let bb = String::from_utf8(pan.pan_b).unwrap();
+        assert!(
+            m.contains("if (TstOnly) return 1; /* T30 */\n\t\tset_priority(0, 8);"),
+            "set_priority pan.m:\n{m}"
+        );
+        assert!(t.contains("set_priority(0, 8)"), "set_priority pan.t:\n{t}");
+        assert!(
+            bb.contains(
+                "((P0 *)pptr((trpt->o_priority >> 8)))->_priority = trpt->o_priority & 255"
+            ),
+            "set_priority pan.b:\n{bb}"
         );
     }
 

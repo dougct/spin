@@ -316,6 +316,9 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &S
             });
             glob || (xu & (XR | XX)) != XR
         }
+        // SET_P (pangen2.c:2321: `case SET_P: return 1`): unconditionally global (it
+        // writes another process's priority).
+        Stmt::SetPriority(..) => true,
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,

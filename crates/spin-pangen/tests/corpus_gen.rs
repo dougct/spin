@@ -117,7 +117,8 @@ const FLOOR_PAN_M: usize = 40;
 // reference `proc[i]@label`, decomposed to `proc[i]._p==<seqno>`; their undo (pan.b)
 // now matches (bakery's pan.t too). pan.m of these still diverges elsewhere, so no
 // pan.m floor bump. (train/mobile1/mobile2/p123 still bail on other features.)
-const FLOOR_PAN_B: usize = 60;
+// 60->61: 8.E6 printm lets test_mtype walk; its pan.b is byte-exact (pan.t/m near-miss).
+const FLOOR_PAN_B: usize = 61;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

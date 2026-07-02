@@ -45,13 +45,15 @@ const FLOOR_H5: usize = 64;
 // supports can match; of those, the count and `T_ID`/`SYNC`/`ASYNC` must also agree.
 // 36->53 with the async receive statement (8.E12): every newly-walked recv model (async
 // AND rendezvous — H6a is walk-count-driven, handshake-independent) now emits H6a.
-const FLOOR_H6A: usize = 53;
+// 53->56: lock the true actual (the floor had lagged the count).
+const FLOOR_H6A: usize = 56;
 
 // H1-H6b prefix (truncated at the Head0 boundary, so independent of H8-H9). With
 // `typ2c`/`dolocal` local rendering + `putunames`, most walked H6a matches also render
 // their full P-struct section; slightly below H6a (51 vs 53) where a struct-local
 // render still diverges. Rises with the H6a floor.
-const FLOOR_H6B: usize = 51;
+// 51->54: lock the true actual (the floor had lagged the count).
+const FLOOR_H6B: usize = 54;
 
 // H1-H9 prefix (full emitted pan.h, walked models only). Adds the state-vector block
 // (`state_vector`: Head0/Header/Header0/Head1 templates, `#define StackSize`, the

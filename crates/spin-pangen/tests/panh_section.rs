@@ -58,13 +58,13 @@ const FLOOR_H6B: usize = 54;
 // H1-H9 prefix (full emitted pan.h, walked models only). Adds the state-vector block
 // (`state_vector`: Head0/Header/Header0/Head1 templates, `#define StackSize`, the
 // global `State` members via `doglobal`, the sv[] area, `} State;`, TRIX_v6,
-// `#define HAS_TRACK 0`, hidden globals). Below H6b (54→48) by exactly the six models
-// with a **dead global** (a scalar/array read only in `printf`, or never): C's
-// `chanaccess`/`deadvar` auto-hide (sym.c:661-693) moves it from `State` to
-// `/* hidden variable: */`, but the `hidden&128` read-analysis feeding it is not yet
-// ported (a separate step). The six: ex_6, wordcount, pathfinder, ltl_example,
-// priorities, werkplaats. Whole-file pan.h stays gated until Stage H (H10-H12).
-const FLOOR_H9: usize = 48;
+// `#define HAS_TRACK 0`, hidden globals). **Equals H6b (54)**: the state-vector block
+// is byte-exact for every model that reaches it. `doglobal`/`dohidden` consult the
+// dead-variable auto-hide set (`globals::hidden_globals`, C's `chanaccess`/`deadvar`)
+// so a write-only/print-only global is demoted to `/* hidden variable: */`, matching
+// `putstmnt`'s `now.`-prefix rule. Remaining pan.h misses diverge EARLIER (REM_REFS,
+// event-trace, pftp, patterns), not in H8-H9. Whole-file pan.h waits on Stage H.
+const FLOOR_H9: usize = 54;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 // End of H5: the last `extern S_F_MAP src_fileN[]` is `src_file0` (reverse loop ends at

@@ -348,14 +348,13 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable) {
 /// the hidden globals (`dohidden`). The c_code/c_track helpers (`c_add_stack`/
 /// `c_add_sv`) are no-ops on the corpus (plan D8: 0 c_code models).
 ///
-/// GAP (documented): `doglobal`/`dohidden` are faithful, but they consume `vis`, and
-/// the **dead-variable auto-hide** C runs before codegen (`chanaccess`/`deadvar`,
-/// sym.c:661-693 — a global scalar/array read only in `printf`, or never, becomes
-/// `hidden`) is not yet ported. Six corpus models (ex_6, wordcount, pathfinder,
-/// ltl_example, priorities, werkplaats) therefore keep a dead global in `State` here
-/// instead of moving it to `dohidden`. That `hidden&128` read-analysis is a separate
-/// step (it also suppresses the `now.` prefix in pan.m for the hidden var).
-pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable) {
+/// `hidden` is the auto-hidden GLOBAL-name set from `globals::hidden_globals` (C's
+/// `chanaccess`/`deadvar`, sym.c:661-693: a global scalar/array read only in `printf`,
+/// or never, is demoted out of the state vector). A global is a `State` member iff it
+/// is neither explicitly `hidden` (`vis`) nor auto-hidden — the SAME predicate
+/// `putstmnt` uses for the `now.` prefix (`putstmnt.rs`: `vis==Hidden || is_hidden`),
+/// so pan.h and pan.m agree. Auto-hidden globals move to `dohidden` instead.
+pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
     // Head0/Header templates via C's `ntimes(fd_th, 0, 1, …)` (pangen1.c:194-198).
     ntimes(b, 0, 1, HEAD0);
     ntimes(b, 0, 1, HEADER);
@@ -367,7 +366,7 @@ pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable) {
     ntimes(b, 0, 1, HEAD1);
 
     // doglobal("", PUTV) (pangen1.c:210-211): global variables as `State` members.
-    doglobal(b, syms);
+    doglobal(b, syms, hidden);
 
     // c_add_sv (pangen1.c:213): no c_added/c_tracked in the corpus → emits nothing,
     // returns hastrack = 0.
@@ -402,7 +401,7 @@ pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable) {
     b.extend_from_slice(b"#define HAS_TRACK\t0\n");
 
     // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK.
-    dohidden(b, syms);
+    dohidden(b, syms, hidden);
 }
 
 /// `Types[]` (pangen1.c:41) — the type-group emission order shared by `doglobal`,
@@ -414,30 +413,44 @@ const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
 /// (unlike `dolocal`). Each is rendered by the shared `typ2c`; the running
 /// `nbits`/`lstset` are scratch here (the `State` struct carries no `Air` padding).
 /// Hidden globals are skipped (C `do_var` PUTV breaks on `hidden&1`); they go to
-/// `dohidden`. `syms.globals()` already drops mtype constants, proctype names, and
+/// `dohidden`. `hidden&1` is both explicit (`vis == Hidden`) and auto-hidden
+/// (`hidden` set). `syms.globals()` already drops mtype constants, proctype names, and
 /// `typedef` definitions, matching C's `!owner`/`!ismtype` guards.
-fn doglobal(b: &mut Vec<u8>, syms: &SymbolTable) {
+fn doglobal(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
     let (mut nbits, mut lstset) = (0, None);
     for &tc in &TYPES {
         for s in syms.globals() {
-            if s.type_code == tc && s.vis != Vis::Hidden {
+            if s.type_code == tc && !is_hidden(s, hidden) {
                 typ2c(b, &Member::from(s), &mut nbits, &mut lstset);
             }
         }
     }
 }
 
+/// `hidden&1`: a global demoted out of the state vector — either declared `hidden`
+/// (`vis`) or auto-hidden by the dead-variable analysis. Matches `putstmnt`'s prefix
+/// predicate so `State` membership and the `now.` prefix never disagree.
+fn is_hidden(s: &Symbol, hidden: &HashSet<String>) -> bool {
+    s.vis == Vis::Hidden || hidden.contains(&s.name)
+}
+
 /// `dohidden` (pangen1.c:863-880): hidden globals (`hidden&1`), in `Types[]` order,
 /// each as `/* hidden variable: */` immediately followed by its `typ2c` member (no
 /// newline between). C fatals on a hidden channel/local; the corpus never triggers
 /// that, so it is left to the byte-exact gate rather than reproduced here.
-fn dohidden(b: &mut Vec<u8>, syms: &SymbolTable) {
+fn dohidden(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
     let (mut nbits, mut lstset) = (0, None);
     for &tc in &TYPES {
         for s in syms.globals() {
-            if s.type_code == tc && s.vis == Vis::Hidden {
+            if s.type_code == tc && is_hidden(s, hidden) {
                 b.extend_from_slice(b"/* hidden variable: */");
-                typ2c(b, &Member::from(s), &mut nbits, &mut lstset);
+                // Every var here has `hidden&1` set (explicit or auto-hidden), so
+                // typ2c must take its hidden branch: a hidden UNSIGNED/BIT-scalar
+                // renders as `uchar name`, not `unsigned name : N` (pangen1.c:1281).
+                // `Member::from` only sees the explicit `vis` keyword, so force it.
+                let mut m = Member::from(s);
+                m.hidden = true;
+                typ2c(b, &m, &mut nbits, &mut lstset);
             }
         }
     }
@@ -813,7 +826,7 @@ mod tests {
         let expected = &golden[s..e];
 
         let mut b = Vec::new();
-        state_vector(&mut b, &SymbolTable::new());
+        state_vector(&mut b, &SymbolTable::new(), &HashSet::new());
         assert_eq!(
             String::from_utf8_lossy(&b),
             String::from_utf8_lossy(expected)
@@ -847,7 +860,7 @@ mod tests {
         syms.syms.push(g("x", 1, false)); // `byte x` declared second
 
         let mut b = Vec::new();
-        state_vector(&mut b, &syms);
+        state_vector(&mut b, &syms, &HashSet::new());
         let s = String::from_utf8(b).unwrap();
         let ai = s.find("uchar arr[3];").expect("array global member");
         let xi = s.find("uchar x;").expect("scalar global member");

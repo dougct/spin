@@ -143,7 +143,10 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // pan.h H8-H9 — the state-vector block: Head0/Header/Header0/Head1 templates,
         // `#define StackSize`, the global `State` members (`doglobal`), the sv[] area,
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
-        panh::state_vector(&mut bufs.th, &syms);
+        // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
+        // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
+        let hidden = globals::hidden_globals(&lowered, &syms);
+        panh::state_vector(&mut bufs.th, &syms, &hidden);
     }
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models

@@ -381,8 +381,9 @@ fn is_scalar(type_code: i32) -> bool {
 /// assignment/incr/decr *target* base (only its index is read), and NOT a
 /// `print`/`printm` argument (realread=0 / direct varref). The corpus always meets
 /// C's other preconditions (`deadvar` on, `!separate`, `!has_code`), so no flag is
-/// threaded for them here.
-fn hidden_globals(prog: &Program, syms: &SymbolTable) -> HashSet<String> {
+/// threaded for them here. Also used by `panh::state_vector` so pan.h's `State`
+/// membership agrees with `putstmnt`'s `now.`-prefix suppression.
+pub(crate) fn hidden_globals(prog: &Program, syms: &SymbolTable) -> HashSet<String> {
     let mut reads: HashSet<String> = HashSet::new();
     for u in &prog.0 {
         match u {

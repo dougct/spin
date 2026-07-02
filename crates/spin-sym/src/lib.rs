@@ -19,7 +19,9 @@ mod types;
 pub use structs::*;
 pub use types::*;
 
-use spin_ast::{Decl, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarDecl, VarRef, Vis};
+use spin_ast::{
+    Decl, Expr, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarDecl, VarRef, Vis,
+};
 
 /// A symbol-table entry — a faithful subset of C's `Symbol` (`spin.h:53`).
 ///
@@ -210,16 +212,17 @@ pub(crate) fn type_code_of(ts: &TypeSpec) -> (i32, Option<String>) {
     }
 }
 
-/// The `mtype` list name carried by a type spec, if it is an `mtype` type
-/// (`mtype` → the default list, `mtype:foo` → `foo`). Shared by both symbol and
-/// struct-field lowering so the `_unnamed_` default lives in one place (R4/N1).
+/// The `mtype` list name carried by a *declaration* type spec: `mtype:foo` → `foo`,
+/// but a **bare `mtype`** → `None` (C `sym->mtype_name = 0` at declaration, sym.c:261).
+/// A bare-mtype variable only acquires a list name when an mtype *constant* is later
+/// assigned to it (the back-fill in [`build`], mesg.c:806-818) — NOT at declaration.
+/// Shared by both symbol and struct-field lowering.
 pub(crate) fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
     match ts {
-        TypeSpec::Builtin { code, subtype } if *code == MTYPE => Some(
-            subtype
-                .clone()
-                .unwrap_or_else(|| MtypeTable::UNNAMED.to_string()),
-        ),
+        TypeSpec::Builtin {
+            code,
+            subtype: Some(s),
+        } if *code == MTYPE => Some(s.clone()),
         _ => None,
     }
 }
@@ -406,11 +409,92 @@ pub fn build(prog: &Program) -> SymbolTable {
             s.nid = nid;
         }
     }
+
+    // mtype back-fill (mesg.c:806-818): a bare `mtype x` starts with `mtype_name=None`;
+    // assigning it an mtype CONSTANT gives it the constant's list (`which_mtype`). Only
+    // an `x = <const>` assignment back-fills — run args / recv stores do NOT (C gates on
+    // the rhs `ismtyp`). First assignment wins (C only sets when `!mtype_name`).
+    let mut backfill: Vec<(String, String, String)> = Vec::new(); // (context, var, list)
+    for unit in &prog.0 {
+        match unit {
+            Unit::Proc(p) => collect_mtype_asgn(&mut backfill, &p.name, &p.body, &table.mtypes),
+            Unit::Init(i) => collect_mtype_asgn(&mut backfill, ":init:", &i.body, &table.mtypes),
+            Unit::Never(n) => collect_mtype_asgn(&mut backfill, &n.name, &n.body, &table.mtypes),
+            _ => {}
+        }
+    }
+    for (ctx, var, list) in backfill {
+        // Resolve like `lookup`: a local (context == ctx) shadows a global (None).
+        let idx = syms
+            .iter()
+            .position(|s| {
+                s.type_code == MTYPE && s.name == var && s.context.as_deref() == Some(&*ctx)
+            })
+            .or_else(|| {
+                syms.iter()
+                    .position(|s| s.type_code == MTYPE && s.name == var && s.context.is_none())
+            });
+        if let Some(i) = idx {
+            if syms[i].mtype_name.is_none() {
+                syms[i].mtype_name = Some(list);
+            }
+        }
+    }
+
     for s in syms {
         table.insert(s);
     }
 
     table
+}
+
+/// Collect `x = <mtype-constant>` assignments (mesg.c:806) as `(context, var, list)` —
+/// the mtype back-fill inputs. Recurses into nested sequences like [`collect_locals`].
+fn collect_mtype_asgn(
+    out: &mut Vec<(String, String, String)>,
+    context: &str,
+    seq: &Sequence,
+    mtypes: &MtypeTable,
+) {
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            stmt_mtype_asgn(out, context, s, mtypes);
+        }
+    }
+}
+
+fn stmt_mtype_asgn(
+    out: &mut Vec<(String, String, String)>,
+    context: &str,
+    s: &Stmt,
+    mtypes: &MtypeTable,
+) {
+    match s {
+        Stmt::Assign(lhs, rhs) => {
+            if let Expr::Mtype(c) = rhs.as_ref() {
+                if let Some(list) = mtypes.list_of(c) {
+                    out.push((context.to_string(), lhs.name.clone(), list.to_string()));
+                }
+            }
+        }
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            for o in opts {
+                collect_mtype_asgn(out, context, o, mtypes);
+            }
+        }
+        Stmt::Atomic(b, _, _)
+        | Stmt::DStep(b, _, _)
+        | Stmt::Block(b, _, _)
+        | Stmt::For { body: b, .. } => collect_mtype_asgn(out, context, b, mtypes),
+        Stmt::Unless { body, escape } => {
+            stmt_mtype_asgn(out, context, body, mtypes);
+            stmt_mtype_asgn(out, context, escape, mtypes);
+        }
+        Stmt::Label {
+            body: Some(inner), ..
+        } => stmt_mtype_asgn(out, context, inner, mtypes),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -643,11 +727,29 @@ mod tests {
     }
 
     #[test]
-    fn mtype_typed_variable_records_list() {
+    fn bare_mtype_var_none_until_const_assigned() {
+        // C sym.c:261: a bare `mtype x` has mtype_name NULL at declaration; only an
+        // `x = <mtype-const>` assignment back-fills it (mesg.c:806-818).
+        // Never assigned -> None.
         let t = table_for("mtype = { a, b }\nmtype x;\ninit { skip }\n");
         let x = t.lookup(None, "x").unwrap();
         assert_eq!(x.type_code, MTYPE);
-        assert_eq!(x.mtype_name.as_deref(), Some("_unnamed_"));
+        assert_eq!(x.mtype_name, None);
+        // Assigned an mtype constant -> the constant's list (the unnamed default here).
+        let t = table_for("mtype = { a, b }\nmtype x;\ninit { x = a }\n");
+        assert_eq!(
+            t.lookup(None, "x").unwrap().mtype_name.as_deref(),
+            Some("_unnamed_")
+        );
+    }
+
+    #[test]
+    fn named_mtype_var_records_its_list_at_declaration() {
+        let t = table_for("mtype:foo = { a, b }\nmtype:foo y;\ninit { skip }\n");
+        assert_eq!(
+            t.lookup(None, "y").unwrap().mtype_name.as_deref(),
+            Some("foo")
+        );
     }
 
     #[test]

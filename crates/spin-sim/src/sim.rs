@@ -1861,10 +1861,13 @@ impl<'a> Sim<'a> {
     /// Render a stored value: an mtype value as its name, else the number.
     fn value_text(&self, type_code: i32, mtype_name: Option<&str>, v: i32) -> String {
         if type_code == spin_sym::MTYPE {
-            if let Some(list) = mtype_name {
-                if let Some(n) = self.sym.mtypes.name_of(list, v) {
-                    return n.to_string();
-                }
+            // A bare-mtype field/var carries no declared list (`mtype_name == None`,
+            // C `sym->mtype_name == 0`); rendering its value still resolves via the
+            // default (unnamed) list, as C's `symbolic` does. A `mtype:foo` field uses
+            // its declared list `foo`.
+            let list = mtype_name.unwrap_or(spin_sym::MtypeTable::UNNAMED);
+            if let Some(n) = self.sym.mtypes.name_of(list, v) {
+                return n.to_string();
             }
         }
         v.to_string()

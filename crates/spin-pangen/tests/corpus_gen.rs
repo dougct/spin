@@ -107,7 +107,10 @@ const FLOOR_PAN_T: usize = 54;
 // models whose only pan.m divergence was the handshake: p101/p105.1/p117/
 // eratosthenes/ex_2 (pure, u_async==0) and calculator/p347.pftp.ses5 (mixed,
 // u_async>0). Async-only models are byte-identical (the handshake is u_sync-gated).
-const FLOOR_PAN_M: usize = 48;
+// 48->50: the channel poll expression (8.E11, C's 'R' node pangen2.c:3039) closes
+// pan.m for p329/p330 — their `p327.upper.h` guards `r_state==N && flow_to_ses[1]?[c]`
+// were the last bail. Both are pure-async, so the IF branch (no not_RV/xu prefix) fires.
+const FLOOR_PAN_M: usize = 50;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
@@ -125,7 +128,11 @@ const FLOOR_PAN_M: usize = 48;
 // now matches (bakery's pan.t too). pan.m of these still diverges elsewhere, so no
 // pan.m floor bump. (train/mobile1/mobile2/p123 still bail on other features.)
 // 60->61: 8.E6 printm lets test_mtype walk; its pan.b is byte-exact (pan.t/m near-miss).
-const FLOOR_PAN_B: usize = 61;
+// 61->67: the channel poll expression (8.E11) lets the poll-bearing models walk; their
+// undo (pan.b: a poll is side-effect-free -> `;`) matches even where pan.m still
+// diverges. Closes p329/p330 (also pan.m), and mobile1/mobile2/p123/pftp (pan.b only —
+// their pan.m still needs never-claim reporting / remote-var).
+const FLOOR_PAN_B: usize = 67;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

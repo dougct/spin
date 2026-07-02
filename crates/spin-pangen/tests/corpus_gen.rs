@@ -100,7 +100,8 @@ const FLOOR_PAN_T: usize = 54;
 // 39->40: inline-substituted mtype args render by NUMBER (8.E15) — the pan.m
 // `//STATE` comment uses the same source text as the settr, so abp's pan.m closes
 // alongside its pan.t (its executable body already numbered mtypes).
-const FLOOR_PAN_M: usize = 40;
+// 40->41: 8.E12b has_xu XUSAFE q_R_check/q_S_check prefix closes sort's pan.m.
+const FLOOR_PAN_M: usize = 41;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

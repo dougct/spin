@@ -110,7 +110,11 @@ const FLOOR_PAN_T: usize = 54;
 // 48->50: the channel poll expression (8.E11, C's 'R' node pangen2.c:3039) closes
 // pan.m for p329/p330 — their `p327.upper.h` guards `r_state==N && flow_to_ses[1]?[c]`
 // were the last bail. Both are pure-async, so the IF branch (no not_RV/xu prefix) fires.
-const FLOOR_PAN_M: usize = 50;
+// 50->59: the never-claim per-state reporting block (pangen2.c:1757-1780) + the
+// IfNotBlocked suppression for claim states (pangen2.c:1741). Closes pan.m for the
+// claim-bearing walked models whose only divergence was that block: ex_6,
+// ltl_always_eventually, ltl_example, p123, petersonN, salesman1/2, werkplaats, zune.
+const FLOOR_PAN_M: usize = 59;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

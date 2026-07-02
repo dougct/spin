@@ -130,7 +130,7 @@ matches; pan.t/m diverge).
 | E | 8.E3 ASGN + undo | ✅ |
 | E | 8.E4 `'c'` / ELSE | ✅ `'c'` (incl. `(1)` skip-true), ELSE (generic case 2 — C4 done) |
 | E | 8.E5 ASSERT | ✅ `spin_assert(<exec>, "<terse>", II, tt, t)` (+6 models) |
-| E | 8.E6 PRINT / PRINTM | 🟡 PRINT (±args) ✅; PRINTM gated out (C1) |
+| E | 8.E6 PRINT / PRINTM | ✅ PRINT (±args) + PRINTM (`/* YY */ printm(<arg>, "<list>"\|0)`; settr/STATE txt with in_settr `'`/`"`; list = arg symbol's mtype_name). test_mtype now walks → pan.b 60→61 (pan.t/m near-miss: recv mtype fields/tpe) |
 | E | 8.E7 `.`/BREAK/GOTO/`@` | ✅ `@`, `.`(`.(goto)`), `do` break-target (`ElNode::Break`), `goto`/`break` (generic case 1 via `huntele`) |
 | E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) still ⬜ |
 | E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |

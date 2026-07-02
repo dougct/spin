@@ -21,12 +21,15 @@
 //! [`Walk::put_seq`] + multi-edge [`Walk::put_branch`] + `huntele` + `DONE`);
 //! **async channel send** (`ch!val` → `q_full`/`qsend`/`unsend`) and the **full async
 //! receive** (`ch?…` → `q_len`/`qrecv`/`unrecv`: store vars, const/eval *match* fields,
-//! and the `_` sink); and **atomic / `{…}` blocks** ([`Walk::put_sub`]).
+//! and the `_` sink); the **channel poll expression** `ch?[args]` / `ch??[args]`
+//! (8.E11, C's `'R'` node — the guard/boolean form, distinct from the recv
+//! statement); and **atomic / `{…}` blocks** ([`Walk::put_sub`]).
 //!
-//! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP),
-//! channel-status guard expressions (`full`/`empty`/`len`), random/poll recv
-//! (`??`/`<…>`), STRUCT-typed send/recv args (need C's parse-time field expansion —
-//! gated by [`seq_has_struct_chan_arg`]), `unless`, and never-claims.
+//! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP), the
+//! *random* recv statement `??` and non-destructive `?<…>` poll-into-var *statement*
+//! (only the bracketed poll *expression* is done), STRUCT-typed send/recv args (need
+//! C's parse-time field expansion — gated by [`seq_has_struct_chan_arg`]), `unless`,
+//! and the never-claim per-state reporting block.
 //!
 //! Rendezvous (`u_sync`) send/recv now emit the full `boq` handshake (8.E10), so
 //! rendezvous models match pan.t/pan.b/pan.m; only models with other unported
@@ -199,8 +202,10 @@ fn stmt_supported(s: &Stmt) -> bool {
         // channel send: the chan ref and each message arg must be renderable.
         Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
         // channel recv (async `val == 0`, or a rendezvous `u_sync` recv): store vars,
-        // const/eval *match* args, and the `_` sink — but no `??` random / poll
-        // (`val != 0`), whose `Q_has`/`XX` backup is a separate path (8.E11). The
+        // const/eval *match* args, and the `_` sink — but no `??` random / `?<…>` poll
+        // *statement* (`val != 0`), whose `Q_has`/`XX` backup is a separate path. (The
+        // bracketed poll *expression* `ch?[…]` is C's `'R'` node, handled in
+        // [`expr_supported`]/`putstmnt::expr` — 8.E11, not this recv-statement arm.) The
         // rendezvous boq handshake (pre-guard + release) is now emitted by the recv
         // renderer (8.E10), gated on `u_sync`, so rendezvous models match pan.m too.
         // A STRUCT-typed arg IS gated, but at the model level in [`emit_tables`]
@@ -249,8 +254,18 @@ fn expr_supported(e: &Expr) -> bool {
         // decomposition pass — keep it gated as a safety net.
         Expr::RemotePc { index, .. } => index.as_deref().is_none_or(expr_supported),
         Expr::RemoteLabelNum { .. } => true,
-        // Channel poll lands with its own stage; undecomposed remote refs bail.
-        Expr::Recv { .. } | Expr::RemoteLabel { .. } => false,
+        // Channel poll `ch?[args]` / `ch??[args]` (8.E11), C's `'R'` node: the channel
+        // ref and every match arg must be renderable (var stores, const/eval matches).
+        Expr::Recv { chan, args, .. } => {
+            varref_supported(chan)
+                && args.iter().all(|a| match a {
+                    spin_ast::RecvArg::Var(v) => varref_supported(v),
+                    spin_ast::RecvArg::Const(e) | spin_ast::RecvArg::Eval(e) => expr_supported(e),
+                })
+        }
+        // The undecomposed remote-label ref should not survive the pre-flow
+        // decomposition pass — keep it gated as a safety net.
+        Expr::RemoteLabel { .. } => false,
     }
 }
 
@@ -1661,8 +1676,22 @@ mod tests {
         assert!(node_supported(&ElNode::Stmt(Stmt::Printm(Box::new(
             Expr::Const(1)
         )))));
-        // C6: an array index that is a still-unrenderable channel op (a poll `q?[..]`)
-        // is unrenderable.
+        // C6: an array index that is a still-unrenderable expr (an undecomposed remote
+        // label ref, the safety-net `=> false` arm) is unrenderable.
+        let remote_idx = VarRef {
+            name: "a".into(),
+            index: Some(Box::new(Expr::RemoteLabel {
+                proc: "P".into(),
+                index: None,
+                label: "L".into(),
+            })),
+            field: None,
+        };
+        assert!(!node_supported(&ElNode::Stmt(Stmt::Assign(
+            remote_idx,
+            Box::new(Expr::Const(1))
+        ))));
+        // 8.E11: a poll `q?[..]` index IS now renderable (C's `'R'` node).
         let poll_idx = VarRef {
             name: "a".into(),
             index: Some(Box::new(Expr::Recv {
@@ -1672,7 +1701,7 @@ mod tests {
             })),
             field: None,
         };
-        assert!(!node_supported(&ElNode::Stmt(Stmt::Assign(
+        assert!(node_supported(&ElNode::Stmt(Stmt::Assign(
             poll_idx,
             Box::new(Expr::Const(1))
         ))));
@@ -1782,6 +1811,32 @@ mod tests {
             m.contains("if (q_zero(now.c))\n\t\t{\tboq = -1;"),
             "recv boq release:\n{m}"
         );
+    }
+
+    // 8.E11: a channel *poll* used as a guard expression `ch?[const]` is C's `'R'`
+    // node (pangen2.c:3039), distinct from the `'r'` recv statement. In an async model
+    // the non-random poll takes the IF branch: `(q_len(ch) > 0 && qrecv(ch,0,i,0) ==
+    // <const>)`, wrapped by the `'c'` guard (`if (!(…)) continue`). The pan.t comment
+    // renders the source form `(ch?[const])` (comwork already handles it), so admitting
+    // the poll lets the whole model walk instead of bailing to empty.
+    #[test]
+    fn poll_guard_expr_emits_r_node() {
+        // mtype numbering is reverse-declaration (a=2, b=1), so `c?[a]` matches 2.
+        let src = "mtype = { a, b };\n\
+                   chan c = [1] of { mtype };\n\
+                   active proctype P() { do :: c?[a] -> break od }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        // executable poll (IF branch, async, no xu/sync prefix), wrapped by the `'c'`
+        // guard.
+        assert!(
+            m.contains("if (!((q_len(now.c) > 0 \\\n\t\t&& qrecv(now.c, 0, 0, 0) == 2)))"),
+            "poll IF-branch executable:\n{m}"
+        );
+        // pan.t settr comment keeps the source form.
+        assert!(t.contains("(c?[a])"), "poll settr comment:\n{t}");
     }
 
     // Batch F (#4): a `provided` clause turns merging off (merger=0). The pan.t then

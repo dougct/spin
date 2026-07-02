@@ -452,10 +452,60 @@ impl<'a> PutCtx<'a> {
             Expr::RemoteLabelNum { proc, label } => {
                 write!(b, "{}", self.meta.find_lab(proc, label)).unwrap();
             }
-            // Channel poll and the undecomposed remote ref render with later stages;
-            // the walker's node_supported gate keeps them out of the executable path,
-            // so reaching here is a wiring bug, not a model feature.
-            Expr::Recv { .. } | Expr::RemoteLabel { .. } => {
+            // Channel poll `ch?[args]` / `ch??[args]` — C's `'R'` node (pangen2.c:3039).
+            // `random` is C's `now->val` for this node (0 non-random, 1 random). A poll
+            // is side-effect-free: no store var is bound, so the match args split into
+            // const/eval (rendered) and var (skipped) exactly as in the recv statement.
+            //
+            //   IF branch (`val == 0 || i == j`, i.e. non-random OR all args const/eval):
+            //     `(q_len(ch) > 0 [&& qrecv(ch, 0, i, 0) == <const/eval>]…)` — var args are
+            //     dropped from the test (they match any field).
+            //   ELSE branch (random poll with at least one var arg): `Q_has(ch, …)` with a
+            //     `1,<val>` pair per const/eval arg, `0,0` per var arg, padded to Mpars.
+            //
+            // The has_xu prefix (`!terse && !TestOnly && has_xu`) is the same q_R_check/
+            // q_S_check pair as the channel-status ops (both sides), and a `not_RV(ch) &&`
+            // rendezvous guard precedes it when the model has any sync channel.
+            Expr::Recv { chan, args, random } => {
+                if !self.terse && !self.tst_only {
+                    self.xu_prefix(b, chan, true, true);
+                }
+                if self.u_sync > 0 {
+                    self.name(b, "not_RV(", chan, ") && \\\n\t\t");
+                }
+                let settable = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count();
+                if !*random || settable == 0 {
+                    self.name(b, "(q_len(", chan, ") > 0");
+                    for (i, a) in args.iter().enumerate() {
+                        let e = match a {
+                            RecvArg::Const(e) | RecvArg::Eval(e) => e,
+                            RecvArg::Var(_) => continue,
+                        };
+                        self.name(b, " \\\n\t\t&& qrecv(", chan, ", ");
+                        write!(b, "0, {i}, 0) == ").unwrap();
+                        self.expr(b, e);
+                    }
+                    b.push(b')');
+                } else {
+                    self.name(b, "Q_has(", chan, "");
+                    for a in args {
+                        match a {
+                            RecvArg::Const(e) | RecvArg::Eval(e) => {
+                                b.extend_from_slice(b", 1, ");
+                                self.expr(b, e);
+                            }
+                            RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
+                        }
+                    }
+                    for _ in (args.len() as i32)..self.mpars {
+                        b.extend_from_slice(b", 0, 0");
+                    }
+                    b.push(b')');
+                }
+            }
+            // The undecomposed remote-label ref should not survive the pre-flow
+            // decomposition; reaching here is a wiring bug, not a model feature.
+            Expr::RemoteLabel { .. } => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
         }

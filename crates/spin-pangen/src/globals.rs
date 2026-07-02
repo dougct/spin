@@ -116,7 +116,11 @@ impl ProcMeta {
     }
 
     /// `find_lab`/`remotelab` (sched.c:1119): the state number of `label` in
-    /// proctype `proc`, or 0 if unknown (C fatals; every corpus remote ref resolves).
+    /// proctype `proc`. C `fatal`s ("unknown labelname") when the ref does not
+    /// resolve; here we return 0, which would emit `_p==0` for a MALFORMED model.
+    /// Every corpus remote ref resolves, so this never fires today. DEFERRED: surface
+    /// this (and the d_step-remote-ref fatal) as a real error once `generate`'s error
+    /// path threads through the renderer — a scoped deferral, not a corpus-fit.
     pub(crate) fn find_lab(&self, proc: &str, label: &str) -> i32 {
         self.label_seqno
             .get(&(proc.to_string(), label.to_string()))
@@ -335,13 +339,18 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
         // init that may read a global (spin.y:160). `child = [n] of {…}` makes the
         // fact/ack-style run targets unsafe -> 1 (p105.2/p108/p248).
         Expr::Run { name, .. } => meta.proc_unsafe(name),
-        // Unconditionally global primitives (pangen2.c:2310-2329).
+        // Unconditionally global primitives (pangen2.c:2320-2329): `enabled`,
+        // `pc_value`, `get_priority`, `timeout`, `np_`, and the decomposed remote
+        // ref `'p'`/`'q'` (`case 'p': case 'q': return 1`) — a remote reference is
+        // always global regardless of the referenced process.
         Expr::Enabled(_)
         | Expr::PcValue(_)
         | Expr::GetPriority(_)
         | Expr::Timeout
-        | Expr::Nonprogress => true,
-        // CONST/mtype -> 0; channel ops / remote refs are gated out of the walker.
+        | Expr::Nonprogress
+        | Expr::RemotePc { .. }
+        | Expr::RemoteLabelNum { .. } => true,
+        // CONST/mtype -> 0; channel ops / the undecomposed remote ref are gated out.
         _ => false,
     }
 }
@@ -809,5 +818,30 @@ mod tests {
             &m,
             &run_safe
         ));
+    }
+
+    // A remote label ref is unconditionally global (C `case 'p': case 'q': return 1`,
+    // pangen2.c:2320) — so its settr `Global_ref`/I_GLOB is 1 even when the guard
+    // reads no local/global variable. Exercised on the decomposed form.
+    #[test]
+    fn has_global_remote_ref_is_global() {
+        let src = "byte x;\nactive [2] proctype p() { L: x = 1; goto L }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let m = ProcMeta::build(&prog, &g, &syms);
+        // `p[0]@L`, decomposed to `EQ(RemotePc, RemoteLabelNum)`.
+        let guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Bin(
+            spin_ast::BinOp::Eq,
+            Box::new(Expr::RemotePc {
+                proc: "p".into(),
+                index: Some(Box::new(Expr::Const(0))),
+            }),
+            Box::new(Expr::RemoteLabelNum {
+                proc: "p".into(),
+                label: "L".into(),
+            }),
+        ))));
+        assert!(has_global_node(&syms, Some("p"), false, &m, &guard));
     }
 }

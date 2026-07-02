@@ -60,7 +60,7 @@
 | `pan.t` | **28/78** | leaf/merge/branch/assert + channel send/recv + p105.2/p108/p248 (`proc_is_safe` `g` flag) + atomic p97.1/p97.2/ex_5/priorities (8.E14 `put_sub`) |
 | `pan.m` | **26/78** | the pan.t set minus priorities/sat/wordcount (priorities needs `priority`-on-run; pan.t-only near-misses) |
 | `pan.b` | **27/78** | + sat.pml (backward moves match; pan.t/m diverge); atomic p97.1/p97.2/ex_5 match all three |
-| `pan.h` | 0/78 whole-file | **prefix tiers** (`panh_section` gate): H1-H4 **69/78**, H1-H5 **64/78**, H1-H6a **56/78**, H1-H6b **54/78** (P-structs), H1-H9 **54/78** (state-vector, == H6b). H10-H12 (queue structs/macros/tail) ⬜; whole-file green at Stage H |
+| `pan.h` | **28/78** whole-file ✅ | prefix tiers (`panh_section`): H1-H4 69, H1-H5 64, H1-H6a 56, H1-H6b 54, H1-H9 54. **8.H1 tail landed → whole-file 28/78** (channel-free). Remaining: per-channel `Q{n}` structs (channel models) + earlier divergers (REM_REFS/event-trace/pftp) |
 | `pan.c` | 0/78 whole-file | **C1-C6 prefix 78/78** (`panc_section` gate); C7+ not emitted |
 
 The 10 fully-matching models exercise `printf` (±args), `'c'` guards (incl. `run` and
@@ -145,7 +145,7 @@ matches; pan.t/m diverge).
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
 | G pan.c engine | 8.G1-8.G13 | ⬜ ALL — the runtime-engine bulk of pan.c |
-| H pan.h tail | 8.H1 (H10-H12) | ⬜ |
+| H pan.h tail | 8.H1 (H10-H12) | ✅ move macros + np_/`_startN` + ACCEPT_LAB/PROG_LAB (Code1/Code3) + NQS/Q0/Proto/qsend/Addproc + LOCAL..ALPHA_F + NTRANS + BFS/NCORE + end-guard. **Whole-file pan.h 0→28/78** (channel-free). GAP: per-channel `Q{n}` structs (+nrqs chan-array, start_event, Is_Recv) deferred — channel models not whole-file yet |
 | I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |
 | I | 8.I1 spin-cli `spin -a` | ⬜ |
 | I | 8.I2 corpus_gen gate | ✅ |

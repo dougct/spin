@@ -42,8 +42,9 @@ const FLOOR_PAN_H: usize = 0;
 // the single `/*->*/` D_ATOM settr) makes life's pan.t byte-exact.
 // #28 (pan.b) is life (8.D1): the merge-fold chain walk now `huntele`s gotos through
 // control-flow elements (case_cache/nrhops/lastfirst), so life's undo (pan.b) and the
-// print_board folds (pan.m through case 21) match C. life pan.m still diverges at the
-// d_step putCode ordering (case 26, D.1 putCode); sort still needs XU (#3, Batch E).
+// print_board folds (pan.m through case 21) match C. (life pan.m's d_step putCode
+// ordering, case 26, was subsequently closed — life now matches all of t/m/b, 8.E14;
+// its pan.m is counted in the pan.m floor below.) sort still needs XU (#3, Batch E).
 // #31/#28/#29 (pan.t/m/b) is sort (8.E, XU exclusive channels): `xs`/`xr` make its
 // send/recv non-global (has_global xu clause) -> the merger reshapes, and the
 // q_R_check/q_S_check forward blocks emit. The other 8 xu models still need XX /

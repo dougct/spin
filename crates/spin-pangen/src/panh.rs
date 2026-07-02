@@ -17,9 +17,9 @@ use spin_ast::Vis;
 use spin_flow::{ElId, ElNode, FlowGraph, ProcKind, SeqId};
 use spin_sym::{Field, Symbol, SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, STRUCT, UNSIGNED};
 
-use crate::emit::{define, emit_lines};
+use crate::emit::{define, emit_lines, ntimes};
 use crate::facts::ModelFacts;
-use crate::templates::PANH_BFS;
+use crate::templates::{HEAD0, HEAD1, HEADER, HEADER0, PANH_BFS};
 
 /// Fixed Spin version string (`Src/version.h:9`) — one distinct banner across all
 /// 78 goldens, no `__DATE__`/timestamp (plan D5).
@@ -340,6 +340,109 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable) {
     b.extend_from_slice(b"#define Pclaim\tP0\n#ifndef NCLAIMS\n\t#define NCLAIMS 1\n#endif\n");
 }
 
+/// pan.h H8-H9: the state-vector block — `genheader`'s tail (`pangen1.c:194-249`)
+/// after the P-structs. Emits `Head0`/`Header`/`Header0`/`Head1` templates, the
+/// `#define StackSize (WS)` (no c_track in the corpus → `c_stack_size` prints `WS`),
+/// the global variables as `State` members (`doglobal`), the `TRIX`/`sv[VECTORSZ]`
+/// tail, `} State;`, the `TRIX_v6` struct, `#define HAS_TRACK 0` (no c_track), and
+/// the hidden globals (`dohidden`). The c_code/c_track helpers (`c_add_stack`/
+/// `c_add_sv`) are no-ops on the corpus (plan D8: 0 c_code models).
+///
+/// GAP (documented): `doglobal`/`dohidden` are faithful, but they consume `vis`, and
+/// the **dead-variable auto-hide** C runs before codegen (`chanaccess`/`deadvar`,
+/// sym.c:661-693 — a global scalar/array read only in `printf`, or never, becomes
+/// `hidden`) is not yet ported. Six corpus models (ex_6, wordcount, pathfinder,
+/// ltl_example, priorities, werkplaats) therefore keep a dead global in `State` here
+/// instead of moving it to `dohidden`. That `hidden&128` read-analysis is a separate
+/// step (it also suppresses the `now.` prefix in pan.m for the hidden var).
+pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable) {
+    // Head0/Header templates via C's `ntimes(fd_th, 0, 1, …)` (pangen1.c:194-198).
+    ntimes(b, 0, 1, HEAD0);
+    ntimes(b, 0, 1, HEADER);
+    // `#define StackSize (` + `c_stack_size()` + `)`: no c_tracked vars in the corpus
+    // → `c_stack_size` prints `WS` (spinlex.c:645-658); `c_add_stack` is a no-op with
+    // no c_code (spinlex.c:660-667) (pangen1.c:199-203).
+    b.extend_from_slice(b"#define StackSize\t(WS)\n");
+    ntimes(b, 0, 1, HEADER0);
+    ntimes(b, 0, 1, HEAD1);
+
+    // doglobal("", PUTV) (pangen1.c:210-211): global variables as `State` members.
+    doglobal(b, syms);
+
+    // c_add_sv (pangen1.c:213): no c_added/c_tracked in the corpus → emits nothing,
+    // returns hastrack = 0.
+
+    // The TRIX / sv[VECTORSZ] area and `} State;` (pangen1.c:215-228).
+    b.extend_from_slice(
+        b"#ifdef TRIX\n\
+          \t/* room for 512 proc+chan ptrs, + safety margin */\n\
+          \tchar *_ids_[MAXPROC+MAXQ+4];\n\
+          #else\n\
+          \tuchar sv[VECTORSZ];\n\
+          #endif\n\
+          } State;\n\n",
+    );
+
+    // TRIX_v6 struct (pangen1.c:230-240).
+    b.extend_from_slice(
+        b"#ifdef TRIX\n\
+          typedef struct TRIX_v6 {\n\
+          \tuchar *body; /* aligned */\n\
+          #ifndef BFS\n\
+          \tshort modified;\n\
+          #endif\n\
+          \tshort psize;\n\
+          \tshort parent_pid;\n\
+          \tstruct TRIX_v6 *nxt;\n\
+          } TRIX_v6;\n\
+          #endif\n\n",
+    );
+
+    // HAS_TRACK (pangen1.c:242): hastrack = `c_add_sv()` = 0 (no c_track in corpus).
+    b.extend_from_slice(b"#define HAS_TRACK\t0\n");
+
+    // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK.
+    dohidden(b, syms);
+}
+
+/// `Types[]` (pangen1.c:41) — the type-group emission order shared by `doglobal`,
+/// `dohidden`, and `dolocal`.
+const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
+
+/// `doglobal("", PUTV)` (pangen1.c:828-859): global variables as `State` members, in
+/// `Types[]` order then declaration order — with **no** scalar-before-array split
+/// (unlike `dolocal`). Each is rendered by the shared `typ2c`; the running
+/// `nbits`/`lstset` are scratch here (the `State` struct carries no `Air` padding).
+/// Hidden globals are skipped (C `do_var` PUTV breaks on `hidden&1`); they go to
+/// `dohidden`. `syms.globals()` already drops mtype constants, proctype names, and
+/// `typedef` definitions, matching C's `!owner`/`!ismtype` guards.
+fn doglobal(b: &mut Vec<u8>, syms: &SymbolTable) {
+    let (mut nbits, mut lstset) = (0, None);
+    for &tc in &TYPES {
+        for s in syms.globals() {
+            if s.type_code == tc && s.vis != Vis::Hidden {
+                typ2c(b, &Member::from(s), &mut nbits, &mut lstset);
+            }
+        }
+    }
+}
+
+/// `dohidden` (pangen1.c:863-880): hidden globals (`hidden&1`), in `Types[]` order,
+/// each as `/* hidden variable: */` immediately followed by its `typ2c` member (no
+/// newline between). C fatals on a hidden channel/local; the corpus never triggers
+/// that, so it is left to the byte-exact gate rather than reproduced here.
+fn dohidden(b: &mut Vec<u8>, syms: &SymbolTable) {
+    let (mut nbits, mut lstset) = (0, None);
+    for &tc in &TYPES {
+        for s in syms.globals() {
+            if s.type_code == tc && s.vis == Vis::Hidden {
+                b.extend_from_slice(b"/* hidden variable: */");
+                typ2c(b, &Member::from(s), &mut nbits, &mut lstset);
+            }
+        }
+    }
+}
+
 /// The `Pinit`/`P{name}` self-pointer macro a `put_ptype` emits before the struct.
 enum PDefine {
     /// `:init:` → `#define Pinit ((P{tn} *)_this)` (b == I_PROC).
@@ -390,8 +493,7 @@ fn dolocal(
     context: &str,
     mut nbits: i32,
 ) -> (i32, i32, Option<LstSet>) {
-    // `Types[]` (pangen1.c:41) — the type-group emission order.
-    const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
+    // `Types[]` (pangen1.c:41) — the type-group emission order (shared `TYPES`).
     let mut k = 0;
     let mut lstset = None;
     for &tc in &TYPES {
@@ -691,6 +793,68 @@ mod tests {
         assert!(s.starts_with("typedef struct P2 { /* never_0 */\n"));
         assert!(!s.contains("#define P"));
         assert!(s.contains("} P2;\n#define Air2\t(sizeof(P2) - 2)\n\n"));
+    }
+
+    #[test]
+    fn state_vector_matches_hello_golden_tail() {
+        // hello.pml has no globals/hidden vars, so `state_vector` is exactly the
+        // fixed genheader tail: Head0..Head1 templates + StackSize + the TRIX/sv
+        // block + `} State;` + TRIX_v6 + HAS_TRACK. Compare against the golden slice
+        // from the first Head0 line through `#define HAS_TRACK\t0`.
+        let golden = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/golden/hello.pml/pan.h"
+        ))
+        .expect("read hello golden pan.h");
+        let start = b"#if defined(BFS) && defined(REACH)\n";
+        let end = b"#define FORWARD_MOVES";
+        let s = find_sub(&golden, start).expect("Head0 marker");
+        let e = find_sub(&golden, end).expect("FORWARD_MOVES marker");
+        let expected = &golden[s..e];
+
+        let mut b = Vec::new();
+        state_vector(&mut b, &SymbolTable::new());
+        assert_eq!(
+            String::from_utf8_lossy(&b),
+            String::from_utf8_lossy(expected)
+        );
+    }
+
+    /// First index of `needle` in `hay` (test helper).
+    fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    #[test]
+    fn doglobal_keeps_declaration_order_without_scalar_array_split() {
+        // C's `doglobal` (pangen1.c:833-834) has NO scalar-before-array split (unlike
+        // `dolocal`): within a `Types[]` group, globals stay in declaration order. Two
+        // BYTE globals — an array declared *before* a scalar — must emit array-first.
+        let g = |name: &str, nel: i32, is_array: bool| Symbol {
+            name: name.into(),
+            type_code: BYTE,
+            nbits: 0,
+            nel,
+            is_array,
+            context: None,
+            user_type: None,
+            mtype_name: None,
+            vis: Vis::None,
+            nid: 0,
+        };
+        let mut syms = SymbolTable::new();
+        syms.syms.push(g("arr", 3, true)); // `byte arr[3]` declared first
+        syms.syms.push(g("x", 1, false)); // `byte x` declared second
+
+        let mut b = Vec::new();
+        state_vector(&mut b, &syms);
+        let s = String::from_utf8(b).unwrap();
+        let ai = s.find("uchar arr[3];").expect("array global member");
+        let xi = s.find("uchar x;").expect("scalar global member");
+        assert!(
+            ai < xi,
+            "doglobal must preserve declaration order (array before scalar) — no split"
+        );
     }
 
     #[test]

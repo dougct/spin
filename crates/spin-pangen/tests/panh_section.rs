@@ -47,11 +47,22 @@ const FLOOR_H5: usize = 64;
 // AND rendezvous — H6a is walk-count-driven, handshake-independent) now emits H6a.
 const FLOOR_H6A: usize = 53;
 
-// H1-H6b prefix (full emitted pan.h, walked models only). With `typ2c`/`dolocal`
-// local rendering + `putunames`, most walked H6a matches also render their full
-// P-struct section; slightly below H6a (51 vs 53) where a struct-local render still
-// diverges. Rises with the H6a floor.
+// H1-H6b prefix (truncated at the Head0 boundary, so independent of H8-H9). With
+// `typ2c`/`dolocal` local rendering + `putunames`, most walked H6a matches also render
+// their full P-struct section; slightly below H6a (51 vs 53) where a struct-local
+// render still diverges. Rises with the H6a floor.
 const FLOOR_H6B: usize = 51;
+
+// H1-H9 prefix (full emitted pan.h, walked models only). Adds the state-vector block
+// (`state_vector`: Head0/Header/Header0/Head1 templates, `#define StackSize`, the
+// global `State` members via `doglobal`, the sv[] area, `} State;`, TRIX_v6,
+// `#define HAS_TRACK 0`, hidden globals). Below H6b (54→48) by exactly the six models
+// with a **dead global** (a scalar/array read only in `printf`, or never): C's
+// `chanaccess`/`deadvar` auto-hide (sym.c:661-693) moves it from `State` to
+// `/* hidden variable: */`, but the `hidden&128` read-analysis feeding it is not yet
+// ported (a separate step). The six: ex_6, wordcount, pathfinder, ltl_example,
+// priorities, werkplaats. Whole-file pan.h stays gated until Stage H (H10-H12).
+const FLOOR_H9: usize = 48;
 
 const SFMAP_END: &[u8] = b"} S_F_MAP;\n";
 // End of H5: the last `extern S_F_MAP src_fileN[]` is `src_file0` (reverse loop ends at
@@ -61,6 +72,9 @@ const H5_END: &[u8] = b"extern S_F_MAP src_file0[];\n\n";
 const H6_MARK: &[u8] = b"#ifndef NCORE\n";
 // End of H6a: the full static NCORE block. H6b (the P-structs) begins immediately after.
 const NCORE_END: &[u8] = b"#ifndef NCORE\n\t#ifdef DUAL_CORE\n\t\t#define NCORE\t2\n\t#elif QUAD_CORE\n\t\t#define NCORE\t4\n\t#else\n\t\t#define NCORE\t1\n\t#endif\n#endif\n\n";
+// Start of the H8-H9 state-vector block (`Head0`'s first line). H6b ends here; H9
+// (the full emitted pan.h) begins with it.
+const HEAD0_MARK: &[u8] = b"#if defined(BFS) && defined(REACH)\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -78,8 +92,9 @@ fn panh_prefix_ratchet() {
         fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0;
-    let (mut ok_h4, mut ok_h5, mut ok_h6a, mut ok_h6b) = (0usize, 0usize, 0usize, 0usize);
-    let mut h6b_misses: Vec<String> = Vec::new();
+    let (mut ok_h4, mut ok_h5, mut ok_h6a, mut ok_h6b, mut ok_h9) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut h9_misses: Vec<String> = Vec::new();
 
     for line in manifest.lines() {
         let line = line.trim();
@@ -138,11 +153,18 @@ fn panh_prefix_ratchet() {
             ok_h6a += 1;
         }
 
-        // H1-H6b tier: the full emitted pan.h must be a golden prefix.
-        if emits_h6 && golden.starts_with(&pan.pan_h) {
+        // H1-H6b tier: truncate at the Head0 boundary (independent of H8-H9).
+        let h6b_end = find_sub(&pan.pan_h, HEAD0_MARK).unwrap_or(pan.pan_h.len());
+        if emits_h6 && golden.starts_with(&pan.pan_h[..h6b_end]) {
             ok_h6b += 1;
-        } else {
-            h6b_misses.push(base.to_string());
+        }
+
+        // H1-H9 tier: the full emitted pan.h (through the genheader state-vector tail)
+        // must be a golden prefix.
+        if emits_h6 && golden.starts_with(&pan.pan_h) {
+            ok_h9 += 1;
+        } else if emits_h6 {
+            h9_misses.push(base.to_string());
         }
     }
 
@@ -150,8 +172,9 @@ fn panh_prefix_ratchet() {
     eprintln!("pan.h H1-H5 prefix:  {ok_h5}/{total} match");
     eprintln!("pan.h H1-H6a prefix: {ok_h6a}/{total} match");
     eprintln!("pan.h H1-H6b prefix: {ok_h6b}/{total} match");
-    if !h6b_misses.is_empty() {
-        eprintln!("H6b misses: {h6b_misses:?}");
+    eprintln!("pan.h H1-H9 prefix:  {ok_h9}/{total} match");
+    if !h9_misses.is_empty() {
+        eprintln!("H9 misses (walked, diverge in state-vector): {h9_misses:?}");
     }
     assert!(
         ok_h4 >= FLOOR_H1H4,
@@ -168,6 +191,10 @@ fn panh_prefix_ratchet() {
     assert!(
         ok_h6b >= FLOOR_H6B,
         "pan.h H1-H6b prefix regressed: {ok_h6b} < floor {FLOOR_H6B}"
+    );
+    assert!(
+        ok_h9 >= FLOOR_H9,
+        "pan.h H1-H9 prefix regressed: {ok_h9} < floor {FLOOR_H9}"
     );
 }
 

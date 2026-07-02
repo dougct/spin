@@ -42,6 +42,12 @@ REGISTRY = [
     ("SEPARATE", "pangen2.h", "Separate"),
     # pan.t Tail (Stage E / 8.E0).
     ("TAIL", "pangen2.h", "Tail"),
+    # pan.h H8-H9 state-vector: Trans/queue macros, _Stack/Svtack, State head
+    # (genheader, pangen1.c:194-208 / 8.5).
+    ("HEAD0", "pangen3.h", "Head0"),
+    ("HEADER", "pangen3.h", "Header"),
+    ("HEADER0", "pangen3.h", "Header0"),
+    ("HEAD1", "pangen3.h", "Head1"),
 ]
 
 # (rust_const_name, c_file, start_line, end_line) — a run of consecutive

@@ -402,23 +402,32 @@ impl<'a> PutCtx<'a> {
             // (`now.q` / `((Pn *)_this)->q`), exactly matching C's
             // `putname(fd, "q_len(", now->lft, m, ")")` pre/suff bracketing.
             //
-            // NB: the XUSAFE `q_R_check`/`q_S_check` prefix (pangen2.c:2509-2564) is
-            // deferred (8.E12b). C emits it only when `!terse && !TestOnly && has_xu`,
-            // and with a per-op asymmetry: LEN/FULL/EMPTY emit BOTH checks, NFULL emits
-            // only `q_S_check` (&2), NEMPTY only `q_R_check` (&1). It appears ONLY in
-            // this executable (`!terse`) form, so a `has_xu` model (that is not also
-            // `TestOnly`/d_step — currently gated out) with a channel-status op
-            // emits-but-diverges on pan.m while its pan.t (terse settr comment) and
-            // pan.b (undo, no guard) still match — like the rendezvous recv boq
-            // handshake. Not gated: the emitted bytes are correct except the missing
-            // pan.m prefix. 8.E12b must reproduce the `!terse && !TestOnly && has_xu`
-            // condition and the per-op asymmetry.
-            Expr::Len(chan) => self.name(b, "q_len(", chan, ")"),
+            // The XUSAFE `q_R_check`/`q_S_check` prefix (pangen2.c:2509-2564) precedes
+            // the op when `!terse && !TestOnly && has_xu` (8.E12b), with a per-op
+            // asymmetry: LEN/FULL/EMPTY emit BOTH checks, NFULL only `q_S_check` (&2),
+            // NEMPTY only `q_R_check` (&1). It appears only in this executable (`!terse`)
+            // pan.m form; the terse settr comment and pan.b undo carry no prefix.
+            Expr::Len(chan) => {
+                self.xu_prefix(b, chan, true, true);
+                self.name(b, "q_len(", chan, ")");
+            }
             Expr::Probe(kind, chan) => match kind {
-                ProbeKind::Full => self.name(b, "q_full(", chan, ")"),
-                ProbeKind::Empty => self.name(b, "(q_len(", chan, ")==0)"),
-                ProbeKind::Nfull => self.name(b, "(!q_full(", chan, "))"),
-                ProbeKind::Nempty => self.name(b, "(q_len(", chan, ")>0)"),
+                ProbeKind::Full => {
+                    self.xu_prefix(b, chan, true, true);
+                    self.name(b, "q_full(", chan, ")");
+                }
+                ProbeKind::Empty => {
+                    self.xu_prefix(b, chan, true, true);
+                    self.name(b, "(q_len(", chan, ")==0)");
+                }
+                ProbeKind::Nfull => {
+                    self.xu_prefix(b, chan, false, true);
+                    self.name(b, "(!q_full(", chan, "))");
+                }
+                ProbeKind::Nempty => {
+                    self.xu_prefix(b, chan, true, false);
+                    self.name(b, "(q_len(", chan, ")>0)");
+                }
             },
             // Decomposed remote-label ref (8.E13b): C's `putremote` (pangen2.c:3461)
             // for the `_p` access and `remotelab` (3246) for the state number.
@@ -448,6 +457,31 @@ impl<'a> PutCtx<'a> {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
         }
+    }
+
+    /// The XUSAFE exclusive-access guard prefix for a channel-status op
+    /// (`q_R_check`/`q_S_check`, pangen2.c:2509-2564). Emitted only in the executable
+    /// (`!terse`) pan.m form of a `has_xu` model. `r_check`/`s_check` select the
+    /// receive-side (`q_claim&1`) / send-side (`q_claim&2`) guards: LEN/FULL/EMPTY pass
+    /// both, NFULL only `s_check`, NEMPTY only `r_check`. Each guard ends `&&`; the last
+    /// one is followed by `\n#endif\n\t\t`, intermediate ones by `\n\t\t`.
+    fn xu_prefix(&mut self, b: &mut Vec<u8>, chan: &VarRef, r_check: bool, s_check: bool) {
+        if self.terse || !self.meta.has_xu() {
+            return;
+        }
+        b.extend_from_slice(b"\n#ifndef XUSAFE\n\t\t");
+        if r_check {
+            self.name(b, "(!(q_claim[", chan, "]&1) || ");
+            self.name(b, "q_R_check(", chan, ", II)) &&");
+            if s_check {
+                b.extend_from_slice(b"\n\t\t");
+            }
+        }
+        if s_check {
+            self.name(b, "(!(q_claim[", chan, "]&2) || ");
+            self.name(b, "q_S_check(", chan, ", II)) &&");
+        }
+        b.extend_from_slice(b"\n#endif\n\t\t");
     }
 
     /// `putname` (pangen2.c:3331) — a varref as a runtime C access. `pre`/`suff`

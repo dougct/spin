@@ -75,8 +75,11 @@ const H6_MARK: &[u8] = b"#ifndef NCORE\n";
 // End of H6a: the full static NCORE block. H6b (the P-structs) begins immediately after.
 const NCORE_END: &[u8] = b"#ifndef NCORE\n\t#ifdef DUAL_CORE\n\t\t#define NCORE\t2\n\t#elif QUAD_CORE\n\t\t#define NCORE\t4\n\t#else\n\t\t#define NCORE\t1\n\t#endif\n#endif\n\n";
 // Start of the H8-H9 state-vector block (`Head0`'s first line). H6b ends here; H9
-// (the full emitted pan.h) begins with it.
+// begins with it.
 const HEAD0_MARK: &[u8] = b"#if defined(BFS) && defined(REACH)\n";
+// Start of the H10-H12 tail (`gensrc` after `genheader`). H9 ends here; whole-file
+// pan.h (tail included) is gated separately by `corpus_gen`'s FLOOR_PAN_H.
+const TAIL_MARK: &[u8] = b"#define FORWARD_MOVES\t\"pan.m\"\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -161,9 +164,10 @@ fn panh_prefix_ratchet() {
             ok_h6b += 1;
         }
 
-        // H1-H9 tier: the full emitted pan.h (through the genheader state-vector tail)
-        // must be a golden prefix.
-        if emits_h6 && golden.starts_with(&pan.pan_h) {
+        // H1-H9 tier: truncate at the H10-H12 tail boundary (independent of the tail;
+        // whole-file pan.h is gated by corpus_gen's FLOOR_PAN_H).
+        let h9_end = find_sub(&pan.pan_h, TAIL_MARK).unwrap_or(pan.pan_h.len());
+        if emits_h6 && golden.starts_with(&pan.pan_h[..h9_end]) {
             ok_h9 += 1;
         } else if emits_h6 {
             h9_misses.push(base.to_string());

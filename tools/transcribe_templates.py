@@ -48,6 +48,12 @@ REGISTRY = [
     ("HEADER", "pangen3.h", "Header"),
     ("HEADER0", "pangen3.h", "Header0"),
     ("HEAD1", "pangen3.h", "Head1"),
+    # pan.h H10-H12 tail: ACCEPT_LAB/MEMCNT (Code1), PROG_LAB (Code3), and the
+    # function-prototype / H_el / Trail / BFS_State block (Proto) (genother +
+    # genaddqueue / 8.H1).
+    ("CODE1", "pangen3.h", "Code1"),
+    ("CODE3", "pangen3.h", "Code3"),
+    ("PROTO", "pangen3.h", "Proto"),
 ]
 
 # (rust_const_name, c_file, start_line, end_line) — a run of consecutive
@@ -322,6 +328,9 @@ def render():
         parts.append(
             f"/// `{array_name}[]` from `Src/{header}` " f"({len(entries)} lines).\n"
         )
+        # rustfmt would collapse a single-element array onto one line (and otherwise
+        # reflow the verbatim entries); skip it so the on-disk form matches `--check`.
+        parts.append("#[rustfmt::skip]\n")
         parts.append(f"pub const {const_name}: &[&str] = &[\n")
         for e in entries:
             parts.append(f'    "{rust_escape(e)}",\n')
@@ -333,6 +342,7 @@ def render():
             f"\n/// `fprintf` run from `Src/{cfile}:{start}-{end}` "
             f"({len(entries)} lines).\n"
         )
+        parts.append("#[rustfmt::skip]\n")
         parts.append(f"pub const {const_name}: &[&str] = &[\n")
         for e in entries:
             parts.append(f'    "{rust_escape(e)}",\n')

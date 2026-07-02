@@ -19,7 +19,7 @@ use spin_sym::{Field, Symbol, SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, S
 
 use crate::emit::{define, emit_lines, ntimes};
 use crate::facts::ModelFacts;
-use crate::templates::{HEAD0, HEAD1, HEADER, HEADER0, PANH_BFS};
+use crate::templates::{CODE1, CODE3, HEAD0, HEAD1, HEADER, HEADER0, PANH_BFS, PROTO};
 
 /// Fixed Spin version string (`Src/version.h:9`) — one distinct banner across all
 /// 78 goldens, no `__DATE__`/timestamp (plan D5).
@@ -402,6 +402,137 @@ pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String
 
     // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK.
     dohidden(b, syms, hidden);
+}
+
+/// pan.h H10-H12: the `gensrc` tail after `genheader` — the move-file macros, the
+/// np_/per-proc start-state `#define`s (`genaddproc`'s `tc_predef_np`/`put_pinit`
+/// fd_th output), the `ACCEPT_LAB`/`PROG_LAB` blocks (`genother` via `Code1`/`Code3`),
+/// the queue `#define`s + generic `Q0` + `Proto` prototypes + `qsend`/`Addproc`
+/// (`genaddqueue`), the `LOCAL`..`ALPHA_F` move-type constants (`genconditionals`),
+/// `#define NTRANS`, the BFS_PAR/NCORE block, and the `/* end of PAN_H */` guard.
+///
+/// `walk_uniq` is the transition count from the table walk; `NTRANS` is that plus the
+/// two np_ demon transitions (`_T5`/`_T2`) the predef pass adds (pangen2.c:689).
+///
+/// GAP (documented): per-channel `Q{n}` structs (`genaddqueue`, pangen1.c:1381-1418)
+/// are not yet emitted — only the generic `Q0`. So a model WITH channels does not reach
+/// whole-file pan.h here (its `NQS`/`Qn` block is incomplete); channel-free models do.
+pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uniq: i32) {
+    let nr_rdy = g.procs.len() as i32;
+
+    // Move-file macros (pangen2.c:665-667).
+    b.extend_from_slice(
+        b"#define FORWARD_MOVES\t\"pan.m\"\n\
+          #define BACKWARD_MOVES\t\"pan.b\"\n\
+          #define TRANSITIONS\t\"pan.t\"\n",
+    );
+
+    // genaddproc fd_th: `tc_predef_np` (np_ predefs, pangen1.c:1051-1055) then the
+    // `put_pinit` loop (`_start{tn}`, pangen1.c:1137) in `ready` (reverse-decl) order.
+    writeln!(b, "#define _NP_\t{nr_rdy}").unwrap();
+    writeln!(b, "#define _nstates{nr_rdy}\t3 /* np_ */").unwrap();
+    write!(b, "#define _endstate{nr_rdy}\t2 /* np_ */\n\n").unwrap();
+    writeln!(b, "#define _start{nr_rdy}\t0 /* np_ */").unwrap();
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        writeln!(b, "#define _start{tn}\t{}", proc_start_seqno(g, p.body)).unwrap();
+    }
+
+    // genother fd_th: ACCEPT_LAB (i = acceptors) then PROG_LAB (i = progressors).
+    let (acceptors, progressors) = count_acc_prog(g);
+    ntimes(b, acceptors, acceptors + 1, CODE1);
+    ntimes(b, progressors, progressors + 1, CODE3);
+
+    // genaddqueue fd_th: NQS + the generic Q0 (per-channel Qn deferred) + Proto +
+    // qsend/Addproc prototypes.
+    let nrqs = f.u_sync + f.u_async; // TODO: chan arrays count per slot (with Qn structs)
+                                     // The `has_io && !nrqs` case (NQS=1) is deferred with the Qn structs — it only
+                                     // arises for channel-bearing models, which are not whole-file here anyway.
+    writeln!(b, "#define NQS\t{nrqs}").unwrap();
+    b.extend_from_slice(b"typedef struct Q0 {\t/* generic q */\n");
+    qlen_type(b, 0); // qmax over the (deferred) queue table; 0 for channel-free
+    b.extend_from_slice(b"\tuchar _t;\n} Q0;\n");
+    ntimes(b, 0, 1, PROTO);
+    // qsend prototype: `void qsend(int, int` + Mpars×`, int` + `, int);`.
+    b.extend_from_slice(b"void qsend(int, int");
+    for _ in 0..f.mpars {
+        b.extend_from_slice(b", int");
+    }
+    b.extend_from_slice(b", int);\n\n");
+    // Addproc: `addproc(256, y, x` + Npars×`, 0` + `)`.
+    b.extend_from_slice(b"#define Addproc(x,y)\taddproc(256, y, x");
+    for _ in 0..npars {
+        b.extend_from_slice(b", 0");
+    }
+    b.extend_from_slice(b")\n");
+
+    // genconditionals fd_th: the move-type constants (pangen2.c:903-911).
+    b.extend_from_slice(
+        b"#define LOCAL\t1\n\
+          #define Q_FULL_F\t2\n\
+          #define Q_EMPT_F\t3\n\
+          #define Q_EMPT_T\t4\n\
+          #define Q_FULL_T\t5\n\
+          #define TIMEOUT_F\t6\n\
+          #define GLOBAL\t7\n\
+          #define BAD\t8\n\
+          #define ALPHA_F\t9\n",
+    );
+
+    // NTRANS = final uniq = walk count + the two np_ demon transitions (pangen2.c:689).
+    writeln!(b, "#define NTRANS\t{}", walk_uniq + 2).unwrap();
+
+    // BFS_PAR/NCORE prototypes (pangen2.c:741-748) + the end-of-guard (pangen2.c:750).
+    b.extend_from_slice(
+        b"#if defined(BFS_PAR) || NCORE>1\n\
+          \tvoid e_critical(int);\n\
+          \tvoid x_critical(int);\n\
+          \t#ifdef BFS_PAR\n\
+          \t\tvoid bfs_main(int, int);\n\
+          \t\tvoid bfs_report_mem(void);\n\
+          \t#endif\n\
+          #endif\n\
+          \n\n/* end of PAN_H */\n#endif\n",
+    );
+}
+
+/// `ini = huntele(P->s->frst, frst->status, -1)->seqno` (put_pinit, pangen1.c:1136):
+/// the start-state seqno a proctype's `addproc` sets `_p` to.
+fn proc_start_seqno(g: &FlowGraph, body: SeqId) -> i32 {
+    match g.seq(body).frst {
+        Some(f) => g.el(crate::fsm::huntele(g, f, g.el(f).status, -1)).seqno,
+        None => 0,
+    }
+}
+
+/// `acceptors`/`progressors` (`end_labs`, pangen1.c:453-460): the count of labels whose
+/// name starts with `accept`/`progress` across all ready procs — the `Code1`/`Code3`
+/// `ACCEPT_LAB`/`PROG_LAB` counts. (np_ is not a ready proc; its accept is the `#ifdef
+/// NP` branch.)
+fn count_acc_prog(g: &FlowGraph) -> (i32, i32) {
+    let (mut acc, mut prog) = (0, 0);
+    for p in &g.procs {
+        for name in p.labels.keys() {
+            if name.starts_with("accept") {
+                acc += 1;
+            } else if name.starts_with("progress") {
+                prog += 1;
+            }
+        }
+    }
+    (acc, prog)
+}
+
+/// `qlen_type` (pangen1.c:1352): the `Qlen` field width for a queue holding up to
+/// `qmax` messages (`uchar`/`ushort`/`uint`).
+fn qlen_type(b: &mut Vec<u8>, qmax: i32) {
+    let ty = if qmax < 256 {
+        "uchar"
+    } else if qmax < 65535 {
+        "ushort"
+    } else {
+        "uint"
+    };
+    writeln!(b, "\t{ty} Qlen;\t/* q_size */").unwrap();
 }
 
 /// `Types[]` (pangen1.c:41) — the type-group emission order shared by `doglobal`,

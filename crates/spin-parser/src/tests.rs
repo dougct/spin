@@ -1091,6 +1091,30 @@ fn inline_mtype_arg_declassified_to_number() {
     assert_eq!(args[0], Expr::Mtype("b".into()));
 }
 
+#[test]
+fn inline_mtype_arg_declassified_recursively() {
+    // C strips `ismtyp` from the WHOLE substituted actual, so an mtype nested in a
+    // compound inline arg also renders by number (`snd(a+0)` -> `ch!(2+0)`), not just
+    // a bare one. `mtype = {a, b}`: a=2, b=1.
+    let prog = parse_program(
+        "mtype = { a, b };\nchan ch = [1] of { mtype };\ninline snd(x) { ch!x }\nactive proctype P() { snd(a + 0) }",
+    )
+    .unwrap();
+    let Some(Unit::Proc(pt)) = prog.0.iter().find(|u| matches!(u, Unit::Proc(_))) else {
+        panic!("expected proctype")
+    };
+    let StepKind::Stmt(Stmt::Block(body, _, _)) = &pt.body.0[0].kind else {
+        panic!("expected expanded inline block")
+    };
+    let StepKind::Stmt(Stmt::Send { args, .. }) = &body.0[0].kind else {
+        panic!("expected send")
+    };
+    assert_eq!(
+        args[0],
+        Expr::Bin(spin_ast::BinOp::Add, Box::new(c(2)), Box::new(c(0)))
+    );
+}
+
 // ---- ltl properties ----
 use spin_ast::LtlProp;
 

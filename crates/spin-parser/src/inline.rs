@@ -41,19 +41,46 @@ pub fn expand_inlines(prog: &mut Program) {
     }
 }
 
-/// An inline argument that is a *bare* mtype constant loses its mtype-name-ness
-/// through C's token substitution — the inline body's parameter is a plain NAME
-/// (`ismtyp=0`), so the substituted value renders by NUMBER in the settr `"txt"` /
-/// `//STATE` comment (`sr_mesg`/`sr_buf`, mesg.c:707; the abp divergence). Match C:
-/// replace the bare mtype arg with its numeric value. A literal mtype in the body
-/// (not a substituted param) is untouched and still renders by name.
-fn declassify_mtype_arg(arg: Expr, mtypes: &MtypeTable) -> Expr {
-    match &arg {
-        Expr::Mtype(name) => match mtypes.value_of(name) {
-            Some(v) => Expr::Const(v as i64),
-            None => arg,
-        },
-        _ => arg,
+/// C's inline expansion is textual token substitution, which strips `ismtyp` from
+/// the WHOLE substituted actual: every mtype constant anywhere in an inline argument
+/// renders by NUMBER (not name) in the settr `"txt"` / `//STATE` comment
+/// (`sr_mesg`/`sr_buf`, mesg.c:707; the abp divergence). Match C by converting every
+/// mtype constant in the actual to its numeric value — not just a bare top-level one
+/// (so `snd(msg1+0)` → `ch!(3+0)`, a ternary/`run`/`eval` arg likewise). A literal
+/// mtype in the body (not a substituted param) is untouched and still renders by name.
+fn declassify_mtype_arg(mut arg: Expr, mtypes: &MtypeTable) -> Expr {
+    declassify_mtypes(&mut arg, mtypes);
+    arg
+}
+
+/// Recursively replace every `Expr::Mtype` in a substituted actual with `Const(v)`.
+fn declassify_mtypes(e: &mut Expr, mtypes: &MtypeTable) {
+    match e {
+        Expr::Mtype(name) => {
+            if let Some(v) = mtypes.value_of(name) {
+                *e = Expr::Const(v as i64);
+            }
+        }
+        Expr::Bin(_, l, r) => {
+            declassify_mtypes(l, mtypes);
+            declassify_mtypes(r, mtypes);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            declassify_mtypes(x, mtypes)
+        }
+        Expr::Cond(c, t, f) => {
+            declassify_mtypes(c, mtypes);
+            declassify_mtypes(t, mtypes);
+            declassify_mtypes(f, mtypes);
+        }
+        Expr::Run { args, .. } => args.iter_mut().for_each(|a| declassify_mtypes(a, mtypes)),
+        Expr::Recv { args, .. } => args.iter_mut().for_each(|a| match a {
+            RecvArg::Eval(x) | RecvArg::Const(x) => declassify_mtypes(x, mtypes),
+            RecvArg::Var(_) => {}
+        }),
+        // Var/Len/Probe (varref index), Const, Timeout, remote refs: no top-level
+        // mtype constant to declassify (a varref name is never an mtype).
+        _ => {}
     }
 }
 

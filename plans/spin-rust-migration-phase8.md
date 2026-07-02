@@ -119,7 +119,7 @@ matches; pan.t/m diverge).
 | B gen.txt | 8.2 | ✅ empty path |
 | C pan.h | 8.3 / 8.3b (H1-H4) | ✅ preamble + feature flags (prefix 68/78) |
 | C pan.h | 8.4 (H5-H6) | ✅ `_nstatesN`/min/max/`_endstateN` (`states`), `T_ID`/`_T5`/`_T2`/WS/SYNC/ASYNC/NCORE (`header_defs`); prefix H1-H5 64/78, H1-H6a 53/78 |
-| C pan.h | 8.5 (H7-H9) | 🟡 H7 P-structs done (`structs`: put_ptype/dolocal/typ2c/air/putunames + Pclaim/NCLAIMS; prefix H1-H6b 51/78); H8-H9 (`State` state-vector + Trans/trace types + `Head0`/`Header`/`Header0`/`Head1`) ⬜ — needs `doglobal` + Head templates |
+| C pan.h | 8.5 (H7-H9) | 🟡 H7 P-structs + H8-H9 state-vector done (`state_vector`: Head0/Header/Header0/Head1 + StackSize + `doglobal` + sv[] + `} State;` + TRIX_v6 + HAS_TRACK + `dohidden`; prefix H1-H9 **48/78**). GAP: dead-var auto-hide (`chanaccess`/`deadvar`, sym.c:661-693 → `hidden&128`) unported — 6 models (ex_6/wordcount/pathfinder/ltl_example/priorities/werkplaats) keep a dead global in State (8.5b) |
 | D pan.c | 8.6 (C1-C6) | ✅ head (prefix 78/78) |
 | D pan.c | 8.7 (C7 Air/procname) | ⬜ resequenced after walker |
 | D pan.c | 8.8 (C9 src/reached) | ⬜ walker now produces `reached`/`putskip` inputs → ready to build |

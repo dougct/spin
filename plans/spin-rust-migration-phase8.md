@@ -121,8 +121,8 @@ matches; pan.t/m diverge).
 | C pan.h | 8.4 (H5-H6) | ✅ `_nstatesN`/min/max/`_endstateN` (`states`), `T_ID`/`_T5`/`_T2`/WS/SYNC/ASYNC/NCORE (`header_defs`); prefix H1-H5 64/78, H1-H6a 53/78 |
 | C pan.h | 8.5 (H7-H9) | ✅ H7 P-structs + H8-H9 state-vector (`state_vector`: Head0/Header/Header0/Head1 + StackSize + `doglobal` + sv[] + `} State;` + TRIX_v6 + HAS_TRACK + `dohidden`); prefix H1-H9 **54/78 == H6b** — byte-exact for every model that reaches it. `doglobal`/`dohidden` consult the dead-var auto-hide set (`globals::hidden_globals`), agreeing with `putstmnt`'s `now.` rule. Remaining pan.h misses diverge earlier (REM_REFS/event-trace/pftp/patterns), not H8-H9 |
 | D pan.c | 8.6 (C1-C6) | ✅ head (prefix 78/78) |
-| D pan.c | 8.7 (C7 Air/procname) | ⬜ resequenced after walker |
-| D pan.c | 8.8 (C9 src/reached) | ⬜ walker now produces `reached`/`putskip` inputs → ready to build |
+| D pan.c | 8.7 (C7 Air/procname) | ✅ `code_lookup[]` + `Air[]`/`procname[]`/btypes-enum/`Btypes[]` (`panc::code_lookup_and_air`, after the walk's src-map). pan.c C1-C8 prefix 60/78 |
+| D pan.c | 8.8 (C9 src/reached) | ✅ `src_ln`/`src_file`(S_F_MAP)/`reached`/`loopstate` + `src_all`/`flref` (`srcmap`: putsrc/putskip/unskip during the walk). pan.c C1-C7 prefix 60/78 |
 | F merge | 8.F0 (annotation pass) | ✅ (superseded by 8.F1/8.F2) |
 | E walker | 8.E0 scaffold | ✅ |
 | E | 8.E1 CONST/NAME (`now.`/`Pn`/Index) | ✅ |

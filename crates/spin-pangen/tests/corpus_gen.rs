@@ -78,7 +78,10 @@ const FLOOR_PAN_H: usize = 0;
 // paths are now faithful too, but have no NEW corpus win yet.)
 // 52->53: remote label refs (8.E13b) — `proc[i]@label` decomposes to
 // `(proc[i]._p==label)` in the settr comment (C's rem_lab), closing bakery's pan.t.
-const FLOOR_PAN_T: usize = 53;
+// 53->54: inline-substituted mtype args render by NUMBER (8.E15) — abp passes mtype
+// names through `inline phase/recv(...)`; C's substitution drops `ismtyp` so the
+// settr comment is `receiver?3` not `receiver?msg1`. Closes abp's pan.t.
+const FLOOR_PAN_T: usize = 54;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -91,7 +94,10 @@ const FLOOR_PAN_T: usize = 53;
 // but NOT pan.m (their boq handshake is a separate feature), so they don't count here.
 // 38->39: channel-status ops (len/full/empty/nfull/nempty, 8.E12) render as the
 // q_len/q_full executable predicates (pangen2.c:2508-2565), closing hajek's pan.m.
-const FLOOR_PAN_M: usize = 39;
+// 39->40: inline-substituted mtype args render by NUMBER (8.E15) — the pan.m
+// `//STATE` comment uses the same source text as the settr, so abp's pan.m closes
+// alongside its pan.t (its executable body already numbered mtypes).
+const FLOOR_PAN_M: usize = 40;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

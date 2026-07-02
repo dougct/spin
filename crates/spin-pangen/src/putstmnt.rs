@@ -12,13 +12,15 @@
 //!
 //! **Scope.** CONST/mtype/varref/unary/binary expressions, the `'c'` guard, `else`,
 //! `ASGN`/`incr`/`decr` (with `bup.oval` backup + `undostmnt` restore), `printf`,
-//! `assert` (`spin_assert`), `run` (`addproc`), and **async channel send/recv**
-//! (`ch!val` → `q_full`/`qsend`/`unsend`; `ch?…` → `q_len`/`qrecv`/`unrecv`, the full
-//! `val == 0` receive: store vars, const/eval *match* fields with a queue-front test +
-//! `q_flds` count, and the `_` sink). Channel-status expressions, rendezvous (the
-//! `u_sync` boq handshake), random/poll recv (`val != 0`), and remote refs land with
-//! later stages; until then the walker's [`crate::pant::node_supported`] gate keeps
-//! those out (their arms are `unreachable!`). The merger (8.F1/8.F2) assembles these
+//! `assert` (`spin_assert`), `run` (`addproc`), and **channel send/recv** (`ch!val` →
+//! `q_full`/`qsend`/`unsend`; `ch?…` → `q_len`/`qrecv`/`unrecv`, the full `val == 0`
+//! receive: store vars, const/eval *match* fields with a queue-front test + `q_flds`
+//! count, and the `_` sink) — including the **rendezvous `u_sync` boq handshake**
+//! (8.E10): the send publishes `boq` after qsend, the recv pre-guards on `boq` and
+//! releases it (with the Rule-2 fairness credit) once the offer is consumed.
+//! Random/poll recv (`val != 0`) and remote refs land with later stages; until then
+//! the walker's [`crate::pant::node_supported`] gate keeps those out (their arms are
+//! `unreachable!`). The merger (8.F1/8.F2) assembles these
 //! fragments into whole pan.m cases; standalone they are validated against golden
 //! *fragments*.
 
@@ -768,6 +770,25 @@ impl<'a> PutCtx<'a> {
             b.extend_from_slice(b", 0");
         }
         write!(b, ", {})", args.len()).unwrap();
+        // rendezvous handshake (pangen2.c:2655-2665): on a model with any `[0]`
+        // channel (`u_sync`), the send publishes the offer to `boq` right after
+        // qsend. A mixed model (`u_async` too) guards the publish with `q_zero`
+        // (the send only rendezvous-blocks when the queue is at capacity 0);
+        // pure-rendezvous publishes unconditionally. Inside a d_step (`GenCode`)
+        // an rv-attempt is a fatal Uerror. `m_loss`/`rvopt` (pangen2.c:2612/2622)
+        // are `-m`/`-r` command-line flags, never set by `spin -a`, so their
+        // branches never fire here.
+        if self.u_sync > 0 {
+            b.extend_from_slice(b";\n\t\t");
+            if self.u_async > 0 {
+                self.name(b, "if (q_zero(", chan, ")) ");
+            }
+            self.name(b, "{ boq = ", chan, "");
+            if self.gen_code {
+                b.extend_from_slice(b"; Uerror(\"rv-attempt in d_step\")");
+            }
+            b.extend_from_slice(b"; }");
+        }
     }
 
     /// `case 'r'` (pangen2.c:2671), the async / val==0 path: block while the queue is
@@ -792,6 +813,29 @@ impl<'a> PutCtx<'a> {
             self.name(b, "if (q_claim[", chan, "]&1)\n\t\t");
             self.name(b, "{\tq_R_check(", chan, ", II);\n\t\t");
             b.extend_from_slice(b"}\n#endif\n\t\t");
+        }
+        // rendezvous handshake, recv side (pangen2.c:2760-2786). A supported recv is
+        // never a poll (`now->val < 2`, gated in `stmt_supported`), so only the
+        // non-poll branch applies. Pure rendezvous: bail unless this recv is the
+        // matching partner for the pending offer (`boq == <ch>`). Mixed (`u_async`):
+        // the guard only applies when the channel is actually at rendezvous
+        // (`q_zero`); otherwise it behaves as a buffered recv but still must not
+        // steal an outstanding offer (`boq == -1`).
+        if self.u_sync > 0 {
+            b.extend_from_slice(b"if (");
+            if self.u_async == 0 {
+                self.name(b, "boq != ", chan, ") ");
+            } else {
+                self.name(b, "q_zero(", chan, "))");
+                b.extend_from_slice(b"\n\t\t{\tif (boq != ");
+                self.name(b, "", chan, ") ");
+                self.bailout(b, ";\n\t\t} else\n\t\t");
+                b.extend_from_slice(b"{\tif (boq != -1) ");
+            }
+            self.bailout(b, ";\n\t\t");
+            if self.u_async > 0 {
+                b.extend_from_slice(b"}\n\t\t");
+            }
         }
         b.extend_from_slice(b"if (q_len(");
         self.name(b, "", chan, "");
@@ -911,6 +955,17 @@ impl<'a> PutCtx<'a> {
             }
         }
         b.extend_from_slice(b"\n\t\t}\n#endif\n\t\t");
+        // rendezvous release (pangen2.c:3012-3036): once the recv consumes the
+        // rendezvous offer (`q_zero`), clear `boq` and apply the weak-fairness
+        // Rule 2 credit adjustment (NEW 3.0.8) so a rendezvous step does not
+        // double-count against the process's fairness counter. Emitted verbatim
+        // (chan name aside) for every `u_sync` model, pure or mixed.
+        if self.u_sync > 0 {
+            self.name(b, "if (q_zero(", chan, "))");
+            b.extend_from_slice(
+                b"\n\t\t{\tboq = -1;\n#ifndef NOFAIR\n\t\t\tif (fairness\n\t\t\t&& !(trpt->o_pm&32)\n\t\t\t&& (now._a_t&2)\n\t\t\t&&  now._cnt[now._a_t&1] == II+2)\n\t\t\t{\tnow._cnt[now._a_t&1] -= 1;\n#ifdef VERI\n\t\t\t\tif (II == 1)\n\t\t\t\t\tnow._cnt[now._a_t&1] = 1;\n#endif\n#ifdef DEBUG\n\t\t\tprintf(\"%3ld: proc %d fairness \", depth, II);\n\t\t\tprintf(\"Rule 2: --cnt to %d (%d)\\n\",\n\t\t\t\tnow._cnt[now._a_t&1], now._a_t);\n#endif\n\t\t\t\ttrpt->o_pm |= (32|64);\n\t\t\t}\n#endif\n\n\t\t}",
+            );
+        }
     }
 
     /// `Tpe` (pangen2.c:1141): the settr type tag pair `(EPT[0], EPT[1])` — the

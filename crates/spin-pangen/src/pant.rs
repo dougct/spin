@@ -28,9 +28,9 @@
 //! (`??`/`<…>`), STRUCT-typed send/recv args (need C's parse-time field expansion —
 //! gated by [`seq_has_struct_chan_arg`]), `unless`, and never-claims.
 //!
-//! **Emit-but-diverge (NOT gated):** a rendezvous (`u_sync`) send/recv emits its async
-//! body, so its pan.t/pan.b match but its pan.m diverges (the boq handshake is a
-//! follow-up) — consistent with the per-file ratchet treatment of `ltl_gen`/`patterns`.
+//! Rendezvous (`u_sync`) send/recv now emit the full `boq` handshake (8.E10), so
+//! rendezvous models match pan.t/pan.b/pan.m; only models with other unported
+//! features (remote refs, mtype-const-by-value, …) still emit-but-diverge on pan.m.
 
 use std::collections::HashMap;
 
@@ -198,13 +198,11 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Assert(e) => expr_supported(e),
         // channel send: the chan ref and each message arg must be renderable.
         Stmt::Send { chan, args, .. } => varref_supported(chan) && args.iter().all(expr_supported),
-        // channel recv (async `val == 0`, or the async body of a rendezvous recv):
-        // store vars, const/eval *match* args, and the `_` sink — but no `??` random /
-        // poll (`val != 0`), whose `Q_has`/`XX` backup is a separate path. NOTE this
-        // renders the ASYNC body only; a rendezvous (`u_sync`) recv additionally needs
-        // the boq handshake, which is not emitted — so a rendezvous model's pan.m
-        // diverges (its pan.t/pan.b still match). That is NOT gated here (the walker
-        // emits-but-diverges, like ltl_gen/patterns); the handshake is a follow-up.
+        // channel recv (async `val == 0`, or a rendezvous `u_sync` recv): store vars,
+        // const/eval *match* args, and the `_` sink — but no `??` random / poll
+        // (`val != 0`), whose `Q_has`/`XX` backup is a separate path (8.E11). The
+        // rendezvous boq handshake (pre-guard + release) is now emitted by the recv
+        // renderer (8.E10), gated on `u_sync`, so rendezvous models match pan.m too.
         // A STRUCT-typed arg IS gated, but at the model level in [`emit_tables`]
         // (`seq_has_struct_chan_arg`) since it needs per-proctype symbol resolution.
         Stmt::Recv {
@@ -1750,6 +1748,40 @@ mod tests {
             "branch g=1 inside marked atomic:\n{t}"
         );
         assert!(!t.contains("\"IF\", 0,"), "no branch g=0 expected:\n{t}");
+    }
+
+    // 8.E10: a rendezvous (`u_sync`) send/recv emits the `boq` handshake. Pure
+    // rendezvous (u_sync>0, u_async==0): the send appends `{ boq = <ch>; }` after
+    // qsend (unguarded, pangen2.c:2655); the recv gains a `if (boq != <ch>)
+    // continue;` pre-guard before its `q_len` block (2760) and a `if (q_zero(<ch>))
+    // { boq = -1; ...fairness }` release tail (3012).
+    #[test]
+    fn rendezvous_send_recv_emit_boq_handshake() {
+        let src = "chan c = [0] of { int };\n\
+                   active proctype S() { c!1 }\n\
+                   active proctype R() { int x; c?x }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        // send-side handshake (pure form: no q_zero guard).
+        assert!(
+            m.contains("qsend(now.c, 0, 1, 1);\n\t\t{ boq = now.c; }"),
+            "pure send boq:\n{m}"
+        );
+        assert!(
+            !m.contains("if (q_zero(now.c)) { boq = now.c; }"),
+            "pure send must not use the mixed q_zero guard:\n{m}"
+        );
+        // recv-side pre-guard (pure form) directly precedes the q_len block.
+        assert!(
+            m.contains("if (boq != now.c) continue;\n\t\tif (q_len(now.c) == 0) continue"),
+            "pure recv boq pre-guard:\n{m}"
+        );
+        // recv-side release tail.
+        assert!(
+            m.contains("if (q_zero(now.c))\n\t\t{\tboq = -1;"),
+            "recv boq release:\n{m}"
+        );
     }
 
     // Batch F (#4): a `provided` clause turns merging off (merger=0). The pan.t then

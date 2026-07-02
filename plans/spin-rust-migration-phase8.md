@@ -132,8 +132,8 @@ matches; pan.t/m diverge).
 | E | 8.E5 ASSERT | ✅ `spin_assert(<exec>, "<terse>", II, tt, t)` (+6 models) |
 | E | 8.E6 PRINT / PRINTM | ✅ PRINT (±args) + PRINTM (`/* YY */ printm(<arg>, "<list>"\|0)`; settr/STATE txt with in_settr `'`/`"`; list = arg symbol's mtype_name). test_mtype now walks → pan.b 60→61 (pan.t/m near-miss: recv mtype fields/tpe) |
 | E | 8.E7 `.`/BREAK/GOTO/`@` | ✅ `@`, `.`(`.(goto)`), `do` break-target (`ElNode::Break`), `goto`/`break` (generic case 1 via `huntele`) |
-| E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) still ⬜ |
-| E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` ✅; SET_P/priority ⬜ |
+| E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) now ✅ via 8.E14 (all 5 atomic/d_step models byte-exact) |
+| E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` (w/ priority arg) ✅ → **priorities.pml passes**; GET_P/`get_priority` ✅ (8.E13a); `has_priority` facts + `HAS_PRIORITY` scaffold ✅. REMAINING (all in **rtos1.pml**): SET_P `set_priority(a,b)` emission + `stmt_supported` admit; `active proctype … priority N` → genaddproc `addproc` arg; `_priority` write. Tracked in the 8.E9-remainder task |
 | E | 8.E10 send `'s'` | 🟡 async `ch!args` ✅ (`q_full`/`qsend`/`unsend`, +ex_1f); sorted `!!` untested, rendezvous `u_sync` ⬜ |
 | E | 8.E11 recv `'r'`/`'R'` | 🟡 async store-form `ch?var` ✅ (`q_len`/`qrecv`/`unrecv`, +recv models); const/eval match, `??`/poll, `_` sink ⬜ |
 | E | 8.E12 LEN/FULL/EMPTY/… | ✅ executable `q_len`/`q_full` forms + has_xu XUSAFE `q_R_check`/`q_S_check` prefix (8.E12b, `!terse && has_xu`, per-op asymmetry) → closes sort pan.m (40→41). +hajek/ltl_example/cambridge |

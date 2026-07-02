@@ -212,13 +212,11 @@ fn stmt_supported(s: &Stmt) -> bool {
         // A STRUCT-typed arg IS gated, but at the model level in [`emit_tables`]
         // (`seq_has_struct_chan_arg`) since it needs per-proctype symbol resolution.
         Stmt::Recv {
-            chan,
-            args,
-            random,
-            poll,
+            chan, args, random, ..
         } => {
+            // `?<…>` non-destructive poll (poll=true) IS supported (8.E11); only the
+            // random `??` recv statement (Q_has path) still bails.
             !*random
-                && !*poll
                 && varref_supported(chan)
                 && args.iter().all(|a| match a {
                     spin_ast::RecvArg::Var(v) => varref_supported(v),
@@ -1975,6 +1973,35 @@ mod tests {
                 "((P0 *)pptr((trpt->o_priority >> 8)))->_priority = trpt->o_priority & 255"
             ),
             "set_priority pan.b:\n{bb}"
+        );
+    }
+
+    // 8.E11 finish: the non-destructive poll receive *statement* `ch?<vars>` (C's 'r'
+    // node with val>=2 and a store var). It copies the head into the var WITHOUT
+    // dequeuing, so the store `qrecv` uses the keep flag (last arg 0), never the dequeue
+    // flag (1) a normal recv's last field uses; and the undo skips the `unrecv`
+    // re-enqueue (nothing was removed).
+    #[test]
+    fn nondestructive_poll_statement_keeps_message() {
+        let src = "chan c = [1] of { int };\n\
+                   active proctype P() { int x; c?<x> }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        let bb = String::from_utf8(pan.pan_b).unwrap();
+        // store keeps the message: last arg 0 (not the dequeue 1 a normal recv uses).
+        assert!(
+            m.contains("qrecv(now.c, XX-1, 0, 0)"),
+            "poll-stmt keep qrecv:\n{m}"
+        );
+        assert!(
+            !m.contains("qrecv(now.c, XX-1, 0, 1)"),
+            "poll-stmt must not dequeue:\n{m}"
+        );
+        // undo restores the var but does NOT re-enqueue (no unrecv, nothing removed).
+        assert!(
+            !bb.contains("unrecv(now.c"),
+            "poll-stmt undo must not unrecv:\n{bb}"
         );
     }
 

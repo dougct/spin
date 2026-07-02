@@ -672,7 +672,9 @@ impl<'a> PutCtx<'a> {
             Stmt::Send { chan, args, sorted } => self.send(b, chan, args, *sorted),
             // channel recv `ch?args` (pangen2.c:2671, the async store path): block if
             // the queue is empty, back up each store var, then qrecv into it.
-            Stmt::Recv { chan, args, .. } => self.recv(b, bup, chan, args),
+            Stmt::Recv {
+                chan, args, poll, ..
+            } => self.recv(b, bup, chan, args, *poll),
             // assert: `spin_assert(<exec>, "<terse>", II, tt, t)` (pangen2.c:3278).
             Stmt::Assert(e) => {
                 if self.tst_only {
@@ -868,7 +870,14 @@ impl<'a> PutCtx<'a> {
     /// gated at the model level ([`crate::pant`] `seq_has_struct_chan_arg`), so here every
     /// arg is one field and field index == arg index. Usertype `eval((a,b))` comma-lists
     /// are likewise absent (the same struct gate would need extending if they appeared).
-    fn recv(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, chan: &VarRef, args: &[RecvArg]) {
+    fn recv(
+        &mut self,
+        b: &mut Vec<u8>,
+        bup: &mut CaseBackup,
+        chan: &VarRef,
+        args: &[RecvArg],
+        poll: bool,
+    ) {
         // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
         // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
         // never random, so the rand-on-xr uerror at 2755-2756 is not emitted.)
@@ -928,6 +937,14 @@ impl<'a> PutCtx<'a> {
             b.extend_from_slice(b";\n\t\tif (TstOnly) return 1 /* T2 */");
         }
 
+        // Poll without side-effect (pangen2.c:2859): a poll `ch?<…>` whose args are all
+        // const/eval (`j == 0`) matches the head but stores nothing, so it stops after
+        // the guard checks — no backup, store, HAS_CODE echo, or rendezvous release.
+        if poll && j == 0 {
+            b.extend_from_slice(b";\n\t\t");
+            return;
+        }
+
         // `if (!GenCode)` (pangen2.c:2864): the `;\n\t\t` lead-in, the all-const field
         // count check, then each store var's old-value backup — all skipped in a
         // d_step, where `sv_save`/`sv_restor` undoes the whole block.
@@ -984,7 +1001,9 @@ impl<'a> PutCtx<'a> {
                 }
             }
             self.name(b, "qrecv(", chan, ", ");
-            let fully = if is_last { 1 } else { 0 };
+            // A poll (`?<…>`) keeps the message: the last field uses the keep flag 0,
+            // never the dequeue flag 1 (pangen2.c:2963 `(v->rgt || now->val >= 2)?0:1`).
+            let fully = if is_last && !poll { 1 } else { 0 };
             write!(b, "XX-1, {i}, {fully})").unwrap();
             if store {
                 if let RecvArg::Var(v) = a {
@@ -1121,32 +1140,38 @@ impl<'a> PutCtx<'a> {
             // `unrecv` (const/eval re-send their matched value, a store var its received
             // value, the `_` sink its backed-up value), then restore each store var from
             // its backup. `ii` = the settable (non-const/eval) count.
-            Stmt::Recv { chan, args, .. } => {
+            Stmt::Recv {
+                chan, args, poll, ..
+            } => {
                 b.extend_from_slice(b"XX = 1;\n\t\t");
                 let ii = args.iter().filter(|a| !is_const_eval(a)).count() as i32;
                 let mo = bup.multi_oval();
                 // unrecv loop: re-enqueue field `i` (fully=1 only on the first, which
                 // re-creates the message slot). The ascending `jj` cursor indexes the
                 // sink's backup slot; it advances on every settable (Var/sink) field.
-                let mut jj = mo - ii - 1;
-                for (i, a) in args.iter().enumerate() {
-                    b.extend_from_slice(b"unrecv");
-                    self.name(b, "(", chan, ", XX-1, ");
-                    write!(b, "{i}, ").unwrap();
-                    match a {
-                        RecvArg::Const(e) | RecvArg::Eval(e) => self.expr(b, e),
-                        RecvArg::Var(v) if v.name == "_" => {
-                            b.extend_from_slice(b"trpt->bup.oval");
-                            if mo > 0 {
-                                write!(b, "s[{jj}]").unwrap();
+                // Skipped for a poll `?<…>` (pangen4.c:92 `if (now->val < 2)`): it never
+                // dequeued, so there is nothing to re-enqueue — only the vars are restored.
+                if !*poll {
+                    let mut jj = mo - ii - 1;
+                    for (i, a) in args.iter().enumerate() {
+                        b.extend_from_slice(b"unrecv");
+                        self.name(b, "(", chan, ", XX-1, ");
+                        write!(b, "{i}, ").unwrap();
+                        match a {
+                            RecvArg::Const(e) | RecvArg::Eval(e) => self.expr(b, e),
+                            RecvArg::Var(v) if v.name == "_" => {
+                                b.extend_from_slice(b"trpt->bup.oval");
+                                if mo > 0 {
+                                    write!(b, "s[{jj}]").unwrap();
+                                }
                             }
+                            RecvArg::Var(v) => self.read_var(b, v),
                         }
-                        RecvArg::Var(v) => self.read_var(b, v),
-                    }
-                    let fully = if i == 0 { 1 } else { 0 };
-                    write!(b, ", {fully});\n\t\t").unwrap();
-                    if mo > 0 && !is_const_eval(a) {
-                        jj += 1;
+                        let fully = if i == 0 { 1 } else { 0 };
+                        write!(b, ", {fully});\n\t\t").unwrap();
+                        if mo > 0 && !is_const_eval(a) {
+                            jj += 1;
+                        }
                     }
                 }
                 // Restore each store var (pangen4.c:127-150). Unlike ASGN's descending

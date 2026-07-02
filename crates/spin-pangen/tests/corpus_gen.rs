@@ -114,7 +114,10 @@ const FLOOR_PAN_T: usize = 54;
 // IfNotBlocked suppression for claim states (pangen2.c:1741). Closes pan.m for the
 // claim-bearing walked models whose only divergence was that block: ex_6,
 // ltl_always_eventually, ltl_example, p123, petersonN, salesman1/2, werkplaats, zune.
-const FLOOR_PAN_M: usize = 59;
+// 59->61: seeding the mtype table when re-parsing an LTL-lowered claim fixes the
+// poll/recv mtype-arg classification (`inp?[red]` -> Const match, not a bound var).
+// Closes mobile1/mobile2, whose sole pan.m divergence was the dropped `qrecv` match.
+const FLOOR_PAN_M: usize = 61;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

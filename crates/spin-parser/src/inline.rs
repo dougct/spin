@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use spin_ast::{
-    Expr, ForRange, InlineDef, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit, VarRef,
+    Expr, ForRange, InlineDef, MtypeTable, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit,
+    VarRef,
 };
 
 /// Expand all inline calls in every proctype/init/never body.
@@ -26,23 +27,48 @@ pub fn expand_inlines(prog: &mut Program) {
     if defs.is_empty() {
         return;
     }
+    // Mtype numbering (shared with spin-sym) — a bare mtype constant passed as an
+    // inline argument renders by its NUMBER after substitution (C's `ismtyp=0` on
+    // the body's param), so we declassify such args to `Const(value)` below.
+    let mtypes = MtypeTable::from_program(prog);
     for unit in &mut prog.0 {
         match unit {
-            Unit::Proc(p) => expand_seq(&mut p.body, &defs, 0),
-            Unit::Init(i) => expand_seq(&mut i.body, &defs, 0),
-            Unit::Never(n) => expand_seq(&mut n.body, &defs, 0),
+            Unit::Proc(p) => expand_seq(&mut p.body, &defs, &mtypes, 0),
+            Unit::Init(i) => expand_seq(&mut i.body, &defs, &mtypes, 0),
+            Unit::Never(n) => expand_seq(&mut n.body, &defs, &mtypes, 0),
             _ => {}
         }
     }
 }
 
+/// An inline argument that is a *bare* mtype constant loses its mtype-name-ness
+/// through C's token substitution — the inline body's parameter is a plain NAME
+/// (`ismtyp=0`), so the substituted value renders by NUMBER in the settr `"txt"` /
+/// `//STATE` comment (`sr_mesg`/`sr_buf`, mesg.c:707; the abp divergence). Match C:
+/// replace the bare mtype arg with its numeric value. A literal mtype in the body
+/// (not a substituted param) is untouched and still renders by name.
+fn declassify_mtype_arg(arg: Expr, mtypes: &MtypeTable) -> Expr {
+    match &arg {
+        Expr::Mtype(name) => match mtypes.value_of(name) {
+            Some(v) => Expr::Const(v as i64),
+            None => arg,
+        },
+        _ => arg,
+    }
+}
+
 /// Expand inline calls inside a sequence, splicing call bodies in place.
-fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32) {
+fn expand_seq(
+    seq: &mut Sequence,
+    defs: &HashMap<String, InlineDef>,
+    mtypes: &MtypeTable,
+    depth: u32,
+) {
     let mut out: Vec<Step> = Vec::new();
     for step in seq.0.drain(..) {
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
-                match expand_inline_call(&name, &args, defs, depth) {
+                match expand_inline_call(&name, &args, defs, mtypes, depth) {
                     // The wrapper Step carries the inline's *opening* line/file.
                     Some(block) => {
                         let def = &defs[&name];
@@ -65,7 +91,7 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
                 }
             }
             StepKind::Stmt(mut s) => {
-                expand_stmt(&mut s, defs, depth);
+                expand_stmt(&mut s, defs, mtypes, depth);
                 out.push(Step {
                     line: step.line,
                     head_line: step.head_line,
@@ -87,20 +113,20 @@ fn expand_seq(seq: &mut Sequence, defs: &HashMap<String, InlineDef>, depth: u32)
 }
 
 /// Recurse into a statement's nested sequences/sub-statements to expand inlines.
-fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, depth: u32) {
+fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTable, depth: u32) {
     match s {
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             for o in opts {
-                expand_seq(o, defs, depth);
+                expand_seq(o, defs, mtypes, depth);
             }
         }
         Stmt::Atomic(b, _, _)
         | Stmt::DStep(b, _, _)
         | Stmt::Block(b, _, _)
-        | Stmt::For { body: b, .. } => expand_seq(b, defs, depth),
+        | Stmt::For { body: b, .. } => expand_seq(b, defs, mtypes, depth),
         Stmt::Unless { body, escape } => {
-            expand_stmt(body, defs, depth);
-            expand_stmt(escape, defs, depth);
+            expand_stmt(body, defs, mtypes, depth);
+            expand_stmt(escape, defs, mtypes, depth);
         }
         Stmt::Label {
             body: Some(inner), ..
@@ -108,12 +134,12 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, depth: u32) {
             // A labelled inline call expands in place (the label keeps its own
             // line); the block replaces the call so the label still targets it.
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
-                if let Some(block) = expand_inline_call(name, args, defs, depth) {
+                if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth) {
                     **inner = block;
                     return;
                 }
             }
-            expand_stmt(inner, defs, depth)
+            expand_stmt(inner, defs, mtypes, depth)
         }
         _ => {}
     }
@@ -129,6 +155,7 @@ fn expand_inline_call(
     name: &str,
     args: &[Expr],
     defs: &HashMap<String, InlineDef>,
+    mtypes: &MtypeTable,
     depth: u32,
 ) -> Option<Stmt> {
     let def = defs.get(name)?;
@@ -136,14 +163,20 @@ fn expand_inline_call(
         return None;
     }
     let mut body = def.body.clone();
+    // Declassify bare-mtype args as they enter the param map (they render by number
+    // once substituted — see `declassify_mtype_arg`).
     let map: HashMap<String, Expr> = def
         .params
         .iter()
         .cloned()
-        .zip(args.iter().cloned())
+        .zip(
+            args.iter()
+                .cloned()
+                .map(|a| declassify_mtype_arg(a, mtypes)),
+        )
         .collect();
     subst_seq(&mut body, &map);
-    expand_seq(&mut body, defs, depth + 1);
+    expand_seq(&mut body, defs, mtypes, depth + 1);
     Some(Stmt::Block(body, def.end_line, def.end_file.clone()))
 }
 

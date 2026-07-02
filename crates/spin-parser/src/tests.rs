@@ -1064,6 +1064,33 @@ fn inline_definition_and_call() {
     );
 }
 
+#[test]
+fn inline_mtype_arg_declassified_to_number() {
+    // A bare mtype constant passed to an inline renders by its NUMBER after
+    // substitution (C's `ismtyp=0` on the body's param); a literal mtype in the body
+    // keeps its name. `mtype = {a, b}` reverses to `[b, a]`: value_of(a)=2, b=1.
+    let prog = parse_program(
+        "mtype = { a, b };\nchan ch = [1] of { mtype };\ninline snd(x) { ch!x; ch!b }\nactive proctype P() { snd(a) }",
+    )
+    .unwrap();
+    let Some(Unit::Proc(pt)) = prog.0.iter().find(|u| matches!(u, Unit::Proc(_))) else {
+        panic!("expected proctype")
+    };
+    let StepKind::Stmt(Stmt::Block(body, _, _)) = &pt.body.0[0].kind else {
+        panic!("expected expanded inline block")
+    };
+    // `ch!x` — x bound to the mtype arg `a` -> declassified to Const(2), NOT Mtype.
+    let StepKind::Stmt(Stmt::Send { args, .. }) = &body.0[0].kind else {
+        panic!("expected send")
+    };
+    assert_eq!(args[0], c(2));
+    // `ch!b` — a literal mtype in the body -> keeps its name.
+    let StepKind::Stmt(Stmt::Send { args, .. }) = &body.0[1].kind else {
+        panic!("expected send")
+    };
+    assert_eq!(args[0], Expr::Mtype("b".into()));
+}
+
 // ---- ltl properties ----
 use spin_ast::LtlProp;
 

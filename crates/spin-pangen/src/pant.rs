@@ -1917,6 +1917,28 @@ mod tests {
         );
     }
 
+    // 8.E11 (LTL claim): an mtype poll arg inside an `ltl {}` formula must classify as
+    // a `Const(Mtype)` match (like an explicit `never {}` does), so the lowered claim's
+    // poll renders the `qrecv(...) == <val>` field check — not drop it as a bound var.
+    // The claim is re-parsed from the translator's `never {…}` text, which lacks the
+    // mtype decls, so the re-parse must be seeded with the program's mtype names (C
+    // keeps its mtype table across the `_spin_nvr.tmp` re-read).
+    #[test]
+    fn ltl_poll_mtype_arg_is_const_match() {
+        // red=2, white=1 (reverse-declaration). The claim from `<> c?[red]` polls `c`.
+        let src = "mtype = { red, white };\n\
+                   chan c = [1] of { mtype };\n\
+                   active proctype P() { c!red }\n\
+                   ltl { <> c?[red] }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(
+            m.contains("qrecv(now.c, 0, 0, 0) == 2"),
+            "ltl poll mtype arg must render the qrecv match:\n{m}"
+        );
+    }
+
     // Batch F (#4): a `provided` clause turns merging off (merger=0). The pan.t then
     // carries the `#else #define tr_2_src` PEG prelude, per-settr `blurb`/`tr_2_src`
     // source annotations, and a `provided()` enabler tail. Crucially the branch head

@@ -27,7 +27,9 @@ mod tests;
 
 pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
-pub use unit::{parse_program, parse_program_with_origin, parse_unit};
+pub use unit::{
+    parse_program, parse_program_with_origin, parse_program_with_origin_seeded, parse_unit,
+};
 
 use std::collections::{HashMap, VecDeque};
 

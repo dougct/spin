@@ -35,6 +35,22 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     let mut claims: Vec<Unit> = Vec::new();
     let mut nltl = 0u32; // unnamed `ltl { }` counter (matches gentxt naming)
 
+    // The claim is re-parsed from the translator's `never {…}` text, which carries no
+    // mtype declarations. C keeps its mtype table across the `_spin_nvr.tmp` re-read
+    // (main.c:1171), so a poll/recv arg naming an mtype (e.g. `inp?[red]`) is a
+    // `Const(Mtype)` *match*, not a bound var. Seed the re-parse with the program's
+    // mtype value names to reproduce that (order is irrelevant — the renderer maps the
+    // name to its number via the main symbol table).
+    let mtypes: Vec<String> = program
+        .0
+        .iter()
+        .filter_map(|u| match u {
+            Unit::Mtype(m) => Some(m.names.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
         // Claim name = the ltl name, or `ltl_N` for an unnamed `ltl { }` (spin.y optname2).
@@ -64,9 +80,12 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         // C re-reads the claim from `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172),
         // so the claim's states are numbered from the file's first physical line as line
         // 0 and carry file `_spin_nvr.tmp` — reproduce that origin here.
-        let Ok(parsed) =
-            spin_parser::parse_program_with_origin(&never_text, 0, Some("_spin_nvr.tmp".into()))
-        else {
+        let Ok(parsed) = spin_parser::parse_program_with_origin_seeded(
+            &never_text,
+            0,
+            Some("_spin_nvr.tmp".into()),
+            &mtypes,
+        ) else {
             continue;
         };
         claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));

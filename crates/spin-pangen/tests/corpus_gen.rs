@@ -101,7 +101,13 @@ const FLOOR_PAN_T: usize = 54;
 // `//STATE` comment uses the same source text as the settr, so abp's pan.m closes
 // alongside its pan.t (its executable body already numbered mtypes).
 // 40->41: 8.E12b has_xu XUSAFE q_R_check/q_S_check prefix closes sort's pan.m.
-const FLOOR_PAN_M: usize = 41;
+// 41->48: the rendezvous (u_sync) boq handshake (8.E10) — send publishes `boq`
+// after qsend, recv pre-guards on `boq` and releases it (Rule-2 fairness) once the
+// offer is consumed (pangen2.c:2655/2760/3012). Closes pan.m for the 7 rendezvous
+// models whose only pan.m divergence was the handshake: p101/p105.1/p117/
+// eratosthenes/ex_2 (pure, u_async==0) and calculator/p347.pftp.ses5 (mixed,
+// u_async>0). Async-only models are byte-identical (the handshake is u_sync-gated).
+const FLOOR_PAN_M: usize = 48;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

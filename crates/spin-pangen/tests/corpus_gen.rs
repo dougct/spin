@@ -84,7 +84,9 @@ const FLOOR_PAN_H: usize = 28;
 // 53->54: inline-substituted mtype args render by NUMBER (8.E15) — abp passes mtype
 // names through `inline phase/recv(...)`; C's substitution drops `ismtyp` so the
 // settr comment is `receiver?3` not `receiver?msg1`. Closes abp's pan.t.
-const FLOOR_PAN_T: usize = 54;
+// 54->55: the set_priority statement (8.E9) closes rtos1's pan.t (its settr comment
+// `set_priority(0, 8)` and the g=1/tpe=casenr fields).
+const FLOOR_PAN_T: usize = 55;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -117,7 +119,8 @@ const FLOOR_PAN_T: usize = 54;
 // 59->61: seeding the mtype table when re-parsing an LTL-lowered claim fixes the
 // poll/recv mtype-arg classification (`inp?[red]` -> Const match, not a bound var).
 // Closes mobile1/mobile2, whose sole pan.m divergence was the dropped `qrecv` match.
-const FLOOR_PAN_M: usize = 61;
+// 61->62: the set_priority statement (8.E9) closes rtos1's pan.m.
+const FLOOR_PAN_M: usize = 62;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
@@ -139,7 +142,9 @@ const FLOOR_PAN_M: usize = 61;
 // undo (pan.b: a poll is side-effect-free -> `;`) matches even where pan.m still
 // diverges. Closes p329/p330 (also pan.m), and mobile1/mobile2/p123/pftp (pan.b only —
 // their pan.m still needs never-claim reporting / remote-var).
-const FLOOR_PAN_B: usize = 67;
+// 67->68: the set_priority statement (8.E9) closes rtos1's pan.b (the o_priority undo
+// case, gated by any_undo(SET_P)=true).
+const FLOOR_PAN_B: usize = 68;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

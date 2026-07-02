@@ -116,6 +116,10 @@ pub fn emit_tables(
     let ready_tns: Vec<i32> = (0..g.procs.len() as i32).rev().collect();
     crate::srcmap::post_loop(&mut b.tc, &ready_tns, g.procs.len() as i32);
 
+    // pan.c C7 (file order: right after the source-map): the `code_lookup[]` table
+    // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc).
+    crate::panc::code_lookup_and_air(&mut b.tc, &g);
+
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
     np_demon(b);
     b.tt.extend_from_slice(b"}\n\n");

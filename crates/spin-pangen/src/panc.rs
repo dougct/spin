@@ -5,6 +5,10 @@
 //! `Index` bound-check macro. Byte-for-byte against the goldens' pan.c prefix
 //! (up to the `Index` macro). The runtime engine + gen* sections follow (Stage G).
 
+use std::io::Write;
+
+use spin_flow::{FlowGraph, ProcEntry, ProcKind};
+
 use crate::emit::ntimes;
 use crate::facts::ModelFacts;
 use crate::panh::SPIN_VERSION;
@@ -96,4 +100,68 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
           \t#define Index(x, y)\tx\n\
           #endif\n",
     );
+}
+
+/// pan.c C7 (plan numbering; file order: right after the C9 source-map / `flref`): the
+/// `code_lookup[]` table (`gencodetable`, spinlex.c:237) and the `Air[]`/`procname[]`/
+/// `btypes` enum/`Btypes[]` tables (`genheader`, pangen1.c:100-125). Emitted only for
+/// walked models (it follows the walk's source-map in the file).
+///
+/// `code_lookup` is the empty form for the no-`c_code` corpus (plan D8: 1 distinct/78).
+/// `Air[]` is indexed by proctype number `0..=nrRdy` (np_ last). `procname[]`/`Btypes[]`
+/// list the ready procs in declaration order (C's `reverse_names`/`reverse_types`) then
+/// the `:np_:` demon.
+pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph) {
+    let nr_rdy = g.procs.len() as i32;
+
+    // gencodetable: no-c_code → a single sentinel entry.
+    b.extend_from_slice(
+        b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n\t{ (char *) 0, \"\" }\n};\n",
+    );
+
+    // Air[] (pangen1.c:100-109): `(short) Air{i}` for each proctype 0..nrRdy, np_ last.
+    // The C loop counts `ready` but indexes by position `i` (== tn order 0..nrRdy).
+    b.extend_from_slice(b"\nshort Air[] = { ");
+    for i in 0..nr_rdy {
+        if i > 0 {
+            b.extend_from_slice(b",");
+        }
+        write!(b, " (short) Air{i}").unwrap();
+    }
+    writeln!(b, ", (short) Air{nr_rdy} }};").unwrap(); // np_
+
+    // procname[] (reverse_names, declaration order) + `:np_:` + terminator.
+    b.extend_from_slice(b"char *procname[] = {\n");
+    for p in &g.procs {
+        writeln!(b, "   \"{}\",", p.name).unwrap();
+    }
+    b.extend_from_slice(b"   \":np_:\",\n\t0\n};\n\n");
+
+    // btypes enum — the fixed values from `Src/spin.h:23` (0..6).
+    b.extend_from_slice(
+        b"enum btypes { NONE=0, N_CLAIM=1, I_PROC=2, A_PROC=3, P_PROC=4, E_TRACE=5, N_TRACE=6 };\n\n",
+    );
+
+    // Btypes[] (reverse_types, declaration order) + `:np_:` = 0.
+    b.extend_from_slice(b"int Btypes[] = {\n");
+    for p in &g.procs {
+        writeln!(b, "   {},\t/* {} */", btype(p), p.name).unwrap();
+    }
+    b.extend_from_slice(b"   0\t/* :np_: */\n};\n\n");
+}
+
+/// A proctype's `btype` (`Src/spin.h:23`): `I_PROC` (init), `A_PROC` (`active`
+/// proctype), `P_PROC` (passive proctype, run via `run`), or `N_CLAIM` (never/ltl).
+fn btype(p: &ProcEntry) -> i32 {
+    match p.kind {
+        ProcKind::Init => 2,  // I_PROC
+        ProcKind::Never => 1, // N_CLAIM
+        ProcKind::Proctype => {
+            if p.active > 0 {
+                3 // A_PROC
+            } else {
+                4 // P_PROC
+            }
+        }
+    }
 }

@@ -7,8 +7,10 @@
 //!   macro. Compared against our pan.c **truncated at the `Index` macro**, so this tier
 //!   stays immune to the C7+ sections that now follow.
 //! * **C1-C7** — adds the per-proctype source-map arrays `src_ln`/`src_file`/`reached`/
-//!   `loopstate` + the post-loop `src_all`/`flref` ([`spin_pangen`]'s `srcmap`). Full
-//!   emitted pan.c, walked models only (a bailed walk emits no C7).
+//!   `loopstate` + the post-loop `src_all`/`flref` ([`spin_pangen`]'s `srcmap`), walked
+//!   models only (a bailed walk emits no C7). Truncated at the C8 boundary.
+//! * **C1-C8** — adds `code_lookup[]` + `Air[]`/`procname[]`/`btypes`/`Btypes[]`
+//!   ([`spin_pangen`]'s `panc::code_lookup_and_air`). Full emitted pan.c, walked only.
 
 use std::fs;
 use std::path::Path;
@@ -49,9 +51,17 @@ const FLOOR_C6: usize = 78;
 // rendezvous recv, whose C7 topology is walk-driven and handshake-independent).
 const FLOOR_C7: usize = 52;
 
+// C1-C8 prefix (full emitted pan.c, walked models only): adds the `code_lookup[]`
+// table + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (panc::code_lookup_and_air, file
+// order: right after the source-map). Equals C7 (60) — Air/procname/Btypes add no new
+// divergence over the source-map. Whole-file pan.c waits on Stage G (the engine).
+const FLOOR_C8: usize = 60;
+
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.
 const C7_MARK: &[u8] = b"short src_ln";
+// Start of C8 (the `code_lookup[]` table) — the C7/src-map tier truncates here.
+const CODELOOKUP_MARK: &[u8] = b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -69,7 +79,7 @@ fn panc_prefix_ratchet() {
         fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0;
-    let (mut ok_c6, mut ok_c7) = (0usize, 0usize);
+    let (mut ok_c6, mut ok_c7, mut ok_c8) = (0usize, 0usize, 0usize);
     let mut first_miss: Option<String> = None;
 
     for line in manifest.lines() {
@@ -110,10 +120,19 @@ fn panc_prefix_ratchet() {
             ok_c6 += 1;
         }
 
-        // C1-C7 tier: full emitted pan.c (only models that actually emitted C7).
-        if find_sub(&pan.pan_c, C7_MARK).is_some() && golden.starts_with(&pan.pan_c) {
+        let emits_c7 = find_sub(&pan.pan_c, C7_MARK).is_some();
+
+        // C1-C7 tier: the source-map arrays, truncated at the C8 (code_lookup) boundary
+        // so it stays insulated from C8.
+        let c7_end = find_sub(&pan.pan_c, CODELOOKUP_MARK).unwrap_or(pan.pan_c.len());
+        if emits_c7 && golden.starts_with(&pan.pan_c[..c7_end]) {
             ok_c7 += 1;
-        } else if first_miss.is_none() && find_sub(&pan.pan_c, C7_MARK).is_some() {
+        }
+
+        // C1-C8 tier: full emitted pan.c (only models that actually emitted C7).
+        if emits_c7 && golden.starts_with(&pan.pan_c) {
+            ok_c8 += 1;
+        } else if first_miss.is_none() && emits_c7 {
             let n = pan
                 .pan_c
                 .iter()
@@ -135,6 +154,7 @@ fn panc_prefix_ratchet() {
 
     eprintln!("pan.c C1-C6 prefix: {ok_c6}/{total} match");
     eprintln!("pan.c C1-C7 prefix: {ok_c7}/{total} match");
+    eprintln!("pan.c C1-C8 prefix: {ok_c8}/{total} match");
     if let Some(m) = &first_miss {
         eprintln!("{m}");
     }
@@ -145,6 +165,10 @@ fn panc_prefix_ratchet() {
     assert!(
         ok_c7 >= FLOOR_C7,
         "pan.c C1-C7 prefix regressed: {ok_c7} < floor {FLOOR_C7}"
+    );
+    assert!(
+        ok_c8 >= FLOOR_C8,
+        "pan.c C1-C8 prefix regressed: {ok_c8} < floor {FLOOR_C8}"
     );
 }
 

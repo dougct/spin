@@ -457,11 +457,13 @@ impl<'a> PutCtx<'a> {
             // is side-effect-free: no store var is bound, so the match args split into
             // const/eval (rendered) and var (skipped) exactly as in the recv statement.
             //
-            //   IF branch (`val == 0 || i == j`, i.e. non-random OR all args const/eval):
-            //     `(q_len(ch) > 0 [&& qrecv(ch, 0, i, 0) == <const/eval>]…)` — var args are
-            //     dropped from the test (they match any field).
-            //   ELSE branch (random poll with at least one var arg): `Q_has(ch, …)` with a
-            //     `1,<val>` pair per const/eval arg, `0,0` per var arg, padded to Mpars.
+            //   IF branch (C's `now->val == 0 || i == j`, where `i`=total args and
+            //     `j`=var args — so `i == j` means *all* args are var): non-random, OR a
+            //     random poll whose args are all var. Renders
+            //     `(q_len(ch) > 0 [&& qrecv(ch, 0, i, 0) == <const/eval>]…)`; var args are
+            //     dropped (they match any field), so an all-var poll is just `(q_len > 0)`.
+            //   ELSE branch (a random poll with at least one const/eval arg): `Q_has(ch, …)`
+            //     with a `1,<val>` pair per const/eval arg, `0,0` per var arg, padded to Mpars.
             //
             // The has_xu prefix (`!terse && !TestOnly && has_xu`) is the same q_R_check/
             // q_S_check pair as the channel-status ops (both sides), and a `not_RV(ch) &&`
@@ -473,8 +475,9 @@ impl<'a> PutCtx<'a> {
                 if self.u_sync > 0 {
                     self.name(b, "not_RV(", chan, ") && \\\n\t\t");
                 }
-                let settable = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count();
-                if !*random || settable == 0 {
+                // C's `j` — the count of var args; `i == j` (all args var) iff `j == len`.
+                let var_args = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count();
+                if !*random || var_args == args.len() {
                     self.name(b, "(q_len(", chan, ") > 0");
                     for (i, a) in args.iter().enumerate() {
                         let e = match a {

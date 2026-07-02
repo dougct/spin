@@ -1839,6 +1839,38 @@ mod tests {
         assert!(t.contains("(c?[a])"), "poll settr comment:\n{t}");
     }
 
+    // 8.E11 (review fix): a *random* poll `ch??[args]` selects the branch by C's
+    // `now->val == 0 || i == j` where `i`=total args, `j`=var args — so `i == j` means
+    // ALL args are var. A random poll with a CONST arg (i != j) takes the ELSE branch
+    // (`Q_has`); a random poll with only VAR args (i == j) takes the IF branch
+    // (`(q_len > 0)`, vars dropped). No corpus model uses `??[`, so this locks the
+    // faithful mechanism directly against the C oracle's rendering.
+    #[test]
+    fn random_poll_branch_matches_val_eq_ij() {
+        // random poll with a const arg -> ELSE (Q_has), a=2, Mpars=1 (no padding).
+        let src_c = "mtype = { a, b };\n\
+                     chan c = [1] of { mtype };\n\
+                     active proctype P() { do :: c??[a] -> break od }\n";
+        let prog = spin_parser::parse_program(src_c).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(
+            m.contains("if (!(Q_has(now.c, 1, 2)))"),
+            "random poll const arg -> Q_has:\n{m}"
+        );
+
+        // random poll with only a var arg -> IF branch (`(q_len > 0)`, var dropped).
+        let src_v = "chan c = [1] of { int };\n\
+                     active proctype P() { int x; do :: c??[x] -> break od }\n";
+        let prog = spin_parser::parse_program(src_v).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(
+            m.contains("if (!((q_len(now.c) > 0)))"),
+            "random poll var arg -> (q_len > 0):\n{m}"
+        );
+    }
+
     // Batch F (#4): a `provided` clause turns merging off (merger=0). The pan.t then
     // carries the `#else #define tr_2_src` PEG prelude, per-settr `blurb`/`tr_2_src`
     // source annotations, and a `provided()` enabler tail. Crucially the branch head

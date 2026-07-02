@@ -94,6 +94,7 @@ pub fn emit_tables(
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
+        is_claim: false,
         done: std::collections::HashSet::new(),
         dstep: crate::dstep::Dstep::new(&g),
         srcmap: crate::srcmap::SrcMap::default(),
@@ -293,6 +294,10 @@ struct Walk<'a> {
     uniq: i32,
     /// `Pid_nr`: the current proctype's declaration index (set per proctype).
     tn: i32,
+    /// `pid_is_claim(Pid_nr)`: the current proctype is a never claim. Set per
+    /// proctype; drives the per-state claim reporting block and suppresses
+    /// `IfNotBlocked` (pangen2.c:1741/1757).
+    is_claim: bool,
     /// `e->status & DONE` (pangen2.c): elements emitted once. A `do` loop-back or a
     /// join reached from several branches must not re-emit; element ids are unique
     /// across proctypes, so one set spans the whole walk.
@@ -317,6 +322,7 @@ impl Walk<'_> {
         name: &str,
         is_claim: bool,
     ) {
+        self.is_claim = is_claim;
         let tn = self.tn;
         let maxel = self.g.seq(body).maxel;
         b.tt.extend_from_slice(format!("\n\t/* proctype {tn}: {name} */\n\n").as_bytes());
@@ -840,13 +846,20 @@ impl Walk<'_> {
             )
             .as_bytes(),
         );
-        if !is_recv(&e.node) {
+        // IfNotBlocked (pangen2.c:1741): NOT for a recv (`ntyp == 'r'`) nor a claim
+        // state (nor the event-map proc, which the corpus never uses).
+        if !is_recv(&e.node) && !self.is_claim {
             b.tm.extend_from_slice(b"IfNotBlocked\n\t\t");
         }
 
         let mut bup = CaseBackup::default();
         bup.begin_case(nrbups);
 
+        // A claim state heads its case with the verbose reporting block (pangen2.c:
+        // 1757-1780), keyed on `e.seqno` for its `reported<seqno>` static.
+        if self.is_claim {
+            put_claim_report(&mut b.tm, e.seqno);
+        }
         b.tm.extend_from_slice(format!("reached[{tn}][{}] = 1;\n\t\t", e.seqno).as_bytes());
         self.doforward(&mut b.tm, ctx, &mut bup, eid);
 
@@ -1575,6 +1588,39 @@ fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
 
 fn is_recv(node: &ElNode) -> bool {
     matches!(node, ElNode::Stmt(Stmt::Recv { .. }))
+}
+
+/// The per-claim-state verbose reporting block (pangen2.c:1757-1780): a
+/// `#if defined(VERI) && !defined(NP)` guard that, under `verbose`, prints the
+/// claim's current state number and source line exactly once (a `reported<seqno>`
+/// static). The `#if NCLAIMS>1` arm names the claim (`procname[spin_c_typ[nn]]`);
+/// the `#else` arm is the single-claim form. Emitted before `reached[..]` for every
+/// claim state; keyed on the element `seqno`.
+fn put_claim_report(b: &mut Vec<u8>, seqno: i32) {
+    b.extend_from_slice(b"\n#if defined(VERI) && !defined(NP)\n");
+    b.extend_from_slice(b"#if NCLAIMS>1\n\t\t");
+    b.extend_from_slice(format!("{{\tstatic int reported{seqno} = 0;\n\t\t").as_bytes());
+    b.extend_from_slice(format!("\tif (verbose && !reported{seqno})\n\t\t").as_bytes());
+    b.extend_from_slice(b"\t{\tint nn = (int) ((Pclaim *)pptr(0))->_n;\n\t\t");
+    b.extend_from_slice(b"\t\tprintf(\"depth %ld: Claim %s (%d), state %d (line %d)\\n\",\n\t\t");
+    b.extend_from_slice(b"\t\t\tdepth, procname[spin_c_typ[nn]], nn, ");
+    b.extend_from_slice(
+        b"(int) ((Pclaim *)pptr(0))->_p, src_claim[ (int) ((Pclaim *)pptr(0))->_p ]);\n\t\t",
+    );
+    b.extend_from_slice(format!("\t\treported{seqno} = 1;\n\t\t").as_bytes());
+    b.extend_from_slice(b"\t\tfflush(stdout);\n\t\t");
+    b.extend_from_slice(b"}\t}\n");
+    b.extend_from_slice(b"#else\n\t\t");
+    b.extend_from_slice(format!("{{\tstatic int reported{seqno} = 0;\n\t\t").as_bytes());
+    b.extend_from_slice(format!("\tif (verbose && !reported{seqno})\n\t\t").as_bytes());
+    b.extend_from_slice(b"\t{\tprintf(\"depth %d: Claim, state %d (line %d)\\n\",\n\t\t");
+    b.extend_from_slice(b"\t\t\t(int) depth, (int) ((Pclaim *)pptr(0))->_p, ");
+    b.extend_from_slice(b"src_claim[ (int) ((Pclaim *)pptr(0))->_p ]);\n\t\t");
+    b.extend_from_slice(format!("\t\treported{seqno} = 1;\n\t\t").as_bytes());
+    b.extend_from_slice(b"\t\tfflush(stdout);\n\t\t");
+    b.extend_from_slice(b"}\t}\n");
+    b.extend_from_slice(b"#endif\n");
+    b.extend_from_slice(b"#endif\n\t\t");
 }
 
 #[cfg(test)]

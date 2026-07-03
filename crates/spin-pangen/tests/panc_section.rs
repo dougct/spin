@@ -50,19 +50,28 @@ const FLOOR_C6: usize = 78;
 // emitted — matching for every model whose walk completes byte-exactly (async recv +
 // rendezvous recv, whose C7 topology is walk-driven and handshake-independent).
 // 52->60: lock the true actual (the floor had lagged the count).
-const FLOOR_C7: usize = 60;
+// 60->70: lock the current actual — the source-map prefix (through `code_lookup`)
+// is walk-driven and unaffected by the Stage-G engine that now follows it.
+const FLOOR_C7: usize = 70;
 
-// C1-C8 prefix (full emitted pan.c, walked models only): adds the `code_lookup[]`
-// table + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (panc::code_lookup_and_air, file
-// order: right after the source-map). Equals C7 (60) — Air/procname/Btypes add no new
-// divergence over the source-map. Whole-file pan.c waits on Stage G (the engine).
-const FLOOR_C8: usize = 60;
+// C1-C8 prefix: adds the `code_lookup[]` table + `Air[]`/`procname[]`/`btypes`/
+// `Btypes[]` (panc::code_lookup_and_air, right after the source-map). Truncated at
+// the `spin_c_typ` line (the genheader tail that begins the Stage-G runtime engine),
+// so this stays a genuine *prefix* check even now that the whole engine is emitted.
+// The whole-file pan.c gate lives in `corpus_gen.rs` (Stage G).
+// 60->66: with the C8 tier now truncated at the engine boundary, its true actual
+// (prefix through `Btypes[]`) is 66 — code_lookup/Air/Btypes add divergence beyond
+// the source-map for a few channel models but match for 66.
+const FLOOR_C8: usize = 66;
 
 const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 // C7 is present iff the walk ran and emitted the per-proctype source-map arrays.
 const C7_MARK: &[u8] = b"short src_ln";
 // Start of C8 (the `code_lookup[]` table) — the C7/src-map tier truncates here.
 const CODELOOKUP_MARK: &[u8] = b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n";
+// Start of the Stage-G runtime engine (`genheader` tail's `spin_c_typ`, right after
+// `Btypes[]`) — the C8 tier truncates here so it remains a prefix, not the whole file.
+const ENGINE_MARK: &[u8] = b"uchar spin_c_typ[NCLAIMS];";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -130,8 +139,10 @@ fn panc_prefix_ratchet() {
             ok_c7 += 1;
         }
 
-        // C1-C8 tier: full emitted pan.c (only models that actually emitted C7).
-        if emits_c7 && golden.starts_with(&pan.pan_c) {
+        // C1-C8 tier: prefix through `Btypes[]`, truncated at the engine boundary
+        // (`spin_c_typ`) so it stays a prefix check independent of the full engine.
+        let c8_end = find_sub(&pan.pan_c, ENGINE_MARK).unwrap_or(pan.pan_c.len());
+        if emits_c7 && golden.starts_with(&pan.pan_c[..c8_end]) {
             ok_c8 += 1;
         } else if first_miss.is_none() && emits_c7 {
             let n = pan

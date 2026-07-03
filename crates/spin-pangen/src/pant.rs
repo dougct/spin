@@ -180,9 +180,14 @@ fn emit_provided(
 /// decomposed `RemoteLabelNum { proc, label }` nodes (C's `rem_lab` 'q'), which live in
 /// the lowered claim/proctype guards; the label→element map is `ProcEntry::labels`.
 ///
-/// NOTE: C's `fix_dest` also *splits* a label that names a `goto` (inserting a skip so
-/// the target is not optimized away). No corpus remote ref targets a goto label, so that
-/// structural rewrite is deferred; every current reference resolves to a non-goto state.
+/// DEFERRED (codex review #5): C's `fix_dest` also *splits* a label that names a `goto`
+/// (flow.c:750 inserts a labeled skip + a new goto element, bumping `Unique`/seqnos),
+/// then marks the skip CHECK2. This is a flow-graph structural rewrite that changes
+/// `_nstates`, the transition table, and the remote-label state number — e.g. a near-
+/// corpus `L: goto M; ... init { assert(P@L) }` would hit it. No corpus remote ref
+/// targets a goto label, so it is deferred to a spin-flow change (do the split before the
+/// label + remote-label seqno maps are finalized). Current refs all resolve to non-goto
+/// states, so this only under-marks the (nonexistent) goto-label case — never mis-emits.
 fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet<ElId> {
     let mut refs: Vec<(String, String)> = Vec::new();
     let mut collect = |body: &spin_ast::Sequence| {
@@ -719,14 +724,17 @@ impl Walk<'_> {
     /// `/* mark-down line N status S = D */` comment) when a `goto` jumps *out* of it.
     /// Two corpus models exercise it (cambridge, dtp: their atomics `goto` to labels
     /// outside via if-options). It is NOT ported because the comment prints C's raw
-    /// element `status` integer (`772` on both), whose bits are not reconstructible from
-    /// the `-a` path — 772 = L_ATOM|CHECK3|512, and the 512 bit is set nowhere in code
-    /// generation (only `guided.c`, the `-t` replay path). Empirically the escape's
-    /// firing condition is also subtler than the source reads (adding a statement after
-    /// the escaping `if`, or nesting it, suppresses the mark-down), so a faithful port
-    /// needs the full `ana_src` flow-timing rework, not a spot fix. Reproducing `772`
-    /// by hardcoding would be a corpus-fit hack. Tracked as a follow-up; dtp/cambridge's
-    /// pan.t are otherwise 100% Global_ref/mark-down (no structural divergence).
+    /// element `status` integer at that exact point — `772` = L_ATOM(4) | CHECK3(256) |
+    /// 512 — which is the accumulation of THREE separate passes' transient bit-mutations:
+    /// `walk_atomic`'s L_ATOM, `seq_has_el`'s CHECK3 cycle-marker (pangen2.c:2190), and
+    /// `find_min`'s 512 visited-marker (guided.c:89 — `find_min` runs during `-a` for the
+    /// minseq/maxseq inventory, so the element is already 512-marked by the time scan_seq
+    /// prints). Reproducing it faithfully means modeling all three passes' mutation order;
+    /// hardcoding `772` would be a corpus-fit hack. Empirically the escape's firing
+    /// condition is also subtler than the source reads (a statement after the escaping
+    /// `if`, or nesting it, suppresses the mark-down), so a faithful port needs the full
+    /// `ana_src` flow-timing rework. Tracked as a follow-up; dtp/cambridge's pan.t are
+    /// otherwise 100% Global_ref/mark-down (no structural divergence).
     fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
         let s = self.g.seq(seq);
         let last = s.last;

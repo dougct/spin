@@ -312,6 +312,13 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
 /// (`pangen1.c:133-175`): a single `P{nrRdy+1}` holding all sub-claims' types/states
 /// (`_n` index + `c_cur[NCLAIMS]`), wrapped in `#ifndef NOCLAIM`. Single/zero-claim
 /// models keep the `#define Pclaim P0` tail (pangen1.c:187-190).
+///
+/// `nclaims` is `facts.nclaims` (the ltl+never unit count). DEFERRED (codex review #9):
+/// if `spin_pangen`'s LTL lowering ever *skips* a claim that C would generate (a malformed
+/// formula — claims.rs), `nclaims` would exceed the flow graph's claim count and this
+/// struct / `NCLAIMS` / the individual claim structs could disagree. No corpus model hits
+/// it (all corpus formulas lower; patterns.pml is single-claim), so it is left until the
+/// lowering is made bug-for-bug faithful with C's malformed-formula handling.
 pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32) {
     let nr_rdy = g.procs.len() as i32;
     let m1 = nr_rdy + 1; // `_t` width arg: blog(nrRdy+1)

@@ -8,7 +8,7 @@
 //! grammar already expands `->` to `(!L) || (R)` — `spin_parser::parse_ltl`
 //! reproduces that — so an `IMPLIES` node never reaches the renderer in practice.
 
-use spin_ast::{Ltl, LtlBin, LtlUn, Program, Unit};
+use spin_ast::{Ltl, LtlBin, LtlUn, MtypeTable, Program, Unit};
 
 use crate::comment::comwork;
 
@@ -18,6 +18,10 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut names: Vec<String> = Vec::new(); // claim names in declaration order
     let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
+
+    // An mtype constant leaf renders via the global list (comwork's CONST case), so
+    // the echo needs the model's mtype table (main.c keeps it across the re-read).
+    let mtypes = MtypeTable::from_program(program);
 
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
@@ -36,7 +40,7 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
         // and render. A parse failure leaves the formula blank (no corpus model
         // hits this — the spin-ltl golden gate covers all corpus formulas).
         if let Ok(tree) = spin_parser::parse_ltl(&p.formula) {
-            render_ltl(&mut out, &tree);
+            render_ltl(&mut out, &tree, &mtypes);
         }
         out.push(b'\n');
         names.push(name);
@@ -72,9 +76,9 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
 
 /// Port of C `recursive()` (`spin.y:1030`): render the ltl tree. Unary ops are
 /// `op (X)`; binary ops are `(L) op (R)`; leaves go through `comment()`.
-fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
+fn render_ltl(b: &mut Vec<u8>, t: &Ltl, mtypes: &MtypeTable) {
     match t {
-        Ltl::Leaf(e) => comwork(b, e),
+        Ltl::Leaf(e) => comwork(b, e, mtypes),
         Ltl::Un(op, x) => {
             b.extend_from_slice(match op {
                 LtlUn::Always => b"[] (".as_slice(),
@@ -82,12 +86,12 @@ fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
                 LtlUn::Next => b"X (",
                 LtlUn::Not => b"! (",
             });
-            render_ltl(b, x);
+            render_ltl(b, x, mtypes);
             b.push(b')');
         }
         Ltl::Bin(op, l, r) => {
             b.push(b'(');
-            render_ltl(b, l);
+            render_ltl(b, l, mtypes);
             b.extend_from_slice(match op {
                 LtlBin::Until => b") U (".as_slice(),
                 LtlBin::WeakUntil => b") W (",
@@ -97,7 +101,7 @@ fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
                 LtlBin::Implies => b") -> (",
                 LtlBin::Equiv => b") <-> (",
             });
-            render_ltl(b, r);
+            render_ltl(b, r, mtypes);
             b.push(b')');
         }
     }
@@ -106,11 +110,12 @@ fn render_ltl(b: &mut Vec<u8>, t: &Ltl) {
 /// Render an ltl formula string to C's `recursive()` form — the `fm` text spin's
 /// parser passes to `ltl_list` (`Src/main.c:1217`). `None` if it does not parse.
 /// Shared with the claim lowering ([`crate::claims`]), which wraps it `!(fm)` for
-/// `spin_ltl::translate_claim`.
-pub(crate) fn render_formula(formula: &str) -> Option<String> {
+/// `spin_ltl::translate_claim`. `mtypes` resolves an mtype-constant leaf to its
+/// global-list name, exactly as C's `comment()` does for the `_spin_nvr.tmp` text.
+pub(crate) fn render_formula(formula: &str, mtypes: &MtypeTable) -> Option<String> {
     let tree = spin_parser::parse_ltl(formula).ok()?;
     let mut b = Vec::new();
-    render_ltl(&mut b, &tree);
+    render_ltl(&mut b, &tree, mtypes);
     String::from_utf8(b).ok()
 }
 

@@ -22,7 +22,7 @@
 
 use std::path::PathBuf;
 
-use spin_ast::{Program, Unit};
+use spin_ast::{MtypeTable, Program, Unit};
 
 /// Bump if `spin_ltl::translate_claim`'s output ever changes, to invalidate stale
 /// cache entries (the key includes this, so a bump simply misses the old files).
@@ -50,6 +50,9 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         })
         .flatten()
         .collect();
+    // The formula echo resolves an mtype-constant leaf via the global list (comwork's
+    // CONST case), so `render_formula` needs the model's mtype table.
+    let mtype_table = MtypeTable::from_program(program);
 
     // C writes EVERY claim's `never {…}` text to a SINGLE `_spin_nvr.tmp` (ltl_list,
     // main.c:1209, appending per formula) and re-reads that one file — so a state's line
@@ -78,7 +81,7 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         // and is a real gap to close later. (Skipping a claim shifts the line numbers of
         // LATER claims vs C — an accepted divergence only for the already-diverging
         // malformed-formula model; see the panh multi-claim `nclaims` note, review #9.)
-        let Some(fm) = crate::gentxt::render_formula(&p.formula) else {
+        let Some(fm) = crate::gentxt::render_formula(&p.formula, &mtype_table) else {
             continue;
         };
         let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {

@@ -1447,7 +1447,7 @@ fn comment_node(
             b.push(b'\'');
             for a in args {
                 b.push(b',');
-                crate::comment::comwork(b, a);
+                crate::comment::comwork(b, a, &syms.mtypes);
             }
             b.push(b')');
         }
@@ -1456,31 +1456,31 @@ fn comment_node(
         // `(run A(1,3))` (pangen3.c:429).
         ElNode::Stmt(Stmt::Expr(e)) => {
             b.push(b'(');
-            crate::comment::comwork(b, e);
+            crate::comment::comwork(b, e, &syms.mtypes);
             b.push(b')');
         }
         // ASGN: `lhs = rhs`, both terse (pangen3.c:441).
         ElNode::Stmt(Stmt::Assign(lhs, rhs)) => {
-            crate::comment::comwork(b, &Expr::Var(lhs.clone()));
+            crate::comment::comwork(b, &Expr::Var(lhs.clone()), &syms.mtypes);
             b.extend_from_slice(b" = ");
-            crate::comment::comwork(b, rhs);
+            crate::comment::comwork(b, rhs, &syms.mtypes);
         }
         // `i++`/`i--`: rendered as the `i = (i ± 1)` assign they lower to.
         ElNode::Stmt(Stmt::Incr(v)) | ElNode::Stmt(Stmt::Decr(v)) => {
             let add = matches!(node, ElNode::Stmt(Stmt::Incr(_)));
-            crate::comment::comwork(b, &Expr::Var(v.clone()));
+            crate::comment::comwork(b, &Expr::Var(v.clone()), &syms.mtypes);
             b.extend_from_slice(b" = ");
-            crate::comment::comwork(b, &crate::putstmnt::incr_rhs(v, add));
+            crate::comment::comwork(b, &crate::putstmnt::incr_rhs(v, add), &syms.mtypes);
         }
         // channel send: `ch!arg,arg` (`!!` when sorted) (pangen3.c:365).
         ElNode::Stmt(Stmt::Send { chan, args, sorted }) => {
-            crate::comment::comwork(b, &Expr::Var(chan.clone()));
+            crate::comment::comwork(b, &Expr::Var(chan.clone()), &syms.mtypes);
             b.extend_from_slice(if *sorted { b"!!" } else { b"!" });
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
                     b.push(b',');
                 }
-                crate::comment::comwork(b, a);
+                crate::comment::comwork(b, a, &syms.mtypes);
             }
         }
         // channel recv: `ch?arg,arg` (`??` random, `<…>` poll) (pangen3.c:372).
@@ -1490,7 +1490,7 @@ fn comment_node(
             random,
             poll,
         }) => {
-            crate::comment::comwork(b, &Expr::Var(chan.clone()));
+            crate::comment::comwork(b, &Expr::Var(chan.clone()), &syms.mtypes);
             b.push(b'?');
             if *random {
                 b.push(b'?');
@@ -1503,13 +1503,15 @@ fn comment_node(
                     b.push(b',');
                 }
                 match a {
-                    spin_ast::RecvArg::Var(v) => crate::comment::comwork(b, &Expr::Var(v.clone())),
+                    spin_ast::RecvArg::Var(v) => {
+                        crate::comment::comwork(b, &Expr::Var(v.clone()), &syms.mtypes)
+                    }
                     // Const-match renders its constant bare (number or mtype name), like
                     // comment.rs `rarg` — never `eval(...)`.
-                    spin_ast::RecvArg::Const(e) => crate::comment::comwork(b, e),
+                    spin_ast::RecvArg::Const(e) => crate::comment::comwork(b, e, &syms.mtypes),
                     spin_ast::RecvArg::Eval(e) => {
                         b.extend_from_slice(b"eval(");
-                        crate::comment::comwork(b, e);
+                        crate::comment::comwork(b, e, &syms.mtypes);
                         b.push(b')');
                     }
                 }
@@ -1521,7 +1523,7 @@ fn comment_node(
         // assert: `assert(<terse-expr>)` (pangen3.c:515).
         ElNode::Stmt(Stmt::Assert(e)) => {
             b.extend_from_slice(b"assert(");
-            crate::comment::comwork(b, e);
+            crate::comment::comwork(b, e, &syms.mtypes);
             b.push(b')');
         }
         // printm: `printm(<arg>, '<list>')` (settr) / `printm(<arg>, "<list>")` (STATE),
@@ -1533,7 +1535,7 @@ fn comment_node(
                 let v = syms.mtypes.value_of(name).unwrap_or(0);
                 b.extend_from_slice(v.to_string().as_bytes());
             } else {
-                crate::comment::comwork(b, e);
+                crate::comment::comwork(b, e, &syms.mtypes);
             }
             match crate::comment::printm_list_name(syms, context, e) {
                 Some(list) if in_settr => b.extend_from_slice(format!(", '{list}')").as_bytes()),
@@ -1575,9 +1577,9 @@ fn comment_node(
         // set_priority(a, b) source form (pangen3.c:406), both args terse.
         ElNode::Stmt(Stmt::SetPriority(a, bexpr)) => {
             b.extend_from_slice(b"set_priority(");
-            crate::comment::comwork(b, a);
+            crate::comment::comwork(b, a, &syms.mtypes);
             b.extend_from_slice(b", ");
-            crate::comment::comwork(b, bexpr);
+            crate::comment::comwork(b, bexpr, &syms.mtypes);
             b.push(b')');
         }
         _ => {}

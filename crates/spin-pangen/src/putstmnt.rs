@@ -1340,6 +1340,7 @@ impl<'a> PutCtx<'a> {
                 syms: self.syms,
                 ctx: self.ctx,
             },
+            &self.syms.mtypes,
         );
     }
 

@@ -109,9 +109,18 @@ fn decompose_expr(e: &mut Expr) {
                 );
             }
         }
-        // A remote var renders directly (no decomposition), but its pid index may itself
-        // contain a remote ref to decompose.
-        Expr::RemoteVar { index: Some(i), .. } => decompose_expr(i),
+        // A remote var renders directly (no decomposition), but its pid index and target
+        // array index may themselves contain a remote ref to decompose.
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            if let Some(i) = index {
+                decompose_expr(i);
+            }
+            if let Some(vi) = var_index {
+                decompose_expr(vi);
+            }
+        }
         _ => {}
     }
 }

@@ -115,7 +115,12 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
         // `proc[index].var` — the non-`ltl_mode` dot form used by every settr `"txt"`,
         // `//STATE`, and assert-source rendering (the `ltl_mode` `:` form would only
         // appear in a gen.txt LTL echo, which no corpus model exercises).
-        Expr::RemoteVar { proc, index, var } => {
+        Expr::RemoteVar {
+            proc,
+            index,
+            var,
+            var_index,
+        } => {
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
@@ -124,6 +129,11 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
             }
             b.push(b'.');
             b.extend_from_slice(var.as_bytes());
+            if let Some(vi) = var_index {
+                b.push(b'[');
+                comwork_styled(b, vi, style);
+                b.push(b']');
+            }
         }
         Expr::Len(v) => {
             b.extend_from_slice(b"len(");

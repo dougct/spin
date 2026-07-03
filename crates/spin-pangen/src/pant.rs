@@ -256,8 +256,14 @@ fn expr_supported(e: &Expr) -> bool {
         // decomposition pass — keep it gated as a safety net.
         Expr::RemotePc { index, .. } => index.as_deref().is_none_or(expr_supported),
         Expr::RemoteLabelNum { .. } => true,
-        // Remote var ref `proc[i]:var` (8.E13): its pid index must be renderable.
-        Expr::RemoteVar { index, .. } => index.as_deref().is_none_or(expr_supported),
+        // Remote var ref `proc[i]:var[j]` (8.E13): its pid index and target array index
+        // must both be renderable.
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            index.as_deref().is_none_or(expr_supported)
+                && var_index.as_deref().is_none_or(expr_supported)
+        }
         // Channel poll `ch?[args]` / `ch??[args]` (8.E11), C's `'R'` node: the channel
         // ref and every match arg must be renderable (var stores, const/eval matches).
         Expr::Recv { chan, args, .. } => {
@@ -1520,6 +1526,16 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
+        // A poll `?<…>` with no settable arg is side-effect-free (pangen4.c:64-69: `if
+        // (j == 0 && now->val >= 2) break`) — no undo, like the poll expression.
+        ElNode::Stmt(Stmt::Recv {
+            args, poll: true, ..
+        }) if args
+            .iter()
+            .all(|a| matches!(a, RecvArg::Const(_) | RecvArg::Eval(_))) =>
+        {
+            false
+        }
         // ASGN/incr/decr restore the old value; send -> `unsend`, recv -> `unrecv`;
         // set_priority -> restore the target's priority from `o_priority`.
         ElNode::Stmt(
@@ -1588,8 +1604,16 @@ fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
     ) {
         nr += 1;
     }
-    // recv backs up each store var (val==0; random adds one for XX — gated out).
-    if let ElNode::Stmt(Stmt::Recv { args, .. }) = node {
+    // recv backs up each store var, plus one extra when `now->val >= 1` — i.e. a random
+    // (`??`) OR a poll (`?<…>`) receive (pangen2.c:1446-1450). The `random || poll` bump
+    // is why a poll statement's backup uses the vector `bup.ovals[]` slots.
+    if let ElNode::Stmt(Stmt::Recv {
+        args, random, poll, ..
+    }) = node
+    {
+        if *random || *poll {
+            nr += 1;
+        }
         nr += args
             .iter()
             .filter(|a| matches!(a, spin_ast::RecvArg::Var(_)))
@@ -1898,6 +1922,24 @@ mod tests {
         assert!(t.contains("(c?[a])"), "poll settr comment:\n{t}");
     }
 
+    // 8.E11 (review fix): the poll `'R'` node's has_xu prefix (q_R_check/q_S_check) is
+    // gated by C on `!terse && !TestOnly && has_xu` (pangen2.c:3040) — NOT on the
+    // has_enabled/has_priority runtime-guard flag. An earlier cut wrongly suppressed it
+    // for a has_xu poll in a `priority` proctype; the prefix must still appear.
+    #[test]
+    fn poll_expr_xu_prefix_ignores_priority() {
+        let src = "mtype = { red };\n\
+                   chan c = [1] of { mtype };\n\
+                   active proctype P() priority 2 { xr c; do :: c?[red] -> break od }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert!(
+            m.contains("q_R_check(now.c, II)) &&\n\t\t(!(q_claim[now.c]&2) || q_S_check(now.c, II)) &&\n#endif\n\t\t(q_len(now.c) > 0"),
+            "has_xu poll must emit the xu prefix even with priority:\n{m}"
+        );
+    }
+
     // 8.E11 (review fix): a *random* poll `ch??[args]` selects the branch by C's
     // `now->val == 0 || i == j` where `i`=total args, `j`=var args — so `i == j` means
     // ALL args are var. A random poll with a CONST arg (i != j) takes the ELSE branch
@@ -2005,6 +2047,23 @@ mod tests {
         assert!(
             !bb.contains("unrecv(now.c"),
             "poll-stmt undo must not unrecv:\n{bb}"
+        );
+    }
+
+    // 8.E11 (review fix #9): an all-const poll statement `ch?<const>` is side-effect-free
+    // (`j == 0 && val >= 2`), so C emits NO pan.b undo (pangen4.c:64-69 break). Its case
+    // body must not start with the `XX = 1;` recv undo.
+    #[test]
+    fn allconst_poll_statement_has_no_undo() {
+        let src = "mtype = { red };\n\
+                   chan c = [1] of { mtype };\n\
+                   active proctype P() { c?<red> }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let bb = String::from_utf8(pan.pan_b).unwrap();
+        assert!(
+            !bb.contains("XX = 1;"),
+            "all-const poll must have no undo:\n{bb}"
         );
     }
 

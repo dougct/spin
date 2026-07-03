@@ -151,8 +151,18 @@ impl Parser {
 
     /// `stmnt` — dispatch on the leading token.
     pub(crate) fn stmt(&mut self) -> Result<Stmt, String> {
-        // label : NAME ':' [stmt]
-        if matches!(self.peek(), Tok::Name(_)) && *self.peek_at(1) == Tok::Char(':') {
+        // label : NAME ':' [stmt]. A *proctype* name before `:` is a remote-variable
+        // reference (`PNAME ':' pfld`, spin.y:868), NOT a label — C's separate NAME/PNAME
+        // token classes disambiguate; here we must reject a declared proctype so the
+        // remote-var guard `P:x` is parsed as an expression, not a `P:` label.
+        let head_name = match self.peek() {
+            Tok::Name(n) => Some(n.clone()),
+            _ => None,
+        };
+        let label_head = head_name
+            .as_deref()
+            .is_some_and(|n| !self.is_kind(n, crate::NameKind::Proctype));
+        if label_head && *self.peek_at(1) == Tok::Char(':') {
             let name = self.name()?;
             self.bump(); // ':'
                          // a bare `label:` is allowed (guards skip); else a statement follows
@@ -395,6 +405,18 @@ impl Parser {
     fn varref_led_stmt(&mut self) -> Result<Stmt, String> {
         let head_line = self.peek_line();
         let vr = self.cmpnd()?;
+        // A remote-variable guard `P[i]:x` (proctype name + `:`) is an expression
+        // statement, not an assignment/send/recv (mirrors `name_or_recv_poll`).
+        if *self.peek() == Tok::Char(':')
+            && vr.field.is_none()
+            && self.is_kind(&vr.name, crate::NameKind::Proctype)
+        {
+            self.bump();
+            let rv = self.remote_var_suffix(vr.name, vr.index)?;
+            self.nn_line = head_line;
+            let e = self.led_loop(rv, 0)?;
+            return Ok(Stmt::Expr(Box::new(e)));
+        }
         match self.peek().clone() {
             Tok::Asgn => {
                 self.bump();

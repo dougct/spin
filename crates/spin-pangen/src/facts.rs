@@ -6,9 +6,9 @@
 //! the rest default to 0/`false` (which is correct for the "simple" corpus models
 //! that exercise none of those features) and are filled in by later Phase-8 steps.
 
-use spin_ast::{Expr, Program, Sequence, Unit};
+use spin_ast::{Expr, Program, Sequence, Stmt, Unit};
 
-use crate::walk::seq_visit;
+use crate::walk::{seq_visit, seq_visit_stmts};
 
 /// Analysis flags/counts for one model. Field names track the C globals.
 #[derive(Debug, Default, Clone)]
@@ -88,19 +88,19 @@ impl ModelFacts {
                     if p.priority != 0 {
                         f.has_priority += 1;
                     }
-                    f.scan_body(&p.body, true);
+                    f.scan_body(&p.body, true, p.provided.as_deref());
                 }
                 Unit::Init(i) => {
                     f.nr_rdy += 1;
                     if i.priority != 0 {
                         f.has_priority += 1;
                     }
-                    f.scan_body(&i.body, true);
+                    f.scan_body(&i.body, true, None);
                 }
                 Unit::Never(n) => {
                     f.nr_rdy += 1;
                     f.note_claim(tn);
-                    f.scan_body(&n.body, false); // claim body: timeouts -> Ntimeouts
+                    f.scan_body(&n.body, false, None); // claim body: timeouts -> Ntimeouts
                 }
                 Unit::Ltl(_) => {
                     f.nr_rdy += 1;
@@ -110,7 +110,7 @@ impl ModelFacts {
                 }
                 Unit::Trace(t) => {
                     f.nr_rdy += 1;
-                    f.scan_body(&t.body, true);
+                    f.scan_body(&t.body, true, None);
                 }
                 _ => {}
             }
@@ -212,10 +212,12 @@ impl ModelFacts {
     /// Visit a process body, accumulating run/timeout/enabled flags. `countable`
     /// is false for claim bodies, whose timeouts move to `Ntimeouts` (NTIM), not
     /// `Etimeouts` (ETIM) -- the corpus has none, so it only affects ETIM here.
-    fn scan_body(&mut self, body: &Sequence, countable: bool) {
+    /// `provided` is the proctype's `provided(expr)` clause, whose expression C also
+    /// feature-scans at parse time (a remote ref / `enabled` there counts identically).
+    fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         let mut remvar = false;
-        seq_visit(body, &mut |e| match e {
+        let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
             // value C also counts, "0 itself is allowed") is indistinguishable and not
@@ -232,15 +234,9 @@ impl ModelFacts {
             Expr::Enabled(_) => en = true,
             // `get_priority(x)` -> `has_priority++` (spin.y:842).
             Expr::GetPriority(_) => prio += 1,
-            // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1848).
-            // KNOWN BOUNDED GAPS (all degenerate + unexercised, so zero gate impact —
-            // has_priority is only observed in a bailing model's ungated pan.h):
-            //   * an *lvalue* `_priority` (`_priority = e`, `_priority++`) is not
-            //     counted — the expr visitor surfaces rvalue `Expr::Var` but not an
-            //     assignment/incr target's base name.
-            //   * the SET_P statement (spin.y:680) is not counted (its only user,
-            //     rtos1, bails on `set_priority`).
-            // Both need a statement-level identifier pass / the set_priority renderer.
+            // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1848). The
+            // *lvalue* `_priority` and the SET_P statement are counted separately by the
+            // statement-level pass below (they are not `Expr::Var` rvalues here).
             Expr::Var(v) if v.name == "_priority" => prio += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
             Expr::RemoteLabel { .. } => remote += 1,
@@ -251,6 +247,20 @@ impl ModelFacts {
                 remote += 1;
                 remvar = true;
             }
+            _ => {}
+        };
+        seq_visit(body, &mut count);
+        if let Some(pe) = provided {
+            crate::walk::expr_visit(pe, &mut count);
+        }
+        // Statement-level `has_priority` tokens the expression visitor cannot see
+        // (C counts these at parse time): the SET_P statement (spin.y:680 `has_priority++`)
+        // and an *lvalue* `_priority` (`_priority = e`, spinlex.c:1848 counts the token —
+        // the rvalue refs are already counted above via `Expr::Var`).
+        seq_visit_stmts(body, &mut |s| match s {
+            Stmt::SetPriority(..) => prio += 1,
+            Stmt::Assign(lhs, _) if lhs.name == "_priority" => prio += 1,
+            Stmt::Incr(v) | Stmt::Decr(v) if v.name == "_priority" => prio += 1,
             _ => {}
         });
         if run {

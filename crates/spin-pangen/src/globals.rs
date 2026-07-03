@@ -475,11 +475,19 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
                 reads_recvarg(syms, ctx, a, reads);
             }
         }
-        Expr::RemoteLabel { index, .. }
-        | Expr::RemotePc { index, .. }
-        | Expr::RemoteVar { index, .. } => {
+        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
             if let Some(ix) = index {
                 reads_expr(syms, ctx, ix, reads);
+            }
+        }
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            if let Some(ix) = index {
+                reads_expr(syms, ctx, ix, reads);
+            }
+            if let Some(vi) = var_index {
+                reads_expr(syms, ctx, vi, reads);
             }
         }
         // A label-number is a compile-time constant (its seqno): reads nothing.

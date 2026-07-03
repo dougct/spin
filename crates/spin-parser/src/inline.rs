@@ -360,8 +360,16 @@ fn subst_expr(e: &mut Expr, map: &HashMap<String, Expr>) {
                 subst_expr(a, map);
             }
         }
-        Expr::RemoteLabel { index: Some(i), .. } | Expr::RemoteVar { index: Some(i), .. } => {
-            subst_expr(i, map)
+        Expr::RemoteLabel { index: Some(i), .. } => subst_expr(i, map),
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            if let Some(i) = index {
+                subst_expr(i, map);
+            }
+            if let Some(vi) = var_index {
+                subst_expr(vi, map);
+            }
         }
         _ => {}
     }

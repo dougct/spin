@@ -542,8 +542,12 @@ fn expr_has_priority(e: &Expr) -> bool {
         Expr::Cond(c, t, f) => expr_has_priority(c) || expr_has_priority(t) || expr_has_priority(f),
         Expr::Len(v) | Expr::Probe(_, v) => v.name == "_priority",
         Expr::Recv { args, .. } => args.iter().any(recvarg_has_priority),
-        Expr::RemoteLabel { index, .. } | Expr::RemoteVar { index, .. } => {
+        Expr::RemoteLabel { index, .. } => index.as_deref().is_some_and(expr_has_priority),
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
             index.as_deref().is_some_and(expr_has_priority)
+                || var_index.as_deref().is_some_and(expr_has_priority)
         }
         _ => false,
     }

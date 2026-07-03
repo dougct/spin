@@ -461,14 +461,26 @@ impl<'a> PutCtx<'a> {
                 }
             }
             Expr::RemoteLabelNum { proc, label } => {
-                write!(b, "{}", self.meta.find_lab(proc, label)).unwrap();
+                // C's `'q'` node (pangen2.c:3242): terse renders the label NAME, else the
+                // resolved state number. Reachable via the assert source-text (terse) arg
+                // of a decomposed remote-label assert `assert(P@L)`.
+                if self.terse {
+                    b.extend_from_slice(label.as_bytes());
+                } else {
+                    write!(b, "{}", self.meta.find_lab(proc, label)).unwrap();
+                }
             }
             // Remote variable ref `proc[index]:var` — C's `'p'` node with a var `sym`,
             // rendered by `putremote` (pangen2.c:3461) like `RemotePc` but with the var's
             // name in place of `_p`. Terse (`putremote`'s `if (terse)` branch, 3465): the
             // source form `proc[index].var`. Executable: a remote var's type is unresolved
             // cross-proctype (`Sym_typ` sees the default), so it always takes `((int)`.
-            Expr::RemoteVar { proc, index, var } => {
+            Expr::RemoteVar {
+                proc,
+                index,
+                var,
+                var_index,
+            } => {
                 if self.terse {
                     b.extend_from_slice(proc.as_bytes());
                     if let Some(idx) = index {
@@ -488,7 +500,17 @@ impl<'a> PutCtx<'a> {
                         }
                         None => write!(b, "f_pid({fp})").unwrap(),
                     }
-                    write!(b, "))->{var})").unwrap();
+                    write!(b, "))->{var}").unwrap();
+                }
+                // target array index (`n->rgt`, pangen2.c:3492): `[j]` after the var, in
+                // both the terse and executable forms.
+                if let Some(vi) = var_index {
+                    b.push(b'[');
+                    self.expr(b, vi);
+                    b.push(b']');
+                }
+                if !self.terse {
+                    b.push(b')');
                 }
             }
             // Channel poll `ch?[args]` / `ch??[args]` — C's `'R'` node (pangen2.c:3039).
@@ -508,9 +530,13 @@ impl<'a> PutCtx<'a> {
             // q_S_check pair as the channel-status ops (both sides), and a `not_RV(ch) &&`
             // rendezvous guard precedes it when the model has any sync channel.
             Expr::Recv { chan, args, random } => {
-                if !self.terse && !self.tst_only {
-                    self.xu_prefix(b, chan, true, true);
-                }
+                // has_xu prefix (pangen2.c:3040 `!terse && !TestOnly && has_xu`).
+                // `TestOnly` (a C codegen flag for the side-effect-free expression path)
+                // is 0 whenever an `'R'` node is rendered in the normal guard/assert path
+                // — the only path the corpus reaches — so it reduces to `!terse && has_xu`,
+                // which `xu_prefix` already gates internally. (It is NOT `self.tst_only`,
+                // which is the unrelated `has_enabled||has_priority` runtime-guard flag.)
+                self.xu_prefix(b, chan, true, true);
                 if self.u_sync > 0 {
                     self.name(b, "not_RV(", chan, ") && \\\n\t\t");
                 }

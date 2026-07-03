@@ -18,6 +18,37 @@ pub fn seq_visit(seq: &Sequence, visit: &mut impl FnMut(&Expr)) {
     }
 }
 
+/// Call `visit` on every *statement* reachable from `seq` (pre-order, recursing into
+/// branch options, atomic/d_step/blocks, `unless`, `for`, and label bodies). Used for
+/// parse-time-style statement counters (`set_priority` / lvalue `_priority`) that the
+/// expression visitor cannot see.
+pub fn seq_visit_stmts(seq: &Sequence, visit: &mut impl FnMut(&Stmt)) {
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            stmt_visit_stmts(s, visit);
+        }
+    }
+}
+
+fn stmt_visit_stmts(s: &Stmt, visit: &mut impl FnMut(&Stmt)) {
+    visit(s);
+    match s {
+        Stmt::Label { body: Some(b), .. } => stmt_visit_stmts(b, visit),
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter().for_each(|o| seq_visit_stmts(o, visit))
+        }
+        Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+            seq_visit_stmts(seq, visit)
+        }
+        Stmt::Unless { body, escape } => {
+            stmt_visit_stmts(body, visit);
+            stmt_visit_stmts(escape, visit);
+        }
+        Stmt::For { body, .. } => seq_visit_stmts(body, visit),
+        _ => {}
+    }
+}
+
 fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match s {
         Stmt::Assign(v, e) => {
@@ -73,7 +104,7 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
+pub fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
     visit(e);
     match e {
         Expr::Bin(_, l, r) => {
@@ -94,11 +125,19 @@ fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
             vref_visit(chan, visit);
             args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Expr::RemoteLabel { index, .. }
-        | Expr::RemotePc { index, .. }
-        | Expr::RemoteVar { index, .. } => {
+        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
             if let Some(i) = index {
                 expr_visit(i, visit);
+            }
+        }
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            if let Some(i) = index {
+                expr_visit(i, visit);
+            }
+            if let Some(vi) = var_index {
+                expr_visit(vi, visit);
             }
         }
         Expr::Var(v) => vref_visit(v, visit),

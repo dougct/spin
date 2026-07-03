@@ -294,13 +294,9 @@ impl Parser {
             && self.is_kind(&chan.name, crate::NameKind::Proctype)
         {
             self.bump();
-            let var = self.name()?;
+            let rv = self.remote_var_suffix(chan.name, chan.index)?;
             self.nn_line = head_line;
-            return Ok(Expr::RemoteVar {
-                proc: chan.name,
-                index: chan.index,
-                var,
-            });
+            return Ok(rv);
         }
         let random = match self.peek() {
             Tok::Rcv => false,
@@ -316,6 +312,32 @@ impl Parser {
         self.expect_char(']')?;
         self.nn_line = head_line; // nn($1, 'R', $1, args) -> s = channel's line
         Ok(Expr::Recv { chan, args, random })
+    }
+
+    /// Parse the remote-variable target after a `PNAME[index] ':'` prefix (the `:`
+    /// already consumed): `pfld` = `var` with an optional array index (`P[i]:a[j]`,
+    /// spin.y:868). Shared by the expression (`name_or_recv_poll`) and statement
+    /// (`varref_led_stmt`) parse paths.
+    pub(crate) fn remote_var_suffix(
+        &mut self,
+        proc: String,
+        index: Option<Box<Expr>>,
+    ) -> Result<Expr, String> {
+        let var = self.name()?;
+        let var_index = if *self.peek() == Tok::Char('[') {
+            self.bump();
+            let ix = self.expr(0)?;
+            self.expect_char(']')?;
+            Some(Box::new(ix))
+        } else {
+            None
+        };
+        Ok(Expr::RemoteVar {
+            proc,
+            index,
+            var,
+            var_index,
+        })
     }
 
     /// `args` (951): a possibly-empty comma-separated list of expressions

@@ -1009,6 +1009,29 @@ fn remote_var_reference() {
             proc: "P".into(),
             index: Some(Box::new(c(0))),
             var: "x".into(),
+            var_index: None,
+        })
+    );
+
+    // Target array index `P[i]:a[j]` (C's `pfld`, spin.y:868).
+    let prog2 = parse_program(
+        "active proctype P() { int a[3] }\nactive proctype Q() { int y; y = P[0]:a[1] }",
+    )
+    .unwrap();
+    let rv2 = prog2.0.iter().find_map(|u| match u {
+        Unit::Proc(pt) if pt.name == "Q" => pt.body.0.iter().find_map(|st| match &st.kind {
+            spin_ast::StepKind::Stmt(Stmt::Assign(_, rhs)) => Some((**rhs).clone()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert_eq!(
+        rv2,
+        Some(Expr::RemoteVar {
+            proc: "P".into(),
+            index: Some(Box::new(c(0))),
+            var: "a".into(),
+            var_index: Some(Box::new(c(1))),
         })
     );
 
@@ -1017,6 +1040,23 @@ fn remote_var_reference() {
         parse_expr("(a -> b : c)").unwrap(),
         Expr::Cond(_, _, _)
     ));
+
+    // Statement-start: a bare `P:x` guard (P a proctype) is a remote-var expression,
+    // NOT a `P:` label (C's NAME vs PNAME token split).
+    let prog3 =
+        parse_program("active proctype P() { int x }\nactive proctype Q() { P:x }").unwrap();
+    let guard = prog3.0.iter().find_map(|u| match u {
+        Unit::Proc(pt) if pt.name == "Q" => pt.body.0.first().map(|s| s.kind.clone()),
+        _ => None,
+    });
+    let is_remote_guard = matches!(
+        &guard,
+        Some(spin_ast::StepKind::Stmt(Stmt::Expr(e))) if matches!(**e, Expr::RemoteVar { .. })
+    );
+    assert!(
+        is_remote_guard,
+        "bare `P:x` must be a remote-var guard, not a label: {guard:?}"
+    );
 }
 
 // ---- symbol-table classification & typed messages ----

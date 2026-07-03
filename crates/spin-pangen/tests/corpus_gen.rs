@@ -16,7 +16,9 @@ const FLOOR_PAN_C: usize = 0;
 // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
 // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
 // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).
-const FLOOR_PAN_H: usize = 28;
+// 28->29: counting the SET_P statement + lvalue `_priority` for HAS_PRIORITY (review
+// fix) makes rtos1's `#define HAS_PRIORITY 11` match — its sole pan.h divergence.
+const FLOOR_PAN_H: usize = 29;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b
@@ -120,7 +122,10 @@ const FLOOR_PAN_T: usize = 55;
 // poll/recv mtype-arg classification (`inp?[red]` -> Const match, not a bound var).
 // Closes mobile1/mobile2, whose sole pan.m divergence was the dropped `qrecv` match.
 // 61->62: the set_priority statement (8.E9) closes rtos1's pan.m.
-const FLOOR_PAN_M: usize = 62;
+// 62->64: RemoteLabelNum renders the label NAME in terse context (review fix,
+// pangen2.c:3242) — fixes the assert source-text of a remote-label assert. Closes
+// bakery + ex_3a.
+const FLOOR_PAN_M: usize = 64;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
@@ -144,7 +149,9 @@ const FLOOR_PAN_M: usize = 62;
 // their pan.m still needs never-claim reporting / remote-var).
 // 67->68: the set_priority statement (8.E9) closes rtos1's pan.b (the o_priority undo
 // case, gated by any_undo(SET_P)=true).
-const FLOOR_PAN_B: usize = 68;
+// 68->69: the recv `nr_bup` `now->val >= 1` slot for a poll statement (review fix,
+// pangen2.c:1446) fixes train's poll vector-backup accounting -> train's pan.b closes.
+const FLOOR_PAN_B: usize = 69;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

@@ -14,14 +14,19 @@
 
 use spin_ast::{BinOp, Expr, Program, RecvArg, Sequence, StepKind, Stmt, Unit};
 
-/// Rewrite every `proc[i]@label` in the flowed units (proctypes/init/never) to the
-/// decomposed `_p == seqno` form.
+/// Rewrite every `proc[i]@label` in the flowed units (proctypes/init/never/trace) to
+/// the decomposed `_p == seqno` form.
 pub(crate) fn decompose(mut prog: Program) -> Program {
     for unit in &mut prog.0 {
         match unit {
             Unit::Proc(p) => decompose_seq(&mut p.body),
             Unit::Init(i) => decompose_seq(&mut i.body),
             Unit::Never(n) => decompose_seq(&mut n.body),
+            // A trace is a ready process too (spin.y:244), so a `proc@label` in a trace
+            // must decompose like any other body — keeps `collect_check2`/`count_remote_refs`
+            // (which already scan trace bodies) consistent. No corpus trace uses a remote
+            // ref, so this is faithfulness-only. (codex review #2/B.)
+            Unit::Trace(t) => decompose_seq(&mut t.body),
             _ => {}
         }
     }

@@ -140,6 +140,11 @@ impl ModelFacts {
         // then the global `Unit::Decl`s forward. (Verified vs ./Src/spin -a: init/P2/P1
         // locals get qid 1/2/3, a global qid 4. No corpus model mixes scopes, so this is
         // faithfulness-only, but it fixes the cross-scope Q{n} ordering.)
+        // NOTE (codex review #2/D): `spin_flow`/`spin_sym` do not yet model a `trace` as a
+        // ready process, so a trace-LOCAL channel scanned here would produce a `Q{n}` fact
+        // with no matching codegen. No corpus trace declares a local channel (leader_trace's
+        // channels are global), so this is latent; when trace is fully supported the scan is
+        // already in the right (ready) order.
         for u in program.0.iter().rev() {
             match u {
                 Unit::Proc(p) => f.scan_seq_chans(&p.body),

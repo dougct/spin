@@ -960,6 +960,10 @@ impl<'a> PutCtx<'a> {
         // offer (`boq == <ch>`); mixed applies the guard only at rendezvous (`q_zero`),
         // else behaves as a buffered recv but must not steal an outstanding offer
         // (`boq == -1`).
+        // NOTE (codex review #2/G): `poll` here is C's `now->val >= 2` regardless of the
+        // random `??` bit. A RANDOM poll statement (`??<...>`, val==3) is gated out of the
+        // walker (`stmt_supported`), so `recv` need not thread `random` yet; if that gate is
+        // ever lifted, the `random` bit must be passed in for C's `Q_has` path (2814-2841).
         if self.u_sync > 0 {
             if poll {
                 if self.u_async > 0 {

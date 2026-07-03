@@ -51,6 +51,13 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         .flatten()
         .collect();
 
+    // C writes EVERY claim's `never {…}` text to a SINGLE `_spin_nvr.tmp` (ltl_list,
+    // main.c:1209, appending per formula) and re-reads that one file — so a state's line
+    // number is its physical line in the *concatenated* file, cumulative across claims in
+    // declaration order. Build the same concatenation, then parse it ONCE so the line
+    // numbers match (fixes the `// STATE … _spin_nvr.tmp:N` comment for multi-claim
+    // models). A single-claim model is unchanged (one text = the whole file).
+    let mut nvr_text = String::new();
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
         // Claim name = the ltl name, or `ltl_N` for an unnamed `ltl { }` (spin.y optname2).
@@ -62,33 +69,34 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
                 s
             }
         };
-        // render -> `!(fm)` -> claim-mode translate. A formula that does not PARSE is
-        // skipped: no claim is injected (never a wrong one). The corpus case is
+        // render -> `!(fm)` -> claim-mode translate. A formula that does not PARSE/translate
+        // is skipped: no claim is injected (never a wrong one). The corpus case is
         // patterns.pml's `ltl pc10`, whose `!R&` is a bitwise `&` (a typo for `&&`)
         // immediately followed by the temporal `X(...)`; C leniently embeds it as a
         // garbage ProMeLa leaf, which we deliberately do NOT reproduce (see the
-        // panc_section note). A genuinely-unsupported-but-valid formula would land
-        // here too and is a real gap to close later.
+        // panc_section note). A genuinely-unsupported-but-valid formula would land here too
+        // and is a real gap to close later. (Skipping a claim shifts the line numbers of
+        // LATER claims vs C — an accepted divergence only for the already-diverging
+        // malformed-formula model; see the panh multi-claim `nclaims` note, review #9.)
         let Some(fm) = crate::gentxt::render_formula(&p.formula) else {
             continue;
         };
-        // A parseable formula that spin_ltl cannot yet translate is likewise skipped
-        // (a real gap, closed as spin_ltl grows) — never a wrong claim.
         let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
             continue;
         };
-        // C re-reads the claim from `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172),
-        // so the claim's states are numbered from the file's first physical line as line
-        // 0 and carry file `_spin_nvr.tmp` — reproduce that origin here.
-        let Ok(parsed) = spin_parser::parse_program_with_origin_seeded(
-            &never_text,
+        nvr_text.push_str(&never_text);
+    }
+    // C re-reads `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172): the first physical
+    // line is 0, file `_spin_nvr.tmp`. Parse the whole concatenation once with that origin.
+    if !nvr_text.is_empty() {
+        if let Ok(parsed) = spin_parser::parse_program_with_origin_seeded(
+            &nvr_text,
             0,
             Some("_spin_nvr.tmp".into()),
             &mtypes,
-        ) else {
-            continue;
-        };
-        claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
+        ) {
+            claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
+        }
     }
 
     units.extend(claims);

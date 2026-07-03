@@ -152,6 +152,7 @@ finally whole-file **pan.c (Stage G engine)**.
 | I | 8.I1 spin-cli `spin -a` | ⬜ |
 | I | 8.I2 corpus_gen gate | ✅ |
 | J verdict gate | 8.J1 | ⬜ |
+| K | 8.K0 | scan codebase for "DEFERRED" comments and tackle those | ⬜ |
 
 **Biggest remaining blocks (rough order):**
 1. **Stage E remainder** (grows pan.t/m/b 6→78): branches (8.E8 + multi-edge FSM

@@ -1115,6 +1115,23 @@ mod tests {
         );
     }
 
+    // Multi-claim `_spin_nvr.tmp` line numbers are cumulative across claims (C appends all
+    // claims to one temp file, ltl_list main.c:1209). The 2nd claim's states must be numbered
+    // AFTER the 1st claim's lines, not restarted. Verified vs ./Src/spin -a (claim a: 3/8,
+    // claim b: 12/17). Emitted in pan.m `// STATE … _spin_nvr.tmp:N` comments.
+    #[test]
+    fn multi_claim_nvr_line_numbers_are_cumulative() {
+        let src = "byte x;\nactive proctype P() { x = 1; x = 2 }\nltl a { [] (x < 3) }\nltl b { [] (x != 9) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let m = String::from_utf8(crate::generate(&prog, "t.pml").expect("gen").pan_m).unwrap();
+        // second claim's cumulative line (12) must appear; a per-claim reset would repeat 3.
+        assert!(
+            m.contains("_spin_nvr.tmp:12"),
+            "2nd claim cumulative line 12:\n{m}"
+        );
+        assert!(m.contains("_spin_nvr.tmp:3"), "1st claim line 3:\n{m}");
+    }
+
     /// First index of `needle` in `hay` (test helper).
     fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
         hay.windows(needle.len()).position(|w| w == needle)

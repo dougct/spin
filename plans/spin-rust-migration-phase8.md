@@ -104,13 +104,15 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**Remaining blockers (models still bailing, with overlap):** send 43 · recv 43 ·
-atomic/d_step 37 · never-claim 19 · chan/remote-expr 11 · print-chanarg 2 · printm 1
-· set_p 1. The next big Stage-E chunks are **channels** (8.E10-E12, largest group
-but most channel models also need atomic and/or never-claims), **atomic/d_step**
-(8.E14 `put_sub`), and **never-claim generation** (LTL→Büchi, unlocks the 5
-emit-but-diverge LTL models + frees ex_3a/bakery). `sat.pml` is a near-miss (pan.b
-matches; pan.t/m diverge).
+**CURRENT (2026-07, after poll/claim-block/mtype-seed/set_priority/remote-var + review).**
+Corpus **pan.t/m/b/h = 55/64/69/29**, pan.p 78, gen.txt 77, pan.c 0 (whole-file waits on
+the Stage-G engine; C1-C6 prefix 78/78). Stage-E channels (8.E10-E12), atomic/d_step
+(8.E14), never-claim reporting, and remote refs (8.E13) are all done. **Next big lever:
+pan.h per-channel `Q{n}` structs (genaddqueue)** — ~18 channel models match pan.t/m/b but
+miss pan.h only on the queue structs (pan.h 29 → ~47). Then: the pan.t-only bucket
+(~10 models matching pan.m/b but not pan.t — shared settr cause), train's multi-claim
+line-numbering + `len(list)` claim-global, `for`/`select` (Stage F), the pftp family, and
+finally whole-file **pan.c (Stage G engine)**.
 
 | Stage | Step | Status |
 |---|---|---|
@@ -133,14 +135,14 @@ matches; pan.t/m diverge).
 | E | 8.E6 PRINT / PRINTM | ✅ PRINT (±args) + PRINTM (`/* YY */ printm(<arg>, "<list>"\|0)`; settr/STATE txt with in_settr `'`/`"`; list = arg symbol's mtype_name). test_mtype now walks → pan.b 60→61 (pan.t/m near-miss: recv mtype fields/tpe) |
 | E | 8.E7 `.`/BREAK/GOTO/`@` | ✅ `@`, `.`(`.(goto)`), `do` break-target (`ElNode::Break`), `goto`/`break` (generic case 1 via `huntele`) |
 | E | 8.E8 if/do options | ✅ recursive `put_seq` + multi-edge `put_branch` + `DONE` + `incr`/`decr` + `has_lab` veto (ex_1a/ex_4/loops). `put_sub` (atomic) now ✅ via 8.E14 (all 5 atomic/d_step models byte-exact) |
-| E | 8.E9 RUN/SET_P/GET_P/priority | 🟡 RUN→`addproc` (w/ priority arg) ✅ → **priorities.pml passes**; GET_P/`get_priority` ✅ (8.E13a); `has_priority` facts + `HAS_PRIORITY` scaffold ✅. REMAINING (all in **rtos1.pml**): SET_P `set_priority(a,b)` emission + `stmt_supported` admit; `active proctype … priority N` → genaddproc `addproc` arg; `_priority` write. Tracked in the 8.E9-remainder task |
+| E | 8.E9 RUN/SET_P/GET_P/priority | ✅ RUN→`addproc` (w/ priority arg, priorities.pml); GET_P/`get_priority` (8.E13a); **SET_P** `set_priority(a,b)` (pan.m `if(TstOnly)return 1;/*T30*/`+`set_priority`; pan.b `o_priority` undo w/ `any_undo=1`; pan.t comment; `has_global=1`); **`_priority` write** (`_priority=9`); `has_priority` facts now count SET_P + lvalue `_priority` (`walk::seq_visit_stmts`) → **rtos1.pml t/m/b/h all byte-exact**. `active proctype … priority N` uses the `Addproc(x,y)` macro (pan.h ✅); the call-site priority arg is a pan.c-startup detail (verified when whole-file pan.c lands) |
 | E | 8.E10 send `'s'` | ✅ async `ch!args` (`q_full`/`qsend`/`unsend`) + sorted `!!` (qsend arg + xr-violation uerror) + **rendezvous `u_sync` boq handshake** (send `{ boq=ch }` post-qsend; recv pre-guard `if (boq!=ch) continue` + release `if (q_zero(ch)) { boq=-1; Rule-2 fairness }`; pure & mixed forms). Closes pan.m for 7 rendezvous models (p101/p105.1/p117/eratosthenes/ex_2 pure; calculator/p347.pftp.ses5 mixed) → pan.m 41→48. `m_loss`/`rvopt` never set by `spin -a` (deferred branches) |
-| E | 8.E11 recv `'r'`/`'R'` | 🟡 async store-form `ch?var` ✅ (`q_len`/`qrecv`/`unrecv`, +recv models); const/eval match, `??`/poll, `_` sink ⬜ |
+| E | 8.E11 recv `'r'`/`'R'` | ✅ async store-form `ch?var` (`q_len`/`qrecv`/`unrecv`); const/eval match + `_` sink; **poll EXPRESSION** `ch?[a]`/`ch??[a]` (C's `'R'` node: IF `(q_len>0 && qrecv==k)` / ELSE `Q_has`, branch by `!random\|\|var_args==len`) → p329/p330; **non-destructive poll STATEMENT** `ch?<vars>` (keep-flag qrecv, no `unrecv` undo, `val>=1` nr_bup slot). REMAINING: random recv STATEMENT `??` (its `Q_has`/`XX` undo path) — **no corpus model** |
 | E | 8.E12 LEN/FULL/EMPTY/… | ✅ executable `q_len`/`q_full` forms + has_xu XUSAFE `q_R_check`/`q_S_check` prefix (8.E12b, `!terse && has_xu`, per-op asymmetry) → closes sort pan.m (40→41). +hajek/ltl_example/cambridge |
-| E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | 🟡 builtins enabled/pc_value/get_priority/timeout/np_ ✅ tested (8.E13a); remote label `@label` ✅ C-literal decompose `EQ(RemotePc,RemoteLabelNum)` (8.E13b, +bakery/ex_3a/petersonN/zune); remote VAR `proc:var` `'p'` ⬜, SET_P ⬜ |
+| E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | ✅ builtins enabled/pc_value/get_priority/timeout/np_ (8.E13a); remote label `@label` → `EQ(RemotePc,RemoteLabelNum)` (8.E13b, +bakery/ex_3a/petersonN/zune); **remote VAR** `proc[i]:var[j]` (C's `'p'`/`rem_var`: `putremote` render always-cast, `:`-parse gated on PNAME + shared `remote_var_suffix`, cross-cutting `REM_VARS`/`REM_REFS`/`merger=0`/`dataflow=0`; **byte-exact vs `./Src/spin -a` on synthetic models — NO corpus model**; the plan's "blocks train/mobile/p123" was a MISDIAGNOSIS); SET_P done via 8.E9. GAP: remote var inside `ltl {}` (needs proctype-seeded LTL parse + `ltl_mode` `:` render — no corpus model) |
 | E | 8.E14 atomic/d_step | ✅ ATOMIC + NON_ATOMIC (`put_sub`, `Tt0`/`Tt1`, `typ_seq`/`scan_seq`/`mark_seq`) + d_step `putCode`/`put_dstep` — all 5 corpus atomic/d_step models byte-exact (p97.1/p97.2/ex_5/priorities/**life** t/m/b). No `unless` model in corpus (`put_escp` deferred); sort/pathfinder emit-but-diverge on XU/merger (separate steps) |
 | E | 8.E15 comment/comwork sweep | 🟡 comwork renderer verified complete for the corpus (mtype-name sends match: leader/snoopy); inline-substituted mtype args render by NUMBER (C `ismtyp=0`, recursive over the actual) — closes abp pan.t+pan.m. No remaining corpus-driving comwork gap (remaining t=false near-misses are remote-claim/has_xu/merger, other steps) |
-| E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global` (remote refs gated until 8.E13) ⬜ |
+| E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global`, which now includes the decomposed remote refs (`RemotePc`/`RemoteVar` → 1, 8.E13 landed) |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |

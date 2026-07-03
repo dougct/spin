@@ -35,7 +35,11 @@ const FLOOR_PAN_C: usize = 0;
 // 59->65: REM_REFS = formula + generated-claim remote refs (has_remote, main.c:1423) —
 // recomputed after lowering (was 0 for LTL-remote-ref models). Closes bakery, ex_3a,
 // mobile1, mobile2, petersonN, zune pan.h.
-const FLOOR_PAN_H: usize = 65;
+// 65->69: multi-claim (nclaims>1) aggregate P{nrRdy+1} state-struct (task #30,
+// pangen1.c:133) — the `_n`/c_cur[NCLAIMS] claim-aggregate wrapped in #ifndef NOCLAIM,
+// instead of the single-claim `#define Pclaim P0` tail. Closes leader, leader_pre,
+// pftp, train pan.h.
+const FLOOR_PAN_H: usize = 69;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b

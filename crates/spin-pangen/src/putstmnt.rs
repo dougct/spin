@@ -952,27 +952,39 @@ impl<'a> PutCtx<'a> {
             self.name(b, "{\tq_R_check(", chan, ", II);\n\t\t");
             b.extend_from_slice(b"}\n#endif\n\t\t");
         }
-        // rendezvous handshake, recv side (pangen2.c:2760-2786). A supported recv is
-        // never a poll (`now->val < 2`, gated in `stmt_supported`), so only the
-        // non-poll branch applies. Pure rendezvous: bail unless this recv is the
-        // matching partner for the pending offer (`boq == <ch>`). Mixed (`u_async`):
-        // the guard only applies when the channel is actually at rendezvous
-        // (`q_zero`); otherwise it behaves as a buffered recv but still must not
-        // steal an outstanding offer (`boq == -1`).
+        // rendezvous handshake, recv side (pangen2.c:2760-2786). A NON-destructive poll
+        // statement (`ch?<vars>`, C's `now->val >= 2`) on a rendezvous channel is a
+        // runtime error: C emits `uerror("polling rv chan")` (mixed: only when actually at
+        // rendezvous, `q_zero`), then `IfNotBlocked`. A destructive recv (`val < 2`) does
+        // the boq handshake: pure rendezvous bails unless this recv matches the pending
+        // offer (`boq == <ch>`); mixed applies the guard only at rendezvous (`q_zero`),
+        // else behaves as a buffered recv but must not steal an outstanding offer
+        // (`boq == -1`).
         if self.u_sync > 0 {
-            b.extend_from_slice(b"if (");
-            if self.u_async == 0 {
-                self.name(b, "boq != ", chan, ") ");
+            if poll {
+                if self.u_async > 0 {
+                    self.name(b, "if (q_zero(", chan, "))\n\t\t{\t");
+                }
+                b.extend_from_slice(b"uerror(\"polling rv chan\");\n\t\t");
+                if self.u_async > 0 {
+                    b.extend_from_slice(b"\tcontinue;\n\t\t}\n\t\t");
+                }
+                b.extend_from_slice(b"IfNotBlocked\n\t\t");
             } else {
-                self.name(b, "q_zero(", chan, "))");
-                b.extend_from_slice(b"\n\t\t{\tif (boq != ");
-                self.name(b, "", chan, ") ");
-                self.bailout(b, ";\n\t\t} else\n\t\t");
-                b.extend_from_slice(b"{\tif (boq != -1) ");
-            }
-            self.bailout(b, ";\n\t\t");
-            if self.u_async > 0 {
-                b.extend_from_slice(b"}\n\t\t");
+                b.extend_from_slice(b"if (");
+                if self.u_async == 0 {
+                    self.name(b, "boq != ", chan, ") ");
+                } else {
+                    self.name(b, "q_zero(", chan, "))");
+                    b.extend_from_slice(b"\n\t\t{\tif (boq != ");
+                    self.name(b, "", chan, ") ");
+                    self.bailout(b, ";\n\t\t} else\n\t\t");
+                    b.extend_from_slice(b"{\tif (boq != -1) ");
+                }
+                self.bailout(b, ";\n\t\t");
+                if self.u_async > 0 {
+                    b.extend_from_slice(b"}\n\t\t");
+                }
             }
         }
         b.extend_from_slice(b"if (q_len(");
@@ -1982,6 +1994,41 @@ mod tests {
         assert!(
             out.contains("sprintf(simtmp, \"%d\", 7)"),
             "echo missing: {out}"
+        );
+    }
+
+    // A non-destructive poll STATEMENT `s?<x>` on a rendezvous channel is a runtime error
+    // (pangen2.c:2760, now->val>=2): C emits `uerror("polling rv chan")` (mixed: only at
+    // rendezvous, q_zero) + IfNotBlocked, NOT the boq handshake. Verified vs ./Src/spin -a.
+    // Closes train pan.m.
+    #[test]
+    fn poll_statement_on_rendezvous_emits_uerror() {
+        let src = "chan s = [0] of { byte };\nchan a = [1] of { byte };\nproctype P() { byte x; s?<x> }\n";
+        let prog = parse(src);
+        let syms = spin_sym::build(&prog);
+        let g = spin_flow::build(&prog);
+        let meta = ProcMeta::build(&prog, &g, &syms);
+        // mixed model: u_sync=1 (s), u_async=1 (a).
+        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1);
+        let mut bup = CaseBackup::default();
+        let recv = Stmt::Recv {
+            chan: var("s"),
+            args: vec![RecvArg::Var(var("x"))],
+            random: false,
+            poll: true,
+        };
+        let mut b = Vec::new();
+        ctx.stmt(&mut b, &mut bup, &recv);
+        let out = String::from_utf8(b).unwrap();
+        assert!(
+            out.contains("if (q_zero(now.s))\n\t\t{\tuerror(\"polling rv chan\");\n\t\t\tcontinue;\n\t\t}\n\t\tIfNotBlocked"),
+            "poll-rv uerror missing:\n{out}"
+        );
+        // the poll branch replaces the boq *pre-guard* handshake (the `boq = -1` release
+        // tail is separate and still correct — matches the oracle).
+        assert!(
+            !out.contains("if (boq !="),
+            "poll-rv must not emit boq pre-guard:\n{out}"
         );
     }
 

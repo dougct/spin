@@ -159,8 +159,11 @@ const FLOOR_PAN_T: usize = 67;
 // diskhead + dtp (their `//STATE` settr Global_ref for `len`/recv-in-atomic guards).
 // 66->69: multi-claim `_spin_nvr.tmp` line numbers are cumulative (C appends all claims
 // to one temp file, ltl_list main.c:1209; lower_ltl now concatenates + parses once).
-// Closes leader, leader_pre, pftp pan.m (train still needs poll-stmt-on-rendezvous).
-const FLOOR_PAN_M: usize = 69;
+// Closes leader, leader_pre, pftp pan.m.
+// 69->70: a non-destructive poll STATEMENT `ch?<vars>` on a rendezvous channel emits
+// `uerror("polling rv chan")` (pangen2.c:2760, now->val>=2), not the boq handshake.
+// Closes train pan.m (train now fully closed: pan.h/t/m/b).
+const FLOOR_PAN_M: usize = 70;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

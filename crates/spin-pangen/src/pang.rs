@@ -13,38 +13,56 @@
 //! only when the walk completed (like [`crate::panh::tail`]); a bailed walk leaves
 //! pan.c ending at the source-map tables, still a valid golden prefix.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
-use spin_ast::{Program, Unit};
+use spin_ast::{Init, Program, Unit};
 use spin_flow::{ElNode, FlowGraph, ProcEntry, ProcKind, SeqId};
-use spin_sym::SymbolTable;
+use spin_sym::{Symbol, SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, STRUCT, UNSIGNED};
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
+use crate::globals::ProcMeta;
+use crate::putstmnt::PutCtx;
 use crate::templates::{
     ADDP0, ADDP1, ADDQ0, ADDQ1, ADDQ11, ADDQ2, ADDQ3, ADDQ4, ADDQ5, CODE0, CODE2A, CODE2C, CODE2D,
     CODE2E, DFA, R0, R00, R0A, R13_, R14_, R15_, R2, R3, R4, R5, R6, R7A, R7B, R8A, R8B, SVMAP,
     XPT,
 };
 
+/// `Types[]` (pangen1.c:41) — the type-group emission order shared by `dolocal`/
+/// `doglobal` LOGV/PUTV and `c_splurge`.
+const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
+
 /// Emit the pan.c runtime engine (everything after the walk's source-map tables).
-/// `npars` is `Npars` (max formal-parameter count over all proctypes).
+/// `meta` supplies the per-proc metadata `PutCtx` needs to render var initializers;
+/// `hidden` is the auto-hidden (dead) global set (drives the `now.` prefix).
 pub fn emit_engine(
     b: &mut Buffers,
     f: &ModelFacts,
     syms: &SymbolTable,
     g: &FlowGraph,
     prog: &Program,
-    npars: i32,
+    meta: &ProcMeta,
+    hidden: &HashSet<String>,
 ) {
     let nr_rdy = g.procs.len() as i32;
+    let npars = meta.npars();
+    // Per-(context,name) variable initializers, gathered once from the AST (the
+    // symbol table carries types but not the `= expr` a var was declared with).
+    let inits = collect_inits(prog);
+    // (proc, label) pairs referenced by a remote `proc@label` (post-decomposition,
+    // `RemoteLabelNum` retains the names) — these labels get a `visstate` marker.
+    let visible = collect_visible_labels(prog);
 
     // genheader tail (pangen1.c:170-176): the `spin_c_typ` claim-type table. The
     // per-P-struct + `Air`/`NCLAIMS` parts of genheader are pan.h (owned by panh).
     genheader_tail(&mut b.tc, f.nclaims);
 
-    genaddproc(b, f, syms, g, prog, npars, nr_rdy);
-    genother(&mut b.tc, f, syms, g, nr_rdy);
+    genaddproc(b, f, syms, g, prog, meta, &inits, npars, nr_rdy);
+    genother(
+        &mut b.tc, f, syms, g, prog, meta, &inits, hidden, &visible, nr_rdy,
+    );
     genaddqueue(&mut b.tc, f, nr_rdy);
     genunio(&mut b.tc, f);
     genconditionals(&mut b.tc, f);
@@ -54,7 +72,7 @@ pub fn emit_engine(
     ntimes(&mut b.tc, 0, 1, DFA);
     ntimes(&mut b.tc, 0, 1, XPT);
 
-    c_wrapper(&mut b.tc, syms, g);
+    c_wrapper(&mut b.tc, syms, g, prog, hidden);
     c_chandump(&mut b.tc, f);
 
     // t_id_lkup + the pan.p include guard + end marker (pangen2.c:764-769).
@@ -84,12 +102,15 @@ fn genheader_tail(b: &mut Vec<u8>, nclaims: i32) {
 /// `genaddproc` (pangen1.c:253-336): the `addproc()` routine (`R2`/`R7b`/`Addp0`/
 /// `R5`/`Addp1` templates) and the per-proctype `Addproc` init switch
 /// (`tc_predef_np` np_ case + `put_pinit` per ready proc). `fd_tc` only.
+#[allow(clippy::too_many_arguments)]
 fn genaddproc(
     b: &mut Buffers,
     f: &ModelFacts,
     syms: &SymbolTable,
     g: &FlowGraph,
     prog: &Program,
+    meta: &ProcMeta,
+    inits: &InitMap,
     npars: i32,
     nr_rdy: i32,
 ) {
@@ -124,7 +145,7 @@ fn genaddproc(
     // reverse-declaration order (`for p in ready`), then closed by `R6`.
     tc_predef_np(tc, nr_rdy);
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        put_pinit(tc, syms, g, prog, tn as i32, p);
+        put_pinit(tc, syms, g, prog, meta, inits, tn as i32, p);
     }
 
     ntimes(tc, npars, npars + 1, R6); // i == Npars
@@ -150,11 +171,14 @@ fn tc_predef_np(b: &mut Vec<u8>, nr_rdy: i32) {
 /// side): set `_t`/`_p`/`_priority`, mark the start state reached, assign formal
 /// params from `par%d`, initialise locals (`dolocal` INIV + VAR_RANGES LOGV), and
 /// call `locinit`. The `fd_th` `_startN` define is owned by panh.
+#[allow(clippy::too_many_arguments)]
 fn put_pinit(
     b: &mut Vec<u8>,
     syms: &SymbolTable,
     g: &FlowGraph,
     prog: &Program,
+    meta: &ProcMeta,
+    inits: &InitMap,
     tn: i32,
     p: &ProcEntry,
 ) {
@@ -185,8 +209,8 @@ fn put_pinit(
 
     // locals: INIV initialisers, then the VAR_RANGES logval block when k > 0.
     b.extend_from_slice(b"\t\t/* locals: */\n");
-    let param_set: std::collections::HashSet<&str> = params.iter().map(|s| s.as_str()).collect();
-    dolocal_iniv(b, syms, name, tn, &param_set);
+    let param_set: HashSet<&str> = params.iter().map(|s| s.as_str()).collect();
+    dolocal_iniv(b, syms, meta, inits, name, tn, &param_set);
     // C's `k` counts every context-scoped symbol declared while parsing the proc
     // (sym.c `lookup` sets `context`): typed locals/params, plus symbols with no
     // C-type that emit nothing — interned printf format strings, each `do` loop's
@@ -211,7 +235,19 @@ fn put_pinit(
 /// per-proctype `R0`/`R00` (in `run()`), `R3` per-queue `Maxbody`, the `Maxbody`
 /// alignment, per-proctype `end_labs` label markers + `R0a` `retrans`, the big
 /// `Code2*` engine templates, `do_reach` (`R4`), and `iniglobals` (`doglobal`).
-fn genother(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &FlowGraph, nr_rdy: i32) {
+#[allow(clippy::too_many_arguments)]
+fn genother(
+    b: &mut Vec<u8>,
+    f: &ModelFacts,
+    syms: &SymbolTable,
+    g: &FlowGraph,
+    prog: &Program,
+    meta: &ProcMeta,
+    inits: &InitMap,
+    hidden: &HashSet<String>,
+    visible: &HashSet<(String, String)>,
+    nr_rdy: i32,
+) {
     ntimes(b, 0, 1, CODE0);
     ntimes(b, 0, nr_rdy + 1, R0); // +1 for np_
     b.extend_from_slice(b"#ifdef HAS_CODE\n");
@@ -225,7 +261,7 @@ fn genother(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &FlowGraph, 
     b.extend_from_slice(b"\t\tMaxbody += WS - (Maxbody % WS);\n\n");
 
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        end_labs(b, g, p, tn as i32);
+        end_labs(b, g, prog, visible, p, tn as i32);
     }
     ntimes(b, 0, nr_rdy, R0A); // all real procs (not np_)
 
@@ -241,9 +277,9 @@ fn genother(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &FlowGraph, 
     b.extend_from_slice(b"}\n\n");
 
     b.extend_from_slice(b"void\niniglobals(int calling_pid)\n{\n");
-    if doglobal_iniv(b, syms) > 0 {
+    if doglobal_iniv(b, syms, meta, inits, hidden) > 0 {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
-        doglobal_logv(b, syms);
+        doglobal_logv(b, syms, hidden);
         b.extend_from_slice(b"#endif\n");
     }
     b.extend_from_slice(b"}\n\n");
@@ -369,17 +405,37 @@ fn run_lst(g: &FlowGraph) -> Vec<(i32, i64)> {
 /// `c_wrapper` (pangen1.c:779-828): `c_globals` (print global sv entries),
 /// `c_locals` (per-proctype), and `printm` (per-mtype-list value tables). For the
 /// no-`c_code`/no-`c_track` corpus, `c_globals`/`c_locals` bodies are empty stubs.
-fn c_wrapper(b: &mut Vec<u8>, syms: &SymbolTable, g: &FlowGraph) {
+fn c_wrapper(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    g: &FlowGraph,
+    prog: &Program,
+    hidden: &HashSet<String>,
+) {
     b.extend_from_slice(b"void\nc_globals(void)\n{\t/* int i; */\n");
     b.extend_from_slice(b"\tprintf(\"global vars:\\n\");\n");
-    // c_var per global — only for c_track vars (none in the corpus).
+    // Dump every non-hidden global (`c_var`, in declaration order).
+    for s in syms.syms.iter().filter(|s| is_global(s, hidden)) {
+        c_var(b, "now.", s);
+    }
     b.extend_from_slice(b"}\n");
 
     b.extend_from_slice(b"void\nc_locals(int pid, int tp)\n{\t/* int i; */\n\tswitch(tp) {\n");
-    for (tn, _p) in g.procs.iter().enumerate() {
+    // `for p in ready` — reverse declaration order (like every other ready walk).
+    for (tn, p) in g.procs.iter().enumerate().rev() {
         writeln!(b, "\tcase {tn}:").unwrap();
-        // c_splurge per proc — only for c_track locals (none in the corpus).
-        b.extend_from_slice(b"\t\t/* none */\n\t\tbreak;\n");
+        if c_splurge_any(syms, prog, p) {
+            writeln!(
+                b,
+                "\t\tprintf(\"local vars proc %d ({}):\\n\", pid);",
+                p.name
+            )
+            .unwrap();
+            c_splurge(b, syms, p, tn as i32);
+        } else {
+            b.extend_from_slice(b"\t\t/* none */\n");
+        }
+        b.extend_from_slice(b"\t\tbreak;\n");
     }
     b.extend_from_slice(b"\t}\n}\n");
 
@@ -410,42 +466,186 @@ fn c_chandump(b: &mut Vec<u8>, f: &ModelFacts) {
     b.extend_from_slice(b"void\nc_chandump(int from)\n{\n}\n");
 }
 
-/// `end_labs` (pangen1.c:443-484) — the `fd_tc` accept/progress/end/visible label
-/// state markers for one proctype. Deferred (no-label models emit nothing).
-fn end_labs(b: &mut Vec<u8>, g: &FlowGraph, p: &ProcEntry, tn: i32) {
-    let _ = (b, g, p, tn);
-    // TODO: emit stopstate/progstate/accpstate/visstate[tn][seqno] = 1 per label.
+/// The label prefixes `end_labs` tracks (pangen1.c:433-438): a prefix, the state
+/// array it marks, and whether a match increments `acceptors`/`progressors`.
+const LABEL_KINDS: [(&str, &str); 3] = [
+    ("end", "stopstate"),
+    ("progress", "progstate"),
+    ("accept", "accpstate"),
+];
+
+/// `end_labs` (pangen1.c:443-484) — the `fd_tc` `stopstate`/`progstate`/`accpstate`
+/// markers for one proctype's end/progress/accept labels, then `visstate` markers
+/// for its remote-referenced (visible) labels. Both loops iterate `labtab` order
+/// (reverse source declaration — C head-prepends), matching the C accounting order.
+fn end_labs(
+    b: &mut Vec<u8>,
+    g: &FlowGraph,
+    prog: &Program,
+    visible: &HashSet<(String, String)>,
+    p: &ProcEntry,
+    tn: i32,
+) {
+    let labels = proc_labels_labtab_order(prog, p);
+    for name in &labels {
+        for (prefix, arr) in LABEL_KINDS {
+            if name.starts_with(prefix) {
+                if let Some(&eid) = p.labels.get(name) {
+                    writeln!(b, "\t{arr}[{tn}][{}] = 1;", g.el(eid).seqno).unwrap();
+                }
+                break; // a name matches at most one prefix (checked end->accept)
+            }
+        }
+    }
+    // Visible states: labels referenced by a remote `proc@label` (pangen1.c:479-483).
+    for name in &labels {
+        if visible.contains(&(p.name.clone(), name.clone())) {
+            if let Some(&eid) = p.labels.get(name) {
+                writeln!(b, "\tvisstate[{tn}][{}] = 1;", g.el(eid).seqno).unwrap();
+            }
+        }
+    }
 }
 
 /// `dolocal` INIV path (pangen1.c:568-580): emit each non-parameter local's
-/// initializer in declaration order. Deferred (no-local models emit nothing).
+/// initializer, in declaration order (`all_names`), as
+/// `((P{tn} *)pptr(h))->name = <init>;`. Params (assigned from `par%d`) are skipped.
 fn dolocal_iniv(
     b: &mut Vec<u8>,
     syms: &SymbolTable,
+    meta: &ProcMeta,
+    inits: &InitMap,
     context: &str,
     tn: i32,
-    params: &std::collections::HashSet<&str>,
+    params: &HashSet<&str>,
 ) {
-    let _ = (b, syms, context, tn, params);
-    // TODO: `((P{tn} *)pptr(h))->name = <init>;` per typed local.
+    let mut ctx = PutCtx::new(syms, tn, Some(context), false, false, meta);
+    let pref = format!("((P{tn} *)pptr(h))->");
+    for s in syms
+        .syms
+        .iter()
+        .filter(|s| s.context.as_deref() == Some(context) && !params.contains(s.name.as_str()))
+    {
+        let init = inits.get(&(Some(context.to_string()), s.name.clone()));
+        do_var_iniv(b, &mut ctx, s, init, &pref);
+    }
 }
 
-/// `dolocal` LOGV path (pangen1.c:598-604): `logval("ctx:name", ...)` per typed
-/// param/local, in `Types[]`×scalar/array order. Deferred.
+/// `dolocal` LOGV path (pangen1.c:598-604): `logval("ctx:name", ((P{tn}*)pptr(h))->
+/// name);` per typed param/local, in `Types[]`×scalar/array order. Channels are
+/// skipped (C's `verbose == 0` guard).
 fn dolocal_logv(b: &mut Vec<u8>, syms: &SymbolTable, context: &str, tn: i32) {
-    let _ = (b, syms, context, tn);
+    let pre = format!("logval(\"{context}:");
+    let sep = format!("\", ((P{tn} *)pptr(h))->");
+    for &tc in &TYPES {
+        for want_array in [false, true] {
+            for s in syms.syms.iter().filter(|s| {
+                s.context.as_deref() == Some(context)
+                    && s.type_code == tc
+                    && (s.nel > 1 || s.is_array) == want_array
+            }) {
+                if s.type_code == CHAN {
+                    continue;
+                }
+                do_var_logv(b, s, &pre, &sep);
+            }
+        }
+    }
 }
 
-/// `doglobal` INIV path (pangen1.c:828-861): emit each global's initializer;
-/// returns the count. Deferred (no-global models emit nothing, return 0).
-fn doglobal_iniv(b: &mut Vec<u8>, syms: &SymbolTable) -> i32 {
-    let _ = (b, syms);
-    0
+/// `doglobal` INIV path (pangen1.c:828-861): emit each global's initializer
+/// (`now.name = <init>;`, or bare `name` for a hidden global) in `Types[]` order,
+/// skipping mtype constants; returns the total global count (drives the
+/// VAR_RANGES block). Mirrors C: `cnt++` for every global, but only globals with
+/// an initializer emit.
+fn doglobal_iniv(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    meta: &ProcMeta,
+    inits: &InitMap,
+    hidden: &HashSet<String>,
+) -> i32 {
+    // Globals reference only other globals/constants, so a null-context PutCtx.
+    let mut ctx = PutCtx::new(syms, 0, None, false, false, meta);
+    let mut cnt = 0;
+    for &tc in &TYPES {
+        for s in syms.syms.iter().filter(|s| is_global_typed(s, tc)) {
+            cnt += 1;
+            let pref = if hidden.contains(&s.name) { "" } else { "now." };
+            let init = inits.get(&(None, s.name.clone()));
+            do_var_iniv(b, &mut ctx, s, init, pref);
+        }
+    }
+    cnt
 }
 
-/// `doglobal` LOGV path: `logval("name", now.name)` per typed global. Deferred.
-fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable) {
-    let _ = (b, syms);
+/// `doglobal` LOGV path: `logval("name", now.name);` per typed global, in
+/// `Types[]` order; channels and hidden globals are skipped.
+fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
+    for &tc in &TYPES {
+        for s in syms
+            .syms
+            .iter()
+            .filter(|s| is_global_typed(s, tc) && s.type_code != CHAN && !hidden.contains(&s.name))
+        {
+            do_var_logv(b, s, "logval(\"", "\", now.");
+        }
+    }
+}
+
+/// One INIV `do_var` emit (pangen1.c:695-757): `pre s name = <init>;` for a scalar,
+/// or a per-element loop / comma-list for an array. `pref` is the LHS access prefix
+/// (`((Pn*)pptr(h))->` for a local, `now.`/`""` for a global). Channel and struct
+/// initializers are deferred (channel/typedef models).
+fn do_var_iniv(b: &mut Vec<u8>, ctx: &mut PutCtx, s: &Symbol, init: Option<&Init>, pref: &str) {
+    if s.type_code == CHAN || s.type_code == STRUCT {
+        return; // deferred: chan (addqueue) / struct (walk_struct) initializers
+    }
+    if s.nel == 1 && !s.is_array {
+        write!(b, "\t\t{pref}{} = ", s.name).unwrap();
+        do_scalar_init(b, ctx, init);
+        b.extend_from_slice(b";\n");
+    } else if let Some(Init::Array(vals)) = init {
+        // `= { c0, c1, ... }` comma-list: one element per constant (C's `,` walk).
+        for i in 0..s.nel {
+            let v = vals.get(i as usize).copied().unwrap_or(0);
+            writeln!(b, "\t\t{pref}{}[{i}] = {v};", s.name).unwrap();
+        }
+    } else {
+        // Scalar-broadcast: `for (l_in ...) name[l_in] = <init>;`.
+        b.extend_from_slice(b"\t{\tint l_in; /* 2 */\n");
+        writeln!(b, "\t\tfor (l_in = 0; l_in < {}; l_in++)", s.nel).unwrap();
+        b.extend_from_slice(b"\t\t{\n");
+        write!(b, "\t\t\t{pref}{}[l_in] = ", s.name).unwrap();
+        do_scalar_init(b, ctx, init);
+        b.extend_from_slice(b";\n\t\t}\n\t}\n");
+    }
+}
+
+/// `do_init` (pangen1.c:659-673) for a non-channel scalar: the declared init
+/// expression via `putstmnt`, or `0` when unspecified (C defaults `sp->ini` to 0).
+fn do_scalar_init(b: &mut Vec<u8>, ctx: &mut PutCtx, init: Option<&Init>) {
+    match init {
+        Some(Init::Scalar(e)) => ctx.expr(b, e),
+        _ => b.extend_from_slice(b"0"),
+    }
+}
+
+/// One LOGV `do_var` emit (pangen1.c:718-750): `logval("ctx:name", <access>name);`
+/// for a scalar (display name strips a leading `_`/digit run — C's
+/// non-`old_scope_rules` path), or a per-element `l_in` loop for an array (C writes
+/// the literal `[l_in]` index into both the label string and the access).
+fn do_var_logv(b: &mut Vec<u8>, s: &Symbol, pre: &str, sep: &str) {
+    if s.nel == 1 && !s.is_array {
+        let disp = strip_ptr(&s.name);
+        writeln!(b, "\t\t{pre}{disp}{sep}{});", s.name).unwrap();
+    } else {
+        b.extend_from_slice(b"\t{\tint l_in; /* 2 */\n");
+        writeln!(b, "\t\tfor (l_in = 0; l_in < {}; l_in++)", s.nel).unwrap();
+        b.extend_from_slice(b"\t\t{\n");
+        writeln!(b, "\t\t\t{pre}{}[l_in]{sep}{}[l_in]);", s.name, s.name).unwrap();
+        b.extend_from_slice(b"\t\t}\n\t}\n");
+    }
 }
 
 /// Number of context-scoped variable symbols (params + locals) declared in
@@ -527,4 +727,319 @@ fn proc_ini(g: &FlowGraph, body: SeqId) -> i32 {
 /// the max over all ready procs (drives `t_id_lkup[globmax+1]`).
 fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
     g.seq(seq).last.map(|l| g.el(l).global).unwrap_or(0)
+}
+
+/// Variable initializers keyed by `(context, name)` — `None` context = a global.
+/// The symbol table records types but not the `= expr` a var was declared with, so
+/// `do_var` INIV reads the declared initializer from here (default 0 when absent).
+type InitMap = HashMap<(Option<String>, String), Init>;
+
+/// Gather every declared variable's initializer from the AST (globals + per-proc
+/// locals, recursing through nested blocks), keyed by `(context, name)`.
+fn collect_inits(prog: &Program) -> InitMap {
+    let mut m = InitMap::new();
+    for u in &prog.0 {
+        match u {
+            Unit::Decl(d) => add_decl_inits(&mut m, None, &d.vars),
+            Unit::Proc(p) => collect_seq_inits(&mut m, Some(&p.name), &p.body),
+            Unit::Init(i) => collect_seq_inits(&mut m, Some(":init:"), &i.body),
+            Unit::Never(n) => collect_seq_inits(&mut m, Some(&n.name), &n.body),
+            _ => {}
+        }
+    }
+    m
+}
+
+fn add_decl_inits(m: &mut InitMap, ctx: Option<&str>, vars: &[spin_ast::VarDecl]) {
+    for v in vars {
+        if let Some(init) = &v.init {
+            m.entry((ctx.map(String::from), v.name.clone()))
+                .or_insert_with(|| init.clone());
+        }
+    }
+}
+
+/// Recurse a sequence collecting local `Decl` initializers (locals may be declared
+/// inside `if`/`do`/`atomic`/`{}`/`unless`/labelled statements).
+fn collect_seq_inits(m: &mut InitMap, ctx: Option<&str>, seq: &spin_ast::Sequence) {
+    use spin_ast::{StepKind, Stmt};
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => add_decl_inits(m, ctx, &d.vars),
+            StepKind::Stmt(s) => collect_stmt_inits(m, ctx, s),
+            StepKind::Xu { .. } => {}
+        }
+    }
+    // A compound statement's own inner sequences are visited via collect_stmt_inits.
+    fn collect_stmt_inits(m: &mut InitMap, ctx: Option<&str>, s: &Stmt) {
+        match s {
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().for_each(|o| collect_seq_inits(m, ctx, o))
+            }
+            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => {
+                collect_seq_inits(m, ctx, sq)
+            }
+            Stmt::Unless { body, escape } => {
+                collect_stmt_inits(m, ctx, body);
+                collect_stmt_inits(m, ctx, escape);
+            }
+            Stmt::For { body, .. } => collect_seq_inits(m, ctx, body),
+            Stmt::Label {
+                body: Some(inner), ..
+            } => collect_stmt_inits(m, ctx, inner),
+            _ => {}
+        }
+    }
+}
+
+/// A proctype's end/progress/accept label names in `labtab` order (reverse source
+/// declaration — C head-prepends via `set_lab`). Names come from the AST body
+/// (source order), reversed.
+fn proc_labels_labtab_order(prog: &Program, p: &ProcEntry) -> Vec<String> {
+    let body = match proc_body_ast(prog, p) {
+        Some(b) => b,
+        None => return Vec::new(),
+    };
+    let mut names = Vec::new();
+    collect_label_names(body, &mut names);
+    names.reverse();
+    names
+}
+
+fn proc_body_ast<'a>(prog: &'a Program, p: &ProcEntry) -> Option<&'a spin_ast::Sequence> {
+    for u in &prog.0 {
+        match (u, p.kind) {
+            (Unit::Proc(pt), ProcKind::Proctype) if pt.name == p.name => return Some(&pt.body),
+            (Unit::Init(i), ProcKind::Init) => return Some(&i.body),
+            (Unit::Never(n), ProcKind::Never) if n.name == p.name => return Some(&n.body),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_label_names(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
+    use spin_ast::{StepKind, Stmt};
+    fn stmt(s: &Stmt, out: &mut Vec<String>) {
+        match s {
+            Stmt::Label { name, body, .. } => {
+                out.push(name.clone());
+                if let Some(inner) = body {
+                    stmt(inner, out);
+                }
+            }
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().for_each(|o| collect_label_names(o, out))
+            }
+            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => {
+                collect_label_names(sq, out)
+            }
+            Stmt::Unless { body, escape } => {
+                stmt(body, out);
+                stmt(escape, out);
+            }
+            Stmt::For { body, .. } => collect_label_names(body, out),
+            _ => {}
+        }
+    }
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            stmt(s, out);
+        }
+    }
+}
+
+/// A top-level (global) symbol of type `tc` — a real variable, not a proc local,
+/// struct field, or mtype constant (mtype constants live in the `MtypeTable`, not
+/// `syms.syms`).
+fn is_global_typed(s: &Symbol, tc: i32) -> bool {
+    s.context.is_none() && s.type_code == tc
+}
+
+/// A non-hidden global variable (for `c_globals`).
+fn is_global(s: &Symbol, hidden: &HashSet<String>) -> bool {
+    s.context.is_none() && TYPES.contains(&s.type_code) && !hidden.contains(&s.name)
+}
+
+/// `c_splurge_any` (pangen1.c:743-760): does proctype `p` have any context-scoped
+/// symbol with a non-zero C type — a typed var/param **or** a *user* label (type
+/// `LABEL`)? A label emits nothing in `c_var`, but it still forces the
+/// `printf("local vars …")` header. `:b{n}` break labels and printf strings are
+/// type 0 and don't count, so this reads user labels from the AST (not the flow's
+/// `has_lab`, which also marks synthetic break targets). Claims/traces are excluded.
+fn c_splurge_any(syms: &SymbolTable, prog: &Program, p: &ProcEntry) -> bool {
+    if p.kind == ProcKind::Never {
+        return false;
+    }
+    let has_typed = syms
+        .syms
+        .iter()
+        .any(|s| s.context.as_deref() == Some(&p.name) && TYPES.contains(&s.type_code));
+    has_typed || !proc_labels_labtab_order(prog, p).is_empty()
+}
+
+/// `c_splurge` (pangen1.c:762-778): dump proctype `p`'s locals via `c_var`, in
+/// declaration order, with the `((P{tn}*)pptr(pid))->` access prefix.
+fn c_splurge(b: &mut Vec<u8>, syms: &SymbolTable, p: &ProcEntry, tn: i32) {
+    if p.kind == ProcKind::Never {
+        return;
+    }
+    let pref = format!("((P{tn} *)pptr(pid))->");
+    for s in syms
+        .syms
+        .iter()
+        .filter(|s| s.context.as_deref() == Some(&p.name) && TYPES.contains(&s.type_code))
+    {
+        c_var(b, &pref, s);
+    }
+}
+
+/// `c_var` (pangen1.c:672-741): print one variable's runtime value. Scalars and
+/// scalar arrays render via `sputtype`; a `chan` prints its length + `c_chandump`.
+/// Struct dumps are deferred (typedef models).
+fn c_var(b: &mut Vec<u8>, pref: &str, s: &Symbol) {
+    let ty = sputtype(s.type_code);
+    let ptr = strip_ptr(&s.name);
+    let name = &s.name;
+    match s.type_code {
+        CHAN => {
+            if s.nel == 1 && !s.is_array {
+                writeln!(
+                    b,
+                    "\tprintf(\"\tchan {ptr} (=%d):\tlen %d:\\t\", {pref}{name}, q_len({pref}{name}));"
+                )
+                .unwrap();
+                writeln!(b, "\tc_chandump({pref}{name});").unwrap();
+            } else {
+                for i in 0..s.nel {
+                    writeln!(
+                        b,
+                        "\tprintf(\"\tchan {ptr}[{i}] (=%d):\tlen %d:\\t\", {pref}{name}[{i}], q_len({pref}{name}[{i}]));"
+                    )
+                    .unwrap();
+                    writeln!(b, "\tc_chandump({pref}{name}[{i}]);").unwrap();
+                }
+            }
+        }
+        STRUCT => {} // deferred: c_struct
+        _ => {
+            if s.nel == 1 && !s.is_array {
+                writeln!(b, "\tprintf(\"\t{ty} {ptr}:\t%d\\n\", {pref}{name});").unwrap();
+            } else {
+                b.extend_from_slice(b"\t{\tint l_in; /* 1 */\n");
+                writeln!(b, "\t\tfor (l_in = 0; l_in < {}; l_in++)", s.nel).unwrap();
+                b.extend_from_slice(b"\t\t{\n");
+                writeln!(
+                    b,
+                    "\t\t\tprintf(\"\t{ty} {ptr}[%d]:\t%d\\n\", l_in, {pref}{name}[l_in]);"
+                )
+                .unwrap();
+                b.extend_from_slice(b"\t\t}\n\t}\n");
+            }
+        }
+    }
+}
+
+/// `sputtype` (the padded C type name used by `c_var`, mesg.c:? / pangen).
+fn sputtype(tc: i32) -> &'static str {
+    match tc {
+        UNSIGNED => "unsigned ",
+        BIT => "bit   ",
+        BYTE => "byte  ",
+        CHAN => "chan  ",
+        SHORT => "short ",
+        INT => "int   ",
+        MTYPE => "mtype ",
+        STRUCT => "struct",
+        _ => "value ",
+    }
+}
+
+/// C's non-`old_scope_rules` display-name strip: drop a leading run of `_` and
+/// digits (`do_var`/`c_var`, pangen1.c).
+fn strip_ptr(name: &str) -> &str {
+    name.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+/// The `(proc, label)` pairs referenced by a remote `proc@label` anywhere in the
+/// (already-decomposed) program — `Expr::RemoteLabelNum` retains the names. These
+/// labels are "visible" (`l->visible`, sched.c `remotelab`) and get a `visstate`
+/// marker in `end_labs`.
+fn collect_visible_labels(prog: &Program) -> HashSet<(String, String)> {
+    use spin_ast::{StepKind, Stmt};
+    let mut out = HashSet::new();
+    fn expr(e: &spin_ast::Expr, out: &mut HashSet<(String, String)>) {
+        use spin_ast::Expr::*;
+        match e {
+            RemoteLabelNum { proc, label } => {
+                out.insert((proc.clone(), label.clone()));
+            }
+            Bin(_, l, r) => {
+                expr(l, out);
+                expr(r, out);
+            }
+            Un(_, x) | Enabled(x) | PcValue(x) | GetPriority(x) => expr(x, out),
+            Cond(c, t, f) => {
+                expr(c, out);
+                expr(t, out);
+                expr(f, out);
+            }
+            Run { args, .. } => args.iter().for_each(|a| expr(a, out)),
+            Recv { args, .. } => args.iter().for_each(|a| rarg(a, out)),
+            RemotePc { index: Some(i), .. } => expr(i, out),
+            _ => {}
+        }
+    }
+    fn rarg(a: &spin_ast::RecvArg, out: &mut HashSet<(String, String)>) {
+        if let spin_ast::RecvArg::Eval(e) | spin_ast::RecvArg::Const(e) = a {
+            expr(e, out);
+        }
+    }
+    fn stmt(s: &Stmt, out: &mut HashSet<(String, String)>) {
+        match s {
+            Stmt::Assign(_, e)
+            | Stmt::Assert(e)
+            | Stmt::Expr(e)
+            | Stmt::Printm(e)
+            | Stmt::Return(e) => expr(e, out),
+            Stmt::SetPriority(a, bx) => {
+                expr(a, out);
+                expr(bx, out);
+            }
+            Stmt::Send { args, .. } | Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
+                args.iter().for_each(|a| expr(a, out))
+            }
+            Stmt::Recv { args, .. } => args.iter().for_each(|a| rarg(a, out)),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| seq(o, out)),
+            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => seq(sq, out),
+            Stmt::Unless { body, escape } => {
+                stmt(body, out);
+                stmt(escape, out);
+            }
+            Stmt::For { body, .. } => seq(body, out),
+            Stmt::Select { from, to, .. } => {
+                expr(from, out);
+                expr(to, out);
+            }
+            Stmt::Label { body: Some(i), .. } => stmt(i, out),
+            _ => {}
+        }
+    }
+    fn seq(s: &spin_ast::Sequence, out: &mut HashSet<(String, String)>) {
+        for step in &s.0 {
+            if let StepKind::Stmt(st) = &step.kind {
+                stmt(st, out);
+            }
+        }
+    }
+    for u in &prog.0 {
+        match u {
+            Unit::Proc(p) => seq(&p.body, &mut out),
+            Unit::Init(i) => seq(&i.body, &mut out),
+            Unit::Never(n) => seq(&n.body, &mut out),
+            Unit::Trace(t) => seq(&t.body, &mut out),
+            _ => {}
+        }
+    }
+    out
 }

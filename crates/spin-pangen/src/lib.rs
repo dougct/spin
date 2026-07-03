@@ -164,13 +164,17 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
         // move constants, NTRANS, the BFS_PAR/NCORE block, and the end-of-PAN_H guard.
-        let npars = globals::ProcMeta::build(&lowered, &flow, &syms).npars();
+        let meta = globals::ProcMeta::build(&lowered, &flow, &syms);
+        let npars = meta.npars();
         panh::tail(&mut bufs.th, &flow, &facts, npars, uniq);
 
         // pan.c Stage G — the runtime-engine bulk (`gen*` sections after the walk:
         // genaddproc/genother/genaddqueue/genunio/genconditionals/gensvmap,
         // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
-        pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, npars);
+        // `hidden` = the auto-hidden (dead) global set, which decides the `now.`
+        // prefix in `iniglobals`/`c_globals` (same predicate as putstmnt).
+        let hidden = globals::hidden_globals(&lowered, &syms);
+        pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
     }
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models

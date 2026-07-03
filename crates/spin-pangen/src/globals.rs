@@ -370,6 +370,18 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
                 spin_ast::ProbeKind::Empty | spin_ast::ProbeKind::Nfull => (xu & (XS | XX)) != XS,
             }
         }
+        // Receive-poll `'R'` (pangen2.c:2281): `glob_args || (xu&(XR|XS|XX))!=(XR|XS)` —
+        // the same xu clause as `len` (a poll reads *and* peeks), plus a global store/eval
+        // arg forces it global. Closes the settr Global_ref on poll guards (mobile1/2, …).
+        Expr::Recv { chan, args, .. } => {
+            let glob = args.iter().any(|a| match a {
+                RecvArg::Var(v) => has_global_var(syms, ctx, v),
+                RecvArg::Eval(e) => has_global_expr(syms, ctx, meta, e),
+                RecvArg::Const(_) => false,
+            });
+            let xu = meta.chan_xu(syms, ctx, &chan.name);
+            glob || (xu & (XR | XS | XX)) != (XR | XS)
+        }
         // CONST/mtype -> 0; the undecomposed remote ref/run-of-value are gated out.
         _ => false,
     }
@@ -801,6 +813,17 @@ mod tests {
         let (sxr, mxr) = sm("chan c = [1] of {byte};\nproctype R(chan q) { xr q; xs q; (len(q) > 0) }\ninit { run R(c) }\n");
         assert_eq!(mxr.chan_xu(&sxr, Some("R"), "q"), XR | XS, "xr+xs -> XR|XS");
         assert!(!has_global_expr(&sxr, Some("R"), &mxr, &Expr::Len(q.clone())), "xr+xs len local");
+
+        // A receive-poll expression `q?[msg]` (C's 'R' node) has the SAME xu clause as
+        // `len` (pangen2.c:2281): global with no xu, local only when both xr+xs.
+        let poll = |chan: VarRef| Expr::Recv { chan, args: vec![RecvArg::Const(Box::new(Expr::Const(1)))], random: false };
+        assert!(has_global_expr(&syms, Some("R"), &m, &poll(q.clone())), "poll no-xu global");
+        assert!(has_global_expr(&sx, Some("R"), &mx, &poll(q.clone())), "poll xs-only still global");
+        assert!(!has_global_expr(&sxr, Some("R"), &mxr, &poll(q.clone())), "poll xr+xs local");
+        // glob_args: a poll whose store arg is a global var is global regardless of xu.
+        let gpoll = Expr::Recv { chan: q.clone(), args: vec![RecvArg::Var(VarRef::scalar("gv"))], random: false };
+        let (sg, mg) = sm("byte gv;\nchan c = [1] of {byte};\nproctype R(chan q) { xr q; xs q; q?gv }\ninit { run R(c) }\n");
+        assert!(has_global_expr(&sg, Some("R"), &mg, &gpoll), "poll global-arg global despite xr+xs");
     }
 
     // `int x = 5` (const) -> has_ini = 2 (safe); `int y = g` (global) -> has_ini = 1

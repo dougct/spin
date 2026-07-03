@@ -415,8 +415,8 @@ fn c_wrapper(
     b.extend_from_slice(b"void\nc_globals(void)\n{\t/* int i; */\n");
     b.extend_from_slice(b"\tprintf(\"global vars:\\n\");\n");
     // Dump every non-hidden global (`c_var`, in declaration order).
-    for s in syms.syms.iter().filter(|s| is_global(s, hidden)) {
-        c_var(b, "now.", s);
+    for s in syms.syms.iter().filter(|s| is_global(syms, s, hidden)) {
+        c_var(b, syms, "now.", s);
     }
     b.extend_from_slice(b"}\n");
 
@@ -569,7 +569,7 @@ fn doglobal_iniv(
     let mut ctx = PutCtx::new(syms, 0, None, false, false, meta);
     let mut cnt = 0;
     for &tc in &TYPES {
-        for s in syms.syms.iter().filter(|s| is_global_typed(s, tc)) {
+        for s in syms.syms.iter().filter(|s| is_global_typed(syms, s, tc)) {
             cnt += 1;
             let pref = if hidden.contains(&s.name) { "" } else { "now." };
             let init = inits.get(&(None, s.name.clone()));
@@ -583,11 +583,9 @@ fn doglobal_iniv(
 /// `Types[]` order; channels and hidden globals are skipped.
 fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
     for &tc in &TYPES {
-        for s in syms
-            .syms
-            .iter()
-            .filter(|s| is_global_typed(s, tc) && s.type_code != CHAN && !hidden.contains(&s.name))
-        {
+        for s in syms.syms.iter().filter(|s| {
+            is_global_typed(syms, s, tc) && s.type_code != CHAN && !hidden.contains(&s.name)
+        }) {
             do_var_logv(b, s, "logval(\"", "\", now.");
         }
     }
@@ -598,8 +596,18 @@ fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) 
 /// (`((Pn*)pptr(h))->` for a local, `now.`/`""` for a global). Channel and struct
 /// initializers are deferred (channel/typedef models).
 fn do_var_iniv(b: &mut Vec<u8>, ctx: &mut PutCtx, s: &Symbol, init: Option<&Init>, pref: &str) {
-    if s.type_code == CHAN || s.type_code == STRUCT {
-        return; // deferred: chan (addqueue) / struct (walk_struct) initializers
+    if s.type_code == STRUCT {
+        return; // deferred: struct (walk_struct) initializers
+    }
+    if s.type_code == CHAN {
+        // A chan with a queue (`= [N] of {…}`) initializes to its queue id
+        // (`addqueue`, do_init) — deferred to the channel-machinery step. A bare
+        // `chan c` (no queue) has `qmake == 0`, so C falls through to `= 0`.
+        if matches!(init, Some(Init::Chan(_))) {
+            return;
+        }
+        writeln!(b, "\t\t{pref}{} = 0;", s.name).unwrap();
+        return;
     }
     if s.nel == 1 && !s.is_array {
         write!(b, "\t\t{pref}{} = ", s.name).unwrap();
@@ -849,16 +857,23 @@ fn collect_label_names(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
     }
 }
 
-/// A top-level (global) symbol of type `tc` — a real variable, not a proc local,
-/// struct field, or mtype constant (mtype constants live in the `MtypeTable`, not
-/// `syms.syms`).
-fn is_global_typed(s: &Symbol, tc: i32) -> bool {
-    s.context.is_none() && s.type_code == tc
+/// A top-level (global) *variable* of type `tc` — not a proc local and not an
+/// mtype constant (`mtype = {…}` names, which share the `MTYPE` type code but are
+/// values, not storage — C's `Types[j] != MTYPE || !ismtype(name)` guard).
+fn is_global_typed(syms: &SymbolTable, s: &Symbol, tc: i32) -> bool {
+    s.context.is_none() && s.type_code == tc && !is_mtype_const(syms, s)
 }
 
-/// A non-hidden global variable (for `c_globals`).
-fn is_global(s: &Symbol, hidden: &HashSet<String>) -> bool {
+/// A non-hidden global for `c_globals` — this includes mtype **constants** (which
+/// `c_var` prints with their fixed value), unlike `doglobal`, which excludes them.
+fn is_global(_syms: &SymbolTable, s: &Symbol, hidden: &HashSet<String>) -> bool {
     s.context.is_none() && TYPES.contains(&s.type_code) && !hidden.contains(&s.name)
+}
+
+/// An mtype **constant** (an `mtype = {…}` value) — distinct from an mtype-typed
+/// variable, which `value_of` does not resolve.
+fn is_mtype_const(syms: &SymbolTable, s: &Symbol) -> bool {
+    s.type_code == MTYPE && syms.mtypes.value_of(&s.name).is_some()
 }
 
 /// `c_splurge_any` (pangen1.c:743-760): does proctype `p` have any context-scoped
@@ -890,17 +905,24 @@ fn c_splurge(b: &mut Vec<u8>, syms: &SymbolTable, p: &ProcEntry, tn: i32) {
         .iter()
         .filter(|s| s.context.as_deref() == Some(&p.name) && TYPES.contains(&s.type_code))
     {
-        c_var(b, &pref, s);
+        c_var(b, syms, &pref, s);
     }
 }
 
 /// `c_var` (pangen1.c:672-741): print one variable's runtime value. Scalars and
-/// scalar arrays render via `sputtype`; a `chan` prints its length + `c_chandump`.
-/// Struct dumps are deferred (typedef models).
-fn c_var(b: &mut Vec<u8>, pref: &str, s: &Symbol) {
+/// scalar arrays render via `sputtype`; an mtype **constant** prints its fixed
+/// value; a `chan` prints its length + `c_chandump`. Struct dumps are deferred.
+fn c_var(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, s: &Symbol) {
     let ty = sputtype(s.type_code);
     let ptr = strip_ptr(&s.name);
     let name = &s.name;
+    // An mtype constant has a fixed value, printed directly (no sv access).
+    if s.type_code == MTYPE && s.nel == 1 && !s.is_array {
+        if let Some(v) = syms.mtypes.value_of(name) {
+            writeln!(b, "\tprintf(\"\t{ty} {ptr}:\t{v}\\n\");").unwrap();
+            return;
+        }
+    }
     match s.type_code {
         CHAN => {
             if s.nel == 1 && !s.is_array {

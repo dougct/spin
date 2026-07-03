@@ -357,15 +357,18 @@ pub fn build(prog: &Program) -> SymbolTable {
         }
     }
 
-    // Register each mtype constant as an MTYPE symbol (global), in declaration
-    // order. Build the symbols from a borrow of the lists, then insert — avoids
+    // Register each mtype constant as an MTYPE symbol (global), in source order —
+    // C interns them front-to-back as it parses `mtype = {a, b, …}` (so `all_names`,
+    // and thus `c_globals`, lists them source-order = descending value). `members`
+    // is stored value-ordered (reversed at `add`), so iterate it back to front.
+    // Build the symbols from a borrow of the lists, then insert — avoids
     // deep-cloning the whole table just to dodge the borrow (S2).
     let mtype_syms: Vec<Symbol> = table
         .mtypes
         .lists
         .iter()
         .flat_map(|list| {
-            list.members.iter().map(move |member| {
+            list.members.iter().rev().map(move |member| {
                 let mut sym = Symbol::new(member.clone(), MTYPE);
                 sym.mtype_name = Some(list.name.clone());
                 sym

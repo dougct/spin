@@ -72,6 +72,12 @@ pub fn emit_engine(
     ntimes(&mut b.tc, 0, 1, DFA);
     ntimes(&mut b.tc, 0, 1, XPT);
 
+    // set_recvs (spit_recvs, pangen5.c) for a pure-rendezvous model. The pan.h
+    // `Is_Recv[]` decl is owned by panh; this is the fd_tc `set_recvs` body.
+    if f.u_sync > 0 && f.u_async == 0 {
+        spit_recvs(&mut b.tc, g);
+    }
+
     c_wrapper(&mut b.tc, syms, g, prog, hidden);
     c_chandump(&mut b.tc, f);
 
@@ -228,8 +234,71 @@ fn put_pinit(
     b.extend_from_slice(b"#ifdef HAS_CODE\n");
     writeln!(b, "\t\tlocinit{tn}(h);").unwrap();
     b.extend_from_slice(b"#endif\n");
+
+    dumpclaims(b, syms, meta, prog, name, tn, p);
+
     // C's `"\t\tbreak;\n"` is an escaped tab + a literal tab (pangen1.c:1203).
     b.extend_from_slice(b"\t\tbreak;\n");
+}
+
+/// `dumpclaims` (vars.c:? — `setq_claim` for `xr`/`xs` exclusive-access assertions).
+/// For each `xr`/`xs` channel this proctype declares (in `Xu_List` order = reverse
+/// source), emit `setq_claim(<chan>, val, "<terse>", h, "<proc>");` inside
+/// `#ifndef XUSAFE`. `val` is 1 (`xr`, receive-exclusive) / 2 (`xs`, send-exclusive).
+fn dumpclaims(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    meta: &ProcMeta,
+    prog: &Program,
+    name: &str,
+    tn: i32,
+    p: &ProcEntry,
+) {
+    let xus = proc_xu_list(prog, p);
+    if xus.is_empty() {
+        return;
+    }
+    let mut ctx = PutCtx::new(syms, tn, Some(name), false, false, meta);
+    b.extend_from_slice(b"#ifndef XUSAFE\n");
+    for (is_send, chan) in xus {
+        let val = if is_send { 2 } else { 1 };
+        b.extend_from_slice(b"\t\tsetq_claim(");
+        ctx.expr(b, &spin_ast::Expr::Var(chan.clone()));
+        write!(b, ", {val}, \"").unwrap();
+        terse_varref(b, &chan);
+        writeln!(b, "\", h, \"{name}\");").unwrap();
+    }
+    b.extend_from_slice(b"#endif\n");
+}
+
+/// A proctype's `xr`/`xs` channel assertions in `Xu_List` order — C prepends each
+/// channel of each `xr`/`xs` statement, so the flattened source list is reversed.
+fn proc_xu_list(prog: &Program, p: &ProcEntry) -> Vec<(bool, spin_ast::VarRef)> {
+    let body = match proc_body_ast(prog, p) {
+        Some(b) => b,
+        None => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for step in &body.0 {
+        if let spin_ast::StepKind::Xu { is_send, chans } = &step.kind {
+            for c in chans {
+                out.push((*is_send, c.clone()));
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// The terse (source-form) rendering of a channel varref for `setq_claim` — the
+/// name and any `.field` path, without array indices (`no_arrays`).
+fn terse_varref(b: &mut Vec<u8>, vr: &spin_ast::VarRef) {
+    b.extend_from_slice(vr.name.as_bytes());
+    let mut f = vr.field.as_deref();
+    while let Some(fld) = f {
+        write!(b, ".{}", fld.name).unwrap();
+        f = fld.field.as_deref();
+    }
 }
 
 /// `genother` (pangen1.c:337-427): the DFS/BFS runtime search engine — `Code0` +
@@ -805,6 +874,46 @@ fn c_chandump(b: &mut Vec<u8>, f: &ModelFacts) {
         b.extend_from_slice(b"\tprintf(\"],\");\n\t\t}\n\t\tbreak;\n");
     }
     b.extend_from_slice(b"\t}\n\tprintf(\"\\n\");\n}\n");
+}
+
+/// `spit_recvs` (pangen5.c) fd_tc body — `set_recvs()` marks each destructive
+/// receive element's `Is_Recv[Seqno]`. C walks `Al_El` (reverse element-creation
+/// order = descending global `Seqno`); a `d_step` that starts with a receive/if is
+/// marked at the d_step's own state. Emitted only for a pure-rendezvous model.
+fn spit_recvs(b: &mut Vec<u8>, g: &FlowGraph) {
+    b.extend_from_slice(b"void\nset_recvs(void)\n{\n");
+    let mut recvs: Vec<i32> = g
+        .els
+        .iter()
+        .filter(|e| is_recv_el(g, &e.node))
+        .map(|e| e.global)
+        .collect();
+    recvs.sort_unstable_by(|a, c| c.cmp(a)); // descending (Al_El order)
+    for seqno in recvs {
+        writeln!(b, "\tIs_Recv[{seqno}] = 1;").unwrap();
+    }
+    b.extend_from_slice(b"}\n");
+}
+
+/// Whether an element is a destructive receive (`'r'`) for `Is_Recv` — a plain
+/// `ch?args` (not a poll `'R'`), or a `d_step` whose first element is a receive/if
+/// (C's conservative `spit_recvs` d_step case).
+fn is_recv_el(g: &FlowGraph, node: &ElNode) -> bool {
+    match node {
+        ElNode::Stmt(spin_ast::Stmt::Recv { poll: false, .. }) => true,
+        ElNode::Seq {
+            kind: spin_flow::SeqKind::DStep,
+            body,
+        } => match g.seq(*body).frst.map(|f| &g.el(f).node) {
+            Some(ElNode::Stmt(spin_ast::Stmt::Recv { poll: false, .. }))
+            | Some(ElNode::Branch {
+                kind: spin_flow::BranchKind::If,
+                ..
+            }) => true,
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// The label prefixes `end_labs` tracks (pangen1.c:433-438): a prefix, the state

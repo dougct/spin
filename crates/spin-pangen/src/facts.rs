@@ -219,12 +219,7 @@ impl ModelFacts {
                 // `Q{qid}` struct). `u_sync`/`u_async` count the single *declaration*
                 // (spin.y:497, so SYNC/ASYNC stay +1), but `nrqs`/NQS and the Q-struct
                 // list count all N. A scalar channel is N=1.
-                let nqueues = v
-                    .array
-                    .as_deref()
-                    .and_then(const_eval)
-                    .unwrap_or(1)
-                    .max(1);
+                let nqueues = v.array.as_deref().and_then(const_eval).unwrap_or(1).max(1);
                 for _ in 0..nqueues {
                     self.chans.push(ChanFacts {
                         nslots,

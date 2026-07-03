@@ -769,9 +769,7 @@ impl Walk<'_> {
                 target: Some(t), ..
             } => Some(crate::fsm::huntele(self.g, *t, e.status, -1)),
             ElNode::Goto { target: None, .. } => None,
-            _ => e
-                .nxt
-                .map(|n| crate::fsm::huntele(self.g, n, e.status, -1)),
+            _ => e.nxt.map(|n| crate::fsm::huntele(self.g, n, e.status, -1)),
         };
         let a = tgt.map(|t| self.g.el(t).seqno).unwrap_or(0);
         // I_GLOB (pangen2.c:1890): an element that *is* a remotely-referenced state, or
@@ -1929,15 +1927,24 @@ mod tests {
         let pan = crate::generate(&prog, "t.pml").expect("generate");
         let t = String::from_utf8(pan.pan_t).unwrap();
         assert!(t.contains("\"y = 1\", 1,"), "labeled local is global:\n{t}");
-        assert!(t.contains("\"goto L\", 1,"), "goto into CHECK2 state is global:\n{t}");
+        assert!(
+            t.contains("\"goto L\", 1,"),
+            "goto into CHECK2 state is global:\n{t}"
+        );
 
         // Negative control: no remote ref -> the same local assignment is NOT global.
         let src2 = "active proctype P() { byte y; L: y = 1; goto L }\n";
         let prog2 = spin_parser::parse_program(src2).expect("parse");
         let pan2 = crate::generate(&prog2, "t.pml").expect("generate");
         let t2 = String::from_utf8(pan2.pan_t).unwrap();
-        assert!(t2.contains("\"y = 1\", 0,"), "no ref -> local is not global:\n{t2}");
-        assert!(t2.contains("\"goto L\", 0,"), "no ref -> goto not global:\n{t2}");
+        assert!(
+            t2.contains("\"y = 1\", 0,"),
+            "no ref -> local is not global:\n{t2}"
+        );
+        assert!(
+            t2.contains("\"goto L\", 0,"),
+            "no ref -> goto not global:\n{t2}"
+        );
     }
 
     // 8.E10: a rendezvous (`u_sync`) send/recv emits the `boq` handshake. Pure

@@ -1057,8 +1057,13 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let pan = crate::generate(&prog, "t.pml").expect("generate");
         let h = String::from_utf8(pan.pan_h).unwrap();
-        assert!(h.contains("#define REM_REFS\t5"), "expected REM_REFS 5:\n{}",
-            h.lines().find(|l| l.contains("REM_REFS")).unwrap_or("(none)"));
+        assert!(
+            h.contains("#define REM_REFS\t5"),
+            "expected REM_REFS 5:\n{}",
+            h.lines()
+                .find(|l| l.contains("REM_REFS"))
+                .unwrap_or("(none)")
+        );
 
         // No remote refs -> no REM_REFS define at all (C gates on has_remote>0).
         let src2 = "active proctype P() { skip }\n";
@@ -1083,14 +1088,24 @@ mod tests {
         assert!(h.contains("\tunsigned _n   : 2; /* active-claim index */\n\tuchar c_cur[NCLAIMS]; /* claim-states */\n} P4;\n\t#define Air4\t(0)\n"),
             "aggregate _n/c_cur/Air:\n{h}");
         // Multi-claim does NOT emit the single-claim `#define Pclaim P0` tail.
-        assert!(!h.contains("#define Pclaim\tP0"), "no Pclaim P0 for multi-claim");
+        assert!(
+            !h.contains("#define Pclaim\tP0"),
+            "no Pclaim P0 for multi-claim"
+        );
 
         // Single claim -> the `#define Pclaim P0` tail, no aggregate struct.
         let src1 = "byte x;\nactive proctype P() { x = 1 }\nltl a { [] (x < 3) }\n";
         let prog1 = spin_parser::parse_program(src1).expect("parse");
-        let h1 = String::from_utf8(crate::generate(&prog1, "t.pml").expect("generate").pan_h).unwrap();
-        assert!(h1.contains("#define Pclaim\tP0"), "single claim -> Pclaim P0");
-        assert!(!h1.contains("active-claim index"), "single claim -> no aggregate");
+        let h1 =
+            String::from_utf8(crate::generate(&prog1, "t.pml").expect("generate").pan_h).unwrap();
+        assert!(
+            h1.contains("#define Pclaim\tP0"),
+            "single claim -> Pclaim P0"
+        );
+        assert!(
+            !h1.contains("active-claim index"),
+            "single claim -> no aggregate"
+        );
     }
 
     /// First index of `needle` in `hay` (test helper).

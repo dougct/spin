@@ -445,7 +445,13 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     // genaddqueue fd_th (pangen1.c:1365): NQS + one `Q{qid}` struct per channel (in
     // reverse declaration order = C's `qtab`) + the generic Q0 + Proto + qsend/Addproc.
     let nrqs = f.u_sync + f.u_async;
-    writeln!(b, "#define NQS\t{nrqs}").unwrap();
+    // `has_io && !nrqs` (pangen1.c:1372): a model that does channel I/O but declares no
+    // queue (e.g. an uninitialized `chan STDIN;`) still gets NQS=1.
+    if f.has_io && nrqs == 0 {
+        writeln!(b, "#define NQS\t1 /* nrqs=0, but has_io */").unwrap();
+    } else {
+        writeln!(b, "#define NQS\t{nrqs}").unwrap();
+    }
     // qmax = the largest buffer over all channels (`qlen_type`'s width, 4.2.2).
     let qmax = f.chans.iter().map(|c| c.nslots).max().unwrap_or(0);
     for (i, c) in f.chans.iter().enumerate().rev() {

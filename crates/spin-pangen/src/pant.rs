@@ -2086,6 +2086,21 @@ mod tests {
         );
     }
 
+    // pan.h `has_io && !nrqs` (pangen1.c:1372, review fix): a model that does channel I/O
+    // but declares no queue (an uninitialized `chan STDIN;`) still gets `#define NQS 1`.
+    #[test]
+    fn panh_has_io_no_queue_nqs_one() {
+        let src = "chan STDIN;\n\
+                   active proctype P() { byte c; STDIN?c }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let h = String::from_utf8(pan.pan_h).unwrap();
+        assert!(
+            h.contains("#define NQS\t1 /* nrqs=0, but has_io */"),
+            "has_io && !nrqs -> NQS 1:\n{h}"
+        );
+    }
+
     // 8.E11 (review fix #9): an all-const poll statement `ch?<const>` is side-effect-free
     // (`j == 0 && val >= 2`), so C emits NO pan.b undo (pangen4.c:64-69 break). Its case
     // body must not start with the `XX = 1;` recv undo.

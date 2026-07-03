@@ -72,6 +72,9 @@ pub struct ModelFacts {
     /// pangen1.c:1365), in declaration order (qid = index+1). The C `qtab` is the
     /// reverse of this, so emission walks it back-to-front.
     pub chans: Vec<ChanFacts>,
+    /// `has_io` (spin.y:589…848): the model has at least one channel send/recv/poll.
+    /// Drives the `has_io && !nrqs` special `#define NQS 1` (pangen1.c:1372).
+    pub has_io: bool,
 }
 
 /// One declared channel's queue shape (`Queue`, spin.y `ch_init`): the `[nslots]`
@@ -247,6 +250,7 @@ impl ModelFacts {
     fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         let mut remvar = false;
+        let mut io = false;
         let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
@@ -277,6 +281,8 @@ impl ModelFacts {
                 remote += 1;
                 remvar = true;
             }
+            // a poll expression `ch?[…]` is channel I/O (spin.y:844/848).
+            Expr::Recv { .. } => io = true,
             _ => {}
         };
         seq_visit(body, &mut count);
@@ -291,6 +297,8 @@ impl ModelFacts {
             Stmt::SetPriority(..) => prio += 1,
             Stmt::Assign(lhs, _) if lhs.name == "_priority" => prio += 1,
             Stmt::Incr(v) | Stmt::Decr(v) if v.name == "_priority" => prio += 1,
+            // a send/recv statement is channel I/O (spin.y:589/594/688/706).
+            Stmt::Send { .. } | Stmt::Recv { .. } => io = true,
             _ => {}
         });
         if run {
@@ -301,6 +309,9 @@ impl ModelFacts {
         }
         if remvar {
             self.has_remvar = true;
+        }
+        if io {
+            self.has_io = true;
         }
         self.has_priority += prio;
         self.has_remote += remote;

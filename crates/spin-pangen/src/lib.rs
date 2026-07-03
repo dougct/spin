@@ -29,6 +29,7 @@ mod fsm;
 mod gentxt;
 mod globals;
 mod panc;
+mod pang;
 mod panh;
 mod pant;
 mod putstmnt;
@@ -165,6 +166,11 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // move constants, NTRANS, the BFS_PAR/NCORE block, and the end-of-PAN_H guard.
         let npars = globals::ProcMeta::build(&lowered, &flow, &syms).npars();
         panh::tail(&mut bufs.th, &flow, &facts, npars, uniq);
+
+        // pan.c Stage G — the runtime-engine bulk (`gen*` sections after the walk:
+        // genaddproc/genother/genaddqueue/genunio/genconditionals/gensvmap,
+        // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
+        pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, npars);
     }
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models

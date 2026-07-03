@@ -4,6 +4,8 @@
 //! Each entry is a `ntimes` format line (`%d`/`%%`/literal); the
 //! `--check` mode of that tool guards this file against source drift.
 
+#![allow(dead_code)]
+
 /// `pan_par[]` from `Src/pangen7.h` (2390 lines).
 #[rustfmt::skip]
 pub const PAN_PAR: &[&str] = &[
@@ -4205,13 +4207,12 @@ pub const ADDP1: &[&str] = &[
     "\t}",
     "\tswitch (n) {",
 ];
-/// `Code0[]` from `Src/pangen3.h` (58 lines).
+/// `Code0[]` from `Src/pangen3.h` (57 lines).
 #[rustfmt::skip]
 pub const CODE0: &[&str] = &[
     "#ifdef INIT_STATE",
     "void",
-    "init_state(State state)",
-    "{\tstate._nr_pr = 0;",
+    "init_state(State state){\tstate._nr_pr = 0;",
     "\tstate._nr_qs = 0;",
     "\tstate._a_t = 0;",
     "#ifndef NOFAIR",
@@ -4532,7 +4533,7 @@ pub const R8B: &[&str] = &[
     "\t#endif",
     "#endif",
 ];
-/// `Code2a[]` from `Src/pangen1.h` (1821 lines).
+/// `Code2a[]` from `Src/pangen1.h` (1817 lines).
 #[rustfmt::skip]
 pub const CODE2A: &[&str] = &[
     "\tif (state_tables)",
@@ -4945,10 +4946,8 @@ pub const CODE2A: &[&str] = &[
     "#else",
     "char * transmognify(char *s) { return s; }",
     "#endif",
-    "",
     "char\to_cmdline[512];",
     "char\to_cmdname[128];",
-    "",
     "#ifdef HAS_CODE",
     "void",
     "add_src_txt(int ot, int tt)",
@@ -5232,11 +5231,9 @@ pub const CODE2A: &[&str] = &[
     "\t\t{\tchar *restart = emalloc(",
     "\t\t\t\tstrlen(o_cmdname) + 1 +",
     "\t\t\t\tstrlen(sbuf) + 1 + ",
-    "\t\t\t\tstrlen(o_cmdline) + 1);",
-    "\t\t\tsprintf(restart, \"%%s %%s %%s\",",
+    "\t\t\t\tstrlen(o_cmdline) + 1);\t\t\tsprintf(restart, \"%%s %%s %%s\",",
     "\t\t\t\to_cmdname, o_cmdline, sbuf);",
-    "\t\t\tif (system(restart) < 0)",
-    "\t\t\t{",
+    "\t\t\tif (system(restart) < 0)\t\t\t{",
     "\t\t\tfprintf(efd, \"command failed: %%s\\n\", restart);",
     "\t\t\t}",
     "\t\t\texit(1);",
@@ -9210,7 +9207,7 @@ pub const CODE2C: &[&str] = &[
     "",
     "#endif",
 ];
-/// `Code2d[]` from `Src/pangen1.h` (6654 lines).
+/// `Code2d[]` from `Src/pangen1.h` (6653 lines).
 #[rustfmt::skip]
 pub const CODE2D: &[&str] = &[
     "clock_t start_time;",
@@ -14662,7 +14659,6 @@ pub const CODE2D: &[&str] = &[
     "#endif",
     "#else",
     "int compact_stack(char *, int);",
-    "",
     "void",
     "onstack_zap(void)",
     "{\tH_el *v, *w, *last = 0;",

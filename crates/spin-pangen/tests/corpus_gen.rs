@@ -100,7 +100,10 @@ const FLOOR_PAN_H: usize = 51;
 // `set_priority(0, 8)` and the g=1/tpe=casenr fields).
 // 55->58: channel-status ops global in has_global (pangen2.c:2282) fixes the settr
 // Global_ref for `len`/`empty`/`full` guards — closes hajek, ltl_example, diskhead.
-const FLOOR_PAN_T: usize = 58;
+// 58->63: the receive-poll expression `ch?[msg]` (C's 'R' node, pangen2.c:2281) is
+// global in has_global — fixes the poll-guard settr Global_ref. Closes mobile1,
+// mobile2, p329, p330, pftp (pan.t).
+const FLOOR_PAN_T: usize = 63;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.

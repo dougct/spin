@@ -54,6 +54,46 @@ REGISTRY = [
     ("CODE1", "pangen3.h", "Code1"),
     ("CODE3", "pangen3.h", "Code3"),
     ("PROTO", "pangen3.h", "Proto"),
+    # Stage G — pan.c runtime engine (gen* sections, 8.G1-8.G13).
+    # genaddproc (pangen1.c:253-336): addproc()/Addproc reverse-forward.
+    ("ADDP0", "pangen3.h", "Addp0"),
+    ("ADDP1", "pangen3.h", "Addp1"),
+    # genother (pangen1.c:337-427): the run-time search engine + reach/iniglobals.
+    ("CODE0", "pangen3.h", "Code0"),
+    ("R0", "pangen3.h", "R0"),
+    ("R00", "pangen3.h", "R00"),
+    ("R0A", "pangen3.h", "R0a"),
+    ("R2", "pangen3.h", "R2"),
+    ("R3", "pangen3.h", "R3"),
+    ("R4", "pangen3.h", "R4"),
+    ("R5", "pangen3.h", "R5"),
+    ("R6", "pangen3.h", "R6"),
+    ("R7A", "pangen3.h", "R7a"),
+    ("R7B", "pangen3.h", "R7b"),
+    ("R8A", "pangen3.h", "R8a"),
+    ("R8B", "pangen3.h", "R8b"),
+    ("CODE2A", "pangen1.h", "Code2a"),
+    ("CODE2E", "pangen6.h", "Code2e"),
+    ("CODE2C", "pangen6.h", "Code2c"),
+    ("CODE2D", "pangen1.h", "Code2d"),
+    # gensvmap (pangen1.c:428-485): the state-vector map printer.
+    ("SVMAP", "pangen3.h", "SvMap"),
+    # genaddqueue (pangen1.c:1365-1604): queue add/send/recv machinery.
+    ("ADDQ0", "pangen3.h", "Addq0"),
+    ("ADDQ1", "pangen3.h", "Addq1"),
+    ("ADDQ11", "pangen3.h", "Addq11"),
+    ("ADDQ2", "pangen3.h", "Addq2"),
+    ("ADDQ3", "pangen3.h", "Addq3"),
+    ("ADDQ4", "pangen3.h", "Addq4"),
+    ("ADDQ5", "pangen3.h", "Addq5"),
+    ("R12", "pangen3.h", "R12"),
+    ("R13_", "pangen3.h", "R13_"),
+    ("R14_", "pangen3.h", "R14_"),
+    ("R15_", "pangen3.h", "R15_"),
+    # Dfa (pangen4.h): the MA/minimized-DFA storage engine.
+    ("DFA", "pangen4.h", "Dfa"),
+    # Xpt (pangen5.h): the crash-recovery / checkpoint engine.
+    ("XPT", "pangen5.h", "Xpt"),
 ]
 
 # (rust_const_name, c_file, start_line, end_line) — a run of consecutive
@@ -71,7 +111,9 @@ FPRINTF_RUNS = [
 # real closing `");` because these comments contain no `");`.
 FPRINTF = re.compile(r'^\s*fprintf\(fd_\w+,\s*"(.*)"\);')
 
-ARRAY_DECL = re.compile(r"static\s+const\s+char\s*\*\s*(\w+)\s*\[\s*\]")
+# Most template arrays are `static const char *NAME[]`, but a few (R13_/R14_/R15_
+# in pangen3.h) omit the `static` storage class, so it is optional here.
+ARRAY_DECL = re.compile(r"(?:static\s+)?const\s+char\s*\*\s*(\w+)\s*\[\s*\]")
 # Bare preprocessor directives inside an array select which entries the C compiler
 # actually puts in the array. Across all pangen*.h the conditionals are only
 # `#if 0`, `#if 1`, `#ifdef SOLARIS`, `#ifndef PRINTF` (+ `#else`/`#endif`).

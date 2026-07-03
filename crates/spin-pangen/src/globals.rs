@@ -354,7 +354,23 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
         | Expr::RemotePc { .. }
         | Expr::RemoteLabelNum { .. }
         | Expr::RemoteVar { .. } => true,
-        // CONST/mtype -> 0; channel ops / the undecomposed remote ref are gated out.
+        // Channel-status ops (pangen2.c:2282-2287) are global unless the channel's
+        // exclusivity flags cover the access side: `full`/`nempty` are receiver-side
+        // (`(xu&(XR|XX)) != XR`), `empty`/`nfull` sender-side (`(xu&(XS|XX)) != XS`),
+        // and `len` needs BOTH (`(xu&(XR|XS|XX)) != (XR|XS)`). With no xr/xs (the common
+        // case) every one is global. Closes hajek/ltl_example pan.t Global_ref.
+        Expr::Len(ch) => {
+            let xu = meta.chan_xu(syms, ctx, &ch.name);
+            (xu & (XR | XS | XX)) != (XR | XS)
+        }
+        Expr::Probe(kind, ch) => {
+            let xu = meta.chan_xu(syms, ctx, &ch.name);
+            match kind {
+                spin_ast::ProbeKind::Full | spin_ast::ProbeKind::Nempty => (xu & (XR | XX)) != XR,
+                spin_ast::ProbeKind::Empty | spin_ast::ProbeKind::Nfull => (xu & (XS | XX)) != XS,
+            }
+        }
+        // CONST/mtype -> 0; the undecomposed remote ref/run-of-value are gated out.
         _ => false,
     }
 }
@@ -745,6 +761,46 @@ mod tests {
             has_global_stmt(&syms2, Some("R"), &m2, &send2),
             "non-xu send global"
         );
+    }
+
+    // Channel-status ops (`len`/`empty`/`full`/`nempty`/`nfull`) are global via the
+    // xu-aware clause (pangen2.c:2282-2287): with no xr/xs on the channel they are
+    // always global; an xs channel makes `empty`/`nfull` local, xr makes `full`/`nempty`
+    // local, and both xs+xr makes `len` local. Fixes hajek/ltl_example pan.t Global_ref.
+    #[test]
+    fn chan_status_ops_are_global() {
+        let sm = |src: &str| {
+            let prog = spin_parser::parse_program(src).expect("parse");
+            let syms = spin_sym::build(&prog);
+            let g = spin_flow::build(&prog);
+            let m = ProcMeta::build(&prog, &g, &syms);
+            (syms, m)
+        };
+        let q = VarRef::scalar("q");
+
+        // No xu → all channel-status ops are global.
+        let (syms, m) = sm("chan c = [1] of {byte};\nproctype R(chan q) { (len(q) > 0) }\ninit { run R(c) }\n");
+        assert!(has_global_expr(&syms, Some("R"), &m, &Expr::Len(q.clone())), "len no-xu global");
+        for k in [spin_ast::ProbeKind::Full, spin_ast::ProbeKind::Nfull, spin_ast::ProbeKind::Empty, spin_ast::ProbeKind::Nempty] {
+            assert!(
+                has_global_expr(&syms, Some("R"), &m, &Expr::Probe(k, q.clone())),
+                "{k:?} no-xu global"
+            );
+        }
+
+        // xs channel: empty/nfull become local (sender-side exclusive); full/nempty/len
+        // stay global.
+        let (sx, mx) = sm("chan c = [1] of {byte};\nproctype R(chan q) { xs q; (len(q) > 0) }\ninit { run R(c) }\n");
+        assert_eq!(mx.chan_xu(&sx, Some("R"), "q"), XS, "xs -> XS");
+        assert!(!has_global_expr(&sx, Some("R"), &mx, &Expr::Probe(spin_ast::ProbeKind::Empty, q.clone())), "xs empty local");
+        assert!(!has_global_expr(&sx, Some("R"), &mx, &Expr::Probe(spin_ast::ProbeKind::Nfull, q.clone())), "xs nfull local");
+        assert!(has_global_expr(&sx, Some("R"), &mx, &Expr::Probe(spin_ast::ProbeKind::Full, q.clone())), "xs full still global");
+        assert!(has_global_expr(&sx, Some("R"), &mx, &Expr::Len(q.clone())), "xs len still global");
+
+        // both xs+xr → len becomes local (needs both exclusivity flags).
+        let (sxr, mxr) = sm("chan c = [1] of {byte};\nproctype R(chan q) { xr q; xs q; (len(q) > 0) }\ninit { run R(c) }\n");
+        assert_eq!(mxr.chan_xu(&sxr, Some("R"), "q"), XR | XS, "xr+xs -> XR|XS");
+        assert!(!has_global_expr(&sxr, Some("R"), &mxr, &Expr::Len(q.clone())), "xr+xs len local");
     }
 
     // `int x = 5` (const) -> has_ini = 2 (safe); `int y = g` (global) -> has_ini = 1

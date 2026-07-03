@@ -130,16 +130,26 @@ impl ModelFacts {
                 _ => {}
             }
         }
-        // Channel facts: scan every declaration (global + proc-local, recursing into
-        // nested sequences) for `[len] of {types}` channel initialisers.
-        for u in &program.0 {
+        // Channel facts: `[len] of {types}` initialisers, in C's `qmake` qid order
+        // (mesg.c:77). C assigns LOCAL channel qids first — during genaddproc/put_pinit,
+        // which iterate the `ready` list (REVERSE proctype-declaration order) — then
+        // GLOBAL qids via iniglobals (forward declaration order). So scan the process-unit
+        // bodies reversed (each body's own decls forward, recursing into nested seqs),
+        // then the global `Unit::Decl`s forward. (Verified vs ./Src/spin -a: init/P2/P1
+        // locals get qid 1/2/3, a global qid 4. No corpus model mixes scopes, so this is
+        // faithfulness-only, but it fixes the cross-scope Q{n} ordering.)
+        for u in program.0.iter().rev() {
             match u {
-                Unit::Decl(d) => f.scan_decl_chans(d),
                 Unit::Proc(p) => f.scan_seq_chans(&p.body),
                 Unit::Init(i) => f.scan_seq_chans(&i.body),
                 Unit::Never(n) => f.scan_seq_chans(&n.body),
                 Unit::Trace(t) => f.scan_seq_chans(&t.body),
                 _ => {}
+            }
+        }
+        for u in &program.0 {
+            if let Unit::Decl(d) = u {
+                f.scan_decl_chans(d);
             }
         }
 
@@ -430,5 +440,26 @@ mod tests {
         // each q slot has 1-slot buffer + a byte field; r has 2 slots + int.
         assert_eq!(f.chans[0].nslots, 1);
         assert_eq!(f.chans[3].nslots, 2);
+    }
+
+    // Review fix #7 (codex): cross-scope qid order — C assigns LOCAL channel qids first,
+    // in `ready` (reverse proctype-declaration) order, then GLOBAL qids in declaration
+    // order (mesg.c qmake). Distinct nslots tag each queue. Verified vs ./Src/spin -a:
+    // init/P2/P1 locals get qid 1/2/3, the global qid 4. `chans` is in qid order.
+    #[test]
+    fn cross_scope_qid_order_locals_first() {
+        let src = "chan G = [2] of { int };\n\
+                   proctype P1() { chan L1 = [3] of { int }; L1!1; G!1 }\n\
+                   proctype P2() { chan L2 = [4] of { int }; L2!1 }\n\
+                   init { chan LI = [5] of { int }; LI!1; run P1(); run P2() }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let f = ModelFacts::analyze(&prog);
+        // qid = index+1: LI([5],init) L2([4],P2) L1([3],P1) G([2],global).
+        let sizes: Vec<i32> = f.chans.iter().map(|c| c.nslots).collect();
+        assert_eq!(
+            sizes,
+            vec![5, 4, 3, 2],
+            "locals reverse-decl first, global last"
+        );
     }
 }

@@ -75,8 +75,8 @@ impl ProcMeta {
         // `setxus`/`setonexu` (sym.c:318-355): each `xr`/`xs ch` ORs XR/XS into the
         // named channel's `sym->xu`. Tags are top-level in a proctype body in the
         // corpus; key by the resolved symbol identity so a global tagged in two
-        // proctypes accumulates. (XX is set only by a never-claim poll — main.c:1389 —
-        // handled when a claim-bearing model needs it.)
+        // proctypes accumulates. (XX — a never-claim poll, main.c:1386 — is added in a
+        // second pass below, after `has_xu` is fixed.)
         let mut chan_xu: HashMap<(Option<String>, String), u8> = HashMap::new();
         for u in &prog.0 {
             if let Unit::Proc(p) = u {

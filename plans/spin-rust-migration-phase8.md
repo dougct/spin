@@ -141,13 +141,14 @@ finally whole-file **pan.c (Stage G engine)**.
 | E | 8.E12 LEN/FULL/EMPTY/… | ✅ executable `q_len`/`q_full` forms + has_xu XUSAFE `q_R_check`/`q_S_check` prefix (8.E12b, `!terse && has_xu`, per-op asymmetry) → closes sort pan.m (40→41). +hajek/ltl_example/cambridge |
 | E | 8.E13 remote/PC_VAL/ENABLED/TIMEOUT | ✅ builtins enabled/pc_value/get_priority/timeout/np_ (8.E13a); remote label `@label` → `EQ(RemotePc,RemoteLabelNum)` (8.E13b, +bakery/ex_3a/petersonN/zune); **remote VAR** `proc[i]:var[j]` (C's `'p'`/`rem_var`: `putremote` render always-cast, `:`-parse gated on PNAME + shared `remote_var_suffix`, cross-cutting `REM_VARS`/`REM_REFS`/`merger=0`/`dataflow=0`; **byte-exact vs `./Src/spin -a` on synthetic models — NO corpus model**; the plan's "blocks train/mobile/p123" was a MISDIAGNOSIS); SET_P done via 8.E9. GAP: remote var inside `ltl {}` (needs proctype-seeded LTL parse + `ltl_mode` `:` render — no corpus model) |
 | E | 8.E14 atomic/d_step | ✅ ATOMIC + NON_ATOMIC (`put_sub`, `Tt0`/`Tt1`, `typ_seq`/`scan_seq`/`mark_seq`) + d_step `putCode`/`put_dstep` — all 5 corpus atomic/d_step models byte-exact (p97.1/p97.2/ex_5/priorities/**life** t/m/b). No `unless` model in corpus (`put_escp` deferred); sort/pathfinder emit-but-diverge on XU/merger (separate steps) |
-| E | 8.E15 comment/comwork sweep | 🟡 comwork renderer verified complete for the corpus (mtype-name sends match: leader/snoopy); inline-substituted mtype args render by NUMBER (C `ismtyp=0`, recursive over the actual) — closes abp pan.t+pan.m. No remaining corpus-driving comwork gap (remaining t=false near-misses are remote-claim/has_xu/merger, other steps) |
+| E | 8.E15 comment/comwork sweep | ✅ (task #27 DONE) comwork switch complete for the corpus; inline-substituted mtype args render by NUMBER (C `ismtyp=0`). **mtype CONSTANT renders via the GLOBAL `_unnamed_` list** (C never sets `mtype_name` on a bare const — sym.c:261/mesg.c:817 — so `sr_buf(v,1,"_unnamed_")` mesg.c:707 resolves value→global-name-or-int; `pear`→`two`, out-of-range→int) → **closes test_mtype pan.t+pan.m** (floors 67→68, 70→71). `printm(<bare const>)`→`printm(<val>,0)`. Remaining comwork cases are documented no-corpus deferrals (ltl_mode `:` remote var, c_code, unless, annotate, old_priority `1`) |
 | E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global`, which now includes the decomposed remote refs (`RemotePc`/`RemoteVar` → 1, 8.E13 landed) |
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
 | G pan.c engine | 8.G1-8.G13 | ⬜ ALL — the runtime-engine bulk of pan.c |
-| H pan.h tail | 8.H1 (H10-H12) | ✅ move macros + np_/`_startN` + ACCEPT_LAB/PROG_LAB (Code1/Code3) + NQS/Q0/Proto/qsend/Addproc + LOCAL..ALPHA_F + NTRANS + BFS/NCORE + end-guard. **Whole-file pan.h 0→28/78** (channel-free). GAP: per-channel `Q{n}` structs (+nrqs chan-array, start_event, Is_Recv) deferred — channel models not whole-file yet |
+| H pan.h tail | 8.H1 (H10-H12) | ✅ move macros + np_/`_startN` + ACCEPT_LAB/PROG_LAB (Code1/Code3) + NQS/Q0/Proto/qsend/Addproc + LOCAL..ALPHA_F + NTRANS + BFS/NCORE + end-guard. Whole-file pan.h 0→28/78. Per-channel `Q{n}` structs + Is_Recv landed later (28→49, genaddqueue) |
+| H channels | 8.H (task #29 channel completeness) | ✅ (DONE) channel ARRAYS `chan c[N]` = N queues (nrqs, pangen1.c:925); cross-scope qid order (locals-first, mesg.c qmake — closes calculator); **struct-typed message expansion** `chan x of {m}; x!foo`→`x!foo.b,foo.i,foo.c` (C's `expand`/`mk_explicit` structs.c:576, via `structexp` pre-flow pass + facts leaf-code expansion + source-order Nid for typedef chan fields + `name_fields` executable render + base-symbol logval). Byte-exact vs `./Src/spin -a` on synthetic scalar/nested/array models; **zero corpus move** (for_example/for_select also need `for`/`select`, Stage F). Gated bails (never wrong bytes): array-of-struct (C fatals), chan-field-as-channel `foo.c!msg` (per-instance cpnn Nid + field queue unported), struct `run` args |
 | I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |
 | I | 8.I1 spin-cli `spin -a` | ⬜ |
 | I | 8.I2 corpus_gen gate | ✅ |
@@ -608,9 +609,10 @@ generator logic in the same commit.**
 | 8.E12 | LEN/FULL/EMPTY/NFULL/NEMPTY (+`q_R/S_check` when has_xu) | putstmnt:2508-2565 | ltl_example | — |
 | 8.E13 | remote `'p'`/`'q'`, PC_VAL, ENABLED, NONPROGRESS, GET/SET_P, TIMEOUT | putstmnt:2422-2506, ~3238 | bakery, diskhead (`@CS`) | — |
 | 8.E14 | atomic/d_step status (`ATOM`/`L_ATOM`/`D_ATOM`, `IfNotBlocked` suppression, `patch_atomic` 2092-2118, `mark_seq` 2121-2138, `put_escp` 1165-1183, `putcode` dstep.c:205-312) | put_sub/put_seq | atomic/d_step models (33/1) | generated C must compile |
-- **8.E15 `comment`/`comwork` parity sweep:** full switch (`pangen3.c:286-538`) +
-  `sr_mesg`/`symbolic` (mtype names) so all `"txt"`/`// STATE` strings are exact.
-  Sub-steps mirror E1-E14.
+- **8.E15 `comment`/`comwork` parity sweep:** ✅ DONE (task #27) — full switch
+  (`pangen3.c:286-538`) + `sr_mesg`/`symbolic`; a bare mtype CONSTANT resolves value→
+  GLOBAL-list name-or-int (mesg.c:707; closes test_mtype). Remaining switch cases are
+  documented no-corpus deferrals (ltl_mode `:` remote var, c_code, unless, annotate).
 - **8.E16 `settr` tpe0/tpe1 + I_GLOB:** `Tpe`/`EPT`/`cnt_seq`/`typ_seq`/`addTpe`
   (pangen2.c:1033-1164) + `I_GLOB`/`CHECK2` classification. *Test:* full pan.t for a
   multi-type model. *Commit:* settr tpe/glob.

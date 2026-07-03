@@ -69,8 +69,10 @@ pub struct ModelFacts {
     /// `u_sync` — number of rendezvous channels (`[0]`).
     pub u_sync: i32,
     /// Per-channel metadata for the pan.h `Q{qid}` structs (`genaddqueue`,
-    /// pangen1.c:1365), in declaration order (qid = index+1). The C `qtab` is the
-    /// reverse of this, so emission walks it back-to-front.
+    /// pangen1.c:1365), in `qmake` qid order (qid = index+1): local queues first (ready/
+    /// reverse-proctype order), then globals (declaration order), arrays expanded to one
+    /// entry per element. The C `qtab` is the reverse of this, so emission walks it back
+    /// to front.
     pub chans: Vec<ChanFacts>,
     /// `has_io` (spin.y:589…848): the model has at least one channel send/recv/poll.
     /// Drives the `has_io && !nrqs` special `#define NQS 1` (pangen1.c:1372).
@@ -167,19 +169,31 @@ impl ModelFacts {
     /// to. [`ModelFacts::analyze`] runs on the ORIGINAL program (the formula is raw text
     /// and the generated claims do not exist yet), so it cannot see either; this
     /// recomputes the true count once lowering + decomposition have run:
-    /// - **formula refs** — each `@` in an `ltl` formula's text (one per `proc@label`;
-    ///   a remote *variable* `:` in an ltl formula is a known parse gap, no corpus case);
+    /// - **formula refs** — the `RemoteLabel`/`RemoteVar` leaves of each `ltl` formula's
+    ///   *parsed* tree (C's `rem_lab` fires per remote ref during the formula parse). A
+    ///   formula that fails to parse contributes 0 — it would also fail to lower, and no
+    ///   corpus formula fails. (A remote *variable* `:` in a formula is a `spin_parser`
+    ///   parse gap, so it is not counted — no corpus case.)
     /// - **body refs** — the decomposed `RemoteLabelNum`/`RemoteVar` nodes in every
     ///   proctype / init / trace / never body of the *lowered* program (user claims,
     ///   generated claims, and any proctype-level remote ref, counted once each).
     ///
-    /// The two sources never overlap (formula text vs. unit bodies), matching C's
+    /// The two sources never overlap (parsed formula vs. unit bodies), matching C's
     /// two-parse accounting. Overrides the `analyze`-time `has_remote` in `lib.rs`.
     pub(crate) fn count_remote_refs(program: &Program, lowered: &Program) -> i32 {
         let mut n = 0;
+        let count_expr = |e: &Expr, n: &mut i32| {
+            crate::walk::expr_visit(e, &mut |x| {
+                if matches!(x, Expr::RemoteLabel { .. } | Expr::RemoteVar { .. }) {
+                    *n += 1;
+                }
+            });
+        };
         for u in &program.0 {
             if let Unit::Ltl(p) = u {
-                n += p.formula.matches('@').count() as i32;
+                if let Ok(tree) = spin_parser::parse_ltl(&p.formula) {
+                    count_ltl_refs(&tree, &mut n, &count_expr);
+                }
             }
         }
         for u in &lowered.0 {
@@ -396,6 +410,19 @@ fn const_eval(e: &Expr) -> Option<i64> {
             })
         }
         _ => None,
+    }
+}
+
+/// Count `RemoteLabel`/`RemoteVar` refs in a parsed ltl formula tree, applying
+/// `count_expr` to every propositional `Leaf`. Mirrors C walking the parsed formula.
+fn count_ltl_refs(t: &spin_ast::Ltl, n: &mut i32, count_expr: &impl Fn(&Expr, &mut i32)) {
+    match t {
+        spin_ast::Ltl::Leaf(e) => count_expr(e, n),
+        spin_ast::Ltl::Un(_, a) => count_ltl_refs(a, n, count_expr),
+        spin_ast::Ltl::Bin(_, a, b) => {
+            count_ltl_refs(a, n, count_expr);
+            count_ltl_refs(b, n, count_expr);
+        }
     }
 }
 

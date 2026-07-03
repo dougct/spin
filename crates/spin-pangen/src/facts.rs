@@ -68,6 +68,18 @@ pub struct ModelFacts {
     pub u_async: i32,
     /// `u_sync` — number of rendezvous channels (`[0]`).
     pub u_sync: i32,
+    /// Per-channel metadata for the pan.h `Q{qid}` structs (`genaddqueue`,
+    /// pangen1.c:1365), in declaration order (qid = index+1). The C `qtab` is the
+    /// reverse of this, so emission walks it back-to-front.
+    pub chans: Vec<ChanFacts>,
+}
+
+/// One declared channel's queue shape (`Queue`, spin.y `ch_init`): the `[nslots]`
+/// buffer size (0 for rendezvous) and per-field type-code widths from `{types}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChanFacts {
+    pub nslots: i32,
+    pub fields: Vec<i32>,
 }
 
 impl ModelFacts {
@@ -141,12 +153,25 @@ impl ModelFacts {
     fn scan_decl_chans(&mut self, d: &spin_ast::Decl) {
         for v in &d.vars {
             if let Some(spin_ast::Init::Chan(ci)) = &v.init {
-                if const_eval(&ci.len).unwrap_or(0) != 0 {
+                let nslots = const_eval(&ci.len).unwrap_or(0) as i32;
+                if nslots != 0 {
                     self.u_async += 1;
                 } else {
                     self.u_sync += 1;
                 }
                 self.mpars = self.mpars.max(ci.msg.len() as i32);
+                // Per-field width: a builtin's type code IS its width tag; a user
+                // (struct) field is recorded as STRUCT — such channels need C's
+                // parse-time field expansion, gated elsewhere (their pan.h diverges).
+                let fields = ci
+                    .msg
+                    .iter()
+                    .map(|t| match t {
+                        spin_ast::TypeSpec::Builtin { code, .. } => *code,
+                        spin_ast::TypeSpec::User(_) => spin_sym::STRUCT,
+                    })
+                    .collect();
+                self.chans.push(ChanFacts { nslots, fields });
             }
         }
     }

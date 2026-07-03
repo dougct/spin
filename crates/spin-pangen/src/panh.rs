@@ -442,14 +442,25 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     ntimes(b, acceptors, acceptors + 1, CODE1);
     ntimes(b, progressors, progressors + 1, CODE3);
 
-    // genaddqueue fd_th: NQS + the generic Q0 (per-channel Qn deferred) + Proto +
-    // qsend/Addproc prototypes.
-    let nrqs = f.u_sync + f.u_async; // TODO: chan arrays count per slot (with Qn structs)
-                                     // The `has_io && !nrqs` case (NQS=1) is deferred with the Qn structs — it only
-                                     // arises for channel-bearing models, which are not whole-file here anyway.
+    // genaddqueue fd_th (pangen1.c:1365): NQS + one `Q{qid}` struct per channel (in
+    // reverse declaration order = C's `qtab`) + the generic Q0 + Proto + qsend/Addproc.
+    let nrqs = f.u_sync + f.u_async;
     writeln!(b, "#define NQS\t{nrqs}").unwrap();
+    // qmax = the largest buffer over all channels (`qlen_type`'s width, 4.2.2).
+    let qmax = f.chans.iter().map(|c| c.nslots).max().unwrap_or(0);
+    for (i, c) in f.chans.iter().enumerate().rev() {
+        let qid = i + 1;
+        writeln!(b, "typedef struct Q{qid} {{").unwrap();
+        qlen_type(b, qmax);
+        b.extend_from_slice(b"\tuchar _t;\t/* q_type */\n\tstruct {\n");
+        for (j, &w) in c.fields.iter().enumerate() {
+            put_field(b, w, j, c.fields.len());
+        }
+        writeln!(b, "\t}} contents[{}];", c.nslots.max(1)).unwrap();
+        writeln!(b, "}} Q{qid};").unwrap();
+    }
     b.extend_from_slice(b"typedef struct Q0 {\t/* generic q */\n");
-    qlen_type(b, 0); // qmax over the (deferred) queue table; 0 for channel-free
+    qlen_type(b, qmax);
     b.extend_from_slice(b"\tuchar _t;\n} Q0;\n");
     ntimes(b, 0, 1, PROTO);
     // qsend prototype: `void qsend(int, int` + Mpars×`, int` + `, int);`.
@@ -480,6 +491,14 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
 
     // NTRANS = final uniq = walk count + the two np_ demon transitions (pangen2.c:689).
     writeln!(b, "#define NTRANS\t{}", walk_uniq + 2).unwrap();
+
+    // Is_Recv[] (spit_recvs, pangen5.c:769) — a per-element receive flag for the
+    // rendezvous no-recvs check, emitted only for a pure-rendezvous model
+    // (`u_sync && !u_async`, pangen2.c:690). Sized by the global element count
+    // (C's `Unique` = the flow element count).
+    if f.u_sync > 0 && f.u_async == 0 {
+        writeln!(b, "unsigned char Is_Recv[{}];", g.els.len()).unwrap();
+    }
 
     // BFS_PAR/NCORE prototypes (pangen2.c:741-748) + the end-of-guard (pangen2.c:750).
     b.extend_from_slice(
@@ -533,6 +552,25 @@ fn qlen_type(b: &mut Vec<u8>, qmax: i32) {
         "uint"
     };
     writeln!(b, "\t{ty} Qlen;\t/* q_size */").unwrap();
+}
+
+/// One `Q{qid}.contents` field (`fld_width` switch, pangen1.c:1393-1414): SHORT/INT get
+/// their own C type; a lone BIT (`nflds==1`) and BYTE/MTYPE/CHAN pack into `uchar`; a BIT
+/// among several fields is a `:1` bitfield. `width` is the field's type-code (== bit
+/// width for the scalar builtins). A STRUCT (user-typed) field would be expanded to
+/// scalar leaves by C at parse time; we don't do that expansion, so such a channel's
+/// pan.h diverges (gated elsewhere) — the `uchar` fallback keeps this total.
+fn put_field(b: &mut Vec<u8>, width: i32, j: usize, nflds: usize) {
+    use spin_sym::{BIT, INT, SHORT};
+    if width == BIT && nflds != 1 {
+        writeln!(b, "\t\tunsigned fld{j} : 1;").unwrap();
+    } else if width == SHORT {
+        writeln!(b, "\t\tshort fld{j};").unwrap();
+    } else if width == INT {
+        writeln!(b, "\t\tint fld{j};").unwrap();
+    } else {
+        writeln!(b, "\t\tuchar fld{j};").unwrap();
+    }
 }
 
 /// `Types[]` (pangen1.c:41) — the type-group emission order shared by `doglobal`,

@@ -2050,6 +2050,42 @@ mod tests {
         );
     }
 
+    // pan.h per-channel `Q{qid}` structs (genaddqueue, pangen1.c:1365): one struct per
+    // channel in reverse declaration order (qid = declaration index+1; qtab is reversed),
+    // field widths from `{types}` (byte/mtype/chan→uchar, short, int), `contents[max(1,
+    // nslots)]`. Verified byte-for-byte against `./Src/spin -a`.
+    #[test]
+    fn panh_channel_q_structs() {
+        let src = "chan a = [2] of { byte };\n\
+                   chan b = [0] of { int, short };\n\
+                   active proctype P() { a!1; b!2,3 }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let h = String::from_utf8(pan.pan_h).unwrap();
+        assert!(
+            h.contains(
+                "#define NQS\t2\n\
+                 typedef struct Q2 {\n\
+                 \tuchar Qlen;\t/* q_size */\n\
+                 \tuchar _t;\t/* q_type */\n\
+                 \tstruct {\n\
+                 \t\tint fld0;\n\
+                 \t\tshort fld1;\n\
+                 \t} contents[1];\n\
+                 } Q2;\n\
+                 typedef struct Q1 {\n\
+                 \tuchar Qlen;\t/* q_size */\n\
+                 \tuchar _t;\t/* q_type */\n\
+                 \tstruct {\n\
+                 \t\tuchar fld0;\n\
+                 \t} contents[2];\n\
+                 } Q1;\n\
+                 typedef struct Q0 {"
+            ),
+            "pan.h Q structs:\n{h}"
+        );
+    }
+
     // 8.E11 (review fix #9): an all-const poll statement `ch?<const>` is side-effect-free
     // (`j == 0 && val >= 2`), so C emits NO pan.b undo (pangen4.c:64-69 break). Its case
     // body must not start with the `XX = 1;` recv undo.

@@ -88,7 +88,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // the ORIGINAL program: facts already counts each `Unit::Ltl` as one claim/ready
     // proc (a 1:1 stand-in for the claim it generates), so the H1-H4 flags stay
     // correct and we avoid double-counting the injected claims below.
-    let facts = facts::ModelFacts::analyze(program);
+    let mut facts = facts::ModelFacts::analyze(program);
 
     // Lower each `ltl name { f }` to its never-claim proctype (as `spin -a` does),
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
@@ -99,6 +99,10 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // renderers need. gen.txt echoes the ORIGINAL `program` (kept `@`); this only
     // touches the `lowered` copy that feeds sym/flow/codegen (8.E13b).
     let lowered = remote::decompose(lowered);
+    // REM_REFS (has_remote): C counts remote refs across BOTH the ltl formula parse and
+    // the generated never-claim parse; `analyze` ran on the original program (formula =
+    // raw text, claims not yet generated), so recompute from the lowered program now.
+    facts.has_remote = facts::ModelFacts::count_remote_refs(program, &lowered);
 
     // The static symbol table (typed/scoped names + mtype numbering); the Stage E
     // walker uses it to classify each variable reference (global `now.x` vs local

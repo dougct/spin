@@ -151,6 +151,46 @@ impl ModelFacts {
         f
     }
 
+    /// `has_remote` / REM_REFS (main.c:1423/1447, emitted pangen2.c:366): C increments
+    /// this once per `proc@label` / `proc[i]:var` remote reference *at parse time* —
+    /// both while parsing the `ltl` formula AND while parsing the never claim it lowers
+    /// to. [`ModelFacts::analyze`] runs on the ORIGINAL program (the formula is raw text
+    /// and the generated claims do not exist yet), so it cannot see either; this
+    /// recomputes the true count once lowering + decomposition have run:
+    /// - **formula refs** — each `@` in an `ltl` formula's text (one per `proc@label`;
+    ///   a remote *variable* `:` in an ltl formula is a known parse gap, no corpus case);
+    /// - **body refs** — the decomposed `RemoteLabelNum`/`RemoteVar` nodes in every
+    ///   proctype / init / trace / never body of the *lowered* program (user claims,
+    ///   generated claims, and any proctype-level remote ref, counted once each).
+    ///
+    /// The two sources never overlap (formula text vs. unit bodies), matching C's
+    /// two-parse accounting. Overrides the `analyze`-time `has_remote` in `lib.rs`.
+    pub(crate) fn count_remote_refs(program: &Program, lowered: &Program) -> i32 {
+        let mut n = 0;
+        for u in &program.0 {
+            if let Unit::Ltl(p) = u {
+                n += p.formula.matches('@').count() as i32;
+            }
+        }
+        for u in &lowered.0 {
+            let body = match u {
+                Unit::Proc(p) => Some(&p.body),
+                Unit::Init(i) => Some(&i.body),
+                Unit::Trace(t) => Some(&t.body),
+                Unit::Never(nv) => Some(&nv.body),
+                _ => None,
+            };
+            if let Some(b) = body {
+                seq_visit(b, &mut |e| {
+                    if matches!(e, Expr::RemoteLabelNum { .. } | Expr::RemoteVar { .. }) {
+                        n += 1;
+                    }
+                });
+            }
+        }
+        n
+    }
+
     /// `ch_init` (spin.y:495-505): for each `[len] of {types}` initialiser, count
     /// `u_async`/`u_sync` (buffer >0 / ==0) and update `Mpars` (max field count).
     fn scan_decl_chans(&mut self, d: &spin_ast::Decl) {

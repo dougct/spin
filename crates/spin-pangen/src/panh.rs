@@ -1011,6 +1011,27 @@ mod tests {
         );
     }
 
+    // REM_REFS (has_remote) counts remote refs across the ltl formula parse AND the
+    // generated never-claim parse (main.c:1423). For `[] (P@L -> <> P@C)` the oracle
+    // emits `#define REM_REFS 5` (2 formula `@` + 3 refs in the lowered claim). Verified
+    // against `./Src/spin -a` on this exact model.
+    #[test]
+    fn rem_refs_counts_formula_plus_claim() {
+        let src = "byte x;\nactive proctype P() { L: x = 1; C: x = 2; goto L }\nltl f { [] (P@L -> <> P@C) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let h = String::from_utf8(pan.pan_h).unwrap();
+        assert!(h.contains("#define REM_REFS\t5"), "expected REM_REFS 5:\n{}",
+            h.lines().find(|l| l.contains("REM_REFS")).unwrap_or("(none)"));
+
+        // No remote refs -> no REM_REFS define at all (C gates on has_remote>0).
+        let src2 = "active proctype P() { skip }\n";
+        let prog2 = spin_parser::parse_program(src2).expect("parse");
+        let pan2 = crate::generate(&prog2, "t.pml").expect("generate");
+        let h2 = String::from_utf8(pan2.pan_h).unwrap();
+        assert!(!h2.contains("REM_REFS"), "no remote refs -> no REM_REFS");
+    }
+
     /// First index of `needle` in `hay` (test helper).
     fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
         hay.windows(needle.len()).position(|w| w == needle)

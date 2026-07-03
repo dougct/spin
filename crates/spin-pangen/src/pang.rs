@@ -65,7 +65,7 @@ pub fn emit_engine(
     );
     genaddqueue(&mut b.tc, f, nr_rdy);
     genunio(&mut b.tc, f);
-    genconditionals(&mut b.tc, f);
+    genconditionals(&mut b.tc, f, syms, g);
     gensvmap(&mut b.tc);
     active_procs(&mut b.tc, g);
 
@@ -342,7 +342,7 @@ fn genunio(b: &mut Vec<u8>, f: &ModelFacts) {
 /// `genconditionals` (pangen2.c:897-964) — the `q_cond` PO-reduction helper. The
 /// pan.h `LOCAL`..`ALPHA_F` defines are owned by panh. Per-channel `Docase`
 /// switch arms are deferred (channel models).
-fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts) {
+fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &FlowGraph) {
     b.extend_from_slice(b"int\nq_cond(short II, Trans *t)\n{\tint i = 0;\n");
     b.extend_from_slice(b"\tfor (i = 0; i < 6; i++)\n\t{\tif (t->ty[i] == TIMEOUT_F) return ");
     b.extend_from_slice(if f.e_timeouts > 0 {
@@ -355,9 +355,78 @@ fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts) {
     );
     b.extend_from_slice(b"(II+1 == (short) now._nr_pr && II+1 < MAXPROC);\n#endif\n");
     b.extend_from_slice(b"\t\tswitch (t->qu[i]) {\n\t\tcase 0: break;\n");
-    // per-channel Docase arms — deferred (channel models).
+    // Per-channel `Docase` arms, in declaration order, deduped by `Nid` (a chan
+    // array shares one Nid). Struct-typed chans (`walk2_struct`) are deferred.
+    let mut last = -1;
+    for s in syms.syms.iter().filter(|s| s.type_code == CHAN) {
+        if s.nid == last {
+            continue;
+        }
+        last = s.nid;
+        docase(b, s, find_id(g, s.context.as_deref()));
+    }
     b.extend_from_slice(b"\t\tdefault: Uerror(\"unknown qid - q_cond\");\n");
     b.extend_from_slice(b"\t\t\t\treturn 0;\n\t\t}\n\t}\n\treturn 1;\n}\n");
+}
+
+/// The `BB[]` (`Q_FULL_F`/`…`) table (pangen2.c:803) used by `Docase`: the ty tag
+/// and the `q_full`/`q_len` test spelling. The corpus never uses `unless`, so the
+/// `DD[]` (`has_unless`) variant is not needed.
+const BB: [(&str, &str); 4] = [
+    ("Q_FULL_F", " q_full"),
+    ("Q_FULL_T", "!q_full"),
+    ("Q_EMPT_F", " !q_len"),
+    ("Q_EMPT_T", "  q_len"),
+];
+
+/// `Docase` (pangen2.c:? via `bb_or_dd`/`dolen`): one channel's `q_cond` arm,
+/// keyed by its `Nid`, testing each of the four `BB[]` conditions over the chan's
+/// element(s).
+fn docase(b: &mut Vec<u8>, s: &Symbol, pid: i32) {
+    write!(b, "\t\tcase {}: if (", s.nid).unwrap();
+    for (j, (tt, cc)) in BB.iter().enumerate() {
+        write!(b, "\t(t->ty[i] == {tt} && (").unwrap();
+        for ai in 0..s.nel {
+            dolen(b, s, cc, pid, ai);
+        }
+        b.extend_from_slice(b"))\n\t\t\t ");
+        b.extend_from_slice(if j < 3 { b"|| " } else { b"   " });
+    }
+    b.extend_from_slice(b") return 0; break;\n");
+}
+
+/// `dolen` (pangen2.c:785): one `q_full`/`q_len(...)` term for element `ai` of a
+/// channel, with the `now.`/`((P{pid}*)_this)->` access.
+fn dolen(b: &mut Vec<u8>, s: &Symbol, pre: &str, pid: i32, ai: i32) {
+    if ai > 0 {
+        b.extend_from_slice(b"\n\t\t\t ||    ");
+    }
+    write!(b, "{pre}(").unwrap();
+    // (No hidden-channel model in the corpus; C skips the access for hidden&1.)
+    if s.context.is_some() {
+        write!(b, "(int) ( ((P{pid} *)_this)->").unwrap();
+    } else {
+        b.extend_from_slice(b"(int) ( now.");
+    }
+    b.extend_from_slice(s.name.as_bytes());
+    if s.nel > 1 || s.is_array {
+        write!(b, "[{ai}]").unwrap();
+    }
+    b.extend_from_slice(b") )");
+}
+
+/// `find_id` (pangen2.c:772): the proctype number (`tn`) of a symbol's context, or
+/// 0 for a global.
+fn find_id(g: &FlowGraph, context: Option<&str>) -> i32 {
+    match context {
+        Some(c) => g
+            .procs
+            .iter()
+            .position(|p| p.name == c)
+            .map(|i| i as i32)
+            .unwrap_or(0),
+        None => 0,
+    }
 }
 
 /// `gensvmap` (pangen1.c:428-430) — the state-vector map printer, a pure template.

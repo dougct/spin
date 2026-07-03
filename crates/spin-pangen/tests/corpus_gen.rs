@@ -118,7 +118,12 @@ const FLOOR_PAN_H: usize = 70;
 // 63->67: remote-label refs mark states CHECK2 (fix_dest, flow.c:768) -> the settr
 // I_GLOB for elements at/into a `proc@label` state (pangen2.c:1890/2029/2062). Closes
 // ex_3a, petersonN, train, zune (pan.t).
-const FLOOR_PAN_T: usize = 67;
+// 67->68: an mtype CONSTANT renders via the GLOBAL `_unnamed_` list, not its declaring
+// namespace (8.E15, task #27) — C never sets `sym->mtype_name` on a bare constant, so
+// `comwork`/`symbolic` resolve its value against the global list (mesg.c:707 sr_buf).
+// Closes test_mtype pan.t (`snack = pear` -> `snack = two`, `run recipient(pear,...)` ->
+// `run recipient(two,...)`).
+const FLOOR_PAN_T: usize = 68;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -163,7 +168,10 @@ const FLOOR_PAN_T: usize = 67;
 // 69->70: a non-destructive poll STATEMENT `ch?<vars>` on a rendezvous channel emits
 // `uerror("polling rv chan")` (pangen2.c:2760, now->val>=2), not the boq handshake.
 // Closes train pan.m (train now fully closed: pan.h/t/m/b).
-const FLOOR_PAN_M: usize = 70;
+// 70->71: an mtype CONSTANT renders via the GLOBAL `_unnamed_` list (8.E15, task #27) —
+// the `//STATE` comment uses the same source text as the settr, so test_mtype's pan.m
+// closes alongside its pan.t. (Its executable body already numbered mtypes via value_of.)
+const FLOOR_PAN_M: usize = 71;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

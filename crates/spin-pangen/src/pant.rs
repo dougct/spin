@@ -683,25 +683,32 @@ impl Walk<'_> {
     }
 
     /// `scan_seq` (pangen2.c:2198): does any element in the sequence (recursively,
-    /// through nested blocks and branch options) reference a global? `has_global` of a
-    /// leaf catches direct refs; nested `Seq`/`Branch`/`Unless` recurse via their
-    /// child sequences. (CHECK2 remote refs are not tracked — no in-scope model.)
+    /// through nested blocks and branch options) reference a global? A leaf's
+    /// `has_global` catches direct refs, `CHECK2` catches a remotely-referenced label,
+    /// and nested `Seq`/`Branch`/`Unless` recurse via their child sequences.
     ///
-    /// **Deferred (review A3):** C also marks an atomic global when a `goto` jumps out
-    /// of it (`pangen2.c:2207`, `seq_has_el`/`target`). That rule runs at `ana_src`
-    /// time on the *unlinked* graph; here `scan_seq` runs at generation time, after
-    /// spin-flow has linked the body's `last.nxt` to the post-atomic continuation, so
-    /// a faithful gen-time port needs care (a break/goto's resolved target escapes via
-    /// the link). No corpus atomic escapes via `goto`, so it is latent and left to the
-    /// atomic/d_step/merge sub-plan, which reworks the flow-analysis timing against the
-    /// `life` golden.
+    /// **Deferred (review A3): the `goto`-escape rule** (`pangen2.c:2207-2224`,
+    /// `target`/`seq_has_el`) — C also marks an atomic global (and prints a
+    /// `/* mark-down line N status S = D */` comment) when a `goto` jumps *out* of it.
+    /// Two corpus models exercise it (cambridge, dtp: their atomics `goto` to labels
+    /// outside via if-options). It is NOT ported because the comment prints C's raw
+    /// element `status` integer (`772` on both), whose bits are not reconstructible from
+    /// the `-a` path — 772 = L_ATOM|CHECK3|512, and the 512 bit is set nowhere in code
+    /// generation (only `guided.c`, the `-t` replay path). Empirically the escape's
+    /// firing condition is also subtler than the source reads (adding a statement after
+    /// the escaping `if`, or nesting it, suppresses the mark-down), so a faithful port
+    /// needs the full `ana_src` flow-timing rework, not a spot fix. Reproducing `772`
+    /// by hardcoding would be a corpus-fit hack. Tracked as a follow-up; dtp/cambridge's
+    /// pan.t are otherwise 100% Global_ref/mark-down (no structural divergence).
     fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
         let s = self.g.seq(seq);
         let last = s.last;
         let mut cur = s.frst;
         while let Some(eid) = cur {
             let e = self.g.el(eid);
-            if ctx.has_global(&e.node) {
+            // `f->status & CHECK2 || has_global(f->n)` (pangen2.c:2203): a remotely-
+            // referenced label inside the atomic also makes it global.
+            if self.check2.contains(&eid) || ctx.has_global(&e.node) {
                 return true;
             }
             for sub in child_seqs(&e.node) {

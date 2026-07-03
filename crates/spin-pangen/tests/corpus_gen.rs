@@ -18,7 +18,10 @@ const FLOOR_PAN_C: usize = 0;
 // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).
 // 28->29: counting the SET_P statement + lvalue `_priority` for HAS_PRIORITY (review
 // fix) makes rtos1's `#define HAS_PRIORITY 11` match — its sole pan.h divergence.
-const FLOOR_PAN_H: usize = 29;
+// 29->48: per-channel `Q{n}` structs (genaddqueue, 8.H) + Is_Recv[] (pure-rendezvous)
+// close whole-file pan.h for the channel models that already matched t/m/b (abp,
+// p101/2, p104.1/2, p105.1/2, p107/8, p248, p312, eratosthenes, ex_1f, ex_2, snoopy, …).
+const FLOOR_PAN_H: usize = 48;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b

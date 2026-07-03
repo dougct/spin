@@ -160,6 +160,11 @@ impl ModelFacts {
                     self.u_sync += 1;
                 }
                 self.mpars = self.mpars.max(ci.msg.len() as i32);
+                // KNOWN GAP: a channel *array* (`chan c[N] = […]`) is N queues in C
+                // (nrqs += N, Q-structs Q1..QN), but this counts it once — pre-existing
+                // (`u_sync`/`u_async` already counted +1 per array var), so array-bearing
+                // models (p329/p330) stay pan.h-blocked; no corpus regression (they never
+                // matched pan.h). Fixing needs the vardcl array size here + a per-slot loop.
                 // Per-field width: a builtin's type code IS its width tag; a user
                 // (struct) field is recorded as STRUCT — such channels need C's
                 // parse-time field expansion, gated elsewhere (their pan.h diverges).

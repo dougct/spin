@@ -16,9 +16,15 @@ use std::path::Path;
 // genunio/genconditionals/gensvmap/active_procs/Dfa/Xpt/c_wrapper/c_chandump/
 // t_id_lkup). All 33 channel-free models that complete the walk now emit a
 // byte-exact whole-file pan.c (hello, peterson, bakery, ex_*, loops, ltl_example,
-// wordcount, ...). The per-queue channel machinery (addqueue init, qsend body,
-// unsend/unrecv, c_chandump) is the next Stage-G step for the chan models.
-const FLOOR_PAN_C: usize = 33;
+// wordcount, ...).
+// 33->62: the channel per-queue machinery — addqueue init (do_var chan), the
+// genaddqueue/genunio/c_chandump per-queue bodies, spit_recvs (pure rendezvous),
+// dumpclaims (xr/xs), and bare-chan-array inits. Closes the single-claim channel
+// models (abp, p10x, eratosthenes, calculator, snoopy, sort, leader0, ...).
+// Remaining misses need multi_init (multi-claim: leader/pftp/train), struct-field
+// channels, for/select (Stage F), trace (leader_trace), a malformed-formula quirk
+// (patterns), and a few src-map/deadvar-mtype edges (diskhead/p123/dtp/p319).
+const FLOOR_PAN_C: usize = 62;
 // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
 // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
 // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).

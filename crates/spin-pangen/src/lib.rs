@@ -143,7 +143,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         );
         // pan.h H6b — the per-proctype `P`-structs (header fields + `dolocal` locals +
         // `Air`) + `putunames` typedef structs + the `Pclaim`/`NCLAIMS` tail.
-        panh::structs(&mut bufs.th, &flow, &syms);
+        panh::structs(&mut bufs.th, &flow, &syms, facts.nclaims);
         // pan.h H8-H9 — the state-vector block: Head0/Header/Header0/Head1 templates,
         // `#define StackSize`, the global `State` members (`doglobal`), the sv[] area,
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).

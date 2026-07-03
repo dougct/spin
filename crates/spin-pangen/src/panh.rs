@@ -308,9 +308,11 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
 /// pointer macro, the `typedef struct P{tn}` (process header fields + `dolocal` locals),
 /// and the `Air{tn}` size macro, then the `Pclaim`/`NCLAIMS` tail.
 ///
-/// `nclaims > 1` (the multi-claim state struct) is deferred; the corpus models that
-/// currently reach here are all `nclaims <= 1`.
-pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable) {
+/// For `nclaims > 1` the tail is instead the aggregate claim state-struct
+/// (`pangen1.c:133-175`): a single `P{nrRdy+1}` holding all sub-claims' types/states
+/// (`_n` index + `c_cur[NCLAIMS]`), wrapped in `#ifndef NOCLAIM`. Single/zero-claim
+/// models keep the `#define Pclaim P0` tail (pangen1.c:187-190).
+pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32) {
     let nr_rdy = g.procs.len() as i32;
     let m1 = nr_rdy + 1; // `_t` width arg: blog(nrRdy+1)
                          // `mstp` (pangen2.c:515): the max `maxel` over all ready procs — the `_p` width arg.
@@ -336,8 +338,42 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable) {
     }
     put_ptype(b, syms, "np_", nr_rdy, PDefine::None, m1, mstp);
 
-    // Pclaim / NCLAIMS tail (genheader's `nclaims <= 1` branch, pangen1.c:187-190).
-    b.extend_from_slice(b"#define Pclaim\tP0\n#ifndef NCLAIMS\n\t#define NCLAIMS 1\n#endif\n");
+    if nclaims > 1 {
+        // Multi-claim aggregate state struct (pangen1.c:133-175): one `P{nrRdy+1}` that
+        // records every sub-claim's type/state instead of the individual claims. `_t` =
+        // blog(nrRdy+1), `_p` = blog(mstp), `_n` = blog(nclaims); `c_cur[NCLAIMS]` width
+        // is uchar/ushort/uint by `blog(mstp)` (always uchar in practice). NCLAIMS is
+        // #defined earlier (H6a, `f.nclaims`). The leading `\n` is pangen1.c:145; the
+        // `spin_c_typ[]` line goes to pan.c, not here.
+        let i = blog(mstp);
+        let cwidth = if i <= u8::MAX as i32 {
+            "uchar"
+        } else if i <= u16::MAX as i32 {
+            "ushort"
+        } else {
+            "uint"
+        };
+        write!(
+            b,
+            "\n#ifndef NOCLAIM\n \
+             #ifndef NP\n\t#undef VERI\n\t#define VERI\t{m1}\n \
+             #endif\n\t#define Pclaim\tP{m1}\n\n\
+             typedef struct P{m1} {{\n\
+             \tunsigned _pid : 8; /* always zero */\n\
+             \tunsigned _t   : {}; /* active-claim type  */\n\
+             \tunsigned _p   : {}; /* active-claim state */\n\
+             \tunsigned _n   : {}; /* active-claim index */\n\
+             \t{cwidth} c_cur[NCLAIMS]; /* claim-states */\n\
+             }} P{m1};\n\t#define Air{m1}\t(0)\n\n#endif\n",
+            blog(m1),
+            i,
+            blog(nclaims),
+        )
+        .unwrap();
+    } else {
+        // Pclaim / NCLAIMS tail (genheader's `nclaims <= 1` branch, pangen1.c:187-190).
+        b.extend_from_slice(b"#define Pclaim\tP0\n#ifndef NCLAIMS\n\t#define NCLAIMS 1\n#endif\n");
+    }
 }
 
 /// pan.h H8-H9: the state-vector block — `genheader`'s tail (`pangen1.c:194-249`)
@@ -1030,6 +1066,31 @@ mod tests {
         let pan2 = crate::generate(&prog2, "t.pml").expect("generate");
         let h2 = String::from_utf8(pan2.pan_h).unwrap();
         assert!(!h2.contains("REM_REFS"), "no remote refs -> no REM_REFS");
+    }
+
+    // Multi-claim (nclaims > 1) emits the aggregate P{nrRdy+1} state-struct with the
+    // `_n` (active-claim index) field + c_cur[NCLAIMS], wrapped in #ifndef NOCLAIM, and
+    // NOT the `#define Pclaim P0` tail. Verified against `./Src/spin -a` (2 claims ->
+    // aggregate P4, _n:2=blog(2)).
+    #[test]
+    fn multi_claim_emits_aggregate_struct() {
+        let src = "byte x;\nactive proctype P() { x = 1; x = 2 }\nltl a { [] (x < 3) }\nltl b { <> (x == 2) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let h = String::from_utf8(pan.pan_h).unwrap();
+        assert!(h.contains("#ifndef NOCLAIM\n #ifndef NP\n\t#undef VERI\n\t#define VERI\t4\n #endif\n\t#define Pclaim\tP4\n"),
+            "aggregate VERI/Pclaim block:\n{h}");
+        assert!(h.contains("\tunsigned _n   : 2; /* active-claim index */\n\tuchar c_cur[NCLAIMS]; /* claim-states */\n} P4;\n\t#define Air4\t(0)\n"),
+            "aggregate _n/c_cur/Air:\n{h}");
+        // Multi-claim does NOT emit the single-claim `#define Pclaim P0` tail.
+        assert!(!h.contains("#define Pclaim\tP0"), "no Pclaim P0 for multi-claim");
+
+        // Single claim -> the `#define Pclaim P0` tail, no aggregate struct.
+        let src1 = "byte x;\nactive proctype P() { x = 1 }\nltl a { [] (x < 3) }\n";
+        let prog1 = spin_parser::parse_program(src1).expect("parse");
+        let h1 = String::from_utf8(crate::generate(&prog1, "t.pml").expect("generate").pan_h).unwrap();
+        assert!(h1.contains("#define Pclaim\tP0"), "single claim -> Pclaim P0");
+        assert!(!h1.contains("active-claim index"), "single claim -> no aggregate");
     }
 
     /// First index of `needle` in `hay` (test helper).

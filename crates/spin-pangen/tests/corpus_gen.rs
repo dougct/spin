@@ -103,7 +103,10 @@ const FLOOR_PAN_H: usize = 51;
 // 58->63: the receive-poll expression `ch?[msg]` (C's 'R' node, pangen2.c:2281) is
 // global in has_global — fixes the poll-guard settr Global_ref. Closes mobile1,
 // mobile2, p329, p330, pftp (pan.t).
-const FLOOR_PAN_T: usize = 63;
+// 63->67: remote-label refs mark states CHECK2 (fix_dest, flow.c:768) -> the settr
+// I_GLOB for elements at/into a `proc@label` state (pangen2.c:1890/2029/2062). Closes
+// ex_3a, petersonN, train, zune (pan.t).
+const FLOOR_PAN_T: usize = 67;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.

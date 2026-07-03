@@ -680,12 +680,59 @@ impl<'a> PutCtx<'a> {
             }
         }
 
-        // `a.b`: recurse on the field with a `.` prefix (no runtime qualifier).
+        // `a.b`: recurse on the field with a `.` prefix. A field is not a top-level
+        // symbol, so its facts (array bound, nested struct type) come from the base's
+        // struct layout, not `lookup` — C's putname reads them off the field's Symbol
+        // (pangen2.c:3452). `name_fields` threads the current struct type down the chain.
         if let Some(f) = &vr.field {
-            self.name(b, ".", f, "");
+            let parent = sym.and_then(|s| s.user_type.clone()).unwrap_or_default();
+            self.name_fields(b, f, &parent);
         }
 
         b.extend_from_slice(suff.as_bytes());
+    }
+
+    /// Render a `.field[idx]…` chain, resolving each field's facts from its parent
+    /// struct's layout (`parent`) rather than the symbol table — C's putname field
+    /// recursion, where the field lextok carries the field Symbol. A field takes no
+    /// runtime qualifier (`now.`/`_this->`) and no procname prefix (C: the whole block
+    /// is gated on `pre != "."`, pangen2.c:3361/3390); a nested struct recurses with
+    /// its own type; a scalar array field renders `[idx]` (plain for a terse/const-in-
+    /// bounds index, `Index()`-bounded otherwise, matching the base-name path).
+    fn name_fields(&mut self, b: &mut Vec<u8>, vr: &VarRef, parent: &str) {
+        b.push(b'.');
+        let fld = self
+            .syms
+            .struct_def(parent)
+            .and_then(|sd| sd.fields.iter().find(|x| x.name == vr.name))
+            .cloned();
+        // Name (terse still simplifies; a field is never procname-prefixed).
+        if self.terse {
+            b.extend_from_slice(simplify_name(&vr.name).as_bytes());
+        } else {
+            b.extend_from_slice(vr.name.as_bytes());
+        }
+        if let Some(f) = &fld {
+            if f.nel > 1 || f.is_array {
+                match &vr.index {
+                    Some(ix) if self.terse || self.const_in_bounds(ix, f.nel) => {
+                        b.push(b'[');
+                        self.expr(b, ix);
+                        b.push(b']');
+                    }
+                    Some(ix) => {
+                        b.extend_from_slice(b"[ Index(");
+                        self.expr(b, ix);
+                        write!(b, ", {}) ]", f.nel).unwrap();
+                    }
+                    None => b.extend_from_slice(b"[0]"),
+                }
+            }
+        }
+        if let Some(sub) = &vr.field {
+            let child = fld.and_then(|f| f.user_type).unwrap_or_default();
+            self.name_fields(b, sub, &child);
+        }
     }
 
     /// A varref read: `((int)<ref>)` for a sub-`short` scalar (unless `nocast`),
@@ -828,8 +875,9 @@ impl<'a> PutCtx<'a> {
         self.nocast = false;
         b.extend_from_slice(b" = ");
         self.expr(b, rhs);
-        // VAR_RANGES log (skipped for a chan target).
-        if self.sym_typ(lhs) != CHAN {
+        // VAR_RANGES log (skipped for a chan target — C tests the BASE symbol's type,
+        // so a chan-typed struct *field* is still logged, pangen2.c:3175).
+        if self.base_typ(lhs) != CHAN {
             b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
             self.logval_name(b, lhs);
             b.extend_from_slice(b"\", ");
@@ -1088,7 +1136,9 @@ impl<'a> PutCtx<'a> {
             write!(b, "XX-1, {i}, {fully})").unwrap();
             if store {
                 if let RecvArg::Var(v) = a {
-                    if self.sym_typ(v) != CHAN {
+                    // C tests the recv target's BASE symbol type (pangen2.c:2969), so a
+                    // chan-typed struct *field* (`foo.c`) is still logged.
+                    if self.base_typ(v) != CHAN {
                         b.extend_from_slice(b";\n#ifdef VAR_RANGES\n\t\tlogval(\"");
                         self.logval_name(b, v);
                         b.extend_from_slice(b"\", ");
@@ -1344,9 +1394,15 @@ impl<'a> PutCtx<'a> {
         );
     }
 
-    /// `Sym_typ` (structs.c:271): the leaf type of a (possibly dotted) ref.
-    fn sym_typ(&self, vr: &VarRef) -> i32 {
-        self.syms.resolve(self.ctx, vr).map_or(0, |r| r.type_code)
+    /// The BASE symbol's type of a (possibly dotted/indexed) ref — C's `now->sym->type`
+    /// / `v->lft->sym->type`, which the `VAR_RANGES` `logval` skip tests
+    /// (pangen2.c:3175/2969). For a struct-field target (`foo.c`) this is the struct's
+    /// type (STRUCT), NOT the leaf field's, so a chan-typed *field* still gets a logval —
+    /// unlike a top-level chan variable, whose base IS the chan.
+    fn base_typ(&self, vr: &VarRef) -> i32 {
+        self.syms
+            .lookup(self.ctx, &vr.name)
+            .map_or(0, |s| s.type_code)
     }
 
     /// Whether an array index is a compile-time constant within bounds — C's

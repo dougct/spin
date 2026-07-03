@@ -62,15 +62,13 @@ pub fn emit_tables(
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return None; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
-    // A STRUCT-typed send/recv argument (`ch!structvar` / `ch?structvar`) must be
-    // *expanded* to one field per scalar leaf at parse time (C: `Expand_Ok`/`mk_explicit`,
-    // spin.y:588/structs.c:576) — `ch!foo` becomes `ch!foo.b,foo.i`. The parser does not
-    // yet do that expansion, so a struct arg would render with the wrong field count
-    // (`qsend`/`qrecv` arity, `q_flds`, `nr_bup`, undo). No renderer arm panics on it, so
-    // it is not caught by `node_supported`; gate it here (needs per-proctype symbol
-    // resolution). The only corpus models with struct channel fields (for_example,
-    // for_select_example) already bail on `for`/`select`, so this has zero ratchet effect
-    // today — it is the future-proof gate for when those land (Stage F).
+    // A STRUCT-typed send/recv argument (`ch!structvar` / `ch?structvar`) is expanded
+    // to one arg per scalar leaf by [`crate::structexp`] before flow build (C's
+    // `Expand_Ok`/`mk_explicit`, spin.y:588/structs.c:576) — `ch!foo` becomes
+    // `ch!foo.b,foo.i,foo.c`. This gate is now a defensive fallback: if any struct arg
+    // survived expansion (an unresolvable type, or a `trace` body — `spin_sym`/`structexp`
+    // do not model trace locals), bail rather than emit a wrong field count
+    // (`qsend`/`qrecv` arity, `q_flds`, `nr_bup`, undo). No corpus model reaches it.
     for p in &g.procs {
         if seq_has_struct_chan_arg(&g, syms, Some(&p.name), p.body) {
             return None;

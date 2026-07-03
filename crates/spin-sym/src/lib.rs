@@ -293,6 +293,24 @@ fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
     }
 }
 
+/// The number of `Nid`-consuming channel symbols in a struct type, recursively
+/// (`setptype` counts one Nid per declared channel field, arrays included — a chan
+/// array field is a single symbol, sym.c:296). A nested struct field recurses into
+/// its own type. Used to advance the source-order `Nid` counter past a `typedef`.
+fn count_chan_fields(sd: &StructDef, structs: &[StructDef]) -> i32 {
+    let mut n = 0;
+    for f in &sd.fields {
+        if let Some(ut) = &f.user_type {
+            if let Some(inner) = structs.iter().find(|d| d.name == *ut) {
+                n += count_chan_fields(inner, structs);
+            }
+        } else if f.type_code == CHAN {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Collect declarations nested anywhere in a `Sequence` as locals of `context`,
 /// recursing through control-flow statements. C registers a proctype's locals
 /// regardless of block nesting; **block-level shadowing via `bscp`
@@ -402,9 +420,20 @@ pub fn build(prog: &Program) -> SymbolTable {
     }
     // `Nid` (sym.c:296): number every channel symbol 1.. in declaration order
     // (the order `syms` was built — globals, then each process's params + locals).
+    // `Nid` (sym.c:296 + structs.c:342): number channel symbols 1.. in source order.
+    // `setptype` runs on `typedef` FIELDS too, so a channel-typed struct field consumes
+    // a Nid when its `typedef` is declared — BEFORE any later channel declaration. `syms`
+    // is in unit/source order and carries each `typedef`'s NAME symbol at its declaration
+    // position (a STRUCT whose name is a `struct_def`), so bumping `nid` there inserts the
+    // field offset in the right place. (Zero effect on structs without chan fields, so the
+    // corpus is unchanged; it fixes `getNid` for a channel declared after such a typedef.)
     let mut nid = 0;
     for s in &mut syms {
-        if s.type_code == CHAN {
+        if s.type_code == STRUCT {
+            if let Some(sd) = table.structs.iter().find(|d| d.name == s.name) {
+                nid += count_chan_fields(sd, &table.structs);
+            }
+        } else if s.type_code == CHAN {
             nid += 1;
             s.nid = nid;
         }

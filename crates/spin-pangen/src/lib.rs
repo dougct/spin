@@ -34,6 +34,7 @@ mod pant;
 mod putstmnt;
 mod remote;
 mod srcmap;
+mod structexp;
 mod templates;
 mod walk;
 
@@ -109,6 +110,14 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // `((Pn *)_this)->x`) in the pan.m/pan.b executable C. Built from the lowered
     // program so claim references resolve.
     let syms = spin_sym::build(&lowered);
+
+    // Expand every struct-typed channel send/recv argument into its scalar leaf
+    // fields (`x!foo` -> `x!foo.b,foo.i,foo.c`), exactly as C's parse-time `expand`/
+    // `mk_explicit` (structs.c:576) does. Runs after `syms` (needs struct layouts +
+    // per-context type resolution) but before flow build, so the flow's `ElNode`s carry
+    // the scalar arg list every downstream renderer expects. `syms` is unaffected (it
+    // keys off declarations, not send/recv args), so it stays valid over the rewrite.
+    let lowered = structexp::expand(lowered, &syms);
 
     // pan.h H1-H4 — gensrc prologue (guard, macros, feature flags, S_F_MAP).
     panh::preamble(&mut bufs.th, &facts, model_path);

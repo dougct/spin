@@ -1,0 +1,256 @@
+//! Expand a struct-typed channel send/receive argument into its scalar leaf
+//! fields — C's `expand`/`mk_explicit` (`Src/structs.c:576-643`), driven at parse
+//! time by `Expand_Ok` (spin.y:399 for send args, spin.y:588 for recv args).
+//!
+//! A `chan x = [N] of { m }` carries a whole `m` per slot, but the transition
+//! machinery only ever moves *scalar* values: C rewrites `x!foo` into
+//! `x!foo.b,foo.i,foo.c` (one arg per scalar leaf, in field-declaration order,
+//! recursively through nested structs) and likewise `x?foo`. Run this on the
+//! *lowered* program before flow build so every downstream renderer (settr `"txt"`,
+//! `qsend`/`qrecv`, undo arity) sees the already-expanded scalar arg list — exactly
+//! as C's later passes do.
+//!
+//! Only a struct-*typed* argument expands; an already-explicit scalar leaf
+//! (`foo.b`) is left alone (C's `is_explicit`, structs.c:560). Expansion is
+//! independent of `for`/`select` — C's `in_for` guard suppresses expansion only
+//! inside a `for (v in ch)` header, never for a plain send/receive.
+
+use spin_ast::{Expr, Program, RecvArg, Sequence, StepKind, Stmt, Unit, VarRef};
+use spin_sym::{SymbolTable, STRUCT};
+
+/// Rewrite every struct-typed send/receive argument in the flowed units into its
+/// scalar leaf-field list. `syms` supplies the struct layouts and per-context type
+/// resolution (a proctype's locals shadow globals, like C's `lookup`).
+pub(crate) fn expand(mut prog: Program, syms: &SymbolTable) -> Program {
+    for unit in &mut prog.0 {
+        match unit {
+            Unit::Proc(p) => expand_seq(&mut p.body, syms, Some(&p.name)),
+            // `init`/`never` use the fixed context names the C lexer gives them
+            // (matching `spin_sym::build`), so a local struct var resolves.
+            Unit::Init(i) => {
+                let body = &mut i.body;
+                expand_seq(body, syms, Some(":init:"));
+            }
+            Unit::Never(n) => {
+                let ctx = n.name.clone();
+                expand_seq(&mut n.body, syms, Some(&ctx));
+            }
+            // A trace is a ready process too (spin.y:244); no corpus trace uses a
+            // struct channel, and `spin_sym::build` does not register trace locals,
+            // so leave trace bodies unexpanded (faithfulness gap noted, not a hazard:
+            // an unexpanded struct arg would simply keep the walker's existing bail).
+            _ => {}
+        }
+    }
+    prog
+}
+
+fn expand_seq(seq: &mut Sequence, syms: &SymbolTable, ctx: Option<&str>) {
+    for step in &mut seq.0 {
+        if let StepKind::Stmt(s) = &mut step.kind {
+            expand_stmt(s, syms, ctx);
+        }
+    }
+}
+
+fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
+    match s {
+        Stmt::Send { args, .. } => {
+            let mut out: Vec<Expr> = Vec::with_capacity(args.len());
+            for a in args.drain(..) {
+                match &a {
+                    Expr::Var(vr) if struct_name_of(syms, ctx, vr).is_some() => {
+                        let sn = struct_name_of(syms, ctx, vr).unwrap();
+                        for leaf in leaves(syms, vr, &sn) {
+                            out.push(Expr::Var(leaf));
+                        }
+                    }
+                    _ => out.push(a),
+                }
+            }
+            *args = out;
+        }
+        Stmt::Recv { args, .. } => {
+            let mut out: Vec<RecvArg> = Vec::with_capacity(args.len());
+            for a in args.drain(..) {
+                match &a {
+                    RecvArg::Var(vr) if struct_name_of(syms, ctx, vr).is_some() => {
+                        let sn = struct_name_of(syms, ctx, vr).unwrap();
+                        for leaf in leaves(syms, vr, &sn) {
+                            out.push(RecvArg::Var(leaf));
+                        }
+                    }
+                    _ => out.push(a),
+                }
+            }
+            *args = out;
+        }
+        // Recurse into compound statements (a send/recv can be nested anywhere).
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter_mut().for_each(|o| expand_seq(o, syms, ctx))
+        }
+        Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => expand_seq(b, syms, ctx),
+        Stmt::Unless { body, escape } => {
+            expand_stmt(body, syms, ctx);
+            expand_stmt(escape, syms, ctx);
+        }
+        Stmt::For { body, .. } => expand_seq(body, syms, ctx),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => expand_stmt(inner, syms, ctx),
+        _ => {}
+    }
+}
+
+/// The typedef name of the *leaf* a varref names, if that leaf is a struct — else
+/// `None`. Walks `.field` chains through struct layouts like `resolve`, but returns
+/// the struct type (which `RefInfo` drops). A bare struct var (`foo`) or a
+/// struct-typed field (`foo.sub`) yields `Some(typename)`; a scalar leaf (`foo.b`)
+/// yields `None`, so `mk_explicit`'s "already explicit" case is a no-op here.
+fn struct_name_of(syms: &SymbolTable, ctx: Option<&str>, vr: &VarRef) -> Option<String> {
+    let base = syms.lookup(ctx, &vr.name)?;
+    let mut user = base.user_type.clone();
+    let mut field = vr.field.as_deref();
+    while let Some(f) = field {
+        let sd = syms.struct_def(user.as_deref()?)?;
+        user = sd
+            .fields
+            .iter()
+            .find(|x| x.name == f.name)?
+            .user_type
+            .clone();
+        field = f.field.as_deref();
+    }
+    // A struct type_code without a resolvable layout is not expandable.
+    if base.type_code == STRUCT || user.is_some() {
+        user
+    } else {
+        None
+    }
+}
+
+/// The scalar leaf-field refs of struct `struct_name` under `base`, in declaration
+/// order (`Cnt_flds`/`retrieve`, structs.c:531/632). A nested struct recurses; a
+/// scalar array field yields one indexed leaf per element (`retrieve` sets the
+/// element index); a plain scalar yields `base.field` with no index (C's `putname`
+/// omits `[0]` for a non-array field).
+fn leaves(syms: &SymbolTable, base: &VarRef, struct_name: &str) -> Vec<VarRef> {
+    let mut out = Vec::new();
+    let Some(sd) = syms.struct_def(struct_name) else {
+        return out;
+    };
+    for f in &sd.fields {
+        if let Some(ut) = &f.user_type {
+            // Nested struct: `base.f`, then recurse into its leaves.
+            let sub = append_field(base, VarRef::scalar(&f.name));
+            out.extend(leaves(syms, &sub, ut));
+        } else if f.is_array || f.nel > 1 {
+            for k in 0..f.nel {
+                let mut leaf = VarRef::scalar(&f.name);
+                leaf.index = Some(Box::new(Expr::Const(k as i64)));
+                out.push(append_field(base, leaf));
+            }
+        } else {
+            out.push(append_field(base, VarRef::scalar(&f.name)));
+        }
+    }
+    out
+}
+
+/// `base` with `leaf` appended at the deepest `.field` position — deep-copies `base`
+/// and extends its field chain (`foo` + `b` -> `foo.b`; `foo.sub` + `a` -> `foo.sub.a`).
+fn append_field(base: &VarRef, leaf: VarRef) -> VarRef {
+    let mut root = base.clone();
+    let mut cur = &mut root;
+    while cur.field.is_some() {
+        cur = cur.field.as_mut().unwrap();
+    }
+    cur.field = Some(Box::new(leaf));
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spin_ast::Step;
+
+    /// Parse + lower a model and return its symbol table for expansion tests.
+    fn build(src: &str) -> Program {
+        let pre = format!("{src}\n");
+        spin_parser::parse_program(&pre).expect("parse")
+    }
+
+    fn send_args_of(prog: &Program, proc: &str) -> Vec<String> {
+        for u in &prog.0 {
+            let body = match u {
+                Unit::Init(i) if proc == ":init:" => &i.body,
+                Unit::Proc(p) if p.name == proc => &p.body,
+                _ => continue,
+            };
+            for step in &body.0 {
+                if let StepKind::Stmt(Stmt::Send { args, .. }) = &step.kind {
+                    return args
+                        .iter()
+                        .map(|a| {
+                            let mut b = Vec::new();
+                            crate::comment::comwork(&mut b, a, &spin_ast::MtypeTable::default());
+                            String::from_utf8(b).unwrap()
+                        })
+                        .collect();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// A struct-typed send arg expands to one scalar leaf per field, in order.
+    #[test]
+    fn struct_send_arg_expands_to_leaves() {
+        let prog = build(
+            "typedef m { bool b; int i; chan c; }\n\
+             chan x = [8] of { m };\n\
+             init { m foo; x!foo }",
+        );
+        let syms = spin_sym::build(&prog);
+        let out = expand(prog, &syms);
+        assert_eq!(
+            send_args_of(&out, ":init:"),
+            vec!["foo.b", "foo.i", "foo.c"]
+        );
+    }
+
+    /// A nested struct expands recursively; a scalar leaf arg is left alone.
+    #[test]
+    fn nested_struct_expands_recursively() {
+        let prog = build(
+            "typedef inner { bool a; byte z; }\n\
+             typedef outer { inner sub; int q; }\n\
+             chan x = [2] of { outer };\n\
+             init { outer foo; x!foo }",
+        );
+        let syms = spin_sym::build(&prog);
+        let out = expand(prog, &syms);
+        assert_eq!(
+            send_args_of(&out, ":init:"),
+            vec!["foo.sub.a", "foo.sub.z", "foo.q"]
+        );
+    }
+
+    /// A non-struct arg is untouched, and an already-explicit scalar leaf does not
+    /// re-expand.
+    #[test]
+    fn scalar_and_explicit_args_untouched() {
+        let prog = build(
+            "typedef m { bool b; int i; }\n\
+             chan x = [8] of { int };\n\
+             init { m foo; int k; x!foo.i, k }",
+        );
+        let syms = spin_sym::build(&prog);
+        let out = expand(prog, &syms);
+        assert_eq!(send_args_of(&out, ":init:"), vec!["foo.i", "k"]);
+    }
+
+    // Silence unused-import warnings if the parser shape changes.
+    #[allow(dead_code)]
+    fn _touch(_: Step) {}
+}

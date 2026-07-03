@@ -77,6 +77,12 @@ pub struct ModelFacts {
     /// `has_io` (spin.y:589…848): the model has at least one channel send/recv/poll.
     /// Drives the `has_io && !nrqs` special `#define NQS 1` (pangen1.c:1372).
     pub has_io: bool,
+
+    /// Struct layouts (from the program's `typedef`s), used to expand a struct-typed
+    /// channel message field `of { m }` into its scalar leaf type codes — C's
+    /// parse-time `qmake`/`expand` (mesg.c:77, structs.c:576). Transient analysis input
+    /// (populated at the top of [`analyze`]), not part of the emitted facts.
+    structs: Vec<spin_sym::StructDef>,
 }
 
 /// One declared channel's queue shape (`Queue`, spin.y `ch_init`): the `[nslots]`
@@ -89,7 +95,23 @@ pub struct ChanFacts {
 
 impl ModelFacts {
     pub fn analyze(program: &Program) -> Self {
-        let mut f = ModelFacts::default();
+        // Struct layouts, so a `chan … of { m }` message field expands into m's scalar
+        // leaves (below). Same lowering as `spin_sym` so the widths can't drift.
+        let structs = program
+            .0
+            .iter()
+            .filter_map(|u| match u {
+                Unit::Typedef(t) => Some(spin_sym::StructDef {
+                    name: t.name.clone(),
+                    fields: spin_sym::lower_fields(&t.fields),
+                }),
+                _ => None,
+            })
+            .collect();
+        let mut f = ModelFacts {
+            structs,
+            ..Default::default()
+        };
         // `tn` is the process index assigned in definition order; each process
         // unit (proctype/init/never/ltl/trace) consumes one.
         for u in &program.0 {
@@ -231,18 +253,20 @@ impl ModelFacts {
                 } else {
                     self.u_sync += 1;
                 }
-                self.mpars = self.mpars.max(ci.msg.len() as i32);
                 // Per-field width: a builtin's type code IS its width tag; a user
-                // (struct) field is recorded as STRUCT — such channels need C's
-                // parse-time field expansion, gated elsewhere (their pan.h diverges).
-                let fields: Vec<i32> = ci
-                    .msg
-                    .iter()
-                    .map(|t| match t {
-                        spin_ast::TypeSpec::Builtin { code, .. } => *code,
-                        spin_ast::TypeSpec::User(_) => spin_sym::STRUCT,
-                    })
-                    .collect();
+                // (struct) message field expands into its scalar leaf type codes — C's
+                // `qmake` runs the message list through `expand`/`Cnt_flds` so the queue
+                // holds one slot per leaf (structs.c:576/531), e.g. `of { m }` for
+                // `m{bool;int;chan}` -> [bit,int,uchar]. `Mpars` (max field count) counts
+                // the EXPANDED leaves.
+                let mut fields: Vec<i32> = Vec::new();
+                for t in &ci.msg {
+                    match t {
+                        spin_ast::TypeSpec::Builtin { code, .. } => fields.push(*code),
+                        spin_ast::TypeSpec::User(name) => self.struct_leaf_codes(name, &mut fields),
+                    }
+                }
+                self.mpars = self.mpars.max(fields.len() as i32);
                 // A channel *array* `chan c[N] = […]` is N distinct queues (`qmake` is
                 // called once per element — pangen1.c:925 / vars.c:149 — each an identical
                 // `Q{qid}` struct). `u_sync`/`u_async` count the single *declaration*
@@ -254,6 +278,29 @@ impl ModelFacts {
                         nslots,
                         fields: fields.clone(),
                     });
+                }
+            }
+        }
+    }
+
+    /// Append the scalar leaf type codes of struct type `name`, in declaration order
+    /// (`Cnt_flds`/`qmake` expansion, structs.c:531). A nested struct recurses; a
+    /// scalar array field contributes one code per element (`Cnt_flds` counts `nel`).
+    fn struct_leaf_codes(&self, name: &str, out: &mut Vec<i32>) {
+        let Some(sd) = self.structs.iter().find(|s| s.name == name) else {
+            return;
+        };
+        for fld in &sd.fields {
+            if let Some(ut) = &fld.user_type {
+                self.struct_leaf_codes(ut, out);
+            } else {
+                let n = if fld.is_array || fld.nel > 1 {
+                    fld.nel
+                } else {
+                    1
+                };
+                for _ in 0..n {
+                    out.push(fld.type_code);
                 }
             }
         }

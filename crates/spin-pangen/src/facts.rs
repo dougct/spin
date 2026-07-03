@@ -7,6 +7,7 @@
 //! that exercise none of those features) and are filled in by later Phase-8 steps.
 
 use spin_ast::{Expr, Program, Sequence, Stmt, Unit};
+use spin_sym::MTYPE;
 
 use crate::walk::{seq_visit, seq_visit_stmts};
 
@@ -85,12 +86,20 @@ pub struct ModelFacts {
     structs: Vec<spin_sym::StructDef>,
 }
 
-/// One declared channel's queue shape (`Queue`, spin.y `ch_init`): the `[nslots]`
-/// buffer size (0 for rendezvous) and per-field type-code widths from `{types}`.
+/// One declared channel queue (`Queue`, spin.y `ch_init` / `qmake`): its `[nslots]`
+/// buffer size (0 for rendezvous), the per-field type-code widths from `{types}`,
+/// the per-field mtype list name (`Some(list)` for a typed-mtype field, else `None`
+/// → `_unnamed_`), and the declaring symbol's identity (name + context) used to map
+/// a `chan` reference to its `qid` for the `addqueue` initializer. A `chan c[N]`
+/// declaration produces N `ChanFacts` (one queue each) sharing name/context.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChanFacts {
     pub nslots: i32,
     pub fields: Vec<i32>,
+    pub mtp: Vec<Option<String>>,
+    pub name: String,
+    pub context: Option<String>,
+    pub is_array: bool,
 }
 
 impl ModelFacts {
@@ -169,16 +178,19 @@ impl ModelFacts {
         // already in the right (ready) order.
         for u in program.0.iter().rev() {
             match u {
-                Unit::Proc(p) => f.scan_seq_chans(&p.body),
-                Unit::Init(i) => f.scan_seq_chans(&i.body),
-                Unit::Never(n) => f.scan_seq_chans(&n.body),
-                Unit::Trace(t) => f.scan_seq_chans(&t.body),
+                Unit::Proc(p) => f.scan_seq_chans(&p.body, Some(&p.name)),
+                Unit::Init(i) => f.scan_seq_chans(&i.body, Some(":init:")),
+                Unit::Never(n) => f.scan_seq_chans(&n.body, Some(&n.name)),
+                Unit::Trace(t) => {
+                    let ctx = if t.notrace { ":notrace:" } else { ":trace:" };
+                    f.scan_seq_chans(&t.body, Some(ctx));
+                }
                 _ => {}
             }
         }
         for u in &program.0 {
             if let Unit::Decl(d) = u {
-                f.scan_decl_chans(d);
+                f.scan_decl_chans(d, None);
             }
         }
 
@@ -244,7 +256,7 @@ impl ModelFacts {
 
     /// `ch_init` (spin.y:495-505): for each `[len] of {types}` initialiser, count
     /// `u_async`/`u_sync` (buffer >0 / ==0) and update `Mpars` (max field count).
-    fn scan_decl_chans(&mut self, d: &spin_ast::Decl) {
+    fn scan_decl_chans(&mut self, d: &spin_ast::Decl, context: Option<&str>) {
         for v in &d.vars {
             if let Some(spin_ast::Init::Chan(ci)) = &v.init {
                 let nslots = const_eval(&ci.len).unwrap_or(0) as i32;
@@ -260,10 +272,27 @@ impl ModelFacts {
                 // `m{bool;int;chan}` -> [bit,int,uchar]. `Mpars` (max field count) counts
                 // the EXPANDED leaves.
                 let mut fields: Vec<i32> = Vec::new();
+                // Per-field mtype list name (parallel to `fields`): `Some(list)` for a
+                // typed `mtype:list` field, `None` for a bare `mtype` (→ `_unnamed_`) or
+                // a non-mtype field. Struct message leaves default to `None` (struct-leaf
+                // mtype comments are a deferred edge — rare).
+                let mut mtp: Vec<Option<String>> = Vec::new();
                 for t in &ci.msg {
                     match t {
-                        spin_ast::TypeSpec::Builtin { code, .. } => fields.push(*code),
-                        spin_ast::TypeSpec::User(name) => self.struct_leaf_codes(name, &mut fields),
+                        spin_ast::TypeSpec::Builtin { code, subtype } => {
+                            fields.push(*code);
+                            mtp.push(if *code == MTYPE {
+                                subtype.clone()
+                            } else {
+                                None
+                            });
+                        }
+                        spin_ast::TypeSpec::User(name) => {
+                            let before = fields.len();
+                            self.struct_leaf_codes(name, &mut fields);
+                            mtp.resize(before, None);
+                            mtp.resize(fields.len(), None);
+                        }
                     }
                 }
                 self.mpars = self.mpars.max(fields.len() as i32);
@@ -272,11 +301,16 @@ impl ModelFacts {
                 // `Q{qid}` struct). `u_sync`/`u_async` count the single *declaration*
                 // (spin.y:497, so SYNC/ASYNC stay +1), but `nrqs`/NQS and the Q-struct
                 // list count all N. A scalar channel is N=1.
-                let nqueues = v.array.as_deref().and_then(const_eval).unwrap_or(1).max(1);
+                let arr = v.array.as_deref().and_then(const_eval);
+                let nqueues = arr.unwrap_or(1).max(1);
                 for _ in 0..nqueues {
                     self.chans.push(ChanFacts {
                         nslots,
                         fields: fields.clone(),
+                        mtp: mtp.clone(),
+                        name: v.name.clone(),
+                        context: context.map(String::from),
+                        is_array: arr.is_some(),
                     });
                 }
             }
@@ -308,24 +342,24 @@ impl ModelFacts {
 
     /// Walk a sequence's steps for channel declarations, recursing into nested
     /// compound statements (if/do/atomic/d_step/{}/unless/for/label bodies).
-    fn scan_seq_chans(&mut self, seq: &Sequence) {
+    fn scan_seq_chans(&mut self, seq: &Sequence, context: Option<&str>) {
         use spin_ast::{StepKind, Stmt};
         for step in &seq.0 {
             match &step.kind {
-                StepKind::Decl(d) => self.scan_decl_chans(d),
+                StepKind::Decl(d) => self.scan_decl_chans(d, context),
                 StepKind::Stmt(s) => match s {
                     Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
-                        opts.iter().for_each(|o| self.scan_seq_chans(o))
+                        opts.iter().for_each(|o| self.scan_seq_chans(o, context))
                     }
                     Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
-                        self.scan_seq_chans(b)
+                        self.scan_seq_chans(b, context)
                     }
                     Stmt::Unless { body, escape } => {
-                        self.scan_seq_chans_stmt(body);
-                        self.scan_seq_chans_stmt(escape);
+                        self.scan_seq_chans_stmt(body, context);
+                        self.scan_seq_chans_stmt(escape, context);
                     }
-                    Stmt::For { body, .. } => self.scan_seq_chans(body),
-                    Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
+                    Stmt::For { body, .. } => self.scan_seq_chans(body, context),
+                    Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b, context),
                     _ => {}
                 },
                 StepKind::Xu { .. } => {}
@@ -335,23 +369,25 @@ impl ModelFacts {
 
     /// A single statement that may itself contain channel decls (the `unless`/label
     /// operands are statements, not sequences).
-    fn scan_seq_chans_stmt(&mut self, s: &spin_ast::Stmt) {
+    fn scan_seq_chans_stmt(&mut self, s: &spin_ast::Stmt, context: Option<&str>) {
         use spin_ast::Stmt;
         match s {
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
-                opts.iter().for_each(|o| self.scan_seq_chans(o))
+                opts.iter().for_each(|o| self.scan_seq_chans(o, context))
             }
-            Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => self.scan_seq_chans(b),
+            Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
+                self.scan_seq_chans(b, context)
+            }
             // Mirror `scan_seq_chans`'s Unless/For arms (missing here — the sequence-
             // and statement-level walkers must agree, else a channel declared inside a
             // nested unless/for body is missed). Byte-identical on the corpus (no model
             // nests a chan decl this way); folded in with the E.1 channel-fact work.
             Stmt::Unless { body, escape } => {
-                self.scan_seq_chans_stmt(body);
-                self.scan_seq_chans_stmt(escape);
+                self.scan_seq_chans_stmt(body, context);
+                self.scan_seq_chans_stmt(escape, context);
             }
-            Stmt::For { body, .. } => self.scan_seq_chans(body),
-            Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b),
+            Stmt::For { body, .. } => self.scan_seq_chans(body, context),
+            Stmt::Label { body: Some(b), .. } => self.scan_seq_chans_stmt(b, context),
             _ => {}
         }
     }

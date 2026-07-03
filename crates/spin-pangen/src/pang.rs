@@ -21,7 +21,7 @@ use spin_flow::{ElNode, FlowGraph, ProcEntry, ProcKind, SeqId};
 use spin_sym::{Symbol, SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, STRUCT, UNSIGNED};
 
 use crate::emit::{ntimes, Buffers};
-use crate::facts::ModelFacts;
+use crate::facts::{ChanFacts, ModelFacts};
 use crate::globals::ProcMeta;
 use crate::putstmnt::PutCtx;
 use crate::templates::{
@@ -145,7 +145,7 @@ fn genaddproc(
     // reverse-declaration order (`for p in ready`), then closed by `R6`.
     tc_predef_np(tc, nr_rdy);
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        put_pinit(tc, syms, g, prog, meta, inits, tn as i32, p);
+        put_pinit(tc, syms, g, prog, meta, inits, &f.chans, tn as i32, p);
     }
 
     ntimes(tc, npars, npars + 1, R6); // i == Npars
@@ -179,6 +179,7 @@ fn put_pinit(
     prog: &Program,
     meta: &ProcMeta,
     inits: &Inits,
+    chans: &[ChanFacts],
     tn: i32,
     p: &ProcEntry,
 ) {
@@ -210,7 +211,7 @@ fn put_pinit(
     // locals: INIV initialisers, then the VAR_RANGES logval block when k > 0.
     b.extend_from_slice(b"\t\t/* locals: */\n");
     let param_set: HashSet<&str> = params.iter().map(|s| s.as_str()).collect();
-    dolocal_iniv(b, syms, meta, inits, name, tn, &param_set);
+    dolocal_iniv(b, syms, meta, inits, chans, name, tn, &param_set);
     // C's `k` counts every context-scoped symbol declared while parsing the proc
     // (sym.c `lookup` sets `context`): typed locals/params, plus symbols with no
     // C-type that emit nothing — interned printf format strings, each `do` loop's
@@ -277,7 +278,7 @@ fn genother(
     b.extend_from_slice(b"}\n\n");
 
     b.extend_from_slice(b"void\niniglobals(int calling_pid)\n{\n");
-    if doglobal_iniv(b, syms, meta, inits, hidden) > 0 {
+    if doglobal_iniv(b, syms, meta, inits, &f.chans, hidden) > 0 {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
         doglobal_logv(b, syms, hidden);
         b.extend_from_slice(b"#endif\n");
@@ -294,7 +295,16 @@ fn genother(
 /// `Q{n}` structs / `NQS` / `Proto` / `Addproc` macro are owned by panh.
 fn genaddqueue(b: &mut Vec<u8>, f: &ModelFacts, nr_rdy: i32) {
     ntimes(b, 0, 1, ADDQ0);
-    // per-queue `case j: j = sizeof(Qj); q_flds[j]=..; q_max[j]=..;` — none yet.
+    // Per-queue `q_flds`/`q_max` case, in `qtab` order (reverse of `f.chans`).
+    for (qid, q) in qtab(f) {
+        writeln!(
+            b,
+            "\tcase {qid}: j = sizeof(Q{qid}); q_flds[{qid}] = {}; q_max[{qid}] = {}; break;",
+            q.fields.len(),
+            q.nslots.max(1)
+        )
+        .unwrap();
+    }
     ntimes(b, 0, 1, ADDQ1);
 
     b.extend_from_slice(b"#ifdef TRIX\nint\nwhat_p_size(int t)\n{\tint j;\n\tswitch (t) {\n");
@@ -306,7 +316,9 @@ fn genaddqueue(b: &mut Vec<u8>, f: &ModelFacts, nr_rdy: i32) {
     }
     b.extend_from_slice(b"\tdefault: Uerror(\"bad qtype\");\n\t}\n\treturn j;\n}\n#endif\n\n");
 
-    // (has_random `Q_has` deferred — needs Mpars > 0 channel models.)
+    if f.has_random > 0 {
+        q_has(b, f.mpars);
+    }
 
     b.extend_from_slice(b"#if NQS>0\nvoid\nqsend(int into, int sorted");
     for j in 0..f.mpars {
@@ -314,17 +326,176 @@ fn genaddqueue(b: &mut Vec<u8>, f: &ModelFacts, nr_rdy: i32) {
     }
     b.extend_from_slice(b", int args_given)\n");
     ntimes(b, 0, 1, ADDQ11);
-    // per-queue send cases — none yet.
+    for (qid, q) in qtab(f) {
+        qsend_case(b, f, qid, q);
+    }
     ntimes(b, 0, 1, ADDQ2);
-    // per-queue `case j: return (!nslots);` — none yet.
+    for (qid, q) in qtab(f) {
+        writeln!(b, "\tcase {qid}: return {};", (q.nslots == 0) as i32).unwrap();
+    }
     ntimes(b, 0, 1, ADDQ3);
-    // per-queue `case j: return (q_sz(from) == max(1,nslots));` — none yet.
+    for (qid, q) in qtab(f) {
+        writeln!(
+            b,
+            "\tcase {qid}: return (q_sz(from) == {});",
+            q.nslots.max(1)
+        )
+        .unwrap();
+    }
     ntimes(b, 0, 1, ADDQ4);
-    // per-queue recv cases — none yet.
+    for (qid, q) in qtab(f) {
+        qrecv_case(b, qid, q);
+    }
     ntimes(b, 0, 1, ADDQ5);
-    // per-queue `case j: j = sizeof(Qj); break;` — none yet.
+    for (qid, _q) in qtab(f) {
+        writeln!(b, "\tcase {qid}: j = sizeof(Q{qid}); break;").unwrap();
+    }
     ntimes(b, 0, 1, R8B);
     // Proto + qsend proto + Addproc macro are fd_th (owned by panh).
+}
+
+/// The channels in `qtab` order — C prepends each queue as it is made, so `qtab`
+/// is the reverse of `f.chans` (`qmake` order). Yields `(qid, chan)` with the
+/// original 1-based `qid` (index into `f.chans` + 1).
+fn qtab(f: &ModelFacts) -> impl Iterator<Item = (usize, &ChanFacts)> {
+    f.chans.iter().enumerate().rev().map(|(i, q)| (i + 1, q))
+}
+
+/// One channel's `qsend` case (pangen1.c:1476-1523): reset a rendezvous handshake
+/// slot, the (gated) sorted-insertion block, bump `Qlen`, store each field (with an
+/// mtype comment), and the parameter-count check.
+fn qsend_case(b: &mut Vec<u8>, f: &ModelFacts, qid: usize, q: &ChanFacts) {
+    let z = format!("((Q{qid} *)z)->");
+    writeln!(
+        b,
+        "\tcase {qid}:{}",
+        if q.nslots != 0 { "" } else { " /* =rv= */" }
+    )
+    .unwrap();
+    if q.nslots == 0 {
+        b.extend_from_slice(b"\t\t(trpt+2)->o_m = 0;\n");
+    }
+    if f.has_sorted > 0 {
+        sorted_insert(b, qid, q);
+    }
+    b.extend_from_slice(b"#ifdef HAS_SORTED\n\t\t(trpt+1)->ipt = j;\n#endif\n");
+    writeln!(b, "\t\t{z}Qlen = {z}Qlen + 1;").unwrap();
+    for (j, &w) in q.fields.iter().enumerate() {
+        write!(b, "\t\t{z}contents[j].fld{j} = fld{j};").unwrap();
+        if w == MTYPE {
+            let m = q
+                .mtp
+                .get(j)
+                .and_then(|o| o.as_deref())
+                .unwrap_or("_unnamed_");
+            write!(b, "\t/* mtype {m} */").unwrap();
+        }
+        b.extend_from_slice(b"\n");
+    }
+    let n = q.fields.len();
+    writeln!(b, "\t\tif (args_given != {n})").unwrap();
+    writeln!(b, "\t\t{{\tif (args_given > {n})").unwrap();
+    b.extend_from_slice(b"\t\t\t\tuerror(\"too many parameters in send stmnt\");\n");
+    b.extend_from_slice(b"\t\t\telse\n");
+    b.extend_from_slice(b"\t\t\t\tuerror(\"too few parameters in send stmnt\");\n");
+    b.extend_from_slice(b"\t\t}\n\t\tbreak;\n");
+}
+
+/// The `has_sorted` insertion-point search (pangen1.c:1489-1512) — find slot `j`,
+/// shift the tail up. Only emitted when the model has a sorted (`!!`) send.
+fn sorted_insert(b: &mut Vec<u8>, qid: usize, q: &ChanFacts) {
+    let z = format!("((Q{qid} *)z)->");
+    writeln!(b, "\t\tif (!sorted) goto append{qid};").unwrap();
+    writeln!(b, "\t\tfor (j = 0; j < {z}Qlen; j++)").unwrap();
+    b.extend_from_slice(b"\t\t{\t/* find insertion point */\n");
+    let cf = format!("((Q{qid} *)z)->contents[j].fld");
+    for j in 0..q.fields.len() {
+        writeln!(b, "\t\t\tif (fld{j} > {cf}{j}) continue;").unwrap();
+        writeln!(b, "\t\t\tif (fld{j} < {cf}{j}) goto found{qid};\n").unwrap();
+    }
+    b.extend_from_slice(b"\t\t}\n");
+    writeln!(b, "\tfound{qid}:").unwrap();
+    writeln!(b, "\t\tfor (k = {z}Qlen - 1; k >= j; k--)").unwrap();
+    b.extend_from_slice(b"\t\t{\t/* shift up */\n");
+    for j in 0..q.fields.len() {
+        writeln!(b, "\t\t\t{z}contents[k+1].fld{j} = {z}contents[k].fld{j};").unwrap();
+    }
+    b.extend_from_slice(b"\t\t}\n");
+    writeln!(b, "\tappend{qid}:\t/* insert in slot j */").unwrap();
+}
+
+/// One channel's `qrecv` field-read case (pangen1.c:1533-1560): read field `fld`
+/// into `r`, and (when `done`) pop/compact the queue and clear the freed slot.
+fn qrecv_case(b: &mut Vec<u8>, qid: usize, q: &ChanFacts) {
+    let z = format!("((Q{qid} *)z)->");
+    let n = q.fields.len();
+    write!(
+        b,
+        "\tcase {qid}:{}\n\t\t",
+        if q.nslots != 0 { "" } else { " /* =rv= */" }
+    )
+    .unwrap();
+    if n == 1 {
+        writeln!(b, "if (fld == 0) r = {z}contents[slot].fld0;").unwrap();
+    } else {
+        b.extend_from_slice(b"switch (fld) {\n");
+        for i in 0..n {
+            writeln!(b, "\t\tcase {i}: r = {z}contents[slot].fld{i}; break;").unwrap();
+        }
+        b.extend_from_slice(b"\t\tdefault: Uerror(\"too many fields in recv\");\n\t\t}\n");
+    }
+    b.extend_from_slice(b"\t\tif (done)\n");
+    // `cz` prefixes the freed-slot clear + (buffered) shift, indented one level deeper.
+    let cz = if q.nslots == 0 {
+        writeln!(b, "\t\t{{\tj = {z}Qlen - 1;").unwrap();
+        writeln!(b, "\t\t\t{z}Qlen = 0;").unwrap();
+        format!("\t\t\t((Q{qid} *)z)->contents")
+    } else {
+        writeln!(b, "\t\t{{\tj = {z}Qlen;").unwrap();
+        writeln!(b, "\t\t\t{z}Qlen = --j;").unwrap();
+        b.extend_from_slice(b"\t\t\tfor (k=slot; k<j; k++)\n\t\t\t{\n");
+        let cz = format!("\t\t\t((Q{qid} *)z)->contents");
+        for j in 0..n {
+            writeln!(b, "\t{cz}[k].fld{j} = ").unwrap();
+            writeln!(b, "\t\t{cz}[k+1].fld{j};").unwrap();
+        }
+        b.extend_from_slice(b"\t\t\t}\n");
+        cz
+    };
+    for j in 0..n {
+        writeln!(b, "{cz}[j].fld{j} = 0;").unwrap();
+    }
+    writeln!(
+        b,
+        "\t\t\tif (fld+1 != {n})\n\t\t\t\tuerror(\"missing pars in receive\");"
+    )
+    .unwrap();
+    b.extend_from_slice(b"\t\t}\n\t\tbreak;\n");
+}
+
+/// `Q_has` (pangen1.c:1445-1470) — the random-receive membership test, emitted only
+/// for a `has_random` (`??`) model. `mpars` is the max field count.
+fn q_has(b: &mut Vec<u8>, mpars: i32) {
+    b.extend_from_slice(b"int Q_has(int");
+    for _ in 0..mpars {
+        b.extend_from_slice(b", int, int");
+    }
+    b.extend_from_slice(b");\n");
+    b.extend_from_slice(b"int\nQ_has(int into");
+    for j in 0..mpars {
+        write!(b, ", int want{j}, int fld{j}").unwrap();
+    }
+    b.extend_from_slice(b")\n{\tint i;\n\n");
+    b.extend_from_slice(b"\tif (!into--)\n\tuerror(\"ref to unknown chan (recv-poll)\");\n\n");
+    b.extend_from_slice(
+        b"\tif (into >= now._nr_qs || into < 0)\n\t\tUerror(\"qrecv bad queue#\");\n\n",
+    );
+    b.extend_from_slice(b"\tfor (i = 0; i < ((Q0 *)qptr(into))->Qlen; i++)\n\t{\n");
+    for j in 0..mpars {
+        writeln!(b, "\t\tif (want{j} && qrecv(into+1, i, {j}, 0) != fld{j})").unwrap();
+        b.extend_from_slice(b"\t\t\tcontinue;\n");
+    }
+    b.extend_from_slice(b"\t\treturn i+1;\n\t}\n\treturn 0;\n}\n");
 }
 
 /// `genunio` (pangen4.c:248-321) — the `unsend`/`unrecv` channel-undo dispatch
@@ -332,11 +503,78 @@ fn genaddqueue(b: &mut Vec<u8>, f: &ModelFacts, nr_rdy: i32) {
 /// for a channel-free model.
 fn genunio(b: &mut Vec<u8>, f: &ModelFacts) {
     ntimes(b, 0, 1, R13_);
-    // per-queue unsend cases — none yet.
+    for (qid, q) in qtab(f) {
+        unsend_case(b, f, qid, q);
+    }
     ntimes(b, 0, 1, R14_);
-    // per-queue unrecv cases — none yet.
+    for (qid, q) in qtab(f) {
+        unrecv_case(b, qid, q);
+    }
     ntimes(b, 0, 1, R15_);
-    let _ = f;
+}
+
+/// One channel's `unsend` undo case (pangen4.c:253-280): clear the popped slot's
+/// fields, restore the handshake move `_m`, unblock a rendezvous.
+fn unsend_case(b: &mut Vec<u8>, f: &ModelFacts, qid: usize, q: &ChanFacts) {
+    writeln!(b, "\tcase {qid}:").unwrap();
+    if f.has_sorted > 0 {
+        let c = format!("((Q{qid} *)z)->contents");
+        b.extend_from_slice(b"#ifdef HAS_SORTED\n\t\tj = trpt->ipt;\n#endif\n");
+        writeln!(b, "\t\tfor (k = j; k < ((Q{qid} *)z)->Qlen; k++)").unwrap();
+        b.extend_from_slice(b"\t\t{\n");
+        for i in 0..q.fields.len() {
+            writeln!(b, "\t\t\t{c}[k].fld{i} = {c}[k+1].fld{i};").unwrap();
+        }
+        b.extend_from_slice(b"\t\t}\n");
+        b.extend_from_slice(b"\t\tj = ((Q0 *)z)->Qlen;\n");
+    }
+    let cf = format!("((Q{qid} *)z)->contents[j].fld");
+    for i in 0..q.fields.len() {
+        writeln!(b, "\t\t{cf}{i} = 0;").unwrap();
+    }
+    if q.nslots == 0 {
+        b.extend_from_slice(b"\t\t_m = (trpt+1)->o_m;\n");
+        b.extend_from_slice(b"\t\tif (_m) (trpt-1)->o_pm |= 1;\n");
+        b.extend_from_slice(b"\t\tUnBlock;\n");
+    } else {
+        b.extend_from_slice(b"\t\t_m = trpt->o_m;\n");
+    }
+    b.extend_from_slice(b"\t\tbreak;\n");
+}
+
+/// One channel's `unrecv` undo case (pangen4.c:284-320): restore the received
+/// value into its slot (shifting a buffered queue's tail back down).
+fn unrecv_case(b: &mut Vec<u8>, qid: usize, q: &ChanFacts) {
+    let c = format!("((Q{qid} *)z)->contents");
+    let n = q.fields.len();
+    writeln!(b, "\tcase {qid}:").unwrap();
+    if q.nslots == 0 {
+        b.extend_from_slice(b"\t\tif (strt) boq = from+1;\n");
+    } else if q.nslots > 1 {
+        writeln!(b, "\t\tif (strt && slot<{})", q.nslots - 1).unwrap();
+        b.extend_from_slice(b"\t\t{\tfor (j--; j>=slot; j--)\n\t\t\t{");
+        for i in 0..n {
+            write!(b, "\t{c}[j+1].fld{i} =\n\t\t\t").unwrap();
+            write!(b, "\t{c}[j].fld{i};\n\t\t\t").unwrap();
+        }
+        b.extend_from_slice(b"}\n\t\t}\n");
+    }
+    let cf = format!("{c}[slot].fld");
+    b.extend_from_slice(b"\t\tif (strt) {\n");
+    for i in 0..n {
+        writeln!(b, "\t\t\t{cf}{i} = 0;").unwrap();
+    }
+    b.extend_from_slice(b"\t\t}\n");
+    if n == 1 {
+        writeln!(b, "\t\tif (fld == 0) {cf}0 = fldvar;").unwrap();
+    } else {
+        b.extend_from_slice(b"\t\tswitch (fld) {\n");
+        for i in 0..n {
+            writeln!(b, "\t\tcase {i}:\t{cf}{i} = fldvar; break;").unwrap();
+        }
+        b.extend_from_slice(b"\t\t}\n");
+    }
+    b.extend_from_slice(b"\t\tbreak;\n");
 }
 
 /// `genconditionals` (pangen2.c:897-964) — the `q_cond` PO-reduction helper. The
@@ -533,7 +771,8 @@ fn c_wrapper(
 }
 
 /// `c_chandump` (pangen1.c:620-670): dump channel contents. Empty stub when the
-/// model has no channels (`!qtab`).
+/// model has no channels (`!qtab`); otherwise a `switch` over the queue type that
+/// prints each slot's fields (mtype fields via `printm`).
 fn c_chandump(b: &mut Vec<u8>, f: &ModelFacts) {
     if f.chans.is_empty() {
         b.extend_from_slice(
@@ -541,8 +780,31 @@ fn c_chandump(b: &mut Vec<u8>, f: &ModelFacts) {
         );
         return;
     }
-    // Channel dump body — deferred (channel models).
-    b.extend_from_slice(b"void\nc_chandump(int from)\n{\n}\n");
+    b.extend_from_slice(b"void\nc_chandump(int from)\n{\tuchar *z; int slot;\n");
+    b.extend_from_slice(b"\tfrom--;\n");
+    b.extend_from_slice(b"\tif (from >= (int) now._nr_qs || from < 0)\n");
+    b.extend_from_slice(b"\t{\tprintf(\"pan: bad qid %d\\n\", from+1);\n\t\treturn;\n\t}\n");
+    b.extend_from_slice(b"\tz = qptr(from);\n\tswitch (((Q0 *)z)->_t) {\n");
+    for (qid, q) in qtab(f) {
+        let z = format!("((Q{qid} *)z)->");
+        write!(b, "\tcase {qid}:\n\t\t").unwrap();
+        write!(b, "for (slot = 0; slot < {z}Qlen; slot++)\n\t\t").unwrap();
+        b.extend_from_slice(b"{\tprintf(\" [\");\n\t\t");
+        for (i, &w) in q.fields.iter().enumerate() {
+            if w == MTYPE {
+                write!(b, "\tprintm({z}contents[slot].fld{i}").unwrap();
+                match q.mtp.get(i).and_then(|o| o.as_deref()) {
+                    Some(m) => write!(b, ", \"{m}\"").unwrap(),
+                    None => b.extend_from_slice(b", 0"),
+                }
+            } else {
+                write!(b, "\tprintf(\"%d,\", {z}contents[slot].fld{i}").unwrap();
+            }
+            b.extend_from_slice(b");\n\t\t");
+        }
+        b.extend_from_slice(b"\tprintf(\"],\");\n\t\t}\n\t\tbreak;\n");
+    }
+    b.extend_from_slice(b"\t}\n\tprintf(\"\\n\");\n}\n");
 }
 
 /// The label prefixes `end_labs` tracks (pangen1.c:433-438): a prefix, the state
@@ -595,11 +857,13 @@ fn end_labs(
 /// `dolocal` INIV path (pangen1.c:568-580): emit each non-parameter local's
 /// initializer, in declaration order (`all_names`), as
 /// `((P{tn} *)pptr(h))->name = <init>;`. Params (assigned from `par%d`) are skipped.
+#[allow(clippy::too_many_arguments)]
 fn dolocal_iniv(
     b: &mut Vec<u8>,
     syms: &SymbolTable,
     meta: &ProcMeta,
     inits: &Inits,
+    chans: &[ChanFacts],
     context: &str,
     tn: i32,
     params: &HashSet<&str>,
@@ -617,7 +881,7 @@ fn dolocal_iniv(
             continue;
         }
         let init = inits.get(Some(context), &s.name);
-        do_var_iniv(b, &mut ctx, s, init, &pref);
+        do_var_iniv(b, &mut ctx, chans, Some(context), s, init, &pref);
     }
 }
 
@@ -653,6 +917,7 @@ fn doglobal_iniv(
     syms: &SymbolTable,
     meta: &ProcMeta,
     inits: &Inits,
+    chans: &[ChanFacts],
     hidden: &HashSet<String>,
 ) -> i32 {
     // Globals reference only other globals/constants, so a null-context PutCtx.
@@ -666,10 +931,21 @@ fn doglobal_iniv(
             }
             let pref = if hidden.contains(&s.name) { "" } else { "now." };
             let init = inits.get(None, &s.name);
-            do_var_iniv(b, &mut ctx, s, init, pref);
+            do_var_iniv(b, &mut ctx, chans, None, s, init, pref);
         }
     }
     cnt
+}
+
+/// The 1-based `qid` of the first queue declared by channel `(context, name)` —
+/// C's `qmake(sp)` compile-time queue id (the `Q{qid}` struct number). `chans` is
+/// in `qmake` order (index + 1 = qid); a `chan c[N]` occupies N consecutive qids.
+fn qid_of(chans: &[ChanFacts], context: Option<&str>, name: &str) -> i32 {
+    chans
+        .iter()
+        .position(|c| c.name == name && c.context.as_deref() == context)
+        .map(|i| i as i32 + 1)
+        .unwrap_or(0)
 }
 
 /// `doglobal` LOGV path: `logval("name", now.name);` per typed global, in
@@ -686,20 +962,52 @@ fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) 
 
 /// One INIV `do_var` emit (pangen1.c:695-757): `pre s name = <init>;` for a scalar,
 /// or a per-element loop / comma-list for an array. `pref` is the LHS access prefix
-/// (`((Pn*)pptr(h))->` for a local, `now.`/`""` for a global). Channel and struct
-/// initializers are deferred (channel/typedef models).
-fn do_var_iniv(b: &mut Vec<u8>, ctx: &mut PutCtx, s: &Symbol, init: Option<&Init>, pref: &str) {
+/// (`((Pn*)pptr(h))->` for a local, `now.`/`""` for a global). A queued channel
+/// initializes via `addqueue` (`do_init`); struct initializers are deferred.
+fn do_var_iniv(
+    b: &mut Vec<u8>,
+    ctx: &mut PutCtx,
+    chans: &[ChanFacts],
+    dcx: Option<&str>,
+    s: &Symbol,
+    init: Option<&Init>,
+    pref: &str,
+) {
     if s.type_code == STRUCT {
         return; // deferred: struct (walk_struct) initializers
     }
     if s.type_code == CHAN {
-        // A chan with a queue (`= [N] of {…}`) initializes to its queue id
-        // (`addqueue`, do_init) — deferred to the channel-machinery step. A bare
-        // `chan c` (no queue) has `qmake == 0`, so C falls through to `= 0`.
-        if matches!(init, Some(Init::Chan(_))) {
+        // A bare `chan c` (no queue) has `qmake == 0`, so C emits `= 0`.
+        let Some(Init::Chan(_)) = init else {
+            writeln!(b, "\t\t{pref}{} = 0;", s.name).unwrap();
             return;
+        };
+        // A queued chan initializes each element to its queue id via `addqueue`
+        // (`do_init`, pangen1.c:661): `addqueue(calling_pid, qid, is_rv)`. The N
+        // queues of a `chan c[N]` are consecutive `qid`s from the symbol's base.
+        let base = qid_of(chans, dcx, &s.name);
+        let is_rv = chans
+            .get((base - 1) as usize)
+            .map(|c| (c.nslots == 0) as i32)
+            .unwrap_or(0);
+        if s.nel == 1 && !s.is_array {
+            writeln!(
+                b,
+                "\t\t{pref}{} = addqueue(calling_pid, {base}, {is_rv});",
+                s.name
+            )
+            .unwrap();
+        } else {
+            for i in 0..s.nel {
+                writeln!(
+                    b,
+                    "\t\t{pref}{}[{i}] = addqueue(calling_pid, {}, {is_rv});",
+                    s.name,
+                    base + i
+                )
+                .unwrap();
+            }
         }
-        writeln!(b, "\t\t{pref}{} = 0;", s.name).unwrap();
         return;
     }
     if s.nel == 1 && !s.is_array {

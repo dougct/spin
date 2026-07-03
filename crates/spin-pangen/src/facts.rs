@@ -163,15 +163,10 @@ impl ModelFacts {
                     self.u_sync += 1;
                 }
                 self.mpars = self.mpars.max(ci.msg.len() as i32);
-                // KNOWN GAP: a channel *array* (`chan c[N] = […]`) is N queues in C
-                // (nrqs += N, Q-structs Q1..QN), but this counts it once — pre-existing
-                // (`u_sync`/`u_async` already counted +1 per array var), so array-bearing
-                // models (p329/p330) stay pan.h-blocked; no corpus regression (they never
-                // matched pan.h). Fixing needs the vardcl array size here + a per-slot loop.
                 // Per-field width: a builtin's type code IS its width tag; a user
                 // (struct) field is recorded as STRUCT — such channels need C's
                 // parse-time field expansion, gated elsewhere (their pan.h diverges).
-                let fields = ci
+                let fields: Vec<i32> = ci
                     .msg
                     .iter()
                     .map(|t| match t {
@@ -179,7 +174,23 @@ impl ModelFacts {
                         spin_ast::TypeSpec::User(_) => spin_sym::STRUCT,
                     })
                     .collect();
-                self.chans.push(ChanFacts { nslots, fields });
+                // A channel *array* `chan c[N] = […]` is N distinct queues (`qmake` is
+                // called once per element — pangen1.c:925 / vars.c:149 — each an identical
+                // `Q{qid}` struct). `u_sync`/`u_async` count the single *declaration*
+                // (spin.y:497, so SYNC/ASYNC stay +1), but `nrqs`/NQS and the Q-struct
+                // list count all N. A scalar channel is N=1.
+                let nqueues = v
+                    .array
+                    .as_deref()
+                    .and_then(const_eval)
+                    .unwrap_or(1)
+                    .max(1);
+                for _ in 0..nqueues {
+                    self.chans.push(ChanFacts {
+                        nslots,
+                        fields: fields.clone(),
+                    });
+                }
             }
         }
     }
@@ -366,5 +377,23 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let f = ModelFacts::analyze(&prog);
         assert_eq!(f.has_priority, 2); // two `priority N` runs; the bare run does not count
+    }
+
+    // A channel array `chan c[N] = [L] of {...}` is N queues (qmake per element), so
+    // `chans` gets N entries (=> NQS N), but `u_async`/`u_sync` count the single
+    // declaration (SYNC/ASYNC +1). Verified against sort.pml (N=7 -> NQS 7, ASYNC 1).
+    #[test]
+    fn chan_array_expands_to_n_queues() {
+        let src = "chan q[3] = [1] of {byte};\nchan r = [2] of {int};\ninit { skip }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let f = ModelFacts::analyze(&prog);
+        // 3 (array q) + 1 (scalar r) = 4 queues.
+        assert_eq!(f.chans.len(), 4, "array q[3] -> 3 queues + r -> 1");
+        // declarations: two async ch_inits -> ASYNC 2 (not 4).
+        assert_eq!(f.u_async, 2, "two async declarations");
+        assert_eq!(f.u_sync, 0);
+        // each q slot has 1-slot buffer + a byte field; r has 2 slots + int.
+        assert_eq!(f.chans[0].nslots, 1);
+        assert_eq!(f.chans[3].nslots, 2);
     }
 }

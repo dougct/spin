@@ -442,9 +442,12 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     ntimes(b, acceptors, acceptors + 1, CODE1);
     ntimes(b, progressors, progressors + 1, CODE3);
 
-    // genaddqueue fd_th (pangen1.c:1365): NQS + one `Q{qid}` struct per channel (in
-    // reverse declaration order = C's `qtab`) + the generic Q0 + Proto + qsend/Addproc.
-    let nrqs = f.u_sync + f.u_async;
+    // genaddqueue fd_th (pangen1.c:1365): NQS + one `Q{qid}` struct per QUEUE (in
+    // reverse qid order = C's `qtab`) + the generic Q0 + Proto + qsend/Addproc. `nrqs`
+    // is the queue count = `f.chans.len()` (array channels expand to N queues), NOT
+    // `u_sync+u_async` (which count declarations — a `chan c[N]` is one declaration but
+    // N queues). For non-array models the two are equal.
+    let nrqs = f.chans.len() as i32;
     // `has_io && !nrqs` (pangen1.c:1372): a model that does channel I/O but declares no
     // queue (e.g. an uninitialized `chan STDIN;`) still gets NQS=1.
     if f.has_io && nrqs == 0 {

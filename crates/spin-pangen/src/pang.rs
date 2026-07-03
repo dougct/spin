@@ -904,14 +904,14 @@ fn is_recv_el(g: &FlowGraph, node: &ElNode) -> bool {
         ElNode::Seq {
             kind: spin_flow::SeqKind::DStep,
             body,
-        } => match g.seq(*body).frst.map(|f| &g.el(f).node) {
+        } => matches!(
+            g.seq(*body).frst.map(|f| &g.el(f).node),
             Some(ElNode::Stmt(spin_ast::Stmt::Recv { poll: false, .. }))
-            | Some(ElNode::Branch {
-                kind: spin_flow::BranchKind::If,
-                ..
-            }) => true,
-            _ => false,
-        },
+                | Some(ElNode::Branch {
+                    kind: spin_flow::BranchKind::If,
+                    ..
+                })
+        ),
         _ => false,
     }
 }

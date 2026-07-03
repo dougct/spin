@@ -21,7 +21,13 @@ pub(crate) fn printm_list_name(
     e: &Expr,
 ) -> Option<String> {
     match e {
-        Expr::Var(vr) => syms.resolve(context, vr).and_then(|ri| ri.mtype_name),
+        // C's PRINTM reads `now->lft->sym->mtype_name` off the arg's OUTER varref node —
+        // i.e. the BASE symbol (pangen3.c:470) — NOT the resolved dotted leaf. So
+        // `printm(foo.mt)` on a struct base yields no list (foo has no mtype_name), even
+        // when the field `mt` is an mtype; only a bare mtype variable carries a list.
+        Expr::Var(vr) => syms
+            .lookup(context, &vr.name)
+            .and_then(|s| s.mtype_name.clone()),
         // A bare mtype CONSTANT has no `mtype_name` in C (it is set only on typed
         // *variables*, sym.c:261 / mesg.c:817), so `printm`'s `s` stays 0 and C emits
         // `printm(<value>, 0)` (pangen3.c:468-489) — never the constant's namespace.

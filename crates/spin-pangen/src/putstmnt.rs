@@ -1233,9 +1233,31 @@ impl<'a> PutCtx<'a> {
         }
     }
 
-    /// `getNid(chan)` (pangen2.c:1098): the resolved channel symbol's `Nid`.
+    /// `getNid(chan)` (pangen2.c:1098): the channel's `Nid`. For a struct-field channel
+    /// (`foo.c`) C descends through the struct to the leaf channel field and reads ITS
+    /// `Nid` (the direct chan field numbered at the typedef's declaration), not the
+    /// struct base's (which is 0). A plain channel returns its own symbol's `nid`.
     fn chan_nid(&self, chan: &VarRef) -> i32 {
-        self.syms.lookup(self.ctx, &chan.name).map_or(0, |s| s.nid)
+        let Some(base) = self.syms.lookup(self.ctx, &chan.name) else {
+            return 0;
+        };
+        let mut nid = base.nid;
+        let mut user = base.user_type.clone();
+        let mut field = chan.field.as_deref();
+        while let Some(f) = field {
+            match user.as_deref().and_then(|u| self.syms.struct_def(u)) {
+                Some(sd) => match sd.fields.iter().find(|x| x.name == f.name) {
+                    Some(fld) => {
+                        nid = fld.nid;
+                        user = fld.user_type.clone();
+                    }
+                    None => return nid,
+                },
+                None => return nid,
+            }
+            field = f.field.as_deref();
+        }
+        nid
     }
 
     /// `undostmnt` (pangen4.c:21) for the statement kinds with a backward move.

@@ -39,7 +39,7 @@ use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, RecvArg, Stmt, VarRef};
 use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, D_ATOM, L_ATOM};
-use spin_sym::{SymbolTable, STRUCT};
+use spin_sym::{SymbolTable, CHAN, STRUCT};
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
@@ -1180,11 +1180,19 @@ fn child_seqs(node: &ElNode) -> Vec<SeqId> {
     }
 }
 
-/// Does any `send`/`recv` in `seq` (recursively, through nested blocks and branch
-/// options) carry a STRUCT-typed argument? Such an argument needs C's parse-time struct
-/// expansion (one rarg per scalar leaf) that the parser does not yet do, so the walker
-/// must bail rather than emit a wrong field count. A send arg is `Expr::Var`, a recv arg
-/// `RecvArg::Var`; both resolve against the owning proctype's `ctx`.
+/// Does `seq` (recursively) contain a struct-channel feature the walker cannot yet
+/// render faithfully? [`crate::structexp`] expands the common case (a struct-typed
+/// send/recv arg -> one arg per scalar leaf) before flow build, so this defensive gate
+/// bails only on what expansion deliberately leaves behind — (a) a STRUCT-typed
+/// send/recv arg that survived expansion (an unexpandable array-of-struct shape, which
+/// C's `Cnt_flds` fatals on, structs.c:258, or an unresolvable type); (b) a send/recv on
+/// a struct-FIELD channel (`foo.c!…`), where chan-field-as-channel needs the per-field
+/// queue machinery (`qmake`/NQS/ASYNC) that is unported (the `chan_nid` descent handles
+/// only its settr `tpe`); (c) a `run` with a STRUCT-typed argument, which C expands (with
+/// the callee's formal params) via `Expand_Ok` (spin.y:830), also unported.
+///
+/// Bailing (empty pan.t/m/b, truncated pan.h) is always correct — never wrong bytes. No
+/// corpus model reaches any of these.
 fn seq_has_struct_chan_arg(
     g: &FlowGraph,
     syms: &SymbolTable,
@@ -1192,18 +1200,31 @@ fn seq_has_struct_chan_arg(
     seq: SeqId,
 ) -> bool {
     let is_struct = |vr: &VarRef| syms.resolve(ctx, vr).is_some_and(|r| r.type_code == STRUCT);
+    // A channel referenced through a struct field (`foo.c`) — `.field` set and the leaf
+    // is a channel. A plain channel or a chan-array element (`arr[i]`) has no `.field`.
+    let field_chan = |vr: &VarRef| {
+        vr.field.is_some() && syms.resolve(ctx, vr).is_some_and(|r| r.type_code == CHAN)
+    };
     let s = g.seq(seq);
     let last = s.last;
     let mut cur = s.frst;
     while let Some(eid) = cur {
         let e = g.el(eid);
         let hit = match &e.node {
-            ElNode::Stmt(Stmt::Send { args, .. }) => args
-                .iter()
-                .any(|a| matches!(a, Expr::Var(vr) if is_struct(vr))),
-            ElNode::Stmt(Stmt::Recv { args, .. }) => args
-                .iter()
-                .any(|a| matches!(a, RecvArg::Var(vr) if is_struct(vr))),
+            ElNode::Stmt(Stmt::Send { chan, args, .. }) => {
+                field_chan(chan)
+                    || args
+                        .iter()
+                        .any(|a| matches!(a, Expr::Var(vr) if is_struct(vr)))
+            }
+            ElNode::Stmt(Stmt::Recv { chan, args, .. }) => {
+                field_chan(chan)
+                    || args
+                        .iter()
+                        .any(|a| matches!(a, RecvArg::Var(vr) if is_struct(vr)))
+            }
+            // `run P(structvar)` (a 'c'-guard `Stmt::Expr(Run)` or a run-valued rhs).
+            ElNode::Stmt(s) => stmt_has_struct_run_arg(s, &is_struct),
             _ => false,
         };
         if hit {
@@ -1220,6 +1241,22 @@ fn seq_has_struct_chan_arg(
         cur = e.nxt;
     }
     false
+}
+
+/// Does a statement contain a `run P(args)` where any arg is a STRUCT var? C expands
+/// such args (and the callee's formal params) at parse time via `Expand_Ok`
+/// (spin.y:830); that is unported, so the walker bails. Checks the statement's
+/// top-level expressions (a bare `run …` guard is `Stmt::Expr(Run)`; a captured pid is
+/// `Stmt::Assign(_, Run)`).
+fn stmt_has_struct_run_arg(s: &Stmt, is_struct: &dyn Fn(&VarRef) -> bool) -> bool {
+    let run_args = |e: &Expr| {
+        matches!(e, Expr::Run { args, .. }
+        if args.iter().any(|a| matches!(a, Expr::Var(vr) if is_struct(vr))))
+    };
+    match s {
+        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => run_args(e),
+        _ => false,
+    }
 }
 
 /// The forward successor's element id when walking a merge chain toward `stopat`

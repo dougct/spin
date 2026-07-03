@@ -59,12 +59,15 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
             let mut out: Vec<Expr> = Vec::with_capacity(args.len());
             for a in args.drain(..) {
                 match &a {
-                    Expr::Var(vr) if struct_name_of(syms, ctx, vr).is_some() => {
+                    Expr::Var(vr) if expandable_arg(syms, ctx, vr) => {
                         let sn = struct_name_of(syms, ctx, vr).unwrap();
                         for leaf in leaves(syms, vr, &sn) {
                             out.push(Expr::Var(leaf));
                         }
                     }
+                    // A struct arg with an unexpandable shape (array-of-struct, which C's
+                    // `Cnt_flds` fatals on, structs.c:258) is left intact so the walker's
+                    // defensive `seq_has_struct_chan_arg` gate bails — never wrong bytes.
                     _ => out.push(a),
                 }
             }
@@ -74,7 +77,7 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
             let mut out: Vec<RecvArg> = Vec::with_capacity(args.len());
             for a in args.drain(..) {
                 match &a {
-                    RecvArg::Var(vr) if struct_name_of(syms, ctx, vr).is_some() => {
+                    RecvArg::Var(vr) if expandable_arg(syms, ctx, vr) => {
                         let sn = struct_name_of(syms, ctx, vr).unwrap();
                         for leaf in leaves(syms, vr, &sn) {
                             out.push(RecvArg::Var(leaf));
@@ -99,6 +102,30 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
             body: Some(inner), ..
         } => expand_stmt(inner, syms, ctx),
         _ => {}
+    }
+}
+
+/// Whether a send/recv arg is a struct that this pass can faithfully expand — a
+/// struct-typed ref whose type contains no array-of-struct field (C's `Cnt_flds`
+/// fatals on an array of structures, structs.c:258, so such a model is invalid; we
+/// decline to expand it and let the walker bail rather than emit a wrong field list).
+fn expandable_arg(syms: &SymbolTable, ctx: Option<&str>, vr: &VarRef) -> bool {
+    match struct_name_of(syms, ctx, vr) {
+        Some(sn) => expandable(syms, &sn),
+        None => false,
+    }
+}
+
+/// A struct type is expandable iff every field is a scalar/scalar-array, or a
+/// (non-array) nested struct that is itself expandable. An array-of-struct field
+/// makes it unexpandable (C fatals in `Cnt_flds`).
+fn expandable(syms: &SymbolTable, struct_name: &str) -> bool {
+    match syms.struct_def(struct_name) {
+        Some(sd) => sd.fields.iter().all(|f| match &f.user_type {
+            Some(ut) => !(f.is_array || f.nel > 1) && expandable(syms, ut),
+            None => true,
+        }),
+        None => false,
     }
 }
 

@@ -22,13 +22,17 @@ const FLOOR_PAN_C: usize = 0;
 // close whole-file pan.h for the channel models that already matched t/m/b (abp,
 // p101/2, p104.1/2, p105.1/2, p107/8, p248, p312, eratosthenes, ex_1f, ex_2, snoopy, …).
 // 48->49: `has_io && !nrqs` NQS=1 (review fix) closes wordcount (uninitialized `chan
-// STDIN;` used for I/O). GAPS remaining for pan.h channel models: channel arrays
-// (sort/leader/p99 — `chan c[N]` = N queues), qid ordering across scopes, struct-typed
-// message expansion — all tracked as follow-ups.
+// STDIN;` used for I/O).
 // 49->51: channel-status ops (len/empty/full/nempty/nfull) are global in has_global
 // (pangen2.c:2282, xu-aware) — their settr Global_ref was 0, now correct. Closes
 // diskhead (all four files) and dtp (pan.h; its pan.t still needs ATOMIC I_GLOB).
-const FLOOR_PAN_H: usize = 51;
+// 51->59: channel ARRAYS expand to N queues (task #29, pangen1.c:925) — `chan c[N]` is
+// N Q-structs and NQS=N (qid-per-element), while SYNC/ASYNC still count the single
+// declaration. Closes sort, p99, p319, p329, p330, leader0, ex_6, p347.pftp.ses5.
+// GAPS remaining for pan.h channel models: qid ordering across scopes (locals before
+// globals), struct-typed message expansion, and the never-claim P{n}/VERI struct
+// (leader/leader_pre) — tracked as follow-ups.
+const FLOOR_PAN_H: usize = 59;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b

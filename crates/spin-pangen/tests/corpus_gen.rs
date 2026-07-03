@@ -32,7 +32,10 @@ const FLOOR_PAN_C: usize = 0;
 // GAPS remaining for pan.h channel models: qid ordering across scopes (locals before
 // globals), struct-typed message expansion, and the never-claim P{n}/VERI struct
 // (leader/leader_pre) — tracked as follow-ups.
-const FLOOR_PAN_H: usize = 59;
+// 59->65: REM_REFS = formula + generated-claim remote refs (has_remote, main.c:1423) —
+// recomputed after lowering (was 0 for LTL-remote-ref models). Closes bakery, ex_3a,
+// mobile1, mobile2, petersonN, zune pan.h.
+const FLOOR_PAN_H: usize = 65;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b

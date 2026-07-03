@@ -157,7 +157,10 @@ const FLOOR_PAN_T: usize = 67;
 // bakery + ex_3a.
 // 64->66: channel-status ops global in has_global (pangen2.c:2282) — closes
 // diskhead + dtp (their `//STATE` settr Global_ref for `len`/recv-in-atomic guards).
-const FLOOR_PAN_M: usize = 66;
+// 66->69: multi-claim `_spin_nvr.tmp` line numbers are cumulative (C appends all claims
+// to one temp file, ltl_list main.c:1209; lower_ltl now concatenates + parses once).
+// Closes leader, leader_pre, pftp pan.m (train still needs poll-stmt-on-rendezvous).
+const FLOOR_PAN_M: usize = 69;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).

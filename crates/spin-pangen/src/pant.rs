@@ -98,6 +98,7 @@ pub fn emit_tables(
         is_claim: false,
         done: std::collections::HashSet::new(),
         check2,
+        iglob_forced: std::collections::HashSet::new(),
         dstep: crate::dstep::Dstep::new(&g),
         srcmap: crate::srcmap::SrcMap::default(),
     };
@@ -192,10 +193,13 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
         });
     };
     for u in &program.0 {
-        // Remote label refs live in claim guards (LTL/never) far more than proctype
-        // bodies, so scan both — the lowered claim is a `Unit::Never`.
+        // A remote ref can appear in ANY body-bearing unit — C's `rem_lab`/`fix_dest`
+        // fire wherever the expression parses (proctype, init, trace, or the lowered
+        // never claim). Scan them all (matches `count_remote_refs`).
         match u {
             spin_ast::Unit::Proc(p) => collect(&p.body),
+            spin_ast::Unit::Init(i) => collect(&i.body),
+            spin_ast::Unit::Trace(t) => collect(&t.body),
             spin_ast::Unit::Never(nv) => collect(&nv.body),
             _ => {}
         }
@@ -356,6 +360,12 @@ struct Walk<'a> {
     /// `proc[i]@label` remote reference. An element at (or resolving into) one of these
     /// states carries the settr `Global_ref` I_GLOB bit (pangen2.c:1890/2029/2062).
     check2: std::collections::HashSet<ElId>,
+    /// Elements with a directly-forced I_GLOB that is NOT propagated to predecessors
+    /// (unlike CHECK2). Set by `put_sub` for the first element of an atomic/block whose
+    /// wrapper (or huntstart child) is CHECK2 (C's `s->frst->status |= I_GLOB`,
+    /// pangen2.c:1260/1262) — that element's own settr is global, but an edge *into* it
+    /// is not (that is the CHECK2 rule, kept separate).
+    iglob_forced: std::collections::HashSet<ElId>,
     /// The d_step emitter, owned at `Walk` scope so its `bno` counter, `Mopup`-trimmed
     /// exit-labels, and `DONE2` set persist across **every** `put_dstep` — mirroring
     /// C's `putCode` file-statics (`Tojump`/`Special`/`bno`, dstep.c). A second d_step's
@@ -471,7 +481,8 @@ impl Walk<'_> {
         // for branch heads) correctly does NOT mark these. The head also carries I_GLOB
         // when it *is* a remotely-referenced (CHECK2) state (pangen2.c:2029), and each
         // option edge when its `huntstart` start is CHECK2 (pangen2.c:2062).
-        let glob = (ctx.mark() || self.check2.contains(&eid)) as i32;
+        let glob =
+            (ctx.mark() || self.check2.contains(&eid) || self.iglob_forced.contains(&eid)) as i32;
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
         comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // "IF" / "DO"
@@ -552,11 +563,27 @@ impl Walk<'_> {
         // inner element I_GLOB, so the head `g` flag is 1 and the inner statements are
         // forced global. NON_ATOMIC is never marked (pangen2.c:1199).
         let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, body);
+        // CHECK2 propagation (pangen2.c:1260-1262): if the wrapper element itself, or its
+        // `huntstart` child, is a remotely-referenced (CHECK2) state, C sets `s->frst`
+        // I_GLOB (so the head + the first inner element are global). A CHECK2 on a deeper
+        // inner element instead trips `scan_seq` above -> the whole body is marked.
+        let head_check2 = self.check2.contains(&eid)
+            || self
+                .g
+                .seq(body)
+                .frst
+                .map(|f| self.check2.contains(&crate::fsm::huntstart(self.g, f)))
+                .unwrap_or(false);
+        if head_check2 && !scan {
+            if let Some(f) = self.g.seq(body).frst {
+                self.iglob_forced.insert(f);
+            }
+        }
         // Head `g` is the `I_GLOB` bit: this atomic's own mark (`scan`) OR the inherited
         // mark of an enclosing atomic — `mark_seq` recursively marks nested wrapper heads
         // too (pangen2.c:2125-2134). `ctx.mark()` here is the *outer* mark (set before the
         // inner walk below), so a top-level wrapper is unchanged (`mark()=false`).
-        let iglob = (ctx.mark() || scan) as i32;
+        let iglob = (ctx.mark() || scan || head_check2) as i32;
         // typ_seq -> TPE: the op-class passed to the inner walk (ATOMIC) and used for
         // the second head edge; NON_ATOMIC inherits Tt0/Tt1.
         let (tpe0, tpe1) = self.typ_seq(ctx, body);
@@ -774,8 +801,11 @@ impl Walk<'_> {
         let a = tgt.map(|t| self.g.el(t).seqno).unwrap_or(0);
         // I_GLOB (pangen2.c:1890): an element that *is* a remotely-referenced state, or
         // whose resolved successor `g` is one, is treated as global — so its settr
-        // `Global_ref` is 1 regardless of `has_global`.
-        let iglob = self.check2.contains(&eid) || tgt.is_some_and(|t| self.check2.contains(&t));
+        // `Global_ref` is 1 regardless of `has_global`. `iglob_forced` adds the
+        // atomic-first-element case (pangen2.c:1260, propagated only to the element itself).
+        let iglob = self.check2.contains(&eid)
+            || self.iglob_forced.contains(&eid)
+            || tgt.is_some_and(|t| self.check2.contains(&t));
 
         // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
         // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
@@ -1944,6 +1974,39 @@ mod tests {
         assert!(
             t2.contains("\"goto L\", 0,"),
             "no ref -> goto not global:\n{t2}"
+        );
+    }
+
+    // Review fix #3 (codex): a remote ref in an INIT body also marks the target state
+    // CHECK2 — C's rem_lab/fix_dest fire wherever the ref parses (not just proctypes/claims).
+    #[test]
+    fn remote_ref_in_init_marks_state_global() {
+        let src = "active proctype P() { byte y; L: y = 1; goto L }\ninit { assert(P@L) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let t = String::from_utf8(crate::generate(&prog, "t.pml").expect("gen").pan_t).unwrap();
+        assert!(
+            t.contains("\"y = 1\", 1,"),
+            "init ref marks label global:\n{t}"
+        );
+    }
+
+    // Review fix #4 (codex): a remote ref to a label ON an atomic marks the ATOMIC head
+    // and its first inner element global (C's `s->frst->status |= I_GLOB`, pangen2.c:1260),
+    // but NOT the merged tail elements. Verified against `./Src/spin -a`.
+    #[test]
+    fn remote_ref_on_atomic_marks_head_and_first() {
+        let src =
+            "active proctype P() { byte y; L: atomic { y = 1; y = 2 }; goto L }\nltl f { [] (P@L) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let t = String::from_utf8(crate::generate(&prog, "t.pml").expect("gen").pan_t).unwrap();
+        // The user-proctype ATOMIC first element (y=1) is global; y=2 is a merged stub.
+        assert!(
+            t.contains("\"y = 1\", 1,"),
+            "atomic first element global:\n{t}"
+        );
+        assert!(
+            t.contains("\"y = 2\",0,0,0)"),
+            "atomic merged tail is a stub:\n{t}"
         );
     }
 

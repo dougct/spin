@@ -1085,15 +1085,12 @@ fn do_var_iniv(
     if s.type_code == STRUCT {
         return; // deferred: struct (walk_struct) initializers
     }
-    if s.type_code == CHAN {
-        // A bare `chan c` (no queue) has `qmake == 0`, so C emits `= 0`.
-        let Some(Init::Chan(_)) = init else {
-            writeln!(b, "\t\t{pref}{} = 0;", s.name).unwrap();
-            return;
-        };
-        // A queued chan initializes each element to its queue id via `addqueue`
-        // (`do_init`, pangen1.c:661): `addqueue(calling_pid, qid, is_rv)`. The N
-        // queues of a `chan c[N]` are consecutive `qid`s from the symbol's base.
+    // A queued chan (`= [N] of {…}`) initializes each element to its queue id via
+    // `addqueue` (`do_init`, pangen1.c:661): `addqueue(calling_pid, qid, is_rv)`.
+    // The N queues of a `chan c[N]` are consecutive `qid`s from the symbol's base.
+    // A bare `chan c` (no queue) has `qmake == 0`, so C's `do_init` falls through to
+    // the default `= 0` — the general scalar/array path below (fall through here).
+    if s.type_code == CHAN && matches!(init, Some(Init::Chan(_))) {
         let base = qid_of(chans, dcx, &s.name);
         let is_rv = chans
             .get((base - 1) as usize)

@@ -271,27 +271,55 @@ fn dumpclaims(
     b.extend_from_slice(b"#endif\n");
 }
 
-/// A proctype's `xr`/`xs` channel assertions in `Xu_List` order — C prepends each
-/// channel of each `xr`/`xs` statement, so the flattened source list is reversed.
+/// A proctype's `xr`/`xs` channel assertions in `Xu_List` order — C's `setxus`
+/// prepends each channel of each `xr`/`xs` statement (anywhere in any sequence), so
+/// the flattened depth-first source list is reversed. Recurses into nested
+/// if/do/atomic/d_step/{}/unless/for/label bodies (not just the top level).
 fn proc_xu_list(prog: &Program, p: &ProcEntry) -> Vec<(bool, spin_ast::VarRef)> {
     let body = match proc_body_ast(prog, p) {
         Some(b) => b,
         None => return Vec::new(),
     };
     let mut out = Vec::new();
-    for step in &body.0 {
-        if let spin_ast::StepKind::Xu { is_send, chans } = &step.kind {
-            for c in chans {
-                out.push((*is_send, c.clone()));
-            }
-        }
-    }
+    collect_xu(body, &mut out);
     out.reverse();
     out
 }
 
+fn collect_xu(seq: &spin_ast::Sequence, out: &mut Vec<(bool, spin_ast::VarRef)>) {
+    use spin_ast::{StepKind, Stmt};
+    fn stmt(s: &Stmt, out: &mut Vec<(bool, spin_ast::VarRef)>) {
+        match s {
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| collect_xu(o, out)),
+            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => collect_xu(sq, out),
+            Stmt::Unless { body, escape } => {
+                stmt(body, out);
+                stmt(escape, out);
+            }
+            Stmt::For { body, .. } => collect_xu(body, out),
+            Stmt::Label { body: Some(i), .. } => stmt(i, out),
+            _ => {}
+        }
+    }
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Xu { is_send, chans } => {
+                for c in chans {
+                    out.push((*is_send, c.clone()));
+                }
+            }
+            StepKind::Stmt(s) => stmt(s, out),
+            StepKind::Decl(_) => {}
+        }
+    }
+}
+
 /// The terse (source-form) rendering of a channel varref for `setq_claim` — the
-/// name and any `.field` path, without array indices (`no_arrays`).
+/// name and any `.field` path. BOUNDED GAP: an *array-element* assertion (`xr q[3]`)
+/// would render `q[3]` in this terse string (C keeps arrays under `terse`) and drop
+/// the index from the *executable* arg (C's `no_arrays`); both are unhandled here
+/// (the executable render keeps the index). No corpus model asserts `xr`/`xs` on an
+/// array element, so this is latent, not a corpus fit.
 fn terse_varref(b: &mut Vec<u8>, vr: &spin_ast::VarRef) {
     b.extend_from_slice(vr.name.as_bytes());
     let mut f = vr.field.as_deref();
@@ -542,14 +570,10 @@ fn qrecv_case(b: &mut Vec<u8>, qid: usize, q: &ChanFacts) {
     b.extend_from_slice(b"\t\t}\n\t\tbreak;\n");
 }
 
-/// `Q_has` (pangen1.c:1445-1470) — the random-receive membership test, emitted only
-/// for a `has_random` (`??`) model. `mpars` is the max field count.
+/// `Q_has` (pangen1.c:1445-1470) — the random-receive membership test `body`,
+/// emitted (to fd_tc) only for a `has_random` (`??`) model. `mpars` is the max field
+/// count. The matching `int Q_has(int, …);` prototype is fd_th (owned by panh).
 fn q_has(b: &mut Vec<u8>, mpars: i32) {
-    b.extend_from_slice(b"int Q_has(int");
-    for _ in 0..mpars {
-        b.extend_from_slice(b", int, int");
-    }
-    b.extend_from_slice(b");\n");
     b.extend_from_slice(b"int\nQ_has(int into");
     for j in 0..mpars {
         write!(b, ", int want{j}, int fld{j}").unwrap();
@@ -1089,7 +1113,13 @@ fn do_var_iniv(
     pref: &str,
 ) {
     if s.type_code == STRUCT {
-        return; // deferred: struct (walk_struct) initializers
+        // DEFERRED: C's `walk_struct` (pangen1.c:905) recurses a struct's fields,
+        // initializing scalar leaves and `addqueue`-ing channel-typed fields. A
+        // reached model with a struct *channel* field would thus miss its per-field
+        // init here (wrong bytes, not a clean bail). No corpus model reaches codegen
+        // with a struct channel field (for_example/for_select bail on `for`/`select`),
+        // so this is latent; the port lands with full struct-field channel support.
+        return;
     }
     // A queued chan (`= [N] of {…}`) initializes each element to its queue id via
     // `addqueue` (`do_init`, pangen1.c:661): `addqueue(calling_pid, qid, is_rv)`.

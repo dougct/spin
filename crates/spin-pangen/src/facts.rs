@@ -181,10 +181,13 @@ impl ModelFacts {
                 Unit::Proc(p) => f.scan_seq_chans(&p.body, Some(&p.name)),
                 Unit::Init(i) => f.scan_seq_chans(&i.body, Some(":init:")),
                 Unit::Never(n) => f.scan_seq_chans(&n.body, Some(&n.name)),
-                Unit::Trace(t) => {
-                    let ctx = if t.notrace { ":notrace:" } else { ":trace:" };
-                    f.scan_seq_chans(&t.body, Some(ctx));
-                }
+                // A `trace`/`notrace` body is NOT scanned for local channels here:
+                // `spin_flow`/`spin_sym`/`pang` do not yet model a trace as a ready
+                // process (8.E17), so counting a trace-local channel's `qid` without a
+                // matching `addqueue` in codegen would shift every later qid with no
+                // initializer. No corpus trace declares a local channel (leader_trace's
+                // are global, scanned below), so this stays consistent; when trace
+                // becomes a ready process the scan + codegen land together.
                 _ => {}
             }
         }
@@ -409,6 +412,7 @@ impl ModelFacts {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         let mut remvar = false;
         let mut io = false;
+        let (mut sorted, mut random) = (false, false);
         let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
@@ -439,8 +443,12 @@ impl ModelFacts {
                 remote += 1;
                 remvar = true;
             }
-            // a poll expression `ch?[…]` is channel I/O (spin.y:844/848).
-            Expr::Recv { .. } => io = true,
+            // a poll expression `ch?[…]` is channel I/O (spin.y:844/848); the random
+            // `ch??[…]` form sets `has_random` (spin.y:850).
+            Expr::Recv { random: r, .. } => {
+                io = true;
+                random |= *r;
+            }
             _ => {}
         };
         seq_visit(body, &mut count);
@@ -455,8 +463,17 @@ impl ModelFacts {
             Stmt::SetPriority(..) => prio += 1,
             Stmt::Assign(lhs, _) if lhs.name == "_priority" => prio += 1,
             Stmt::Incr(v) | Stmt::Decr(v) if v.name == "_priority" => prio += 1,
-            // a send/recv statement is channel I/O (spin.y:589/594/688/706).
-            Stmt::Send { .. } | Stmt::Recv { .. } => io = true,
+            // a send/recv statement is channel I/O (spin.y:589/594/688/706). A `!!`
+            // sorted send sets `has_sorted` (spin.y:708); a `??` random receive (incl.
+            // the `??<…>` poll statement) sets `has_random` (spin.y:690/702).
+            Stmt::Send { sorted: s, .. } => {
+                io = true;
+                sorted |= *s;
+            }
+            Stmt::Recv { random: r, .. } => {
+                io = true;
+                random |= *r;
+            }
             _ => {}
         });
         if run {
@@ -470,6 +487,13 @@ impl ModelFacts {
         }
         if io {
             self.has_io = true;
+        }
+        // C sets these to 1 on first occurrence (`has_sorted`/`has_random`, spin.y).
+        if sorted {
+            self.has_sorted = 1;
+        }
+        if random {
+            self.has_random = 1;
         }
         self.has_priority += prio;
         self.has_remote += remote;

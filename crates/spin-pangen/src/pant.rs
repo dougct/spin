@@ -76,6 +76,7 @@ pub fn emit_tables(
             return None;
         }
     }
+    let check2 = collect_check2(program, &g);
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
@@ -96,6 +97,7 @@ pub fn emit_tables(
         tn: 0,
         is_claim: false,
         done: std::collections::HashSet::new(),
+        check2,
         dstep: crate::dstep::Dstep::new(&g),
         srcmap: crate::srcmap::SrcMap::default(),
     };
@@ -168,6 +170,45 @@ fn emit_provided(
         }
     }
     b.tt.extend_from_slice(b"\tdefault: return 1; /* e.g., a claim */\n\t}\n\treturn 0;\n}\n");
+}
+
+/// `fix_dest` (flow.c:726/768): a `proc[i]@label` remote reference marks the target
+/// label's element `CHECK2` ("treat as if global"). Collect those element ids so the
+/// walker can emit the settr `Global_ref` (I_GLOB bit) for elements *at* or *entering*
+/// a remotely-referenced state (pangen2.c:1890/2029/2062). References come from the
+/// decomposed `RemoteLabelNum { proc, label }` nodes (C's `rem_lab` 'q'), which live in
+/// the lowered claim/proctype guards; the label→element map is `ProcEntry::labels`.
+///
+/// NOTE: C's `fix_dest` also *splits* a label that names a `goto` (inserting a skip so
+/// the target is not optimized away). No corpus remote ref targets a goto label, so that
+/// structural rewrite is deferred; every current reference resolves to a non-goto state.
+fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet<ElId> {
+    let mut refs: Vec<(String, String)> = Vec::new();
+    let mut collect = |body: &spin_ast::Sequence| {
+        crate::walk::seq_visit(body, &mut |e| {
+            if let Expr::RemoteLabelNum { proc, label } = e {
+                refs.push((proc.clone(), label.clone()));
+            }
+        });
+    };
+    for u in &program.0 {
+        // Remote label refs live in claim guards (LTL/never) far more than proctype
+        // bodies, so scan both — the lowered claim is a `Unit::Never`.
+        match u {
+            spin_ast::Unit::Proc(p) => collect(&p.body),
+            spin_ast::Unit::Never(nv) => collect(&nv.body),
+            _ => {}
+        }
+    }
+    let mut check2 = std::collections::HashSet::new();
+    for (proc, label) in refs {
+        if let Some(pe) = g.procs.iter().find(|pe| pe.name == proc) {
+            if let Some(&elid) = pe.labels.get(&label) {
+                check2.insert(elid);
+            }
+        }
+    }
+    check2
 }
 
 /// Which element kinds the walker can emit byte-exactly: leaf statements whose every
@@ -311,6 +352,10 @@ struct Walk<'a> {
     /// join reached from several branches must not re-emit; element ids are unique
     /// across proctypes, so one set spans the whole walk.
     done: std::collections::HashSet<ElId>,
+    /// `fix_dest`'s CHECK2 set (flow.c:768): elements that are the target of a
+    /// `proc[i]@label` remote reference. An element at (or resolving into) one of these
+    /// states carries the settr `Global_ref` I_GLOB bit (pangen2.c:1890/2029/2062).
+    check2: std::collections::HashSet<ElId>,
     /// The d_step emitter, owned at `Walk` scope so its `bno` counter, `Mopup`-trimmed
     /// exit-labels, and `DONE2` set persist across **every** `put_dstep` — mirroring
     /// C's `putCode` file-statics (`Tojump`/`Special`/`bno`, dstep.c). A second d_step's
@@ -423,10 +468,10 @@ impl Walk<'_> {
         // 2061-2065 use `(status&I_GLOB)?1:0`, NOT `has_global`). `ctx.mark()` is the
         // `mark_seq` stand-in: 1 inside a global-referencing atomic, 0 otherwise — so a
         // `provided` clause (which sets `AllGlobal` for *leaves* via `has_global`, not
-        // for branch heads) correctly does NOT mark these. (Remote-ref CHECK2 `I_GLOB`
-        // and the head-vs-option distinction for a non-uniform mark await a real
-        // `mark_seq` pass; the uniform stand-in suffices for the corpus.)
-        let glob = ctx.mark() as i32;
+        // for branch heads) correctly does NOT mark these. The head also carries I_GLOB
+        // when it *is* a remotely-referenced (CHECK2) state (pangen2.c:2029), and each
+        // option edge when its `huntstart` start is CHECK2 (pangen2.c:2062).
+        let glob = (ctx.mark() || self.check2.contains(&eid)) as i32;
         b.tt.extend_from_slice(format!("\tT = trans[{tn}][{}] = ", e.seqno).as_bytes());
         b.tt.extend_from_slice(format!("settr({},{mark},0,0,0,\"", e.global).as_bytes());
         comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // "IF" / "DO"
@@ -443,6 +488,9 @@ impl Walk<'_> {
             self.srcmap.putskip(self.g.el(f).seqno);
             let gel = crate::fsm::huntstart(self.g, f);
             let a = self.g.el(gel).seqno;
+            // Option edge I_GLOB: 1 when this option's `huntstart` start is a CHECK2
+            // (remotely-referenced) state, or the branch is inside a marked atomic.
+            let oglob = (ctx.mark() || self.check2.contains(&gel)) as i32;
             // `T = T->nxt =` for every option but the last, which uses `    T->nxt =`.
             if i + 1 < n {
                 b.tt.extend_from_slice(b"\tT = T->nxt\t= ");
@@ -451,7 +499,7 @@ impl Walk<'_> {
             }
             b.tt.extend_from_slice(format!("settr({},{mark},{a},0,0,\"", e.global).as_bytes());
             comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // same "IF"/"DO" comment
-            b.tt.extend_from_slice(format!("\", {glob}, {tt0}, {tt1});\n").as_bytes());
+            b.tt.extend_from_slice(format!("\", {oglob}, {tt0}, {tt1});\n").as_bytes());
             self.blurb(&mut b.tt, eid); // pangen2.c:2066
         }
 
@@ -708,24 +756,21 @@ impl Walk<'_> {
         let e = self.g.el(eid);
         // next state seqno: a `goto`/`break` follows its label target, else `nxt`;
         // either way `huntele` skips intervening `.`/goto/break (put_el 1881-1890).
-        let a = match &e.node {
+        // `tgt` keeps the resolved successor element (C's `g`) for the CHECK2 test below.
+        let tgt: Option<ElId> = match &e.node {
             ElNode::Goto {
                 target: Some(t), ..
-            } => {
-                self.g
-                    .el(crate::fsm::huntele(self.g, *t, e.status, -1))
-                    .seqno
-            }
-            ElNode::Goto { target: None, .. } => 0,
+            } => Some(crate::fsm::huntele(self.g, *t, e.status, -1)),
+            ElNode::Goto { target: None, .. } => None,
             _ => e
                 .nxt
-                .map(|n| {
-                    self.g
-                        .el(crate::fsm::huntele(self.g, n, e.status, -1))
-                        .seqno
-                })
-                .unwrap_or(0),
+                .map(|n| crate::fsm::huntele(self.g, n, e.status, -1)),
         };
+        let a = tgt.map(|t| self.g.el(t).seqno).unwrap_or(0);
+        // I_GLOB (pangen2.c:1890): an element that *is* a remotely-referenced state, or
+        // whose resolved successor `g` is one, is treated as global — so its settr
+        // `Global_ref` is 1 regardless of `has_global`.
+        let iglob = self.check2.contains(&eid) || tgt.is_some_and(|t| self.check2.contains(&t));
 
         // C4 generic-case routing (pangen2.c:1896-1936): `else` and a `'c'` skip/true
         // guard use the two predefined moves — case 1 (generic goto/skip) / case 2
@@ -758,9 +803,13 @@ impl Walk<'_> {
         };
 
         // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
-        // `(status&I_GLOB)?1:has_global(e->n)` flag; I_GLOB (remote refs) is 0 for the
-        // supported leaf kinds, so it reduces to has_global here.
-        let glob = ctx.has_global(&e.node) as i32;
+        // `(status&I_GLOB)?1:has_global(e->n)` flag: 1 when the element is at/into a
+        // remotely-referenced (CHECK2) state, else `has_global`.
+        let glob = if iglob {
+            1
+        } else {
+            ctx.has_global(&e.node) as i32
+        };
         comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true);
         b.tt.extend_from_slice(format!("\", {glob}, ").as_bytes());
         // `if (Tt0 != 2) {Tt0,Tt1} else {Tpe(e->n)}` (pangen2.c put_el:1943): inside an
@@ -1860,6 +1909,28 @@ mod tests {
             "branch g=1 inside marked atomic:\n{t}"
         );
         assert!(!t.contains("\"IF\", 0,"), "no branch g=0 expected:\n{t}");
+    }
+
+    // fix_dest CHECK2 (flow.c:768) -> settr I_GLOB (pangen2.c:1890): a `proc@label`
+    // remote reference marks the label's state global. A *local* assignment `y = 1`
+    // (has_global=0) at a remotely-referenced label — and a `goto` entering it — carry
+    // Global_ref=1. Verified against `./Src/spin -a` on this exact model.
+    #[test]
+    fn remote_label_ref_marks_state_global() {
+        let src = "active proctype P() { byte y; L: y = 1; goto L }\nltl { [] P@L }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        assert!(t.contains("\"y = 1\", 1,"), "labeled local is global:\n{t}");
+        assert!(t.contains("\"goto L\", 1,"), "goto into CHECK2 state is global:\n{t}");
+
+        // Negative control: no remote ref -> the same local assignment is NOT global.
+        let src2 = "active proctype P() { byte y; L: y = 1; goto L }\n";
+        let prog2 = spin_parser::parse_program(src2).expect("parse");
+        let pan2 = crate::generate(&prog2, "t.pml").expect("generate");
+        let t2 = String::from_utf8(pan2.pan_t).unwrap();
+        assert!(t2.contains("\"y = 1\", 0,"), "no ref -> local is not global:\n{t2}");
+        assert!(t2.contains("\"goto L\", 0,"), "no ref -> goto not global:\n{t2}");
     }
 
     // 8.E10: a rendezvous (`u_sync`) send/recv emits the `boq` handshake. Pure

@@ -69,9 +69,12 @@ const INDEX_END: &[u8] = b"\t#define Index(x, y)\tx\n#endif\n";
 const C7_MARK: &[u8] = b"short src_ln";
 // Start of C8 (the `code_lookup[]` table) — the C7/src-map tier truncates here.
 const CODELOOKUP_MARK: &[u8] = b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n";
-// Start of the Stage-G runtime engine (`genheader` tail's `spin_c_typ`, right after
-// `Btypes[]`) — the C8 tier truncates here so it remains a prefix, not the whole file.
-const ENGINE_MARK: &[u8] = b"uchar spin_c_typ[NCLAIMS];";
+// The `genheader` tail (`spin_c_typ`, right after `Btypes[]`) begins the Stage-G
+// engine section. The C8 tier truncates here so it remains a C1-C8 prefix (through
+// `Btypes[]`) rather than the whole file. For a multi-claim model this line is
+// wrapped in `#ifndef NOCLAIM\n`, so the boundary backs up over that guard too.
+const SPIN_C_TYP_MARK: &[u8] = b"uchar spin_c_typ[NCLAIMS];";
+const NOCLAIM_GUARD: &[u8] = b"#ifndef NOCLAIM\n";
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
@@ -140,8 +143,18 @@ fn panc_prefix_ratchet() {
         }
 
         // C1-C8 tier: prefix through `Btypes[]`, truncated at the engine boundary
-        // (`spin_c_typ`) so it stays a prefix check independent of the full engine.
-        let c8_end = find_sub(&pan.pan_c, ENGINE_MARK).unwrap_or(pan.pan_c.len());
+        // (the `spin_c_typ` genheader tail, backing up over a multi-claim
+        // `#ifndef NOCLAIM` guard) so it stays a prefix check, not the whole file.
+        let c8_end = match find_sub(&pan.pan_c, SPIN_C_TYP_MARK) {
+            Some(i)
+                if i >= NOCLAIM_GUARD.len()
+                    && &pan.pan_c[i - NOCLAIM_GUARD.len()..i] == NOCLAIM_GUARD =>
+            {
+                i - NOCLAIM_GUARD.len()
+            }
+            Some(i) => i,
+            None => pan.pan_c.len(),
+        };
         if emits_c7 && golden.starts_with(&pan.pan_c[..c8_end]) {
             ok_c8 += 1;
         } else if first_miss.is_none() && emits_c7 {

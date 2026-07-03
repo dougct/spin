@@ -110,7 +110,7 @@ fn genaddproc(
     g: &FlowGraph,
     prog: &Program,
     meta: &ProcMeta,
-    inits: &InitMap,
+    inits: &Inits,
     npars: i32,
     nr_rdy: i32,
 ) {
@@ -178,7 +178,7 @@ fn put_pinit(
     g: &FlowGraph,
     prog: &Program,
     meta: &ProcMeta,
-    inits: &InitMap,
+    inits: &Inits,
     tn: i32,
     p: &ProcEntry,
 ) {
@@ -243,7 +243,7 @@ fn genother(
     g: &FlowGraph,
     prog: &Program,
     meta: &ProcMeta,
-    inits: &InitMap,
+    inits: &Inits,
     hidden: &HashSet<String>,
     visible: &HashSet<(String, String)>,
     nr_rdy: i32,
@@ -363,15 +363,14 @@ fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &Flow
             continue;
         }
         last = s.nid;
-        docase(b, s, find_id(g, s.context.as_deref()));
+        docase(b, s, find_id(g, s.context.as_deref()), f.has_unless > 0);
     }
     b.extend_from_slice(b"\t\tdefault: Uerror(\"unknown qid - q_cond\");\n");
     b.extend_from_slice(b"\t\t\t\treturn 0;\n\t\t}\n\t}\n\treturn 1;\n}\n");
 }
 
-/// The `BB[]` (`Q_FULL_F`/`…`) table (pangen2.c:803) used by `Docase`: the ty tag
-/// and the `q_full`/`q_len` test spelling. The corpus never uses `unless`, so the
-/// `DD[]` (`has_unless`) variant is not needed.
+/// The `BB[]` table (pangen2.c:803) used by `Docase`: the ty tag and the
+/// `q_full`/`q_len` test spelling.
 const BB: [(&str, &str); 4] = [
     ("Q_FULL_F", " q_full"),
     ("Q_FULL_T", "!q_full"),
@@ -379,12 +378,23 @@ const BB: [(&str, &str); 4] = [
     ("Q_EMPT_T", "  q_len"),
 ];
 
-/// `Docase` (pangen2.c:? via `bb_or_dd`/`dolen`): one channel's `q_cond` arm,
-/// keyed by its `Nid`, testing each of the four `BB[]` conditions over the chan's
-/// element(s).
-fn docase(b: &mut Vec<u8>, s: &Symbol, pid: i32) {
+/// The `DD[]` table (pangen2.c:810): the `has_unless` variant — `q_e_f`
+/// (empty-or-full) collapses the full/empty cases to weaken PO reduction. Only the
+/// `CC` test spellings differ from `BB[]`; the `TT` tags are identical.
+const DD: [(&str, &str); 4] = [
+    ("Q_FULL_F", " q_e_f"),
+    ("Q_FULL_T", "!q_full"),
+    ("Q_EMPT_F", " q_e_f"),
+    ("Q_EMPT_T", " q_len"),
+];
+
+/// `Docase` (pangen2.c:847 via `bb_or_dd`/`dolen`): one channel's `q_cond` arm,
+/// keyed by its `Nid`, testing each of the four conditions over the chan's
+/// element(s). `has_unless` selects the `DD[]` (weaker-reduction) table.
+fn docase(b: &mut Vec<u8>, s: &Symbol, pid: i32, has_unless: bool) {
+    let tbl = if has_unless { &DD } else { &BB };
     write!(b, "\t\tcase {}: if (", s.nid).unwrap();
-    for (j, (tt, cc)) in BB.iter().enumerate() {
+    for (j, (tt, cc)) in tbl.iter().enumerate() {
         write!(b, "\t(t->ty[i] == {tt} && (").unwrap();
         for ai in 0..s.nel {
             dolen(b, s, cc, pid, ai);
@@ -547,6 +557,12 @@ const LABEL_KINDS: [(&str, &str); 3] = [
 /// markers for one proctype's end/progress/accept labels, then `visstate` markers
 /// for its remote-referenced (visible) labels. Both loops iterate `labtab` order
 /// (reverse source declaration — C head-prepends), matching the C accounting order.
+///
+/// Visibility is keyed by `(proc, label)` name rather than the exact `Label` object
+/// C's `find_lab` selects with block-scope matching. This is exact when a label name
+/// is unique within a proctype (true for the whole corpus and normal ProMeLa, where
+/// a redeclared label is a parse error); a genuinely duplicated/shadowed label could
+/// mark the wrong `visstate` entry — a bounded gap, not a corpus fit.
 fn end_labs(
     b: &mut Vec<u8>,
     g: &FlowGraph,
@@ -583,7 +599,7 @@ fn dolocal_iniv(
     b: &mut Vec<u8>,
     syms: &SymbolTable,
     meta: &ProcMeta,
-    inits: &InitMap,
+    inits: &Inits,
     context: &str,
     tn: i32,
     params: &HashSet<&str>,
@@ -595,7 +611,12 @@ fn dolocal_iniv(
         .iter()
         .filter(|s| s.context.as_deref() == Some(context) && !params.contains(s.name.as_str()))
     {
-        let init = inits.get(&(Some(context.to_string()), s.name.clone()));
+        // A scalar init nulled by C (declared at a non-init_ok point) emits nothing
+        // in put_pinit — its init is a runtime assignment in the body instead.
+        if inits.is_nulled(Some(context), &s.name) {
+            continue;
+        }
+        let init = inits.get(Some(context), &s.name);
         do_var_iniv(b, &mut ctx, s, init, &pref);
     }
 }
@@ -631,7 +652,7 @@ fn doglobal_iniv(
     b: &mut Vec<u8>,
     syms: &SymbolTable,
     meta: &ProcMeta,
-    inits: &InitMap,
+    inits: &Inits,
     hidden: &HashSet<String>,
 ) -> i32 {
     // Globals reference only other globals/constants, so a null-context PutCtx.
@@ -639,9 +660,12 @@ fn doglobal_iniv(
     let mut cnt = 0;
     for &tc in &TYPES {
         for s in syms.syms.iter().filter(|s| is_global_typed(syms, s, tc)) {
-            cnt += 1;
+            cnt += 1; // C counts every global (even nulled/uninitialized)
+            if inits.is_nulled(None, &s.name) {
+                continue; // nulled scalar: no static init (runtime assignment)
+            }
             let pref = if hidden.contains(&s.name) { "" } else { "now." };
-            let init = inits.get(&(None, s.name.clone()));
+            let init = inits.get(None, &s.name);
             do_var_iniv(b, &mut ctx, s, init, pref);
         }
     }
@@ -811,61 +835,110 @@ fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
 /// `do_var` INIV reads the declared initializer from here (default 0 when absent).
 type InitMap = HashMap<(Option<String>, String), Init>;
 
+/// Declared-variable initializers gathered from the AST, plus the set of scalar
+/// initializers C **nulls** (`sp->ini = 0`, spin.y:484) because the declaration is
+/// not `initialization_ok` — declared after a statement in the top body, or inside a
+/// nested block (flow.c:46/158). For those, `put_pinit`/`iniglobals` emit nothing
+/// (the init becomes a runtime assignment in the body); an uninitialized var keeps
+/// its default `= 0` (spin.y:435), and array/chan inits are never nulled.
+#[derive(Default)]
+struct Inits {
+    map: InitMap,
+    nulled: HashSet<(Option<String>, String)>,
+}
+
+impl Inits {
+    /// The static initializer for `(context, name)`, or `None` if uninitialized or
+    /// nulled (a nulled scalar is reported separately via [`Inits::is_nulled`]).
+    fn get(&self, ctx: Option<&str>, name: &str) -> Option<&Init> {
+        self.map.get(&(ctx.map(String::from), name.to_string()))
+    }
+    /// Whether this scalar's init was nulled (declared at a non-`initialization_ok`
+    /// point) — `put_pinit` must emit nothing for it.
+    fn is_nulled(&self, ctx: Option<&str>, name: &str) -> bool {
+        self.nulled
+            .contains(&(ctx.map(String::from), name.to_string()))
+    }
+}
+
 /// Gather every declared variable's initializer from the AST (globals + per-proc
-/// locals, recursing through nested blocks), keyed by `(context, name)`.
-fn collect_inits(prog: &Program) -> InitMap {
-    let mut m = InitMap::new();
+/// locals), tracking C's `initialization_ok` so mid-body/nested scalar inits are
+/// recorded as nulled. Globals (and a proctype's leading declarations) are
+/// `initialization_ok`; the first statement flips it off for the rest of that proc.
+fn collect_inits(prog: &Program) -> Inits {
+    let mut it = Inits::default();
     for u in &prog.0 {
         match u {
-            Unit::Decl(d) => add_decl_inits(&mut m, None, &d.vars),
-            Unit::Proc(p) => collect_seq_inits(&mut m, Some(&p.name), &p.body),
-            Unit::Init(i) => collect_seq_inits(&mut m, Some(":init:"), &i.body),
-            Unit::Never(n) => collect_seq_inits(&mut m, Some(&n.name), &n.body),
+            Unit::Decl(d) => add_decl_inits(&mut it, None, &d.vars, true),
+            Unit::Proc(p) => collect_body_inits(&mut it, Some(&p.name), &p.body),
+            Unit::Init(i) => collect_body_inits(&mut it, Some(":init:"), &i.body),
+            Unit::Never(n) => collect_body_inits(&mut it, Some(&n.name), &n.body),
             _ => {}
         }
     }
-    m
+    it
 }
 
-fn add_decl_inits(m: &mut InitMap, ctx: Option<&str>, vars: &[spin_ast::VarDecl]) {
+fn add_decl_inits(it: &mut Inits, ctx: Option<&str>, vars: &[spin_ast::VarDecl], ok: bool) {
     for v in vars {
         if let Some(init) = &v.init {
-            m.entry((ctx.map(String::from), v.name.clone()))
-                .or_insert_with(|| init.clone());
+            let key = (ctx.map(String::from), v.name.clone());
+            if !ok && matches!(init, Init::Scalar(_)) {
+                it.nulled.insert(key); // C nulls a non-init_ok scalar's `ini`
+            } else {
+                it.map.entry(key).or_insert_with(|| init.clone());
+            }
         }
     }
 }
 
-/// Recurse a sequence collecting local `Decl` initializers (locals may be declared
-/// inside `if`/`do`/`atomic`/`{}`/`unless`/labelled statements).
-fn collect_seq_inits(m: &mut InitMap, ctx: Option<&str>, seq: &spin_ast::Sequence) {
-    use spin_ast::{StepKind, Stmt};
-    for step in &seq.0 {
+/// A proctype's TOP body: `initialization_ok` starts true and flips off at the first
+/// statement; every nested sequence is non-`initialization_ok`.
+fn collect_body_inits(it: &mut Inits, ctx: Option<&str>, top: &spin_ast::Sequence) {
+    use spin_ast::StepKind;
+    let mut ok = true;
+    for step in &top.0 {
         match &step.kind {
-            StepKind::Decl(d) => add_decl_inits(m, ctx, &d.vars),
-            StepKind::Stmt(s) => collect_stmt_inits(m, ctx, s),
+            StepKind::Decl(d) => add_decl_inits(it, ctx, &d.vars, ok),
+            StepKind::Stmt(s) => {
+                ok = false;
+                collect_stmt_inits(it, ctx, s);
+            }
             StepKind::Xu { .. } => {}
         }
     }
-    // A compound statement's own inner sequences are visited via collect_stmt_inits.
-    fn collect_stmt_inits(m: &mut InitMap, ctx: Option<&str>, s: &Stmt) {
-        match s {
-            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
-                opts.iter().for_each(|o| collect_seq_inits(m, ctx, o))
-            }
-            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => {
-                collect_seq_inits(m, ctx, sq)
-            }
-            Stmt::Unless { body, escape } => {
-                collect_stmt_inits(m, ctx, body);
-                collect_stmt_inits(m, ctx, escape);
-            }
-            Stmt::For { body, .. } => collect_seq_inits(m, ctx, body),
-            Stmt::Label {
-                body: Some(inner), ..
-            } => collect_stmt_inits(m, ctx, inner),
-            _ => {}
+}
+
+/// A nested sequence: every declaration here is non-`initialization_ok`.
+fn collect_nested_inits(it: &mut Inits, ctx: Option<&str>, seq: &spin_ast::Sequence) {
+    use spin_ast::StepKind;
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => add_decl_inits(it, ctx, &d.vars, false),
+            StepKind::Stmt(s) => collect_stmt_inits(it, ctx, s),
+            StepKind::Xu { .. } => {}
         }
+    }
+}
+
+fn collect_stmt_inits(it: &mut Inits, ctx: Option<&str>, s: &spin_ast::Stmt) {
+    use spin_ast::Stmt;
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter().for_each(|o| collect_nested_inits(it, ctx, o))
+        }
+        Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => {
+            collect_nested_inits(it, ctx, sq)
+        }
+        Stmt::Unless { body, escape } => {
+            collect_stmt_inits(it, ctx, body);
+            collect_stmt_inits(it, ctx, escape);
+        }
+        Stmt::For { body, .. } => collect_nested_inits(it, ctx, body),
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_inits(it, ctx, inner),
+        _ => {}
     }
 }
 

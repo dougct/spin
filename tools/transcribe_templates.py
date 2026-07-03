@@ -282,11 +282,12 @@ def extract_array(path, array_name):
                 continue
         if not active():
             continue
-        # Array terminator (only at top level, outside comments). A dangling
-        # `current` here would mean a malformed (comma-less) final element.
+        # Array terminator (only at top level, outside comments). C allows a final
+        # element with no trailing comma (`{ "a", "b" };`), so flush any pending
+        # accumulated element before returning.
         if not in_block and stripped.startswith("};"):
             if current is not None:
-                raise ValueError(f"{where}: array ended mid-element (missing ,)")
+                entries.append(current)
             return entries
 
         tokens, in_block = scan_line_tokens(line, in_block, where)

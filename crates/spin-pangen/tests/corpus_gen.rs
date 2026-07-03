@@ -25,7 +25,10 @@ const FLOOR_PAN_C: usize = 0;
 // STDIN;` used for I/O). GAPS remaining for pan.h channel models: channel arrays
 // (sort/leader/p99 — `chan c[N]` = N queues), qid ordering across scopes, struct-typed
 // message expansion — all tracked as follow-ups.
-const FLOOR_PAN_H: usize = 49;
+// 49->51: channel-status ops (len/empty/full/nempty/nfull) are global in has_global
+// (pangen2.c:2282, xu-aware) — their settr Global_ref was 0, now correct. Closes
+// diskhead (all four files) and dtp (pan.h; its pan.t still needs ATOMIC I_GLOB).
+const FLOOR_PAN_H: usize = 51;
 // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
 // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
 // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b
@@ -95,7 +98,9 @@ const FLOOR_PAN_H: usize = 49;
 // settr comment is `receiver?3` not `receiver?msg1`. Closes abp's pan.t.
 // 54->55: the set_priority statement (8.E9) closes rtos1's pan.t (its settr comment
 // `set_priority(0, 8)` and the g=1/tpe=casenr fields).
-const FLOOR_PAN_T: usize = 55;
+// 55->58: channel-status ops global in has_global (pangen2.c:2282) fixes the settr
+// Global_ref for `len`/`empty`/`full` guards — closes hajek, ltl_example, diskhead.
+const FLOOR_PAN_T: usize = 58;
 // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
 // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
 // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -132,7 +137,9 @@ const FLOOR_PAN_T: usize = 55;
 // 62->64: RemoteLabelNum renders the label NAME in terse context (review fix,
 // pangen2.c:3242) — fixes the assert source-text of a remote-label assert. Closes
 // bakery + ex_3a.
-const FLOOR_PAN_M: usize = 64;
+// 64->66: channel-status ops global in has_global (pangen2.c:2282) — closes
+// diskhead + dtp (their `//STATE` settr Global_ref for `len`/recv-in-atomic guards).
+const FLOOR_PAN_M: usize = 66;
 // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
 // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
 // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
@@ -158,7 +165,9 @@ const FLOOR_PAN_M: usize = 64;
 // case, gated by any_undo(SET_P)=true).
 // 68->69: the recv `nr_bup` `now->val >= 1` slot for a poll statement (review fix,
 // pangen2.c:1446) fixes train's poll vector-backup accounting -> train's pan.b closes.
-const FLOOR_PAN_B: usize = 69;
+// 69->71: channel-status ops global in has_global (pangen2.c:2282) — closes
+// diskhead + dtp (their undo settr Global_ref).
+const FLOOR_PAN_B: usize = 71;
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

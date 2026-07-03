@@ -96,6 +96,7 @@ impl MergeFacts {
         syms: &SymbolTable,
         meta: &globals::ProcMeta,
         merger: bool,
+        dataflow: bool,
         u_sync: i32,
     ) -> Self {
         let mut per_el: HashMap<ElId, ElFacts> = HashMap::new();
@@ -109,8 +110,11 @@ impl MergeFacts {
             let all_global = p.provided.is_some();
             let mut fsm = build_fsm(g, syms, ctx, p.body);
 
-            // FSM_ANA: dead-variable dataflow (deadvar is on by default).
-            fsm_ana(&mut fsm, g, &mut per_el);
+            // FSM_ANA: dead-variable dataflow (on by default; off when the model has a
+            // remote-var ref, main.c:1449).
+            if dataflow {
+                fsm_ana(&mut fsm, g, &mut per_el);
+            }
 
             if merger {
                 fsm_merger(&fsm, g, syms, ctx, all_global, meta, u_sync, &mut per_el);
@@ -827,7 +831,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let merger = !facts_has_provided(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, merger, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, merger, true, 0);
         (g, syms, mf)
     }
 
@@ -940,7 +944,7 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, true, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, true, true, 0);
 
         let p = g.procs.iter().find(|p| p.name == ":init:").expect("init");
         let mut seen = std::collections::HashSet::new();
@@ -1019,7 +1023,7 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, false, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, false, true, 0);
         for (eid, _) in g.els.iter().enumerate() {
             assert_eq!(mf.get(eid).merge_start, 0);
             assert_eq!(mf.get(eid).merge, 0);

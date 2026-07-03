@@ -132,6 +132,18 @@ pub enum Expr {
     /// resolved by `remotelab`/`find_lab`). Renders the integer `seqno` (pangen2.c:
     /// 3246), terse the label name. Produced only by the remote-label decomposition.
     RemoteLabelNum { proc: String, label: String },
+    /// A remote *variable* reference `proc[index]:var` — C's `'p'` node whose `sym` is
+    /// the referenced variable (main.c:1426). Reads process `proc`'s (instance `index`)
+    /// local `var`. Renders via `putremote` (pangen2.c:3461): executable
+    /// `((int)((P<fproc> *)Pptr(BASE+<index> | f_pid(<fproc>)))-><var>)` (a remote var's
+    /// type is unresolved cross-proctype, so it always takes the `((int)` cast); terse
+    /// `proc[index].var` (or `proc[index]:var` in `ltl_mode`). A remote reference is
+    /// always global (pangen2.c:2320 `case 'p': return 1`).
+    RemoteVar {
+        proc: String,
+        index: Option<Box<Expr>>,
+        var: String,
+    },
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

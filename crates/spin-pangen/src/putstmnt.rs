@@ -438,19 +438,58 @@ impl<'a> PutCtx<'a> {
             //   RemoteLabelNum{proc,label} -> the label's seqno.
             // `_p` is a uchar (< SHORT), so putremote always adds the `((int)` cast.
             Expr::RemotePc { proc, index } => {
-                let fp = self.meta.fproc(proc);
-                write!(b, "((int)((P{fp} *)Pptr(").unwrap();
-                match index {
-                    Some(idx) => {
-                        b.extend_from_slice(b"BASE+");
+                // Terse (putremote 3465): the source form `proc[index]._p`.
+                if self.terse {
+                    b.extend_from_slice(proc.as_bytes());
+                    if let Some(idx) = index {
+                        b.push(b'[');
                         self.expr(b, idx);
+                        b.push(b']');
                     }
-                    None => write!(b, "f_pid({fp})").unwrap(),
+                    b.extend_from_slice(b"._p");
+                } else {
+                    let fp = self.meta.fproc(proc);
+                    write!(b, "((int)((P{fp} *)Pptr(").unwrap();
+                    match index {
+                        Some(idx) => {
+                            b.extend_from_slice(b"BASE+");
+                            self.expr(b, idx);
+                        }
+                        None => write!(b, "f_pid({fp})").unwrap(),
+                    }
+                    b.extend_from_slice(b"))->_p)");
                 }
-                b.extend_from_slice(b"))->_p)");
             }
             Expr::RemoteLabelNum { proc, label } => {
                 write!(b, "{}", self.meta.find_lab(proc, label)).unwrap();
+            }
+            // Remote variable ref `proc[index]:var` — C's `'p'` node with a var `sym`,
+            // rendered by `putremote` (pangen2.c:3461) like `RemotePc` but with the var's
+            // name in place of `_p`. Terse (`putremote`'s `if (terse)` branch, 3465): the
+            // source form `proc[index].var`. Executable: a remote var's type is unresolved
+            // cross-proctype (`Sym_typ` sees the default), so it always takes `((int)`.
+            Expr::RemoteVar { proc, index, var } => {
+                if self.terse {
+                    b.extend_from_slice(proc.as_bytes());
+                    if let Some(idx) = index {
+                        b.push(b'[');
+                        self.expr(b, idx);
+                        b.push(b']');
+                    }
+                    b.push(b'.');
+                    b.extend_from_slice(var.as_bytes());
+                } else {
+                    let fp = self.meta.fproc(proc);
+                    write!(b, "((int)((P{fp} *)Pptr(").unwrap();
+                    match index {
+                        Some(idx) => {
+                            b.extend_from_slice(b"BASE+");
+                            self.expr(b, idx);
+                        }
+                        None => write!(b, "f_pid({fp})").unwrap(),
+                    }
+                    write!(b, "))->{var})").unwrap();
+                }
             }
             // Channel poll `ch?[args]` / `ch??[args]` — C's `'R'` node (pangen2.c:3039).
             // `random` is C's `now->val` for this node (0 non-random, 1 random). A poll

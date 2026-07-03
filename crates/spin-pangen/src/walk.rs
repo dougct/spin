@@ -94,7 +94,9 @@ fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
             vref_visit(chan, visit);
             args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
+        Expr::RemoteLabel { index, .. }
+        | Expr::RemotePc { index, .. }
+        | Expr::RemoteVar { index, .. } => {
             if let Some(i) = index {
                 expr_visit(i, visit);
             }

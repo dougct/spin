@@ -20,9 +20,12 @@ pub struct ModelFacts {
     pub runstmnts: bool,
     /// Any proctype with a `provided(...)` clause.
     pub has_provided: bool,
-    /// `merger` is on by default and only forced off by `has_provided` (D7/D7b);
-    /// drives `#define MERGED 1` (`pangen2.c:414`).
+    /// `merger` is on by default and forced off by `has_provided` (D7/D7b) or a
+    /// remote-var ref (`main.c:1450`); drives `#define MERGED 1` (`pangen2.c:414`).
     pub merger: bool,
+    /// `dataflow` (dead-variable resets) is on by default and forced off by a
+    /// remote-var ref (`main.c:1449`). Feeds `MergeFacts::analyze`.
+    pub dataflow: bool,
     /// Any `ltl { }` property → `HAS_LTL 1` (`pangen2.c:383`).
     pub has_ltl: bool,
     /// `timeout` exprs in non-claim bodies → `ETIM` (`pangen2.c:361`). The corpus
@@ -125,8 +128,11 @@ impl ModelFacts {
             }
         }
 
-        // merger defaults on; off iff a `provided` clause is present (D7/D7b).
-        f.merger = !f.has_provided;
+        // merger defaults on; off iff a `provided` clause (D7/D7b) or a remote-var ref
+        // is present (main.c:1450). dataflow (dead-var resets) defaults on; off iff a
+        // remote-var ref is present (main.c:1449).
+        f.merger = !f.has_provided && !f.has_remvar;
+        f.dataflow = !f.has_remvar;
         f
     }
 
@@ -208,6 +214,7 @@ impl ModelFacts {
     /// `Etimeouts` (ETIM) -- the corpus has none, so it only affects ETIM here.
     fn scan_body(&mut self, body: &Sequence, countable: bool) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
+        let mut remvar = false;
         seq_visit(body, &mut |e| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
@@ -236,9 +243,14 @@ impl ModelFacts {
             // Both need a statement-level identifier pass / the set_priority renderer.
             Expr::Var(v) if v.name == "_priority" => prio += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
-            // The `proc:var` remote-var form (REM_VARS) is absent in the corpus
-            // and not modelled in the AST.
             Expr::RemoteLabel { .. } => remote += 1,
+            // `proc[i]:var` remote-var ref -> has_remote++ AND has_remvar (rem_var,
+            // main.c:1447-1448). has_remvar also flips off merger + dead-var dataflow
+            // (main.c:1449-1450) — see [`crate::fsm::MergeFacts::analyse`].
+            Expr::RemoteVar { .. } => {
+                remote += 1;
+                remvar = true;
+            }
             _ => {}
         });
         if run {
@@ -246,6 +258,9 @@ impl ModelFacts {
         }
         if en {
             self.has_enabled = true;
+        }
+        if remvar {
+            self.has_remvar = true;
         }
         self.has_priority += prio;
         self.has_remote += remote;

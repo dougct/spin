@@ -320,7 +320,7 @@ fn collect_expr_remote_labels(e: &Expr, out: &mut HashSet<String>) {
         Expr::RemoteLabelNum { label, .. } => {
             out.insert(label.clone());
         }
-        Expr::RemotePc { index, .. } => {
+        Expr::RemotePc { index, .. } | Expr::RemoteVar { index, .. } => {
             if let Some(i) = index {
                 collect_expr_remote_labels(i, out);
             }

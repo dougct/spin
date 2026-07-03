@@ -1919,6 +1919,11 @@ pub(crate) fn render_expr(e: &Expr) -> String {
             None => format!("{proc}._p"),
         },
         Expr::RemoteLabelNum { label, .. } => label.clone(),
+        // A remote variable reference `proc[index]:var` (source `:` form).
+        Expr::RemoteVar { proc, index, var } => match index {
+            Some(i) => format!("{proc}[{}]:{var}", render_expr(i)),
+            None => format!("{proc}:{var}"),
+        },
         // A receive poll: `chan?[args]` / `chan??[args]`.
         Expr::Recv { chan, args, random } => {
             let q = if *random { "??" } else { "?" };

@@ -283,6 +283,25 @@ impl Parser {
                 label,
             });
         }
+        // Remote variable reference `PNAME[index]:var` (spin.y `rem_var`, main.c:1444).
+        // Unlike `@`, the `:` is overloaded with the conditional-expr else-branch, so it
+        // is consumed as a remote-var ONLY after a bare *proctype* name — never a plain
+        // varref (which would be a ternary else) or a `.field` LHS. In an `ltl {}` body
+        // (context-free, no symbol table) `P:v` is therefore left as a ternary; no corpus
+        // model uses a remote var inside an LTL formula.
+        if *self.peek() == Tok::Char(':')
+            && chan.field.is_none()
+            && self.is_kind(&chan.name, crate::NameKind::Proctype)
+        {
+            self.bump();
+            let var = self.name()?;
+            self.nn_line = head_line;
+            return Ok(Expr::RemoteVar {
+                proc: chan.name,
+                index: chan.index,
+                var,
+            });
+        }
         let random = match self.peek() {
             Tok::Rcv => false,
             Tok::RRcv => true,

@@ -987,6 +987,38 @@ fn remote_label_reference() {
     ));
 }
 
+#[test]
+fn remote_var_reference() {
+    use spin_ast::Unit;
+    // `P[0]:x` is a remote *variable* ref — but only because `P` is a declared
+    // proctype (the `:` is otherwise a conditional-expr else-branch).
+    let prog = parse_program(
+        "active [2] proctype P() { int x }\nactive proctype Q() { int y; y = P[0]:x }",
+    )
+    .unwrap();
+    let rv = prog.0.iter().find_map(|u| match u {
+        Unit::Proc(pt) if pt.name == "Q" => pt.body.0.iter().find_map(|st| match &st.kind {
+            spin_ast::StepKind::Stmt(Stmt::Assign(_, rhs)) => Some((**rhs).clone()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert_eq!(
+        rv,
+        Some(Expr::RemoteVar {
+            proc: "P".into(),
+            index: Some(Box::new(c(0))),
+            var: "x".into(),
+        })
+    );
+
+    // Ternary safety: `:` after a NON-proctype name stays a conditional else-branch.
+    assert!(matches!(
+        parse_expr("(a -> b : c)").unwrap(),
+        Expr::Cond(_, _, _)
+    ));
+}
+
 // ---- symbol-table classification & typed messages ----
 #[test]
 fn typed_message_send_and_recv() {

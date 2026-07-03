@@ -80,7 +80,7 @@ pub fn emit_tables(
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
-    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger, facts.u_sync);
+    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger, facts.dataflow, facts.u_sync);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
@@ -131,9 +131,10 @@ pub fn emit_tables(
     b.tb.extend_from_slice(b"\t}\n\n");
     ntimes(&mut b.tt, 0, 1, TAIL);
 
-    // The `provided()` enabler at the pan.t tail (pangen1.c:289-308 + put_pinit
-    // 1156-1166) — only when the model has a `provided` clause (i.e. merger=0).
-    if !merge.merger {
+    // The `provided()` enabler at the pan.t tail (pangen1.c:289 `if (has_provided)`):
+    // gated on an actual `provided` clause, NOT merely `merger==0` — a remote-var ref
+    // also forces `merger=0` (main.c:1450) but must not emit this function.
+    if facts.has_provided {
         emit_provided(b, &g, syms, &meta, tst_only);
     }
     Some(final_uniq)
@@ -255,6 +256,8 @@ fn expr_supported(e: &Expr) -> bool {
         // decomposition pass — keep it gated as a safety net.
         Expr::RemotePc { index, .. } => index.as_deref().is_none_or(expr_supported),
         Expr::RemoteLabelNum { .. } => true,
+        // Remote var ref `proc[i]:var` (8.E13): its pid index must be renderable.
+        Expr::RemoteVar { index, .. } => index.as_deref().is_none_or(expr_supported),
         // Channel poll `ch?[args]` / `ch??[args]` (8.E11), C's `'R'` node: the channel
         // ref and every match arg must be renderable (var stores, const/eval matches).
         Expr::Recv { chan, args, .. } => {
@@ -2002,6 +2005,51 @@ mod tests {
         assert!(
             !bb.contains("unrecv(now.c"),
             "poll-stmt undo must not unrecv:\n{bb}"
+        );
+    }
+
+    // 8.E13: remote variable reference `proc[i]:var` (C's `'p'` node, main.c:1444),
+    // verified byte-for-byte against the frozen C oracle on this model. Executable via
+    // putremote (`((int)((P0 *)Pptr(BASE+i))->x)`, always cast); the assert *source-text*
+    // arg is the terse form `P[i].x` (putremote's `if (terse)` branch); the settr comment
+    // is `proc[i].x` (dot). A remote-var ref forces merger=0 (so pan.t carries the
+    // `tr_2_src` PEG map) and dataflow=0, but does NOT emit the `provided()` function
+    // (that is gated on an actual `provided` clause).
+    #[test]
+    fn remote_var_ref_renders_like_oracle() {
+        let src = "int g;\n\
+                   active [2] proctype P() { int x; x = 1 }\n\
+                   active proctype Q() { g = P[0]:x; assert(P[1]:x == 0) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        let t = String::from_utf8(pan.pan_t).unwrap();
+        // executable read via putremote (always cast).
+        assert!(
+            m.contains("g = ((int)((P0 *)Pptr(BASE+0))->x);"),
+            "remote-var executable:\n{m}"
+        );
+        // assert's executable arg + TERSE source-text arg (`P[1].x`), not the exec form.
+        assert!(
+            m.contains(
+                "spin_assert((((int)((P0 *)Pptr(BASE+1))->x)==0), \"(P[1].x==0)\", II, tt, t);"
+            ),
+            "remote-var assert terse arg:\n{m}"
+        );
+        // settr comment: the dot source form.
+        assert!(
+            t.contains("\"g = P[0].x\""),
+            "remote-var settr comment:\n{t}"
+        );
+        // merger=0 -> the PEG source map is present.
+        assert!(
+            t.contains("tr_2_src("),
+            "remote-var forces merger=0 (tr_2_src):\n{t}"
+        );
+        // ...but no `provided()` function (no `provided` clause in this model).
+        assert!(
+            !t.contains("provided(int II"),
+            "remote-var must NOT emit provided():\n{t}"
         );
     }
 

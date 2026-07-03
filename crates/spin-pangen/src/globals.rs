@@ -352,7 +352,8 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
         | Expr::Timeout
         | Expr::Nonprogress
         | Expr::RemotePc { .. }
-        | Expr::RemoteLabelNum { .. } => true,
+        | Expr::RemoteLabelNum { .. }
+        | Expr::RemoteVar { .. } => true,
         // CONST/mtype -> 0; channel ops / the undecomposed remote ref are gated out.
         _ => false,
     }
@@ -474,7 +475,9 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
                 reads_recvarg(syms, ctx, a, reads);
             }
         }
-        Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
+        Expr::RemoteLabel { index, .. }
+        | Expr::RemotePc { index, .. }
+        | Expr::RemoteVar { index, .. } => {
             if let Some(ix) = index {
                 reads_expr(syms, ctx, ix, reads);
             }

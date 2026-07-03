@@ -111,6 +111,20 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle) {
         Expr::RemoteLabelNum { label, .. } => {
             b.extend_from_slice(label.as_bytes());
         }
+        // Remote variable ref terse form (`putremote` terse, pangen2.c:3465):
+        // `proc[index].var` — the non-`ltl_mode` dot form used by every settr `"txt"`,
+        // `//STATE`, and assert-source rendering (the `ltl_mode` `:` form would only
+        // appear in a gen.txt LTL echo, which no corpus model exercises).
+        Expr::RemoteVar { proc, index, var } => {
+            b.extend_from_slice(proc.as_bytes());
+            if let Some(i) = index {
+                b.push(b'[');
+                comwork_styled(b, i, style);
+                b.push(b']');
+            }
+            b.push(b'.');
+            b.extend_from_slice(var.as_bytes());
+        }
         Expr::Len(v) => {
             b.extend_from_slice(b"len(");
             put_varref(b, v, style);

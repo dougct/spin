@@ -94,7 +94,31 @@ impl ProcMeta {
                 }
             }
         }
+        // `has_xu` (sym.c:352) is set ONLY by `xr`/`xs` — compute it now, before the
+        // XX pass below, so a claim-only poll does not spuriously turn it on.
         let has_xu = !chan_xu.is_empty();
+        // XX (main.c:1386): a channel-status op or receive-poll INSIDE A NEVER CLAIM makes
+        // that channel non-exclusive (`sym->xu |= XX`), overriding any xr/xs in has_global.
+        // This does not affect `has_xu`. (No corpus model has xr/xs + a claim poll of the
+        // same channel, so this is faithfulness-only; verified vs ./Src/spin -a.)
+        for u in &prog.0 {
+            if let Unit::Never(nv) = u {
+                crate::walk::seq_visit(&nv.body, &mut |e| {
+                    let chan = match e {
+                        Expr::Len(v) | Expr::Probe(_, v) => Some(v),
+                        Expr::Recv { chan, .. } => Some(chan),
+                        _ => None,
+                    };
+                    if let Some(v) = chan {
+                        if let Some(sym) = syms.lookup(Some(&nv.name), &v.name) {
+                            *chan_xu
+                                .entry((sym.context.clone(), sym.name.clone()))
+                                .or_insert(0) |= XX;
+                        }
+                    }
+                });
+            }
+        }
         let hidden = hidden_globals(prog, syms);
         // `labtab` (main.c) flattened to (proctype, label) -> target seqno, from the
         // per-proctype label maps `spin_flow` records.
@@ -883,6 +907,49 @@ mod tests {
             has_global_expr(&sg, Some("R"), &mg, &gpoll),
             "poll global-arg global despite xr+xs"
         );
+    }
+
+    // Review fix #1 (codex): a channel-status op / poll INSIDE A NEVER CLAIM sets XX on
+    // the channel (main.c:1386), overriding xr/xs — so an `xs` channel's `empty()` becomes
+    // global. XX must NOT flip `has_xu` (that is xr/xs-only, sym.c:352).
+    #[test]
+    fn claim_poll_sets_xx_overriding_xs() {
+        let src = "chan c = [1] of {byte};\nactive proctype P() { xs c; empty(c) }\nltl f { [] (len(c) < 2) }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        // ProcMeta must be built from the LOWERED program so the never claim exists.
+        let lowered = crate::remote::decompose(crate::claims::lower_ltl(&prog));
+        let syms = spin_sym::build(&lowered);
+        let g = spin_flow::build(&lowered);
+        let m = ProcMeta::build(&lowered, &g, &syms);
+        assert_eq!(
+            m.chan_xu(&syms, Some("P"), "c"),
+            XS | XX,
+            "xs + claim-poll -> XS|XX"
+        );
+        // empty(c) on an xs channel is normally local, but XX makes it global.
+        assert!(
+            has_global_expr(
+                &syms,
+                Some("P"),
+                &m,
+                &Expr::Probe(spin_ast::ProbeKind::Empty, VarRef::scalar("c"))
+            ),
+            "xs+XX empty is global"
+        );
+        // has_xu stays FALSE (no xr/xs? — there IS xs here, so true). Assert the XX-only
+        // discrimination via a claim-poll-only model (no xr/xs).
+        let src2 = "chan c = [1] of {byte};\nactive proctype P() { empty(c) }\nltl f { [] (len(c) < 2) }\n";
+        let prog2 = spin_parser::parse_program(src2).expect("parse");
+        let lowered2 = crate::remote::decompose(crate::claims::lower_ltl(&prog2));
+        let syms2 = spin_sym::build(&lowered2);
+        let g2 = spin_flow::build(&lowered2);
+        let m2 = ProcMeta::build(&lowered2, &g2, &syms2);
+        assert_eq!(
+            m2.chan_xu(&syms2, Some("P"), "c"),
+            XX,
+            "claim-poll-only -> XX"
+        );
+        assert!(!m2.has_xu(), "XX alone does not set has_xu (xr/xs-only)");
     }
 
     // `int x = 5` (const) -> has_ini = 2 (safe); `int y = g` (global) -> has_ini = 1

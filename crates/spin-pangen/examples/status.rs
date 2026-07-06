@@ -4,8 +4,7 @@ use std::path::Path;
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_else(|| "pan.c".into());
     let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-    let manifest =
-        std::fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap();
+    let manifest = std::fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap();
     let gdir = format!("{root}/tests/golden");
     let mut ok = 0;
     let mut fail: Vec<String> = vec![];

@@ -128,11 +128,17 @@ pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32) {
         }
         write!(b, " (short) Air{i}").unwrap();
     }
-    write!(b, ", (short) Air{nr_rdy}").unwrap(); // np_
+    // np_ is the last regular proctype entry.
+    write!(b, ", (short) Air{nr_rdy}").unwrap();
     // Multi-claim aggregate: the extra `Air{nrRdy+1}` claim state-struct entry,
     // guarded by `#ifndef NOCLAIM` (pangen1.c:104-108).
     if nclaims > 1 {
-        write!(b, "\n#ifndef NOCLAIM\n\t, (short) Air{}\n#endif\n\t", nr_rdy + 1).unwrap();
+        write!(
+            b,
+            "\n#ifndef NOCLAIM\n\t, (short) Air{}\n#endif\n\t",
+            nr_rdy + 1
+        )
+        .unwrap();
     }
     b.extend_from_slice(b" };\n");
 

@@ -1016,6 +1016,16 @@ impl Builder {
         }
         // `make_atomic`: the last body element ends the atomic chain — clear
         // ATOM, set L_ATOM (atomicity boundary).
+        //
+        // BOUNDED GAP (codex review): C `walk_atomic` converts a NESTED `atomic`/
+        // `d_step` wrapper inside another atomic to NON_ATOMIC (flow.c:1103), and
+        // `make_atomic` re-descends when `s->last` is itself a wrapper (flow.c:840)
+        // so the true inner last step is the boundary. Here a nested wrapper keeps
+        // its own ATOMIC/NON_ATOMIC kind and only the immediate `last` is repaired,
+        // so `atomic { atomic { … } }` emits the inner as ATOMIC (atom 2) where C
+        // emits "sub-sequence" (atom 0). No corpus model nests atomic-in-atomic; a
+        // faithful fix belongs with the deferred scan_seq goto-escape (same atomic-
+        // flow pass), and touches shared spin-flow so it needs a sim re-verify.
         if bits & ATOM != 0 {
             if let Some(last) = body_seq.last {
                 self.g.els[last].status &= !ATOM;

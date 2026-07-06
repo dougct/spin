@@ -221,6 +221,10 @@ fn patch_atomic(g: &mut FlowGraph) {
         if fstatus & (ATOM | L_ATOM) == 0 {
             continue; // goto not inside an atomic chain
         }
+        // (C also calls `cross_dsteps(f, g)` here, flow.c:87 — a fatal `jump into
+        // d_step sequence` when a goto crosses a d_step boundary. That is an
+        // invalid-input diagnostic, not a byte-for-byte concern; no corpus model has
+        // such a jump, so it is not ported — codex review MINOR.)
         let gstatus = g.els[target].status;
         // goto atomic, target not atomic -> the goto ends the chain (L_ATOM boundary).
         if gstatus & (ATOM | L_ATOM) == 0 {

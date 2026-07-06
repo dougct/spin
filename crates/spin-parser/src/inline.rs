@@ -156,12 +156,20 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTa
             expand_stmt(escape, defs, mtypes, depth);
         }
         Stmt::Label {
-            body: Some(inner), ..
+            body: Some(inner),
+            body_line,
+            ..
         } => {
-            // A labelled inline call expands in place (the label keeps its own
-            // line); the block replaces the call so the label still targets it.
+            // A labelled inline call (`L: name(...)`) expands to `L: { body }`. C
+            // splices the inline text, so the block's opening `{` keeps the inline
+            // DEFINITION's line — the label targets that wrapper element, which is
+            // therefore at the inline's start line, not the call site (diskhead's
+            // `progress_N: Serve_client(N)` wrappers are all line 14, the inline's
+            // `{`). Rewrite the label's `body_line` to the inline start so the flow
+            // wrapper element is numbered there.
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
                 if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth) {
+                    *body_line = defs[name].start_line;
                     **inner = block;
                     return;
                 }

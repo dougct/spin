@@ -21,10 +21,17 @@ use std::path::Path;
 // genaddqueue/genunio/c_chandump per-queue bodies, spit_recvs (pure rendezvous),
 // dumpclaims (xr/xs), and bare-chan-array inits. Closes the single-claim channel
 // models (abp, p10x, eratosthenes, calculator, snoopy, sort, leader0, ...).
-// Remaining misses need multi_init (multi-claim: leader/pftp/train), struct-field
-// channels, for/select (Stage F), trace (leader_trace), a malformed-formula quirk
-// (patterns), and a few src-map/deadvar-mtype edges (diskhead/p123/dtp/p319).
-const FLOOR_PAN_C: usize = 62;
+// 62->63: mtype constants register in all_names at their `mtype = {…}` source
+// position (spin-sym), so c_globals lists them interleaved with the surrounding
+// globals (not sorted ahead). Closes p319 (globals declared before its mtype).
+// 63->68: multi_init (multi-claim aggregate P{nrRdy+1} "claim select" case +
+// `#ifndef NOCLAIM` Air[] entry) closes leader/leader_pre/pftp; the labtab-order
+// (post-order) label fix closes train (visstate) and p347.pftp.ses5 (progstate).
+// Remaining misses need struct-field channels (App.F.pftp/p337.pftp.ses/dtp/pftp),
+// for/select (Stage F: for_example/for_select_example), trace (leader_trace),
+// LTL struct-array global init (ltl_gen), a malformed-formula quirk (patterns), and
+// a couple of src-map edges (p123/diskhead).
+const FLOOR_PAN_C: usize = 68;
 // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
 // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
 // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).

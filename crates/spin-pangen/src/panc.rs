@@ -111,7 +111,7 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
 /// `Air[]` is indexed by proctype number `0..=nrRdy` (np_ last). `procname[]`/`Btypes[]`
 /// list the ready procs in declaration order (C's `reverse_names`/`reverse_types`) then
 /// the `:np_:` demon.
-pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph) {
+pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32) {
     let nr_rdy = g.procs.len() as i32;
 
     // gencodetable: no-c_code → a single sentinel entry.
@@ -128,7 +128,13 @@ pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph) {
         }
         write!(b, " (short) Air{i}").unwrap();
     }
-    writeln!(b, ", (short) Air{nr_rdy} }};").unwrap(); // np_
+    write!(b, ", (short) Air{nr_rdy}").unwrap(); // np_
+    // Multi-claim aggregate: the extra `Air{nrRdy+1}` claim state-struct entry,
+    // guarded by `#ifndef NOCLAIM` (pangen1.c:104-108).
+    if nclaims > 1 {
+        write!(b, "\n#ifndef NOCLAIM\n\t, (short) Air{}\n#endif\n\t", nr_rdy + 1).unwrap();
+    }
+    b.extend_from_slice(b" };\n");
 
     // procname[] (reverse_names, declaration order) + `:np_:` + terminator.
     b.extend_from_slice(b"char *procname[] = {\n");

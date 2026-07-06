@@ -145,7 +145,12 @@ fn genaddproc(
 
     // (has_provided emits a `provided()` header to fd_tt here — pathfinder only.)
 
-    // multi_init (nclaims>1) emits the "claim select" case — deferred (multi-claim).
+    // multi_init (nclaims>1, pangen1.c:295-297): the aggregate "claim select" case,
+    // emitted BEFORE np_ and the per-proc cases. The individual claims still get
+    // their own put_pinit cases below.
+    if f.nclaims > 1 {
+        multi_init(tc, g, nr_rdy, f.nclaims);
+    }
 
     // The init switch body: np_ (tc_predef_np) first, then each ready proc in
     // reverse-declaration order (`for p in ready`), then closed by `R6`.
@@ -157,6 +162,48 @@ fn genaddproc(
     ntimes(tc, npars, npars + 1, R6); // i == Npars
     ntimes(tc, 1, nr_rdy + 1, R5); // +1 for np_ (separate == 0)
     ntimes(tc, 0, 1, R8A);
+}
+
+/// `multi_init` (pangen1.c:1075-1114) — the multi-claim (`nclaims>1`) aggregate
+/// "claim select" case in the `Addproc` switch. It seeds the aggregate P-struct
+/// (`P{nrRdy+1}`) `c_cur[]`/`spin_c_typ[]` arrays from every ready claim (in `ready`
+/// order = descending `tn`), records the default initial claim (the FIRST claim in
+/// the model = LAST in `ready`, when `--nrc==0`), and dispatches `select_claim`.
+fn multi_init(b: &mut Vec<u8>, g: &FlowGraph, nr_rdy: i32, nclaims: i32) {
+    let i = nr_rdy + 1; // the aggregate claim's tn
+    b.extend_from_slice(b"#ifndef NOCLAIM\n");
+    writeln!(b, "\tcase {i}:\t/* claim select */").unwrap();
+    // `ready` = g.procs reversed; `j` is the ready-list index (C increments it for
+    // EVERY ready proc, acting only on claims — claims sit at the front of `ready`).
+    let mut nrc = nclaims;
+    for (j, (tn, p)) in g.procs.iter().enumerate().rev().enumerate() {
+        if p.kind != ProcKind::Never {
+            continue;
+        }
+        let tn = tn as i32;
+        let ini = proc_ini(g, p.body);
+        let name = &p.name;
+        writeln!(b, "\t\tspin_c_typ[{j}] = {tn}; /* {name} */").unwrap();
+        writeln!(b, "\t\t((P{i} *)pptr(h))->c_cur[{j}] = {ini};").unwrap();
+        writeln!(b, "\t\treached{tn}[{ini}]=1;").unwrap();
+        nrc -= 1;
+        if nrc == 0 {
+            // the default initial claim = first in the model (last in `ready`)
+            writeln!(b, "\t\t((P{i} *)pptr(h))->_t = {tn};").unwrap();
+            writeln!(b, "\t\t((P{i} *)pptr(h))->_p = {ini};").unwrap();
+            writeln!(b, "\t\t((P{i} *)pptr(h))->_n = {j}; /* {name} */").unwrap();
+            writeln!(b, "\t\tsrc_claim = src_ln{tn};").unwrap();
+            b.extend_from_slice(b"#ifndef BFS\n");
+            b.extend_from_slice(b"\t\tif (whichclaim == -1 && claimname == NULL)\n");
+            writeln!(b, "\t\t\tprintf(\"pan: ltl formula {name}\\n\");").unwrap();
+            b.extend_from_slice(b"#endif\n");
+        }
+    }
+    b.extend_from_slice(b"\t\tif (whichclaim != -1)\n");
+    b.extend_from_slice(b"\t\t{\tselect_claim(whichclaim);\n");
+    b.extend_from_slice(b"\t\t}\n");
+    b.extend_from_slice(b"\t\tbreak;\n\n");
+    b.extend_from_slice(b"#endif\n");
 }
 
 /// `tc_predef_np` (pangen1.c:1049-1073) — the `fd_tc` np_ init-switch case. The
@@ -1423,10 +1470,17 @@ fn collect_label_names(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
     fn stmt(s: &Stmt, out: &mut Vec<String>) {
         match s {
             Stmt::Label { name, body, .. } => {
-                out.push(name.clone());
+                // Post-order: C `set_lab`s a label ON a compound (`L: if…fi`) only
+                // AFTER the compound's inner sequences are flow-built (their own
+                // `set_lab`s already done). So a label enclosed by this one is
+                // interned first (flow.c colons/add_seq). labtab is the reverse of
+                // this order, so the enclosing label ends up ahead of its inner
+                // labels — which `proc_labels_labtab_order` needs for visstate /
+                // accept/progress/end emission order.
                 if let Some(inner) = body {
                     stmt(inner, out);
                 }
+                out.push(name.clone());
             }
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
                 opts.iter().for_each(|o| collect_label_names(o, out))

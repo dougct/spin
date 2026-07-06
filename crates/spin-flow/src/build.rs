@@ -1023,9 +1023,10 @@ impl Builder {
         // so the true inner last step is the boundary. Here a nested wrapper keeps
         // its own ATOMIC/NON_ATOMIC kind and only the immediate `last` is repaired,
         // so `atomic { atomic { … } }` emits the inner as ATOMIC (atom 2) where C
-        // emits "sub-sequence" (atom 0). No corpus model nests atomic-in-atomic; a
-        // faithful fix (a recursive `make_atomic`/`walk_atomic` port) touches shared
-        // spin-flow so it would need a sim re-verify.
+        // emits "sub-sequence" (atom 0) — a confirmed valid-model `pan.t` byte diff
+        // (flagged by both the patch_atomic and scan_seq codex reviews). No corpus model
+        // nests atomic-in-atomic; a faithful fix (a recursive `make_atomic`/`walk_atomic`
+        // port) touches shared spin-flow so it would need a sim re-verify.
         if bits & ATOM != 0 {
             if let Some(last) = body_seq.last {
                 self.g.els[last].status &= !ATOM;

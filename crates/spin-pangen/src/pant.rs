@@ -887,8 +887,16 @@ impl Walk<'_> {
     /// `find_target` (pangen2.c:2140): follow GOTO/BREAK chains to the real element a
     /// jump lands on. GOTO → its direct label target (C's `get_lab`), recurse. BREAK
     /// (the loop break-target element, C's `BREAK` ntyp) → `find_target(huntele(nxt))`.
-    /// Anything else (leaf/branch/atomic/`.`) is the landing element. `depth` bounds C's
-    /// `t_cyc > 32` "cycle of goto jumps" fatal (a malformed input, not ported as fatal).
+    /// Anything else (leaf/branch/atomic/`.`) is the landing element.
+    ///
+    /// `depth > 32` mirrors C's `t_cyc > 32` guard (`target()` resets `t_cyc`), which C
+    /// fatals as "cycle of goto jumps" — reached only by a cyclic/absurdly-deep goto
+    /// chain (e.g. `goto A; A: goto A`, which C also rejects upstream with "infinite goto
+    /// loop"). That is an invalid-input diagnostic on a model C refuses to generate at
+    /// all, so — like the `cross_dsteps` "jump into d_step" fatal (see [`patch_atomic`])
+    /// — it is NOT ported as a fatal; returning `None` makes the escape check treat the
+    /// goto as non-firing (codex review MAJOR, zero-corpus). Every valid model resolves
+    /// well under 32, so this never affects real output.
     fn find_target(&self, e: ElId, depth: u32) -> Option<ElId> {
         if depth > 32 {
             return None;

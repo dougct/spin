@@ -35,10 +35,22 @@
 //! rendezvous models match pan.t/pan.b/pan.m; only models with other unported
 //! features (remote refs, mtype-const-by-value, …) still emit-but-diverge on pan.m.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use spin_ast::{Expr, Program, RecvArg, Stmt, VarRef};
 use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId, SeqKind, ATOM, D_ATOM, L_ATOM};
+
+/// `RATHERSMALL` (spin.h:253): the status bit `find_min` (guided.c:79) sets on every
+/// reachable element while it computes each proctype's `minseq` (`#define minseq%d`,
+/// pangen2.c:999). That header emission runs *before* the transition-table walk, so by
+/// the time `scan_seq` prints its mark-down every element in the proc already carries it.
+const RATHERSMALL: u32 = 512;
+/// `CHECK3` (spin.h:232): the "atomic jump check" bit `seq_has_el` (pangen2.c:2190) ORs
+/// onto each element it walks (persisting, never cleared) as it probes whether a `goto`'s
+/// target is internal to the atomic. A `goto` that escapes has been walked (so tagged)
+/// by the time its failing `seq_has_el` returns and the mark-down prints.
+const CHECK3: u32 = 256;
 use spin_sym::{SymbolTable, CHAN, STRUCT};
 
 use crate::emit::{ntimes, Buffers};
@@ -106,6 +118,7 @@ pub fn emit_tables(
         iglob_forced: std::collections::HashSet::new(),
         dstep: crate::dstep::Dstep::new(&g),
         srcmap: crate::srcmap::SrcMap::default(),
+        check3: RefCell::new(std::collections::HashSet::new()),
     };
 
     // C iterates the `ready` list (reverse declaration order); g.procs is in
@@ -436,6 +449,14 @@ struct Walk<'a> {
     /// current proctype's state→line/file records (`putsrc`) and reached pre-marks
     /// (`putskip`), flushed by `dump` after each `putproc`.
     srcmap: crate::srcmap::SrcMap,
+    /// `seq_has_el`'s persistent `CHECK3` set (pangen2.c:2190). C never clears it, so a
+    /// `goto`-escape probe that ran earlier suppresses re-descending into an element's
+    /// branch sub-options on a later probe. It is set *only* during `gensrc` (never in
+    /// `ana_src` — `ana_seq` recurses atomics but does not call `has_global`/`scan_seq`),
+    /// so the walk order (procs in `ready` order, `put_seq` recursion) reproduces C's
+    /// accumulation exactly. `RefCell` so the `&self` `scan_seq`/`seq_has_el` can mutate it
+    /// while the wrapper element (`&self.g`) is still borrowed.
+    check3: RefCell<std::collections::HashSet<ElId>>,
 }
 
 impl Walk<'_> {
@@ -643,7 +664,7 @@ impl Walk<'_> {
         // mark_seq: an ATOMIC (or d_step) containing a global reference marks every
         // inner element I_GLOB, so the head `g` flag is 1 and the inner statements are
         // forced global. NON_ATOMIC is never marked (pangen2.c:1199).
-        let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, body);
+        let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, &mut b.tt, body);
         // CHECK2 propagation (pangen2.c:1260-1262): if the wrapper element itself, or its
         // `huntstart` child, is a remotely-referenced (CHECK2) state, C sets `s->frst`
         // I_GLOB (so the head + the first inner element are global). A CHECK2 on a deeper
@@ -721,7 +742,9 @@ impl Walk<'_> {
             .map(|n| self.g.el(crate::fsm::huntele(self.g, n, estatus, -1)).seqno)
             .unwrap_or(0);
         // mark_seq applies to a d_step that references a global -> head I_GLOB.
-        let iglob = self.scan_seq(ctx, body) as i32;
+        // (No mark-down can be emitted here: every element of a d_step body carries
+        // `D_ATOM`, so `scan_seq`'s goto-escape check — gated on `!D_ATOM` — never fires.)
+        let iglob = self.scan_seq(ctx, &mut b.tt, body) as i32;
         let (tpe0, tpe1) = self.typ_seq(ctx, body);
         let weight = self
             .g
@@ -790,38 +813,66 @@ impl Walk<'_> {
         }
     }
 
-    /// `scan_seq` (pangen2.c:2198): does any element in the sequence (recursively,
-    /// through nested blocks and branch options) reference a global? A leaf's
-    /// `has_global` catches direct refs, `CHECK2` catches a remotely-referenced label,
-    /// and nested `Seq`/`Branch`/`Unless` recurse via their child sequences.
+    /// `scan_seq` (pangen2.c:2198): should this atomic/d_step body be treated as
+    /// globally-referencing (so `mark_seq` forces every inner element `I_GLOB`)? Three
+    /// triggers, checked per element in flow order, first-wins:
+    /// 1. `f->status & CHECK2 || has_global(f->n)` — a remotely-referenced label or a
+    ///    direct global reference (returns true, no mark-down).
+    /// 2. **the `goto`-escape rule** (pangen2.c:2207-2224): a `goto` (not in a `d_step`
+    ///    — can't jump out of one) whose [`find_target`] chain lands on an element that
+    ///    is NOT [`seq_has_el`]-internal to this body escapes the atomic. C assumes the
+    ///    worst case (the jump may reach a global-touching atomic), marks the body
+    ///    global, and prints `/* mark-down line N status S = D */` to `fd_tt` — emitted
+    ///    right before the wrapper's head `settr`. This closes dtp/cambridge.
+    /// 3. a nested branch option (or block/atomic body) recurses via [`child_seqs`].
     ///
-    /// **Deferred: the `goto`-escape rule** (`pangen2.c:2207-2224`). C also treats an
-    /// atomic as global (and prints `/* mark-down line N status S=D */`) when a `goto`
-    /// jumps *out* of it (`!seq_has_el(s, target(f))`). The atom-field side of that
-    /// (an escaping goto becomes `L_ATOM`) IS now handled by [`patch_atomic`], which
-    /// closes App.F.pftp. But the mark-down/I_GLOB half (dtp, cambridge) is subtler
-    /// than the `seq_has_el` source reads: a flat port OVER-fires (14 mark-downs vs
-    /// C's 9 on dtp) on gotos that bridge into another atomic or whose `target()`
-    /// (C follows GOTO/BREAK *chains*, pangen2.c find_target — my `Goto.target` is
-    /// the direct label) lands back inside. It also over-counts because C's `s` in
-    /// `seq_has_el` is the current *sub*, interacting with `s->extent`. Emitting it
-    /// wrong regresses cambridge, so the goto-escape mark-down stays deferred to a
-    /// dedicated pass that models `find_target` chains + the exact scan boundary; the
-    /// status integer 772 = L_ATOM|CHECK3(256)|512 (find_min) is deterministic once
-    /// the *which-goto* question is right.
-    fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
+    /// The escape decision hinges on [`seq_has_el`] walking the raw `nxt` chain (which
+    /// `loose_ends` extends past the atomic into the proc continuation) — so a *forward*
+    /// jump is internal, a *backward* jump escapes. `find_target` follows GOTO/BREAK
+    /// chains (the earlier flat direct-label port over-fired 14 vs C's 9). The printed
+    /// status is `f->status | RATHERSMALL | CHECK3` = `L_ATOM`(4, from [`patch_atomic`])
+    /// | 512 (find_min) | 256 (seq_has_el) = 772 for a plain escaping goto.
+    fn scan_seq(&self, ctx: &PutCtx, tt: &mut Vec<u8>, seq: SeqId) -> bool {
         let s = self.g.seq(seq);
         let last = s.last;
+        let seq_frst = s.frst;
         let mut cur = s.frst;
         while let Some(eid) = cur {
             let e = self.g.el(eid);
-            // `f->status & CHECK2 || has_global(f->n)` (pangen2.c:2203): a remotely-
-            // referenced label inside the atomic also makes it global.
+            // (1) `f->status & CHECK2 || has_global(f->n)` (pangen2.c:2204-2206).
             if self.check2.contains(&eid) || ctx.has_global(&e.node) {
                 return true;
             }
+            // (2) `f->n->ntyp == GOTO && !(f->status & D_ATOM)` (pangen2.c:2207-2208):
+            // an escaping goto marks the body global. A `break` statement is a GOTO in C
+            // too (spin.y:625 `BREAK -> nn(ZN, GOTO, ...)`), so [`ElNode::Goto`] covering
+            // both matches — its target is the innermost loop's break element.
+            if matches!(e.node, ElNode::Goto { .. }) && (e.status & D_ATOM) == 0 {
+                let g = self.find_target(eid, 0);
+                // `g && !seq_has_el(s, g)` (pangen2.c:2215): target not internal → escape.
+                let internal = g
+                    .zip(seq_frst)
+                    .is_some_and(|(g, frst)| self.seq_has_el(frst, g));
+                if g.is_some() && !internal {
+                    // The failing `seq_has_el` above tagged this goto CHECK3; `find_min`
+                    // tagged it RATHERSMALL; `patch_atomic` set its L_ATOM. `f->status &
+                    // D_ATOM` is 0 here (guarded above), so the `= D` field prints 0.
+                    let status = e.status | RATHERSMALL | CHECK3;
+                    tt.extend_from_slice(
+                        format!(
+                            "\t/* mark-down line {} status {} = {} */\n",
+                            e.line,
+                            status,
+                            status & D_ATOM
+                        )
+                        .as_bytes(),
+                    );
+                    return true;
+                }
+            }
+            // (3) recurse branch options / nested block+atomic bodies (pangen2.c:2225).
             for sub in child_seqs(&e.node) {
-                if self.scan_seq(ctx, sub) {
+                if self.scan_seq(ctx, tt, sub) {
                     return true;
                 }
             }
@@ -829,6 +880,57 @@ impl Walk<'_> {
                 break;
             }
             cur = e.nxt;
+        }
+        false
+    }
+
+    /// `find_target` (pangen2.c:2140): follow GOTO/BREAK chains to the real element a
+    /// jump lands on. GOTO → its direct label target (C's `get_lab`), recurse. BREAK
+    /// (the loop break-target element, C's `BREAK` ntyp) → `find_target(huntele(nxt))`.
+    /// Anything else (leaf/branch/atomic/`.`) is the landing element. `depth` bounds C's
+    /// `t_cyc > 32` "cycle of goto jumps" fatal (a malformed input, not ported as fatal).
+    fn find_target(&self, e: ElId, depth: u32) -> Option<ElId> {
+        if depth > 32 {
+            return None;
+        }
+        match &self.g.el(e).node {
+            ElNode::Goto { target, .. } => target.and_then(|t| self.find_target(t, depth + 1)),
+            ElNode::Break => match self.g.el(e).nxt {
+                Some(n) => {
+                    let h = crate::fsm::huntele(self.g, n, self.g.el(e).status, -1);
+                    self.find_target(h, depth + 1)
+                }
+                None => Some(e),
+            },
+            _ => Some(e),
+        }
+    }
+
+    /// `seq_has_el` (pangen2.c:2178): is `target` reachable from `frst` by following the
+    /// raw `nxt` chain (which — post-`loose_ends`/`ana_seq` — runs through the wrapper's
+    /// `last` into the proc continuation) and descending into branch/`unless` sub-options
+    /// ([`sub_seqs`], C's `f->sub`)? It does NOT descend into nested atomic/d_step bodies
+    /// (those are not `f->sub`) and does NOT stop at `s->last`. The persistent `CHECK3`
+    /// set gates re-descending a sub already probed, breaking `do`-loop `nxt` cycles.
+    fn seq_has_el(&self, frst: ElId, target: ElId) -> bool {
+        let mut cur = Some(frst);
+        while let Some(f) = cur {
+            if f == target {
+                return true;
+            }
+            // `if (f->status & CHECK3) continue;` — skip the sub-recursion (but keep
+            // walking `nxt`), then `f->status |= CHECK3`.
+            if !self.check3.borrow().contains(&f) {
+                self.check3.borrow_mut().insert(f);
+                for sub in sub_seqs(&self.g.el(f).node) {
+                    if let Some(sf) = self.g.seq(sub).frst {
+                        if self.seq_has_el(sf, target) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            cur = self.g.el(f).nxt;
         }
         false
     }
@@ -1252,6 +1354,19 @@ fn child_seqs(node: &ElNode) -> Vec<SeqId> {
         ElNode::Branch { options, .. } => options.clone(),
         ElNode::Unless { normal, escape } => vec![*normal, *escape],
         ElNode::Seq { body, .. } => vec![*body],
+        _ => Vec::new(),
+    }
+}
+
+/// C's `f->sub` (`e->sub` set only in `if_seq`/`unless_seq`, flow.c:441/519) — branch
+/// options and `unless` operands, but NOT atomic/d_step/block bodies (those hang off
+/// `f->n->sl`, never `f->sub`). This is the recursion `seq_has_el` uses (pangen2.c:2191):
+/// it steps over a nested atomic wrapper via its `nxt` (the continuation), never peering
+/// inside it — so a `goto` into a *different* atomic is correctly seen as an escape.
+fn sub_seqs(node: &ElNode) -> Vec<SeqId> {
+    match node {
+        ElNode::Branch { options, .. } => options.clone(),
+        ElNode::Unless { normal, escape } => vec![*normal, *escape],
         _ => Vec::new(),
     }
 }

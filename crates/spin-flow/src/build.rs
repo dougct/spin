@@ -1024,8 +1024,8 @@ impl Builder {
         // its own ATOMIC/NON_ATOMIC kind and only the immediate `last` is repaired,
         // so `atomic { atomic { … } }` emits the inner as ATOMIC (atom 2) where C
         // emits "sub-sequence" (atom 0). No corpus model nests atomic-in-atomic; a
-        // faithful fix belongs with the deferred scan_seq goto-escape (same atomic-
-        // flow pass), and touches shared spin-flow so it needs a sim re-verify.
+        // faithful fix (a recursive `make_atomic`/`walk_atomic` port) touches shared
+        // spin-flow so it would need a sim re-verify.
         if bits & ATOM != 0 {
             if let Some(last) = body_seq.last {
                 self.g.els[last].status &= !ATOM;

@@ -44,6 +44,14 @@ impl MtypeTable {
     /// `setmtype`'s value assignment. A member name already present is skipped, so
     /// no duplicate value slot is created — C shares the first occurrence's Symbol
     /// (`sym.c:436-444`), so `name_of` must never map two values to one name (B4).
+    ///
+    /// KNOWN DEVIATION (erroneous-input only): C keeps a list *node* per source
+    /// occurrence (`spin.y` `nlst`), so a duplicated name (`mtype = {a, b, a}`)
+    /// yields an extra `printm` case for the dup — while C also emits a non-fatal
+    /// "name appears twice" diagnostic. Here the dup is dropped from the list, so
+    /// such a (malformed) model's `printm` would omit that case. No corpus model
+    /// declares a duplicate mtype name; keeping list nodes would complicate the
+    /// value/position numbering for well-formed lists, so this is left as-is.
     pub fn add(&mut self, name: Option<&str>, members: &[String]) {
         let list_name = name.unwrap_or(Self::UNNAMED);
         let list = match self.lists.iter_mut().find(|l| l.name == list_name) {

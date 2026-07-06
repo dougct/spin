@@ -104,8 +104,15 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, Stage G + 8.E17 + special-label-goto — pan.c 62→73/78).**
-Corpus **pan.c 73/78**, pan.h 73, pan.t 70, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
+**CURRENT (2026-07-06, + patch_atomic — pan.c 73/78, pan.t 71/78).**
+Corpus **pan.c 73/78**, pan.h 73, **pan.t 71**, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
+`patch_atomic` (pangen2.c:2091 — a goto exiting an atomic becomes the L_ATOM boundary;
+leaf mark reads &ATOM=0, merge "last step wins" reads &(ATOM|L_ATOM)=4) closed
+**App.F.pftp** fully. The scan_seq goto-ESCAPE half (I_GLOB + mark-down, dtp/cambridge)
+is deferred — a flat port over-fires; it needs C's find_target chain-following + the
+exact seq_has_el scan boundary.
+
+**Earlier this session (pan.c 62→73):**
 8.E17 (trace/notrace) closed leader_trace (all 5 files, 2 review findings + 3 more
 addressed). The `add_el` special-label-goto skip (accept/end/progress label on a
 `goto` → preceding `(1)` skip that marks a real state, flow.c:559) closed p337.pftp.ses

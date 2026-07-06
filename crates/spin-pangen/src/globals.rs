@@ -454,6 +454,13 @@ pub(crate) fn hidden_globals(prog: &Program, syms: &SymbolTable) -> HashSet<Stri
             Unit::Never(n) => {
                 reads_seq(syms, Some(&n.name), &n.body, &mut reads);
             }
+            // A `trace`/`notrace` monitor is a real `mk_rdy` process whose body C
+            // walks for global reads too, so a global read only by the monitor is
+            // NOT auto-hidden (review MAJOR).
+            Unit::Trace(t) => {
+                let ctx = Some(if t.notrace { ":notrace:" } else { ":trace:" });
+                reads_seq(syms, ctx, &t.body, &mut reads);
+            }
             _ => {}
         }
     }

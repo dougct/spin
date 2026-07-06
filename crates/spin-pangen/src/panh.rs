@@ -242,7 +242,7 @@ fn push_source(b: &mut Vec<u8>, source: &str) {
 /// the declaration index `tn` — matching the Stage-E walker. The np_ pseudo-proctype
 /// is NOT in `ready`, so it gets no `_nstatesN` here (its P-struct is emitted later,
 /// by `genheader`).
-pub fn states(b: &mut Vec<u8>, g: &FlowGraph) {
+pub fn states(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, meta: &crate::globals::ProcMeta) {
     // putproc inventory (pangen2.c:996-1007), reverse declaration order.
     for (tn, p) in g.procs.iter().enumerate().rev() {
         let body = p.body;
@@ -267,7 +267,7 @@ pub fn states(b: &mut Vec<u8>, g: &FlowGraph) {
         // only corpus trace) has none, so it stays `0`.
         if is_event {
             b.extend_from_slice(b"\n#define in_s_scope(x_y3_)\t0");
-            in_s_scope_clauses(b, g, body);
+            in_s_scope_clauses(b, g, syms, meta, tn as i32, &p.name, body);
             writeln!(b, "\n").unwrap();
             writeln!(b, "#define src_event\tsrc_ln{tn}").unwrap();
             writeln!(b, "#define reached_event\treached{tn}").unwrap();
@@ -944,28 +944,31 @@ fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
 }
 
 /// Append the event-trace SEND-scope clauses to `in_s_scope` (pangen2.c:2586):
-/// ` || (x_y3_ == now.<chan>)` per send in the trace body. The corpus's only trace
-/// (`leader_trace`) is a `notrace` with recvs only, so this emits nothing there; a
-/// trace with sends renders each channel as `now.<name>` (`[idx]` for a constant
-/// index — matching putstmnt's global-channel form for the simple cases).
-fn in_s_scope_clauses(b: &mut Vec<u8>, g: &FlowGraph, seq: SeqId) {
+/// ` || (x_y3_ == <chan>)` per send in the trace body. The corpus's only trace
+/// (`leader_trace`) is a `notrace` with recvs only, so this emits nothing there.
+/// The channel is rendered with the same `PutCtx` name machinery the walk uses for
+/// `in_r_scope` (C appends both via `putname` during the same walk) — `now.` prefix,
+/// `Index(((int)…), nel)` for a dynamic index, hidden-global handling, field chains.
+fn in_s_scope_clauses(
+    b: &mut Vec<u8>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    meta: &crate::globals::ProcMeta,
+    tn: i32,
+    ctx_name: &str,
+    seq: SeqId,
+) {
     use spin_ast::Stmt;
+    let mut pc = crate::putstmnt::PutCtx::new(syms, tn, Some(ctx_name), false, false, meta);
     let mut cur = g.seq(seq).frst;
     let last = g.seq(seq).last;
     while let Some(eid) = cur {
         let el = g.el(eid);
         if let ElNode::Stmt(Stmt::Send { chan, .. }) = &el.node {
-            b.extend_from_slice(b" || (x_y3_ == now.");
-            b.extend_from_slice(chan.name.as_bytes());
-            if let Some(idx) = &chan.index {
-                if let Some(v) = spin_ast::fold_const(idx) {
-                    write!(b, "[{v}]").unwrap();
-                }
-            }
-            b.push(b')');
+            pc.name(b, " || (x_y3_ == ", chan, ")");
         }
         for sub in flow_child_seqs(&el.node) {
-            in_s_scope_clauses(b, g, sub);
+            in_s_scope_clauses(b, g, syms, meta, tn, ctx_name, sub);
         }
         if Some(eid) == last {
             break;

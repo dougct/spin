@@ -128,7 +128,11 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // (which need the walker's transition count). P-structs/state-vector/Head* (H6+)
     // land in later steps.
     let flow = spin_flow::build(&lowered);
-    panh::states(&mut bufs.th, &flow);
+    // Built here (not just in the walk block below) so `states` can render an
+    // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
+    // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
+    let meta = globals::ProcMeta::build(&lowered, &flow, &syms);
+    panh::states(&mut bufs.th, &flow, &syms, &meta);
 
     // pan.c C1-C6 — banner, Pre0, decls, globals, c_code-fct boilerplate,
     // Preamble/Separate, Index. Runtime engine + gen* sections land in Stage G.
@@ -164,7 +168,6 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
         // move constants, NTRANS, the BFS_PAR/NCORE block, and the end-of-PAN_H guard.
-        let meta = globals::ProcMeta::build(&lowered, &flow, &syms);
         let npars = meta.npars();
         panh::tail(&mut bufs.th, &flow, &facts, npars, uniq);
 

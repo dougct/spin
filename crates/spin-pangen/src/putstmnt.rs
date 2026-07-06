@@ -623,7 +623,7 @@ impl<'a> PutCtx<'a> {
 
     /// `putname` (pangen2.c:3331) — a varref as a runtime C access. `pre`/`suff`
     /// bracket the whole reference (the `((int)`…`)` read cast comes through here).
-    fn name(&mut self, b: &mut Vec<u8>, pre: &str, vr: &VarRef, suff: &str) {
+    pub(crate) fn name(&mut self, b: &mut Vec<u8>, pre: &str, vr: &VarRef, suff: &str) {
         let sym = self.syms.lookup(self.ctx, &vr.name);
         let predef = predef_kind(&vr.name);
 
@@ -920,9 +920,12 @@ impl<'a> PutCtx<'a> {
                 if !matches!(a, Expr::Const(_) | Expr::Mtype(_)) {
                     continue;
                 }
+                // send inspects the just-enqueued TAIL slot `q_len(ch)-1`
+                // (pangen2.c:2577), unlike recv which reads the head (slot 0).
                 b.extend_from_slice(b" \\\n\t\t|| qrecv(");
                 self.name(b, "", chan, ", ");
-                write!(b, "0, {i}, 0) != ").unwrap();
+                self.name(b, "q_len(", chan, ")-1, ");
+                write!(b, "{i}, 0) != ").unwrap();
                 self.expr(b, a);
             }
             b.extend_from_slice(b")\n\t\t\tcontinue");

@@ -51,9 +51,14 @@ pub enum Stmt {
     /// `label: stmt` (or a bare `label:`, which guards `skip`). `body_line` is the
     /// source line of the labelled statement itself (which can differ from the
     /// label's line, e.g. `CS:` on its own line), used for `file:line` output.
+    /// `body_file` overrides the enclosing file for that line — `None` means "same
+    /// file as the label"; it is `Some(inline def file)` for a labelled inline call
+    /// `L: inline(...)`, whose wrapper element takes the inline body's line AND file
+    /// (C switches both `lineno` and `Fname` when splicing the inline, spinlex.c).
     Label {
         name: String,
         body_line: u32,
+        body_file: Option<String>,
         body: Option<Box<Stmt>>,
     },
     /// A call to an `inline` definition: `name(args)` (classified once the name

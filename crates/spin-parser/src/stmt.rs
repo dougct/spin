@@ -178,6 +178,7 @@ impl Parser {
             return Ok(Stmt::Label {
                 name,
                 body_line: inner_line,
+                body_file: None, // same file as the label (overridden for inlines)
                 body,
             });
         }

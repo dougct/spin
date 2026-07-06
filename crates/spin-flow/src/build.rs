@@ -559,15 +559,21 @@ impl Builder {
             Stmt::Label {
                 name,
                 body_line: inner_line,
+                body_file: inner_file,
                 body: inner,
             } => {
                 let entry = match inner {
                     Some(inner) => {
                         // The labelled statement keeps its own source line (the
                         // label may sit on a separate line — C's `colons` numbers
-                        // the inner node, not the colon).
+                        // the inner node, not the colon). A labelled inline call
+                        // also carries the inline definition's file, so the wrapper
+                        // element takes both (C switches `lineno` AND `Fname`).
                         if *inner_line != 0 {
                             self.cur_line = *inner_line;
+                        }
+                        if let Some(f) = inner_file {
+                            self.cur_file = Some(f.clone());
                         }
                         if self.remote_labels.contains(name)
                             && matches!(inner.as_ref(), Stmt::Goto(_))

@@ -597,6 +597,7 @@ fn guards_else_break_goto_label() {
         Stmt::Label {
             name: "again".into(),
             body_line: 1,
+            body_file: None,
             body: Some(Box::new(Stmt::Assign(VarRef::scalar("x"), Box::new(c(1)))))
         }
     );

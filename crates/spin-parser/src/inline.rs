@@ -158,18 +158,20 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTa
         Stmt::Label {
             body: Some(inner),
             body_line,
+            body_file,
             ..
         } => {
             // A labelled inline call (`L: name(...)`) expands to `L: { body }`. C
-            // splices the inline text, so the block's opening `{` keeps the inline
-            // DEFINITION's line — the label targets that wrapper element, which is
-            // therefore at the inline's start line, not the call site (diskhead's
-            // `progress_N: Serve_client(N)` wrappers are all line 14, the inline's
-            // `{`). Rewrite the label's `body_line` to the inline start so the flow
-            // wrapper element is numbered there.
+            // splices the inline text, switching BOTH `lineno` and `Fname` to the
+            // inline definition before lexing the body (spinlex.c pickup_inline),
+            // so the block's opening `{` — the wrapper element the label targets —
+            // takes the inline's start line AND file, not the call site (diskhead's
+            // `progress_N: Serve_client(N)` wrappers are the inline's `{` at line 14).
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
                 if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth) {
-                    *body_line = defs[name].start_line;
+                    let def = &defs[name];
+                    *body_line = def.start_line;
+                    *body_file = def.start_file.clone();
                     **inner = block;
                     return;
                 }

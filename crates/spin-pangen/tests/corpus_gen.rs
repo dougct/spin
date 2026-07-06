@@ -151,7 +151,7 @@ const FLOOR_PAN_H: usize = 73; // +App.F.pftp/p337.pftp.ses
                                // `comwork`/`symbolic` resolve its value against the global list (mesg.c:707 sr_buf).
                                // Closes test_mtype pan.t (`snack = pear` -> `snack = two`, `run recipient(pear,...)` ->
                                // `run recipient(two,...)`).
-const FLOOR_PAN_T: usize = 70; // +p337.pftp.ses (special-label goto skip)
+const FLOOR_PAN_T: usize = 71; // +App.F.pftp (patch_atomic: L_ATOM boundary on atomic-exit goto)
                                // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
                                // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
                                // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.

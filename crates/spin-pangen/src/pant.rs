@@ -58,7 +58,7 @@ pub fn emit_tables(
     syms: &SymbolTable,
     program: &Program,
 ) -> Option<i32> {
-    let g = spin_flow::build(program);
+    let mut g = spin_flow::build(program);
     if !g.els.iter().all(|e| node_supported(&e.node)) {
         return None; // unsupported kind -> leave pan.t/m/b empty (no regression)
     }
@@ -80,6 +80,12 @@ pub fn emit_tables(
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
     let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger, facts.dataflow, facts.u_sync);
+    // `patch_atomic` (pangen2.c:2091, called from put_sub): a `goto`/`break` leaving an
+    // atomic chain becomes the atomicity BOUNDARY (L_ATOM). C runs it during codegen,
+    // AFTER `ana_src`/the merge analysis (which must see the un-patched status), so it
+    // lands here — after `MergeFacts::analyze`, before the walk reads status for the
+    // settr marks + huntele. Codegen-only (the sim's flow is built separately).
+    patch_atomic(&mut g);
     // `has_enabled || has_priority` gates the `if (TstOnly) return 1` guards a few
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
@@ -195,6 +201,40 @@ fn emit_provided(
 /// spin-flow's remote-label branch approximates (skip-first, wrong seqno) — the p123
 /// case, tracked separately. No corpus remote ref targets a plain goto label besides
 /// p123, so this only mis-numbers p123 (already a known miss), never mis-emits elsewhere.
+/// `patch_atomic` (pangen2.c:2091-2118): fix up `goto`/`break` elements that jump out
+/// of (or between) atomic chains. A goto that is itself atomic (`ATOM|L_ATOM`) but whose
+/// target is NOT atomic becomes the atomic BOUNDARY — C clears `ATOM` and sets `L_ATOM`,
+/// so the leaf settr's `status&ATOM` mark reads 0 while the merge-chain "last step wins"
+/// `status&(ATOM|L_ATOM)` mark reads `L_ATOM`. The bridge rule re-atomicises a goto whose
+/// target IS atomic. Only atomic gotos are touched (non-atomic gotos have no `ATOM|L_ATOM`
+/// bit), so a flat scan matches C's per-atomic-body recursion. Codegen-only (the sim's
+/// flow is built separately), matching C running this in `put_sub` during `gensrc`.
+fn patch_atomic(g: &mut FlowGraph) {
+    for eid in 0..g.els.len() {
+        let target = match &g.els[eid].node {
+            ElNode::Goto {
+                target: Some(t), ..
+            } => *t,
+            _ => continue,
+        };
+        let fstatus = g.els[eid].status;
+        if fstatus & (ATOM | L_ATOM) == 0 {
+            continue; // goto not inside an atomic chain
+        }
+        let gstatus = g.els[target].status;
+        // goto atomic, target not atomic -> the goto ends the chain (L_ATOM boundary).
+        if gstatus & (ATOM | L_ATOM) == 0 {
+            g.els[eid].status &= !ATOM;
+            g.els[eid].status |= L_ATOM;
+        }
+        // bridge atomics: a boundary goto whose target IS atomic stays inside the chain.
+        if g.els[eid].status & L_ATOM != 0 && gstatus & (ATOM | L_ATOM) != 0 {
+            g.els[eid].status &= !L_ATOM;
+            g.els[eid].status |= ATOM;
+        }
+    }
+}
+
 fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet<ElId> {
     let mut refs: Vec<(String, String)> = Vec::new();
     let mut collect = |body: &spin_ast::Sequence| {
@@ -751,22 +791,20 @@ impl Walk<'_> {
     /// `has_global` catches direct refs, `CHECK2` catches a remotely-referenced label,
     /// and nested `Seq`/`Branch`/`Unless` recurse via their child sequences.
     ///
-    /// **Deferred (review A3): the `goto`-escape rule** (`pangen2.c:2207-2224`,
-    /// `target`/`seq_has_el`) — C also marks an atomic global (and prints a
-    /// `/* mark-down line N status S = D */` comment) when a `goto` jumps *out* of it.
-    /// Two corpus models exercise it (cambridge, dtp: their atomics `goto` to labels
-    /// outside via if-options). It is NOT ported because the comment prints C's raw
-    /// element `status` integer at that exact point — `772` = L_ATOM(4) | CHECK3(256) |
-    /// 512 — which is the accumulation of THREE separate passes' transient bit-mutations:
-    /// `walk_atomic`'s L_ATOM, `seq_has_el`'s CHECK3 cycle-marker (pangen2.c:2190), and
-    /// `find_min`'s 512 visited-marker (guided.c:89 — `find_min` runs during `-a` for the
-    /// minseq/maxseq inventory, so the element is already 512-marked by the time scan_seq
-    /// prints). Reproducing it faithfully means modeling all three passes' mutation order;
-    /// hardcoding `772` would be a corpus-fit hack. Empirically the escape's firing
-    /// condition is also subtler than the source reads (a statement after the escaping
-    /// `if`, or nesting it, suppresses the mark-down), so a faithful port needs the full
-    /// `ana_src` flow-timing rework. Tracked as a follow-up; dtp/cambridge's pan.t are
-    /// otherwise 100% Global_ref/mark-down (no structural divergence).
+    /// **Deferred: the `goto`-escape rule** (`pangen2.c:2207-2224`). C also treats an
+    /// atomic as global (and prints `/* mark-down line N status S=D */`) when a `goto`
+    /// jumps *out* of it (`!seq_has_el(s, target(f))`). The atom-field side of that
+    /// (an escaping goto becomes `L_ATOM`) IS now handled by [`patch_atomic`], which
+    /// closes App.F.pftp. But the mark-down/I_GLOB half (dtp, cambridge) is subtler
+    /// than the `seq_has_el` source reads: a flat port OVER-fires (14 mark-downs vs
+    /// C's 9 on dtp) on gotos that bridge into another atomic or whose `target()`
+    /// (C follows GOTO/BREAK *chains*, pangen2.c find_target — my `Goto.target` is
+    /// the direct label) lands back inside. It also over-counts because C's `s` in
+    /// `seq_has_el` is the current *sub*, interacting with `s->extent`. Emitting it
+    /// wrong regresses cambridge, so the goto-escape mark-down stays deferred to a
+    /// dedicated pass that models `find_target` chains + the exact scan boundary; the
+    /// status integer 772 = L_ATOM|CHECK3(256)|512 (find_min) is deterministic once
+    /// the *which-goto* question is right.
     fn scan_seq(&self, ctx: &PutCtx, seq: SeqId) -> bool {
         let s = self.g.seq(seq);
         let last = s.last;

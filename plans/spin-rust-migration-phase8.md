@@ -104,12 +104,17 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, Stage G + 8.E17 — pan.c 62→71/78).**
-Corpus **pan.c 71/78**, pan.h 71, pan.t 69, pan.m 72, pan.b 72, pan.p 78, gen.txt 77.
-8.E17 (trace/notrace) closed leader_trace (all 5 files). Remaining 7 pan.c misses:
-struct-field channels (App.F.pftp, p337.pftp.ses), for/select (for_example,
-for_select_example), ltl_gen (struct-array + flow), patterns (50-claim + malformed),
-p123 (fix_dest), dtp pan.t (atomic goto-escape mark-down).
+**CURRENT (2026-07-06, Stage G + 8.E17 + special-label-goto — pan.c 62→73/78).**
+Corpus **pan.c 73/78**, pan.h 73, pan.t 70, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
+8.E17 (trace/notrace) closed leader_trace (all 5 files, 2 review findings + 3 more
+addressed). The `add_el` special-label-goto skip (accept/end/progress label on a
+`goto` → preceding `(1)` skip that marks a real state, flow.c:559) closed p337.pftp.ses
+fully + App.F.pftp's pan.c/h/m/b. Remaining 5 pan.c misses: for/select (for_example,
+for_select_example), ltl_gen (struct-array + flow divergence), patterns (50-claim +
+malformed formula), p123 (fix_dest). Plus 3 pan.t-only misses (App.F.pftp, dtp,
+cambridge) that all need the ATOMIC-EXIT-BOUNDARY feature: when a goto/break exits an
+atomic, C marks the last in-atomic element L_ATOM (settr atom=4) and the exit
+transition non-atomic (atom=0). A dedicated atomic-flow step.
 This session closed 8 pan.c misses (7 full models): **p319** (mtype consts registered
 at their `mtype={}` source position in all_names → c_globals order), **leader/leader_pre/
 pftp** (multi_init aggregate claim-select case + `#ifndef NOCLAIM` Air[] entry), **train**

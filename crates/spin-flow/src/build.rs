@@ -597,22 +597,18 @@ impl Builder {
                         if let Some(f) = inner_file {
                             self.cur_file = Some(f.clone());
                         }
-                        if self.remote_labels.contains(name)
-                            && matches!(inner.as_ref(), Stmt::Goto(_))
-                        {
-                            let e = self.new_el(ElNode::Stmt(skip_stmt()));
-                            self.append(seq, e);
-                            self.build_stmt(inner, seq);
-                            Some(e)
-                        } else if is_special_label(name) && matches!(inner.as_ref(), Stmt::Goto(_))
-                        {
+                        if is_special_label(name) && matches!(inner.as_ref(), Stmt::Goto(_)) {
                             // `add_el` (flow.c:559): an accept/end/progress label on a
                             // `goto` must mark a REAL state, so C inserts a `(1)` skip
                             // that inherits the label and is placed BEFORE the goto in
                             // the sequence — but created AFTER it (`mk_skip` at add_el
                             // time), so the goto keeps the lower seqno. The skip takes
                             // the enclosing continuation line (C's `lineno` at add_el),
-                            // and both flow to the goto's target (huntele).
+                            // and both flow to the goto's target (huntele). This runs
+                            // BEFORE the remote-label branch: `add_el` fires during flow
+                            // build, so a label that is BOTH special AND remotely
+                            // referenced becomes this skip, and `fix_dest` later sees a
+                            // skip (not a goto) → it only marks CHECK2, no remote split.
                             let prev_last = seq.last;
                             let goto_eid = self.build_stmt(inner, seq).expect("goto el");
                             self.cur_line = self.next_line;
@@ -624,6 +620,13 @@ impl Builder {
                             }
                             self.g.els[skip].nxt = Some(goto_eid);
                             Some(skip)
+                        } else if self.remote_labels.contains(name)
+                            && matches!(inner.as_ref(), Stmt::Goto(_))
+                        {
+                            let e = self.new_el(ElNode::Stmt(skip_stmt()));
+                            self.append(seq, e);
+                            self.build_stmt(inner, seq);
+                            Some(e)
                         } else {
                             self.build_stmt(inner, seq)
                         }
@@ -1046,6 +1049,13 @@ impl Builder {
 
 /// An accept/end/progress label (`has_lab(e, 1|2|4)`, flow.c:701-703): the special
 /// labels that must mark a real state, so a `goto` carrying one gets a preceding skip.
+///
+/// BOUNDED GAP (codex review): C `mov_lab` moves exactly ONE label (the first labtab
+/// match) to the skip; on a STACKED special goto (`accept: progress: goto X`) the
+/// other special label stays on the goto. Here every stacked label resolves to the
+/// skip, so the two markers land on one state instead of two. No corpus model stacks
+/// special labels on a goto; a faithful fix would thread labtab order + single-move
+/// through the recursive label build.
 fn is_special_label(name: &str) -> bool {
     name.starts_with("accept") || name.starts_with("end") || name.starts_with("progress")
 }

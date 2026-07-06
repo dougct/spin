@@ -184,14 +184,17 @@ fn emit_provided(
 /// decomposed `RemoteLabelNum { proc, label }` nodes (C's `rem_lab` 'q'), which live in
 /// the lowered claim/proctype guards; the label→element map is `ProcEntry::labels`.
 ///
-/// DEFERRED (codex review #5): C's `fix_dest` also *splits* a label that names a `goto`
-/// (flow.c:750 inserts a labeled skip + a new goto element, bumping `Unique`/seqnos),
-/// then marks the skip CHECK2. This is a flow-graph structural rewrite that changes
-/// `_nstates`, the transition table, and the remote-label state number — e.g. a near-
-/// corpus `L: goto M; ... init { assert(P@L) }` would hit it. No corpus remote ref
-/// targets a goto label, so it is deferred to a spin-flow change (do the split before the
-/// label + remote-label seqno maps are finalized). Current refs all resolve to non-goto
-/// states, so this only under-marks the (nonexistent) goto-label case — never mis-emits.
+/// A remote ref to an *accept/end/progress* label on a `goto` is handled correctly:
+/// `spin-flow`'s `add_el` skip (flow.c:559) runs during flow build and turns that goto
+/// into a labeled `(1)` skip, so by the time `fix_dest` would look, `l->e` is a skip
+/// (not a goto) → C only marks it CHECK2, no remote split. The label→skip mapping here
+/// then marks the right element (verified vs `./Src/spin -a`).
+///
+/// DEFERRED: a remote ref to a PLAIN (non-special) label on a `goto` still needs C's
+/// `fix_dest` split (flow.c:750: a labeled skip + a NEW goto with a LATE `Unique`), which
+/// spin-flow's remote-label branch approximates (skip-first, wrong seqno) — the p123
+/// case, tracked separately. No corpus remote ref targets a plain goto label besides
+/// p123, so this only mis-numbers p123 (already a known miss), never mis-emits elsewhere.
 fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet<ElId> {
     let mut refs: Vec<(String, String)> = Vec::new();
     let mut collect = |body: &spin_ast::Sequence| {

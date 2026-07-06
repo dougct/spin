@@ -104,13 +104,19 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, + patch_atomic — pan.c 73/78, pan.t 71/78).**
-Corpus **pan.c 73/78**, pan.h 73, **pan.t 71**, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
-`patch_atomic` (pangen2.c:2091 — a goto exiting an atomic becomes the L_ATOM boundary;
-leaf mark reads &ATOM=0, merge "last step wins" reads &(ATOM|L_ATOM)=4) closed
-**App.F.pftp** fully. The scan_seq goto-ESCAPE half (I_GLOB + mark-down, dtp/cambridge)
-is deferred — a flat port over-fires; it needs C's find_target chain-following + the
-exact seq_has_el scan boundary.
+**CURRENT (2026-07-06, + scan_seq goto-escape — pan.c 73/78, pan.t 73/78).**
+Corpus **pan.c 73/78**, pan.h 73, **pan.t 73**, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
+The **scan_seq goto-ESCAPE** (pangen2.c:2207 — a goto leaving an atomic marks the body
+I_GLOB via mark_seq and prints `/* mark-down line N status 772 = 0 */` before the head
+settr) is now DONE, closing **dtp** and **cambridge** FULLY (all 7 files each). Ported
+faithfully: `find_target` (2140) follows GOTO/BREAK chains (not the direct label);
+`seq_has_el` (2178) walks the raw `nxt` chain that `loose_ends` extends past the atomic
+into the proc continuation (a forward jump is internal, a backward jump escapes),
+descending only `f->sub` = branch/unless (not nested atomic bodies), with persistent
+CHECK3 breaking do-loop cycles; status 772 = L_ATOM(4, patch_atomic) | 512 (find_min) |
+256 (seq_has_el). The earlier flat port over-fired (14 vs 9) precisely because it lacked
+find_target chaining + the forward-into-continuation boundary. Codegen-only (pant's own
+flow; sim stays 78/78).
 
 **Earlier this session (pan.c 62→73):**
 8.E17 (trace/notrace) closed leader_trace (all 5 files, 2 review findings + 3 more
@@ -127,13 +133,11 @@ at their `mtype={}` source position in all_names → c_globals order), **leader/
 pftp** (multi_init aggregate claim-select case + `#ifndef NOCLAIM` Air[] entry), **train**
 (+ labtab post-order label ordering for visstate), **p347.pftp.ses5** (labtab post-order
 for progstate), **diskhead** (labelled-inline wrapper takes the inline's start line), and
-**dtp pan.c** (dolocal k counts forward `run` targets). The 8 remaining pan.c misses all
-need substantial features: **struct-field channels** (App.F.pftp, p337.pftp.ses),
-**for/select** (for_example, for_select_example), **trace event-map** 8.E17 (leader_trace),
-**LTL struct-array + flow divergence** (ltl_gen), **malformed-formula + 50-claim** (patterns),
-**fix_dest goto-split** with mid-claim global-Seqno timing (p123), and **dtp pan.t** (the
-atomic goto-escape `mark-down`, deferred — its status integer needs an ana_src flow-timing
-rework, not a hack). See tasks #36-#42 for per-model analyses.
+**dtp pan.c** (dolocal k counts forward `run` targets). The **5 remaining misses** (each
+missing BOTH pan.c and pan.t) all need substantial features: **for/select** (for_example,
+for_select_example — Stage F), **LTL struct-array + flow divergence** (ltl_gen, 86 vs 115
+transitions), **malformed-formula + 50-claim** (patterns), and **fix_dest goto-split** with
+mid-claim global-Seqno timing (p123). See tasks #37/#39/#41/#42 for per-model analyses.
 
 | Stage | Step | Status |
 |---|---|---|
@@ -167,7 +171,7 @@ rework, not a hack). See tasks #36-#42 for per-model analyses.
 | E | 8.E17 trace/notrace event-map | ✅ leader_trace.pml (all 5 files byte-exact). `notrace{}` = a passive monitor process at tn 0 (spin-flow ProcKind::ETrace/NTrace, active=0 so sim ignores it); EVENT_TRACE/endevent/NEGATED_TRACE + nstates_event/in_s_scope/src_event/reached_event/start_event (panh); the walk emits the compact event-scope send/recv guard + in_r_scope, `return 0` at `@`, IfNotBlocked-suppressed, no undo |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
-| G pan.c engine | 8.G1-8.G13 | ✅ whole-file **pan.c 70/78** — all templates transcribed (Code2*/Dfa/Xpt/Addq*/R*/SvMap, guarded) + `pang::emit_engine` + dolocal/doglobal/end_labs/do_var/spit_recvs/dumpclaims + channel per-queue machinery + **multi_init** (multi-claim claim-select case + Air[] wrap) + **labtab post-order** labels (visstate/progstate) + **mtype source-order** c_globals + **labelled-inline start-line** + **forward-`run` k**. 3 codex reviews addressed. Remaining 8: struct-field chans (App.F.pftp/p337.pftp.ses), for/select (for_example/for_select_example), trace 8.E17 (leader_trace), LTL struct-array+flow (ltl_gen), malformed-formula+50-claim (patterns), fix_dest goto-split (p123), dtp pan.t atomic goto-escape mark-down (ana_src rework) |
+| G pan.c engine | 8.G1-8.G13 | ✅ whole-file **pan.c 73/78** — all templates transcribed (Code2*/Dfa/Xpt/Addq*/R*/SvMap, guarded) + `pang::emit_engine` + dolocal/doglobal/end_labs/do_var/spit_recvs/dumpclaims + channel per-queue machinery + **multi_init** (multi-claim claim-select case + Air[] wrap) + **labtab post-order** labels (visstate/progstate) + **mtype source-order** c_globals + **labelled-inline start-line** + **forward-`run` k** + 8.E17 trace + special-label-goto skip + **patch_atomic**/**scan_seq goto-escape** (dtp/cambridge full). 5 codex reviews addressed. Remaining 5 (each pan.c+pan.t): for/select (for_example/for_select_example), LTL struct-array+flow (ltl_gen), malformed-formula+50-claim (patterns), fix_dest goto-split (p123) |
 | H pan.h tail | 8.H1 (H10-H12) | ✅ move macros + np_/`_startN` + ACCEPT_LAB/PROG_LAB (Code1/Code3) + NQS/Q0/Proto/qsend/Addproc + LOCAL..ALPHA_F + NTRANS + BFS/NCORE + end-guard. Whole-file pan.h 0→28/78. Per-channel `Q{n}` structs + Is_Recv landed later (28→49, genaddqueue) |
 | H channels | 8.H (task #29 channel completeness) | ✅ (DONE) channel ARRAYS `chan c[N]` = N queues (nrqs, pangen1.c:925); cross-scope qid order (locals-first, mesg.c qmake — closes calculator); **struct-typed message expansion** `chan x of {m}; x!foo`→`x!foo.b,foo.i,foo.c` (C's `expand`/`mk_explicit` structs.c:576, via `structexp` pre-flow pass + facts leaf-code expansion + source-order Nid for typedef chan fields + `name_fields` executable render + base-symbol logval). Byte-exact vs `./Src/spin -a` on synthetic scalar/nested/array models; **zero corpus move** (for_example/for_select also need `for`/`select`, Stage F). Gated bails (never wrong bytes): array-of-struct (C fatals), chan-field-as-channel `foo.c!msg` (per-instance cpnn Nid + field queue unported), struct `run` args |
 | I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |

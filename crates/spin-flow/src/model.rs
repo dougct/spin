@@ -146,6 +146,10 @@ pub enum ProcKind {
     Proctype,
     Init,
     Never,
+    /// A `trace { … }` event assertion (`E_TRACE`) — a monitor process.
+    ETrace,
+    /// A `notrace { … }` event assertion (`N_TRACE`) — a negated monitor.
+    NTrace,
 }
 
 /// A registered process template (`ProcList`, `spin.h:198`): a proctype, `init`,

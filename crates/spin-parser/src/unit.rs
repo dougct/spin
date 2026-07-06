@@ -109,8 +109,13 @@ impl Parser {
     /// `events : (TRACE | notrace) body` — an event-sequence assertion.
     fn trace_unit(&mut self, notrace: bool) -> Result<TraceDecl, String> {
         self.bump(); // trace / notrace
-        let body = self.body()?;
-        Ok(TraceDecl { notrace, body })
+        let (body, end_line, end_file) = self.body_end_loc()?;
+        Ok(TraceDecl {
+            notrace,
+            body,
+            end_line,
+            end_file,
+        })
     }
 
     /// `ltl : LTL optname2 '{' full_expr OS '}'`. The body is captured as raw

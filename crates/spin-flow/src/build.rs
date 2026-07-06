@@ -79,6 +79,28 @@ pub fn build(prog: &Program) -> FlowGraph {
                     labels: b.labels.clone(),
                 });
             }
+            // A `trace`/`notrace` block is a monitor process (`mk_rdy`, spin.y:252):
+            // it is `ready` in source order like any process (so it takes a proctype
+            // number — the first-declared `:notrace:` in leader_trace becomes tn 0),
+            // but it is passive (`active=0`, never instantiated by the simulator).
+            Unit::Trace(t) => {
+                let t0 = b.for_temp;
+                let body = b.build_body(&t.body, t.end_line, t.end_file.clone());
+                b.g.procs.push(ProcEntry {
+                    name: if t.notrace { ":notrace:" } else { ":trace:" }.into(),
+                    kind: if t.notrace {
+                        ProcKind::NTrace
+                    } else {
+                        ProcKind::ETrace
+                    },
+                    body,
+                    active: 0,
+                    priority: 1,
+                    provided: None,
+                    synth_locals: synth_local_names(t0, b.for_temp),
+                    labels: b.labels.clone(),
+                });
+            }
             _ => {}
         }
     }

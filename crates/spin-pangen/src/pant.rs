@@ -94,6 +94,7 @@ pub fn emit_tables(
         uniq: 3,
         tn: 0,
         is_claim: false,
+        is_event: false,
         done: std::collections::HashSet::new(),
         check2,
         iglob_forced: std::collections::HashSet::new(),
@@ -106,11 +107,16 @@ pub fn emit_tables(
     for (tn, p) in g.procs.iter().enumerate().rev() {
         // `AllGlobal`: a `provided` clause makes every transition global-marked.
         let all_global = p.provided.is_some();
+        let is_event = matches!(
+            p.kind,
+            spin_flow::ProcKind::ETrace | spin_flow::ProcKind::NTrace
+        );
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
-            .with_chans(facts.mpars, facts.u_async, facts.u_sync);
+            .with_chans(facts.mpars, facts.u_async, facts.u_sync)
+            .with_event(is_event);
         walk.tn = tn as i32;
         let is_claim = matches!(p.kind, spin_flow::ProcKind::Never);
-        walk.putproc(b, &mut ctx, p.body, &p.name, is_claim);
+        walk.putproc(b, &mut ctx, p.body, &p.name, is_claim, is_event);
     }
     // Final transition count for pan.h `_T5`/`_T2` (C reads `uniq` here, after the
     // walk, before tm_predef_np's two `uniq++`s).
@@ -351,10 +357,15 @@ struct Walk<'a> {
     uniq: i32,
     /// `Pid_nr`: the current proctype's declaration index (set per proctype).
     tn: i32,
-    /// `pid_is_claim(Pid_nr)`: the current proctype is a never claim. Set per
-    /// proctype; drives the per-state claim reporting block and suppresses
-    /// `IfNotBlocked` (pangen2.c:1741/1757).
+    /// `pid_is_claim(Pid_nr)`: the current proctype is a never claim (N_CLAIM only,
+    /// pangen2.c:136). Set per proctype; drives the per-state claim reporting block
+    /// and suppresses `IfNotBlocked` (pangen2.c:1741/1757).
     is_claim: bool,
+    /// `Pid_nr == eventmapnr`: the current proctype is the `trace`/`notrace` event
+    /// monitor. Like a claim it heads with `/* CLAIM */` and suppresses the
+    /// reporting block / `IfNotBlocked` (pangen2.c:1714/1741), but it is NOT
+    /// `pid_is_claim`.
+    is_event: bool,
     /// `e->status & DONE` (pangen2.c): elements emitted once. A `do` loop-back or a
     /// join reached from several branches must not re-emit; element ids are unique
     /// across proctypes, so one set spans the whole walk.
@@ -388,8 +399,10 @@ impl Walk<'_> {
         body: usize,
         name: &str,
         is_claim: bool,
+        is_event: bool,
     ) {
         self.is_claim = is_claim;
+        self.is_event = is_event;
         let tn = self.tn;
         let maxel = self.g.seq(body).maxel;
         b.tt.extend_from_slice(format!("\n\t/* proctype {tn}: {name} */\n\n").as_bytes());
@@ -399,13 +412,31 @@ impl Walk<'_> {
         // pangen2.c:1009-1015: a claim (N_CLAIM / E_TRACE / N_TRACE) heads its pan.m
         // and pan.b blocks with `/* CLAIM name */`, every other proctype with `/* PROC
         // name */`.
-        let kind = if is_claim { "CLAIM" } else { "PROC" };
+        let kind = if is_claim || is_event {
+            "CLAIM"
+        } else {
+            "PROC"
+        };
         b.tm.extend_from_slice(format!("\n\t\t /* {kind} {name} */\n").as_bytes());
         b.tb.extend_from_slice(format!("\n\t\t /* {kind} {name} */\n").as_bytes());
 
         // Top-level transitions are local: Tt0=2, Tt1=0 (pangen2.c put_seq call from
         // putproc). `put_sub` re-passes the atomic's TPE to the inner walk.
         self.put_seq(b, ctx, body, 2, 0);
+
+        // Event-trace RECV-scope macro (pangen2.c:1023/2690): the walk collected each
+        // monitored recv channel; emit `in_r_scope` to fd_tc between the walk and the
+        // source-map dump (C emits the `0` before put_seq and the `\n\n` after — no
+        // other fd_tc write happens during the walk, so this assembles the same bytes).
+        if is_event {
+            b.tc.extend_from_slice(b"\n#define in_r_scope(x_y3_)\t0");
+            for cref in &ctx.in_r_clauses {
+                b.tc.extend_from_slice(b" || (x_y3_ == ");
+                b.tc.extend_from_slice(cref);
+                b.tc.push(b')');
+            }
+            b.tc.extend_from_slice(b"\n\n");
+        }
 
         // dumpsrc/dumpskip (pangen2.c:1030): the pan.c C7 source-map arrays for this
         // proctype, emitted after its transition walk (clears `srcmap` for the next).
@@ -945,9 +976,9 @@ impl Walk<'_> {
             )
             .as_bytes(),
         );
-        // IfNotBlocked (pangen2.c:1741): NOT for a recv (`ntyp == 'r'`) nor a claim
-        // state (nor the event-map proc, which the corpus never uses).
-        if !is_recv(&e.node) && !self.is_claim {
+        // IfNotBlocked (pangen2.c:1741): NOT for a recv (`ntyp == 'r'`), a claim
+        // state, or the event-map monitor proc (`Pid_nr != eventmapnr`).
+        if !is_recv(&e.node) && !self.is_claim && !self.is_event {
             b.tm.extend_from_slice(b"IfNotBlocked\n\t\t");
         }
 
@@ -1630,10 +1661,16 @@ fn putstmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElNo
         // @ end state (pangen2.c:3296): optional TstOnly guard, then Bailout
         // (GenCode off -> "continue").
         ElNode::Stop => {
-            if ctx.tst_only() {
-                b.extend_from_slice(b"if (TstOnly)\n\t\t\treturn (II+1 == now._nr_pr);\n\t\t");
+            // The event-trace monitor's end state returns 0 (pangen2.c:3297) — it is
+            // never a runnable process, so it does not delproc.
+            if ctx.is_event {
+                b.extend_from_slice(b"return 0");
+            } else {
+                if ctx.tst_only() {
+                    b.extend_from_slice(b"if (TstOnly)\n\t\t\treturn (II+1 == now._nr_pr);\n\t\t");
+                }
+                b.extend_from_slice(b"if (!delproc(1, II)) continue");
             }
-            b.extend_from_slice(b"if (!delproc(1, II)) continue");
         }
         _ => {}
     }

@@ -210,8 +210,15 @@ pub fn preamble(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
         b.extend_from_slice(b"\t#endif\n#endif\n");
     }
 
-    // NOTE: the event-trace `#define`s (`EVENT_TRACE`/`endevent`/`NEGATED_TRACE`,
-    // pangen2.c:449-455) land with trace/notrace support (8.E17).
+    // Event-trace `#define`s (pangen2.c:449-455): the `trace`/`notrace` monitor's
+    // process number, its end state, and (for `notrace`) the NEGATED_TRACE flag.
+    if let Some(nr) = f.eventmapnr {
+        writeln!(b, "#define EVENT_TRACE\t{nr}").unwrap();
+        writeln!(b, "#define endevent\t_endstate{nr}").unwrap();
+        if f.event_negated {
+            b.extend_from_slice(b"#define NEGATED_TRACE\t1\n");
+        }
+    }
 
     // --- S_F_MAP typedef (pangen2.c:457-459); leading blank line ---
     b.extend_from_slice(
@@ -244,12 +251,27 @@ pub fn states(b: &mut Vec<u8>, g: &FlowGraph) {
         let min = find_min(g, body, &mut seen);
         let max = find_max(g, body);
         let endstate = g.seq(body).last.map(|l| g.el(l).seqno).unwrap_or(0);
+        let is_event = matches!(p.kind, ProcKind::ETrace | ProcKind::NTrace);
         writeln!(b, "\n#define _nstates{tn}\t{maxel}\t/* {} */", p.name).unwrap();
         writeln!(b, "#define minseq{tn}\t{min}").unwrap();
         writeln!(b, "#define maxseq{tn}\t{max}").unwrap();
-        // NOTE: `#define nstates_event _nstatesN` (pangen2.c:1004-1005) only for the
-        // event-trace map proctype — lands with trace support (8.E17).
+        // `#define nstates_event _nstatesN` for the event-trace map proctype
+        // (pangen2.c:1004-1005), between maxseq and _endstate.
+        if is_event {
+            writeln!(b, "#define nstates_event\t_nstates{tn}").unwrap();
+        }
         writeln!(b, "#define _endstate{tn}\t{endstate}").unwrap();
+        // The event-trace proc's send-scope macro (pangen2.c:1022 to fd_th) + the
+        // dumpsrc `src_event`/`reached_event` aliases (pangen3.c:194/253). C builds
+        // `in_s_scope` incrementally from the trace body's SENDS; leader_trace (the
+        // only corpus trace) has none, so it stays `0`.
+        if is_event {
+            b.extend_from_slice(b"\n#define in_s_scope(x_y3_)\t0");
+            in_s_scope_clauses(b, g, body);
+            writeln!(b, "\n").unwrap();
+            writeln!(b, "#define src_event\tsrc_ln{tn}").unwrap();
+            writeln!(b, "#define reached_event\treached{tn}").unwrap();
+        }
     }
 
     // Post-loop extern source-map decls (pangen2.c:606-612), `ready` order.
@@ -339,7 +361,8 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32)
         let def = match p.kind {
             ProcKind::Init => PDefine::Init,
             ProcKind::Proctype => PDefine::Named,
-            ProcKind::Never => PDefine::None, // claims get no self-pointer macro
+            // claims and trace monitors get no self-pointer macro
+            ProcKind::Never | ProcKind::ETrace | ProcKind::NTrace => PDefine::None,
         };
         put_ptype(b, syms, &p.name, tn as i32, def, m1, mstp);
     }
@@ -477,7 +500,13 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     write!(b, "#define _endstate{nr_rdy}\t2 /* np_ */\n\n").unwrap();
     writeln!(b, "#define _start{nr_rdy}\t0 /* np_ */").unwrap();
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        writeln!(b, "#define _start{tn}\t{}", proc_start_seqno(g, p.body)).unwrap();
+        let ini = proc_start_seqno(g, p.body);
+        writeln!(b, "#define _start{tn}\t{ini}").unwrap();
+        // `#define start_event <ini>` for the event-trace map proctype
+        // (put_pinit, pangen1.c:1138-1139), right after its `_start`.
+        if matches!(p.kind, ProcKind::ETrace | ProcKind::NTrace) {
+            writeln!(b, "#define start_event\t{ini}").unwrap();
+        }
     }
 
     // genother fd_th: ACCEPT_LAB (i = acceptors) then PROG_LAB (i = progressors).
@@ -912,6 +941,47 @@ fn blog(n: i32) -> i32 {
 /// `Element::global`, not the per-proc `seqno`).
 fn find_max(g: &FlowGraph, seq: SeqId) -> i32 {
     g.seq(seq).last.map(|l| g.el(l).global).unwrap_or(0)
+}
+
+/// Append the event-trace SEND-scope clauses to `in_s_scope` (pangen2.c:2586):
+/// ` || (x_y3_ == now.<chan>)` per send in the trace body. The corpus's only trace
+/// (`leader_trace`) is a `notrace` with recvs only, so this emits nothing there; a
+/// trace with sends renders each channel as `now.<name>` (`[idx]` for a constant
+/// index — matching putstmnt's global-channel form for the simple cases).
+fn in_s_scope_clauses(b: &mut Vec<u8>, g: &FlowGraph, seq: SeqId) {
+    use spin_ast::Stmt;
+    let mut cur = g.seq(seq).frst;
+    let last = g.seq(seq).last;
+    while let Some(eid) = cur {
+        let el = g.el(eid);
+        if let ElNode::Stmt(Stmt::Send { chan, .. }) = &el.node {
+            b.extend_from_slice(b" || (x_y3_ == now.");
+            b.extend_from_slice(chan.name.as_bytes());
+            if let Some(idx) = &chan.index {
+                if let Some(v) = spin_ast::fold_const(idx) {
+                    write!(b, "[{v}]").unwrap();
+                }
+            }
+            b.push(b')');
+        }
+        for sub in flow_child_seqs(&el.node) {
+            in_s_scope_clauses(b, g, sub);
+        }
+        if Some(eid) == last {
+            break;
+        }
+        cur = el.nxt;
+    }
+}
+
+/// The child sub-sequences of a flow element (branch options, atomic/block bodies).
+fn flow_child_seqs(node: &ElNode) -> Vec<SeqId> {
+    match node {
+        ElNode::Seq { body, .. } => vec![*body],
+        ElNode::Branch { options, .. } => options.clone(),
+        ElNode::Unless { normal, escape } => vec![*normal, *escape],
+        _ => vec![],
+    }
 }
 
 /// `find_min` (guided.c:79-111): the minimum **global** `Seqno` over the sequence,

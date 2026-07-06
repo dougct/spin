@@ -166,8 +166,10 @@ pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32) {
 /// proctype), `P_PROC` (passive proctype, run via `run`), or `N_CLAIM` (never/ltl).
 fn btype(p: &ProcEntry) -> i32 {
     match p.kind {
-        ProcKind::Init => 2,  // I_PROC
-        ProcKind::Never => 1, // N_CLAIM
+        ProcKind::Init => 2,   // I_PROC
+        ProcKind::Never => 1,  // N_CLAIM
+        ProcKind::ETrace => 5, // E_TRACE
+        ProcKind::NTrace => 6, // N_TRACE
         ProcKind::Proctype => {
             if p.active > 0 {
                 3 // A_PROC

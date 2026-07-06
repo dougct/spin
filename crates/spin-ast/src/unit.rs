@@ -37,6 +37,9 @@ pub enum Unit {
 pub struct TraceDecl {
     pub notrace: bool,
     pub body: Sequence,
+    /// Source line/file of the body's closing `}` — the terminal `@` state's line.
+    pub end_line: u32,
+    pub end_file: Option<String>,
 }
 
 /// An `ltl` property (`spin.y`'s `ltl`). The formula is captured as raw text (the

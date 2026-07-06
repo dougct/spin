@@ -80,6 +80,15 @@ pub(crate) struct PutCtx<'a> {
     /// C `NextLab[]` indexed by `Level` (`Level == nextlab.len()-1`): the `goto`
     /// target a `GenCode` guard bails to. Managed by the d_step emitter.
     nextlab: Vec<String>,
+    /// `Pid_nr == eventmapnr` — this proctype IS the `trace`/`notrace` event
+    /// monitor, so its send/recv statements emit the compact event-scope form
+    /// (`if ((II == -EVENT_TRACE && _tp != 'r') || _qid+1 != … ) continue`,
+    /// pangen2.c:2568/2672) and append to `in_s_scope`/`in_r_scope`.
+    pub(crate) is_event: bool,
+    /// The rendered channel refs (`now.q[0]`) of the event monitor's RECVs, in walk
+    /// order — the walker appends each as ` || (x_y3_ == <ref>)` to the pan.c
+    /// `in_r_scope` macro after the trace proc's transition walk (pangen2.c:2690).
+    pub(crate) in_r_clauses: Vec<Vec<u8>>,
 }
 
 /// The per-case backup state machine — one struct (S3) for what C keeps as the
@@ -233,7 +242,15 @@ impl<'a> PutCtx<'a> {
             gen_code: false,
             is_guard: false,
             nextlab: vec![String::from("continue")],
+            is_event: false,
+            in_r_clauses: Vec::new(),
         }
+    }
+
+    /// Mark this context as the event-trace monitor proctype (`Pid_nr == eventmapnr`).
+    pub(crate) fn with_event(mut self, is_event: bool) -> Self {
+        self.is_event = is_event;
+        self
     }
 
     /// `Bailout` (pangen2.c:2353): what a blocking statement does when its guard is
@@ -890,6 +907,27 @@ impl<'a> PutCtx<'a> {
     /// block while the queue is full, the `HAS_CODE` readtrail/gui echo block, then
     /// `qsend(ch, sorted, args…, 0-pad to Mpars, nargs)`.
     fn send(&mut self, b: &mut Vec<u8>, chan: &VarRef, args: &[Expr], sorted: bool) {
+        // Event-trace monitor send (pangen2.c:2567-2586): the compact scope guard,
+        // mirroring the recv form with `_tp != 's'`. Match fields are checked with
+        // `qrecv` (the monitor observes the send). Only CONST/EVAL args are checked;
+        // the channel ref goes to the pan.h `in_s_scope` macro (emitted by panh from
+        // its own trace-body send scan). No corpus trace has sends, so this is
+        // unexercised but kept faithful to C's `'s'` case.
+        if self.is_event {
+            b.extend_from_slice(b"if ((II == -EVENT_TRACE && _tp != 's') ");
+            self.name(b, "|| _qid+1 != ", chan, "");
+            for (i, a) in args.iter().enumerate() {
+                if !matches!(a, Expr::Const(_) | Expr::Mtype(_)) {
+                    continue;
+                }
+                b.extend_from_slice(b" \\\n\t\t|| qrecv(");
+                self.name(b, "", chan, ", ");
+                write!(b, "0, {i}, 0) != ").unwrap();
+                self.expr(b, a);
+            }
+            b.extend_from_slice(b")\n\t\t\tcontinue");
+            return;
+        }
         // q_S_check: an `xs` send asserts exclusive-send access under partial-order
         // reduction (pangen2.c:2596-2607), gated on `has_xu` (`&2` = send bit).
         if self.meta.has_xu() {
@@ -991,6 +1029,30 @@ impl<'a> PutCtx<'a> {
         args: &[RecvArg],
         poll: bool,
     ) {
+        // Event-trace monitor recv (pangen2.c:2672-2692): the compact scope guard
+        // `if ((II == -EVENT_TRACE && _tp != 'r') || _qid+1 != <ch> [|| qrecv(...) !=
+        // <const>]…) continue`. Only CONST/EVAL match fields get a qrecv check (store
+        // vars like `_` are skipped); `i` is the field position (advances over all
+        // args). The channel ref is recorded for the pan.c `in_r_scope` macro.
+        if self.is_event {
+            b.extend_from_slice(b"if ((II == -EVENT_TRACE && _tp != 'r') ");
+            self.name(b, "|| _qid+1 != ", chan, "");
+            for (i, arg) in args.iter().enumerate() {
+                let val = match arg {
+                    RecvArg::Const(e) | RecvArg::Eval(e) => e.as_ref(),
+                    RecvArg::Var(_) => continue,
+                };
+                b.extend_from_slice(b" \\\n\t\t|| qrecv(");
+                self.name(b, "", chan, ", ");
+                write!(b, "0, {i}, 0) != ").unwrap();
+                self.expr(b, val);
+            }
+            b.extend_from_slice(b")\n\t\t\tcontinue");
+            let mut cref = Vec::new();
+            self.name(&mut cref, "", chan, "");
+            self.in_r_clauses.push(cref);
+            return;
+        }
         // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
         // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
         // never random, so the rand-on-xr uerror at 2755-2756 is not emitted.)
@@ -1283,8 +1345,12 @@ impl<'a> PutCtx<'a> {
                 self.nocast = false;
                 bup.bup_restore_suffix(b);
             }
-            // channel send undo (pangen4.c): `_m = unsend(<ch>)`.
+            // channel send undo (pangen4.c): `_m = unsend(<ch>)`. The event-trace
+            // monitor's send/recv have no undo (pangen4.c:54/62 `break`).
             Stmt::Send { chan, .. } => {
+                if self.is_event {
+                    return;
+                }
                 b.extend_from_slice(b"_m = unsend(");
                 self.name(b, "", chan, "");
                 b.push(b')');
@@ -1296,6 +1362,9 @@ impl<'a> PutCtx<'a> {
             Stmt::Recv {
                 chan, args, poll, ..
             } => {
+                if self.is_event {
+                    return; // event-trace recv has no undo (pangen4.c:62 break)
+                }
                 b.extend_from_slice(b"XX = 1;\n\t\t");
                 let ii = args.iter().filter(|a| !is_const_eval(a)).count() as i32;
                 let mo = bup.multi_oval();

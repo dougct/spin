@@ -44,6 +44,11 @@ pub struct ModelFacts {
     /// Process index (`tn`) of the default claim = the *last* claim declared →
     /// claim `VERI` under `#ifndef NP` (`claimnr = fproc(claimproc)`).
     pub claimnr: i32,
+    /// Process index (`tn`) of the `trace`/`notrace` event monitor, if any
+    /// (`eventmapnr = fproc(eventmap)`, pangen2.c:450). `None` = no trace block.
+    pub eventmapnr: Option<i32>,
+    /// The trace block is a `notrace` (`eventmap[2] == 'o'`) → `NEGATED_TRACE 1`.
+    pub event_negated: bool,
 
     // ---- computed by later steps; default 0/false (absent for simple models) ----
     pub n_timeouts: i32,  // NTIM
@@ -157,6 +162,8 @@ impl ModelFacts {
                     // ltl formula is raw text (not parsed) -> nothing to scan.
                 }
                 Unit::Trace(t) => {
+                    f.eventmapnr = Some(tn);
+                    f.event_negated = t.notrace;
                     f.nr_rdy += 1;
                     f.scan_body(&t.body, true, None);
                 }

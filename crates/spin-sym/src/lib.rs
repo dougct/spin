@@ -357,32 +357,30 @@ pub fn build(prog: &Program) -> SymbolTable {
         }
     }
 
-    // Register each mtype constant as an MTYPE symbol (global), in source order —
-    // C interns them front-to-back as it parses `mtype = {a, b, …}` (so `all_names`,
-    // and thus `c_globals`, lists them source-order = descending value). `members`
-    // is stored value-ordered (reversed at `add`), so iterate it back to front.
-    // Build the symbols from a borrow of the lists, then insert — avoids
-    // deep-cloning the whole table just to dodge the borrow (S2).
-    let mtype_syms: Vec<Symbol> = table
-        .mtypes
-        .lists
-        .iter()
-        .flat_map(|list| {
-            list.members.iter().rev().map(move |member| {
-                let mut sym = Symbol::new(member.clone(), MTYPE);
-                sym.mtype_name = Some(list.name.clone());
-                sym
-            })
-        })
-        .collect();
-    for sym in mtype_syms {
-        table.insert(sym);
-    }
-
     // Pass 3: declarations, proctype/typedef names, and every process's locals.
+    // mtype constants are registered here at their `mtype = {…}` source position,
+    // NOT eagerly up front: C interns them into `all_names` as it parses the
+    // declaration (front-to-back, so `all_names` — hence `c_globals` — lists them
+    // source-order = descending value), interleaved with the surrounding global
+    // decls. A model that declares globals before `mtype = {…}` (e.g. leader.pml)
+    // depends on this interleaving; registering all constants first would sort them
+    // ahead of those globals. `m.names` is source order; duplicates across lists
+    // share the first Symbol (`sym.c:436`), so skip names already registered.
+    let mut mtype_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut syms = Vec::new();
     for unit in &prog.0 {
         match unit {
+            Unit::Mtype(m) => {
+                let list_name = m.name.as_deref().unwrap_or(MtypeTable::UNNAMED);
+                for member in &m.names {
+                    if !mtype_seen.insert(member.clone()) {
+                        continue;
+                    }
+                    let mut sym = Symbol::new(member.clone(), MTYPE);
+                    sym.mtype_name = Some(list_name.to_string());
+                    syms.push(sym);
+                }
+            }
             Unit::Decl(d) => add_decl(&mut syms, None, d),
             Unit::Proc(p) => {
                 syms.push(Symbol::new(p.name.clone(), PROCTYPE));

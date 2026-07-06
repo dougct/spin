@@ -104,15 +104,20 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07, after poll/claim-block/mtype-seed/set_priority/remote-var + review).**
-Corpus **pan.t/m/b/h = 55/64/69/29**, pan.p 78, gen.txt 77, pan.c 0 (whole-file waits on
-the Stage-G engine; C1-C6 prefix 78/78). Stage-E channels (8.E10-E12), atomic/d_step
-(8.E14), never-claim reporting, and remote refs (8.E13) are all done. **Next big lever:
-pan.h per-channel `Q{n}` structs (genaddqueue)** — ~18 channel models match pan.t/m/b but
-miss pan.h only on the queue structs (pan.h 29 → ~47). Then: the pan.t-only bucket
-(~10 models matching pan.m/b but not pan.t — shared settr cause), train's multi-claim
-line-numbering + `len(list)` claim-global, `for`/`select` (Stage F), the pftp family, and
-finally whole-file **pan.c (Stage G engine)**.
+**CURRENT (2026-07-06, Stage G continuation — pan.c 62→70/78).**
+Corpus **pan.c 70/78**, pan.h 70, pan.t 68, pan.m 71, pan.b 71, pan.p 78, gen.txt 77.
+This session closed 8 pan.c misses (7 full models): **p319** (mtype consts registered
+at their `mtype={}` source position in all_names → c_globals order), **leader/leader_pre/
+pftp** (multi_init aggregate claim-select case + `#ifndef NOCLAIM` Air[] entry), **train**
+(+ labtab post-order label ordering for visstate), **p347.pftp.ses5** (labtab post-order
+for progstate), **diskhead** (labelled-inline wrapper takes the inline's start line), and
+**dtp pan.c** (dolocal k counts forward `run` targets). The 8 remaining pan.c misses all
+need substantial features: **struct-field channels** (App.F.pftp, p337.pftp.ses),
+**for/select** (for_example, for_select_example), **trace event-map** 8.E17 (leader_trace),
+**LTL struct-array + flow divergence** (ltl_gen), **malformed-formula + 50-claim** (patterns),
+**fix_dest goto-split** with mid-claim global-Seqno timing (p123), and **dtp pan.t** (the
+atomic goto-escape `mark-down`, deferred — its status integer needs an ana_src flow-timing
+rework, not a hack). See tasks #36-#42 for per-model analyses.
 
 | Stage | Step | Status |
 |---|---|---|
@@ -146,7 +151,7 @@ finally whole-file **pan.c (Stage G engine)**.
 | E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
-| G pan.c engine | 8.G1-8.G13 | ✅ whole-file **pan.c 62/78** — all templates transcribed (Code2*/Dfa/Xpt/Addq*/R*/SvMap, guarded) + `pang::emit_engine` (genaddproc/genother/genaddqueue/genunio/genconditionals/gensvmap/active_procs/Dfa/Xpt/c_wrapper/c_chandump/t_id_lkup) + dolocal/doglobal/end_labs/do_var/spit_recvs/dumpclaims + channel per-queue machinery (addqueue/qsend/qrecv/unsend/unrecv). 2 codex reviews addressed. Remaining 16: multi_init (multi-claim leader/pftp/train), struct-field chans, for/select (Stage F), trace (leader_trace), malformed-formula (patterns), + src-map/deadvar-mtype edges (diskhead/p123/dtp/p319) |
+| G pan.c engine | 8.G1-8.G13 | ✅ whole-file **pan.c 70/78** — all templates transcribed (Code2*/Dfa/Xpt/Addq*/R*/SvMap, guarded) + `pang::emit_engine` + dolocal/doglobal/end_labs/do_var/spit_recvs/dumpclaims + channel per-queue machinery + **multi_init** (multi-claim claim-select case + Air[] wrap) + **labtab post-order** labels (visstate/progstate) + **mtype source-order** c_globals + **labelled-inline start-line** + **forward-`run` k**. 3 codex reviews addressed. Remaining 8: struct-field chans (App.F.pftp/p337.pftp.ses), for/select (for_example/for_select_example), trace 8.E17 (leader_trace), LTL struct-array+flow (ltl_gen), malformed-formula+50-claim (patterns), fix_dest goto-split (p123), dtp pan.t atomic goto-escape mark-down (ana_src rework) |
 | H pan.h tail | 8.H1 (H10-H12) | ✅ move macros + np_/`_startN` + ACCEPT_LAB/PROG_LAB (Code1/Code3) + NQS/Q0/Proto/qsend/Addproc + LOCAL..ALPHA_F + NTRANS + BFS/NCORE + end-guard. Whole-file pan.h 0→28/78. Per-channel `Q{n}` structs + Is_Recv landed later (28→49, genaddqueue) |
 | H channels | 8.H (task #29 channel completeness) | ✅ (DONE) channel ARRAYS `chan c[N]` = N queues (nrqs, pangen1.c:925); cross-scope qid order (locals-first, mesg.c qmake — closes calculator); **struct-typed message expansion** `chan x of {m}; x!foo`→`x!foo.b,foo.i,foo.c` (C's `expand`/`mk_explicit` structs.c:576, via `structexp` pre-flow pass + facts leaf-code expansion + source-order Nid for typedef chan fields + `name_fields` executable render + base-symbol logval). Byte-exact vs `./Src/spin -a` on synthetic scalar/nested/array models; **zero corpus move** (for_example/for_select also need `for`/`select`, Stage F). Gated bails (never wrong bytes): array-of-struct (C fatals), chan-field-as-channel `foo.c!msg` (per-instance cpnn Nid + field queue unported), struct `run` args |
 | I | 8.I0 multi-claim/LTL gen.txt | ✅ (77/78) |

@@ -104,8 +104,12 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, Stage G continuation — pan.c 62→70/78).**
-Corpus **pan.c 70/78**, pan.h 70, pan.t 68, pan.m 71, pan.b 71, pan.p 78, gen.txt 77.
+**CURRENT (2026-07-06, Stage G + 8.E17 — pan.c 62→71/78).**
+Corpus **pan.c 71/78**, pan.h 71, pan.t 69, pan.m 72, pan.b 72, pan.p 78, gen.txt 77.
+8.E17 (trace/notrace) closed leader_trace (all 5 files). Remaining 7 pan.c misses:
+struct-field channels (App.F.pftp, p337.pftp.ses), for/select (for_example,
+for_select_example), ltl_gen (struct-array + flow), patterns (50-claim + malformed),
+p123 (fix_dest), dtp pan.t (atomic goto-escape mark-down).
 This session closed 8 pan.c misses (7 full models): **p319** (mtype consts registered
 at their `mtype={}` source position in all_names → c_globals order), **leader/leader_pre/
 pftp** (multi_init aggregate claim-select case + `#ifndef NOCLAIM` Air[] entry), **train**
@@ -148,7 +152,7 @@ rework, not a hack). See tasks #36-#42 for per-model analyses.
 | E | 8.E14 atomic/d_step | ✅ ATOMIC + NON_ATOMIC (`put_sub`, `Tt0`/`Tt1`, `typ_seq`/`scan_seq`/`mark_seq`) + d_step `putCode`/`put_dstep` — all 5 corpus atomic/d_step models byte-exact (p97.1/p97.2/ex_5/priorities/**life** t/m/b). No `unless` model in corpus (`put_escp` deferred); sort/pathfinder emit-but-diverge on XU/merger (separate steps) |
 | E | 8.E15 comment/comwork sweep | ✅ (task #27 DONE) comwork switch complete for the corpus; inline-substituted mtype args render by NUMBER (C `ismtyp=0`). **mtype CONSTANT renders via the GLOBAL `_unnamed_` list** (C never sets `mtype_name` on a bare const — sym.c:261/mesg.c:817 — so `sr_buf(v,1,"_unnamed_")` mesg.c:707 resolves value→global-name-or-int; `pear`→`two`, out-of-range→int) → **closes test_mtype pan.t+pan.m** (floors 67→68, 70→71). `printm(<bare const>)`→`printm(<val>,0)`. Remaining comwork cases are documented no-corpus deferrals (ltl_mode `:` remote var, c_code, unless, annotate, old_priority `1`) |
 | E | 8.E16 settr tpe0/tpe1 + I_GLOB | 🟡 full `Tpe`/`EPT`/`valTpe`/`hidden`/`cnt_seq`/`typ_seq` ✅ (timeout=6D, probe pair, >2→5D non-mixing; pan.t 50→52 ex_6/pftp); `I_GLOB` reduces to `has_global`, which now includes the decomposed remote refs (`RemotePc`/`RemoteVar` → 1, 8.E13 landed) |
-| E | 8.E17 trace/notrace event-map | ⬜ (leader_trace.pml) |
+| E | 8.E17 trace/notrace event-map | ✅ leader_trace.pml (all 5 files byte-exact). `notrace{}` = a passive monitor process at tn 0 (spin-flow ProcKind::ETrace/NTrace, active=0 so sim ignores it); EVENT_TRACE/endevent/NEGATED_TRACE + nstates_event/in_s_scope/src_event/reached_event/start_event (panh); the walk emits the compact event-scope send/recv guard + in_r_scope, `return 0` at `@`, IfNotBlocked-suppressed, no undo |
 | F | 8.F1 data-flow (`dead`/`use`) | ✅ |
 | F | 8.F2 full merger (`FSM_MERGER`) | ✅ leaf-linear + multi-edge FSM build (recursive `ana_seq`, branch options + `do` loop-backs) |
 | G pan.c engine | 8.G1-8.G13 | ✅ whole-file **pan.c 70/78** — all templates transcribed (Code2*/Dfa/Xpt/Addq*/R*/SvMap, guarded) + `pang::emit_engine` + dolocal/doglobal/end_labs/do_var/spit_recvs/dumpclaims + channel per-queue machinery + **multi_init** (multi-claim claim-select case + Air[] wrap) + **labtab post-order** labels (visstate/progstate) + **mtype source-order** c_globals + **labelled-inline start-line** + **forward-`run` k**. 3 codex reviews addressed. Remaining 8: struct-field chans (App.F.pftp/p337.pftp.ses), for/select (for_example/for_select_example), trace 8.E17 (leader_trace), LTL struct-array+flow (ltl_gen), malformed-formula+50-claim (patterns), fix_dest goto-split (p123), dtp pan.t atomic goto-escape mark-down (ana_src rework) |

@@ -657,7 +657,7 @@ impl Builder {
             // / channel rotation) and is completed with the simulator (Stage E).
             Stmt::For { var, range, body } => match range {
                 ForRange::Range(lo, hi) => Some(self.build_for_range(var, lo, hi, body, seq)),
-                ForRange::In(src) => Some(self.build_for_in(var, src, body, seq)),
+                ForRange::In(src, _) => Some(self.build_for_in(var, src, body, seq)),
             },
 
             // `select (v : lo..hi)` → `v=lo; do :: v<hi -> v++ :: break od`
@@ -854,6 +854,14 @@ impl Builder {
         body: &AstSeq,
         seq: &mut Sequence,
     ) -> ElId {
+        // C's `for_setup`/`for_body` stamp every synthesized node with `lineno` at parse
+        // time — the `for` keyword's line (`self.cur_line`) — just as `build_select` does
+        // for a `select`. The loop BODY keeps its own lines; the guard, increment, else,
+        // break, and the do-loop's join/break-target all take the `for` head's line/file.
+        let line = self.cur_line;
+        let file = self.cur_file.clone();
+        let at = |k: Stmt| Step::new_at(line, file.clone(), StepKind::Stmt(k));
+
         // var = lo
         let init = Stmt::Assign(var.clone(), Box::new(lo.clone()));
         let entry = self.build_stmt(&init, seq).unwrap();
@@ -864,19 +872,25 @@ impl Builder {
             Box::new(Expr::Var(var.clone())),
             Box::new(hi.clone()),
         )));
-        let mut opt1 = vec![Step::stmt(guard)];
+        let mut opt1 = vec![at(guard)];
         opt1.extend(body.0.iter().cloned());
-        opt1.push(Step::stmt(Stmt::Incr(var.clone())));
+        opt1.push(at(Stmt::Incr(var.clone())));
         // option 2: else -> break
-        let opt2 = vec![Step::stmt(Stmt::Else), Step::stmt(Stmt::Break)];
+        let opt2 = vec![at(Stmt::Else), at(Stmt::Break)];
 
+        let saved_next = self.next_line;
+        let saved_next_file = self.next_file.clone();
+        self.next_line = line;
+        self.next_file = file.clone();
         self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
-            self.next_line,
-            self.next_file.clone(),
+            line,
+            file,
             seq,
         );
+        self.next_line = saved_next;
+        self.next_file = saved_next_file;
         entry
     }
 

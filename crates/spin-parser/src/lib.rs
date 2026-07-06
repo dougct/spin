@@ -96,6 +96,13 @@ struct Parser {
     /// expression parser at each leaf/head; binary inherits its right operand (rl),
     /// prefix/paren/ternary/`enabled`-family their operand (ll).
     nn_line: u32,
+    /// C's lexer block-scope counter (`scope_seq`/`scope_level`, spinlex.c:54/1708):
+    /// each `{` does `scope_seq[scope_level++]++`, each `}` does `scope_level--`.
+    /// Monotonic per level across the whole file (never reset). Tracked as tokens are
+    /// consumed (in [`Parser::bump`]) so it matches C's lex-time counting; read by
+    /// [`Parser::cur_scope`] to name for-in-channel temps.
+    scope_seq: Vec<i32>,
+    scope_level: usize,
 }
 
 impl Parser {
@@ -120,7 +127,21 @@ impl Parser {
             syms: HashMap::new(),
             nclaims: 0,
             nn_line: 0,
+            scope_seq: Vec::new(),
+            scope_level: 0,
         }
+    }
+
+    /// C's `set_cur_scope` (spinlex.c:1319): `_` followed by `scope_seq[i]_` for each
+    /// active level. Callers use it only inside a proctype body (C guards on `context`),
+    /// which is where every for-in temp is created, so the guard is implicit here.
+    fn cur_scope(&self) -> String {
+        let mut s = String::from("_");
+        for i in 0..self.scope_level {
+            s.push_str(&self.scope_seq.get(i).copied().unwrap_or(0).to_string());
+            s.push('_');
+        }
+        s
     }
 
     /// Record a declared name's classification.
@@ -204,6 +225,18 @@ impl Parser {
         match t {
             Tok::Char('(') => self.par_cnt += 1,
             Tok::Char(')') => self.par_cnt -= 1,
+            // C's lexer scope counting (spinlex.c:1708): `{` bumps this level's counter
+            // then descends; `}` ascends. Counted at consume-time (not lookahead) so the
+            // for-in head's `cur_scope` excludes the not-yet-consumed body `{`, matching
+            // C's mid-rule `for_index` (which runs before the body is lexed).
+            Tok::Char('{') => {
+                if self.scope_seq.len() <= self.scope_level {
+                    self.scope_seq.resize(self.scope_level + 1, 0);
+                }
+                self.scope_seq[self.scope_level] += 1;
+                self.scope_level += 1;
+            }
+            Tok::Char('}') => self.scope_level = self.scope_level.saturating_sub(1),
             _ => {}
         }
         self.last = t.clone();

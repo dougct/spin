@@ -640,7 +640,7 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
                     reads_expr(syms, ctx, lo, reads);
                     reads_expr(syms, ctx, hi, reads);
                 }
-                ForRange::In(arr) => reads_varref(syms, ctx, arr, reads),
+                ForRange::In(arr, _) => reads_varref(syms, ctx, arr, reads),
             }
             reads_seq(syms, ctx, body, reads);
         }

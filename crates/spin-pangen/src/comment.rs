@@ -66,11 +66,18 @@ pub trait NameStyle {
     }
 }
 
-/// The default: emit the name verbatim (terse, no prefix, no simplify).
+/// The default: no prefix, but C's terse `simplify_name` (pangen2.c:3394) still strips a
+/// non-PREDEF name's leading `_`/digits — a no-op for ordinary source names, but it turns
+/// a block-scoped `_f0r_t3mp_2_` counter into its display form `f0r_t3mp_2_`. PREDEF names
+/// (`_pid`, …) render verbatim (the simplify is gated on `type != PREDEF`).
 pub struct Plain;
 impl NameStyle for Plain {
     fn put(&self, b: &mut Vec<u8>, name: &str) {
-        b.extend_from_slice(name.as_bytes());
+        if crate::putstmnt::is_predef_name(name) {
+            b.extend_from_slice(name.as_bytes());
+        } else {
+            b.extend_from_slice(crate::putstmnt::simplify_name(name).as_bytes());
+        }
     }
 }
 

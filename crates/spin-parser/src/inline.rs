@@ -279,7 +279,7 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
         Stmt::For { var, range, body } => {
             subst_varref(var, map);
             match range {
-                ForRange::In(vr) => subst_varref(vr, map),
+                ForRange::In(vr, _) => subst_varref(vr, map),
                 ForRange::Range(lo, hi) => {
                     subst_expr(lo, map);
                     subst_expr(hi, map);

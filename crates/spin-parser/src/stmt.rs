@@ -324,15 +324,18 @@ impl Parser {
         self.bump(); // for
         self.expect_char('(')?;
         let var = self.cmpnd()?;
-        let range = if *self.peek() == Tok::Char(':') {
+        // For `in`, the src is parsed now but the `CurScope` (for the temp name) is
+        // captured only after `)` — matching C's mid-rule `for_index`, which runs after
+        // `r_par` and before the body `{` is lexed (so the body brace is not counted).
+        let in_src = if *self.peek() == Tok::Char(':') {
             self.bump();
             let lo = self.expr(0)?;
             self.expect_dotdot()?;
             let hi = self.expr(0)?;
-            ForRange::Range(Box::new(lo), Box::new(hi))
+            Err(ForRange::Range(Box::new(lo), Box::new(hi)))
         } else if self.at_in() {
             self.bump(); // in
-            ForRange::In(self.cmpnd()?)
+            Ok(self.cmpnd()?)
         } else {
             return Err(format!(
                 "expected ':' or 'in' in for, found {:?}",
@@ -340,6 +343,10 @@ impl Parser {
             ));
         };
         self.expect_char(')')?;
+        let range = match in_src {
+            Ok(src) => ForRange::In(src, self.cur_scope()),
+            Err(range) => range,
+        };
         let body = self.for_post()?;
         Ok(Stmt::For { var, range, body })
     }

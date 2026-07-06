@@ -1,0 +1,274 @@
+//! `for (var in channel)` lowering — C's `for_index` STRUCT branch (flow.c:966-1021)
+//! plus `for_body` (flow.c:1046). A pre-flow AST pass, run after `spin_sym::build` and
+//! **before** [`crate::structexp`] so the synthesized `chan?var`/`chan!var` (which carry
+//! the struct index variable) get expanded into their scalar leaf fields exactly like a
+//! source-level struct send/recv.
+//!
+//! C lowers this during parsing:
+//! ```text
+//! for (goo in ch) { BODY }   =>   _f0r_t3mp<scope> = 0;
+//!                                 do
+//!                                 :: (_f0r_t3mp<scope> < len(ch)) ->
+//!                                    ch ? goo; ch ! goo;   /* pop + push back = rotate */
+//!                                    BODY;
+//!                                    _f0r_t3mp<scope> = (_f0r_t3mp<scope> + 1)
+//!                                 :: else -> break
+//!                                 od
+//! ```
+//! The synthetic counter is named `_f0r_t3mp` + `CurScope` (the block-scope path captured
+//! at parse time, [`ForRange::In`]'s string) and typed `byte` (`short` if the channel has
+//! more than 255 slots, flow.c:1002). Its state-vector member name gets C's block-scope
+//! `bscp` prefix when it lives in a nested block (see [`mangle_temp_name`]).
+//!
+//! The for-in-*array* and for-range/`select` forms are NOT touched here — they reuse the
+//! user's index variable and are lowered in `spin_flow::build` (`build_for_in`'s array
+//! branch / `build_for_range` / `build_select`). Discrimination matches C's `for_index`:
+//! the index variable's type is `STRUCT` ⇒ for-in-channel.
+
+use std::collections::HashMap;
+
+use spin_ast::{
+    BinOp, Decl, Expr, ForRange, Init, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit,
+    VarRef,
+};
+use spin_sym::{Symbol, SymbolTable, BYTE, SHORT, STRUCT};
+
+/// Lower every `for (structvar in chan)` in the program to its counting `do`-loop,
+/// returning the rewritten program and the synthetic counter symbols to register in the
+/// symbol table (in the order C interns them: outer loop before the nested loops it
+/// contains, so `all_names` — hence the P-struct / `dolocal` order — matches).
+pub fn lower(prog: Program, syms: &SymbolTable) -> (Program, Vec<Symbol>) {
+    let chan_bufs = collect_chan_bufs(&prog);
+    let mut temps: Vec<Symbol> = Vec::new();
+    let mut units = prog.0;
+    for unit in &mut units {
+        match unit {
+            Unit::Proc(p) => lower_seq(&mut p.body, Some(&p.name), syms, &chan_bufs, &mut temps),
+            Unit::Init(i) => lower_seq(&mut i.body, Some(":init:"), syms, &chan_bufs, &mut temps),
+            Unit::Never(n) => lower_seq(&mut n.body, Some(&n.name), syms, &chan_bufs, &mut temps),
+            _ => {}
+        }
+    }
+    (Program(units), temps)
+}
+
+/// Lower every for-in-channel step in `seq` (recursing into every nested body first so an
+/// inner loop is fully lowered before its enclosing loop, and so nested loops in
+/// non-channel `for`/`if`/`do`/`atomic`/`unless` bodies are reached too).
+fn lower_seq(
+    seq: &mut Sequence,
+    ctx: Option<&str>,
+    syms: &SymbolTable,
+    chan_bufs: &HashMap<(Option<String>, String), i64>,
+    temps: &mut Vec<Symbol>,
+) {
+    let mut out: Vec<Step> = Vec::with_capacity(seq.0.len());
+    for mut step in seq.0.drain(..) {
+        // Is this a for-in-channel? (index var is a STRUCT — C's `for_index` test.)
+        let is_chan_for = matches!(
+            &step.kind,
+            StepKind::Stmt(Stmt::For { var, range: ForRange::In(..), .. })
+                if syms.resolve(ctx, var).map(|r| r.type_code) == Some(STRUCT)
+        );
+        if is_chan_for {
+            let meta = step_meta(&step);
+            let StepKind::Stmt(Stmt::For {
+                var,
+                range,
+                mut body,
+            }) = step.kind
+            else {
+                unreachable!()
+            };
+            let ForRange::In(src, scope) = range else {
+                unreachable!()
+            };
+            // C creates the counter (for_index) BEFORE parsing the body, then the body's
+            // own nested loops are lowered as they parse — so register this temp first,
+            // then recurse. Keeps `all_names` order = outer-before-inner.
+            let temp = make_temp(ctx, &scope, &src, chan_bufs, temps);
+            lower_seq(&mut body, ctx, syms, chan_bufs, temps);
+            let (assign, do_step) = build_for_in_channel(&meta, &temp, &var, &src, body);
+            out.push(assign);
+            out.push(do_step);
+        } else {
+            // Not a for-in-channel: recurse into any nested bodies, keep the step.
+            if let StepKind::Stmt(s) = &mut step.kind {
+                lower_stmt_children(s, ctx, syms, chan_bufs, temps);
+            }
+            out.push(step);
+        }
+    }
+    seq.0 = out;
+}
+
+/// Recurse into a statement's child sequences to lower nested for-in-channels.
+fn lower_stmt_children(
+    s: &mut Stmt,
+    ctx: Option<&str>,
+    syms: &SymbolTable,
+    chan_bufs: &HashMap<(Option<String>, String), i64>,
+    temps: &mut Vec<Symbol>,
+) {
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter_mut()
+                .for_each(|o| lower_seq(o, ctx, syms, chan_bufs, temps));
+        }
+        Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
+            lower_seq(b, ctx, syms, chan_bufs, temps)
+        }
+        Stmt::For { body, .. } => lower_seq(body, ctx, syms, chan_bufs, temps),
+        Stmt::Unless { body, escape } => {
+            lower_stmt_children(body, ctx, syms, chan_bufs, temps);
+            lower_stmt_children(escape, ctx, syms, chan_bufs, temps);
+        }
+        Stmt::Label {
+            body: Some(inner), ..
+        } => lower_stmt_children(inner, ctx, syms, chan_bufs, temps),
+        _ => {}
+    }
+}
+
+/// (line, file) of the `for` head — C stamps every synthesized node with `lineno` at
+/// `for_index`/`for_body` time, i.e. the `for` keyword's line (the body statements keep
+/// their own).
+struct StepMeta {
+    line: u32,
+    file: Option<String>,
+}
+
+fn step_meta(step: &Step) -> StepMeta {
+    StepMeta {
+        line: step.line,
+        file: step.file.clone(),
+    }
+}
+
+/// Create (and register, unless an identical one already exists) the `_f0r_t3mp` counter
+/// symbol for a for-in-channel at block scope `scope`, iterating channel `src`.
+fn make_temp(
+    ctx: Option<&str>,
+    scope: &str,
+    src: &VarRef,
+    chan_bufs: &HashMap<(Option<String>, String), i64>,
+    temps: &mut Vec<Symbol>,
+) -> VarRef {
+    let name = mangle_temp_name(scope);
+    // C: `z0->val > 255 ? SHORT : BYTE` (flow.c:1002) — the counter must hold a slot index.
+    let buf = chan_bufs
+        .get(&(ctx.map(str::to_string), src.name.clone()))
+        .copied()
+        .unwrap_or(0);
+    let type_code = if buf > 255 { SHORT } else { BYTE };
+    // C's `lookup` reuses an existing same-name/same-context symbol (two sibling loops at
+    // the same scope share one counter); dedupe to match `all_names`.
+    let already = temps
+        .iter()
+        .any(|t| t.name == name && t.context.as_deref() == ctx);
+    if !already {
+        let mut sym = Symbol::new(name.clone(), type_code);
+        sym.context = ctx.map(str::to_string);
+        temps.push(sym);
+    }
+    VarRef::scalar(name)
+}
+
+/// C's block-scope name mangling (`sym.c:55-82`): a local's state-vector member name gets
+/// its `bscp` (block-scope path) prepended UNLESS the block is the proctype's own top
+/// level. The counter's raw name is `_f0r_t3mp` + scope; the top-level test reduces to
+/// "does the scope have more than one level" — a single-level scope (`_2_`) is the
+/// proctype base (no prefix), a deeper scope (`_2_4_`) gets the prefix.
+fn mangle_temp_name(scope: &str) -> String {
+    let raw = format!("_f0r_t3mp{scope}");
+    let levels = scope.split('_').filter(|s| !s.is_empty()).count();
+    if levels > 1 {
+        format!("{scope}{raw}")
+    } else {
+        raw
+    }
+}
+
+/// Build the two replacement steps for a for-in-channel: the `counter = 0` initializer and
+/// the `do` loop. Every synthesized node carries the `for` head's line/file; `body` (whose
+/// nested loops are already lowered) keeps its own lines.
+fn build_for_in_channel(
+    m: &StepMeta,
+    temp: &VarRef,
+    var: &VarRef,
+    src: &VarRef,
+    body: Sequence,
+) -> (Step, Step) {
+    let at = |k: StepKind| Step::new_at(m.line, m.file.clone(), k);
+    let stmt = |s: Stmt| at(StepKind::Stmt(s));
+
+    // Main option: (counter < len(src)); src?var; src!var; BODY; counter++.
+    let guard = Stmt::Expr(Box::new(Expr::Bin(
+        BinOp::Lt,
+        Box::new(Expr::Var(temp.clone())),
+        Box::new(Expr::Len(src.clone())),
+    )));
+    let recv = Stmt::Recv {
+        chan: src.clone(),
+        args: vec![RecvArg::Var(var.clone())],
+        random: false,
+        poll: false,
+    };
+    let send = Stmt::Send {
+        chan: src.clone(),
+        args: vec![Expr::Var(var.clone())],
+        sorted: false,
+    };
+    let mut main = vec![stmt(guard), stmt(recv), stmt(send)];
+    main.extend(body.0);
+    main.push(stmt(Stmt::Incr(temp.clone())));
+
+    // Else option: else -> break (C's `for_body(_, with_else=1)`).
+    let els = vec![stmt(Stmt::Else), stmt(Stmt::Break)];
+
+    let do_stmt = Stmt::Do(vec![Sequence(main), Sequence(els)], m.line, m.file.clone());
+    let assign = stmt(Stmt::Assign(temp.clone(), Box::new(Expr::Const(0))));
+    (assign, stmt(do_stmt))
+}
+
+/// Map every declared channel's `(context, name)` to its buffer length (slot count), so
+/// [`make_temp`] can size the counter. Scans global decls, proctype params, and every
+/// proctype/init/never body's declaration steps (channels are usually declared local).
+fn collect_chan_bufs(prog: &Program) -> HashMap<(Option<String>, String), i64> {
+    fn scan_decl(m: &mut HashMap<(Option<String>, String), i64>, ctx: Option<&str>, d: &Decl) {
+        for v in &d.vars {
+            if let Some(Init::Chan(ci)) = &v.init {
+                if let Some(len) = spin_ast::fold_const(&ci.len) {
+                    m.insert((ctx.map(str::to_string), v.name.clone()), len as i64);
+                }
+            }
+        }
+    }
+    fn scan_body(
+        m: &mut HashMap<(Option<String>, String), i64>,
+        ctx: Option<&str>,
+        body: &Sequence,
+    ) {
+        for step in &body.0 {
+            if let StepKind::Decl(d) = &step.kind {
+                scan_decl(m, ctx, d);
+            }
+        }
+    }
+    let mut m = HashMap::new();
+    for unit in &prog.0 {
+        match unit {
+            Unit::Decl(d) => scan_decl(&mut m, None, d),
+            Unit::Proc(p) => {
+                for d in &p.params {
+                    scan_decl(&mut m, Some(&p.name), d);
+                }
+                scan_body(&mut m, Some(&p.name), &p.body);
+            }
+            Unit::Init(i) => scan_body(&mut m, Some(":init:"), &i.body),
+            Unit::Never(n) => scan_body(&mut m, Some(&n.name), &n.body),
+            _ => {}
+        }
+    }
+    m
+}

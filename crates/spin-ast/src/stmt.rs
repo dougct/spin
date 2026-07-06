@@ -100,8 +100,12 @@ pub enum Stmt {
 pub enum ForRange {
     /// `: lo .. hi`
     Range(Box<Expr>, Box<Expr>),
-    /// `in array`
-    In(VarRef),
+    /// `in array` / `in channel`. The `String` is C's `CurScope` (spinlex.c:
+    /// `set_cur_scope`) captured when the `for (var in src)` head was parsed — the
+    /// block-scope path (`_2_`, `_2_4_`, …) that names the synthetic `_f0r_t3mp`
+    /// counter for the for-in-*channel* lowering (flow.c:1000). Unused by the
+    /// for-in-array lowering, which reuses the user's index variable.
+    In(VarRef, String),
 }
 
 /// One element of a sequence: a declaration, a statement, or an `xr`/`xs`

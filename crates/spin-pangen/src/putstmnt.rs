@@ -1565,8 +1565,14 @@ fn match_expr(a: &RecvArg) -> Option<&Expr> {
 }
 
 /// `simplify_name` (pangen2.c:3320): drop leading `_`/digits (new-scope default).
-fn simplify_name(s: &str) -> &str {
+pub(crate) fn simplify_name(s: &str) -> &str {
     s.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+/// One of the six predefined names (`_pid`/`_priority`/…), which C renders verbatim in
+/// comments — `simplify_name` is gated on `type != PREDEF` (pangen2.c:3387).
+pub(crate) fn is_predef_name(name: &str) -> bool {
+    predef_kind(name).is_some()
 }
 
 /// The `withprocname` name styler for `logval` labels (pangen2.c:3386-3399): a

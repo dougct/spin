@@ -695,7 +695,7 @@ fn for_loops_and_select() {
     assert!(matches!(
         st,
         Stmt::For {
-            range: ForRange::In(_),
+            range: ForRange::In(..),
             ..
         }
     ));

@@ -25,6 +25,7 @@ mod comment;
 mod dstep;
 mod emit;
 mod facts;
+mod forsel;
 mod fsm;
 mod gentxt;
 mod globals;
@@ -110,7 +111,17 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // walker uses it to classify each variable reference (global `now.x` vs local
     // `((Pn *)_this)->x`) in the pan.m/pan.b executable C. Built from the lowered
     // program so claim references resolve.
-    let syms = spin_sym::build(&lowered);
+    let mut syms = spin_sym::build(&lowered);
+
+    // Lower `for (structvar in chan)` to its counting `do`-loop (C's `for_index` STRUCT
+    // branch, flow.c:966) BEFORE struct expansion, so the synthesized `chan?var`/`chan!var`
+    // get expanded like any struct send/recv. Registers the synthetic `_f0r_t3mp` counters
+    // (in C's `all_names` order) so `dolocal`/the state vector pick them up. The for-in-
+    // array and for-range/`select` forms are lowered later in `spin_flow::build`.
+    let (lowered, for_temps) = forsel::lower(lowered, &syms);
+    for t in for_temps {
+        syms.insert(t);
+    }
 
     // Expand every struct-typed channel send/recv argument into its scalar leaf
     // fields (`x!foo` -> `x!foo.b,foo.i,foo.c`), exactly as C's parse-time `expand`/

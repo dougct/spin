@@ -92,7 +92,7 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
                     expr_visit(a, visit);
                     expr_visit(b, visit);
                 }
-                ForRange::In(v) => vref_visit(v, visit),
+                ForRange::In(v, _) => vref_visit(v, visit),
             }
             seq_visit(body, visit);
         }

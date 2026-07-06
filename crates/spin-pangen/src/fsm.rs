@@ -435,7 +435,7 @@ fn ana_var(
         None => {
             let u = UseVar {
                 name: v.name.clone(),
-                owner,
+                owner: owner.clone(),
                 type_code,
                 special: 0,
             };
@@ -452,11 +452,74 @@ fn ana_var(
         Some(ix) => ana_expr(syms, ctx, ix, RVAL, val),
     }
 
-    // Struct field: record it too (pangen5.c:565). The leaf field's own symbol
-    // identity is not modelled yet (no in-scope merge model uses structs).
+    // Struct field: record it too (pangen5.c:565-568, `ana_var(now->rgt->lft)`). C keys
+    // the field on its own *member* symbol (owner = the struct type), which is a distinct
+    // identity from any same-named top-level variable — so `foo.i` must NOT resolve `i`
+    // through the symbol table (which would find, and falsely kill, a top-level `int i`).
+    // We resolve the field through the struct layout and record it under a path-qualified
+    // name (`foo.i`), keeping it distinct from top-level vars and self-consistent between
+    // this write and later reads (a per-var identity rather than C's per-member-type one —
+    // a no-corpus-impact refinement, since same-type struct vars are never merged).
     if type_code == STRUCT {
         if let Some(f) = &v.field {
-            ana_var(syms, ctx, f, usage, val);
+            ana_field(
+                syms,
+                &v.name,
+                sym.user_type.as_deref(),
+                f,
+                owner,
+                usage,
+                val,
+            );
+        }
+    }
+}
+
+/// Record a struct-field reference (`base.field[.field…]`) for the dead-var analysis
+/// under a path-qualified identity, resolving each field's type through the struct layout
+/// so channel/struct fields are skipped by `FSM_ANA` exactly as top-level ones are.
+fn ana_field(
+    syms: &SymbolTable,
+    path: &str,
+    struct_type: Option<&str>,
+    v: &spin_ast::VarRef,
+    owner: Option<String>,
+    usage: usize,
+    val: &mut [Vec<UseVar>; 2],
+) {
+    let Some(field) = struct_type
+        .and_then(|st| syms.struct_def(st))
+        .and_then(|sd| sd.fields.iter().find(|x| x.name == v.name))
+    else {
+        return; // unresolved field: nothing to record
+    };
+    let full = format!("{path}.{}", v.name);
+    match &v.index {
+        // A field array element records only its index (a read), like a top-level array.
+        Some(ix) => ana_expr(syms, owner.as_deref(), ix, RVAL, val),
+        None => {
+            let u = UseVar {
+                name: full.clone(),
+                owner: owner.clone(),
+                type_code: field.type_code,
+                special: 0,
+            };
+            if !val[usage].iter().any(|x| x.same(&u)) {
+                val[usage].insert(0, u);
+            }
+        }
+    }
+    if field.type_code == STRUCT {
+        if let Some(f) = &v.field {
+            ana_field(
+                syms,
+                &full,
+                field.user_type.as_deref(),
+                f,
+                owner,
+                usage,
+                val,
+            );
         }
     }
 }

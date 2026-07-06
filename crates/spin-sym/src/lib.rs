@@ -54,7 +54,7 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    fn new(name: impl Into<String>, type_code: i32) -> Self {
+    pub fn new(name: impl Into<String>, type_code: i32) -> Self {
         Symbol {
             name: name.into(),
             type_code,

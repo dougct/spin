@@ -268,10 +268,14 @@ fn put_pinit(
     // C's `k` counts every context-scoped symbol declared while parsing the proc
     // (sym.c `lookup` sets `context`): typed locals/params, plus symbols with no
     // C-type that emit nothing — interned printf format strings, each `do` loop's
-    // `:b{n}` break label (`pushbreak`, flow.c:818), and user labels. Any of these
-    // gives `k > 0`, so a channel/loop body with no typed local still gets the
-    // (empty) VAR_RANGES block (pangen1.c:576 `k++`).
-    let k = context_sym_count(syms, name) > 0 || seq_bumps_k(g, p.body);
+    // `:b{n}` break label (`pushbreak`, flow.c:818), user labels, and forward
+    // `run` targets (a `run Q` where proctype Q is declared LATER interns Q with
+    // this proc's context at lex time — sym.c `symbol` — a type-0 symbol that
+    // bumps `k` but emits nothing). Any of these gives `k > 0`, so a body with no
+    // typed local still gets the (empty) VAR_RANGES block (pangen1.c:576 `k++`).
+    let k = context_sym_count(syms, name) > 0
+        || seq_bumps_k(g, p.body)
+        || interns_forward_run(prog, name);
     if k {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
         dolocal_logv(b, syms, name, tn);
@@ -1290,6 +1294,82 @@ fn seq_bumps_k(g: &FlowGraph, seq: SeqId) -> bool {
         false
     }
     walk(g, seq, &mut std::collections::HashSet::new())
+}
+
+/// Whether proc `ctx` interns a forward-referenced `run` target — a `run Q(...)`
+/// where proctype `Q` is declared AFTER `ctx` in source order (so at the run's lex
+/// point `Q` is unknown and `symbol()` interns it with the current context, a
+/// type-0 symbol that `dolocal` counts in `k` but never emits). C's interning is
+/// program-wide first-reference-wins, so a name already interned by an earlier proc
+/// is not re-attributed. Replays that source-order scan and reports whether `ctx`
+/// is the proc that first interns any such name. (Corpus hit: dtp's `:init:` runs
+/// sender/channel/receiver, all declared below it.)
+fn interns_forward_run(prog: &Program, ctx: &str) -> bool {
+    let mut declared: HashSet<&str> = HashSet::new();
+    let mut interned: HashSet<String> = HashSet::new();
+    for unit in &prog.0 {
+        let (cname, body): (&str, &spin_ast::Sequence) = match unit {
+            Unit::Proc(p) => {
+                // A proctype's own name is known before its body (it can `run`
+                // itself without a forward intern), so record it up front.
+                declared.insert(&p.name);
+                (&p.name, &p.body)
+            }
+            Unit::Init(i) => (":init:", &i.body),
+            Unit::Never(n) => (&n.name, &n.body),
+            _ => continue,
+        };
+        let mut targets = Vec::new();
+        collect_run_targets(body, &mut targets);
+        for q in targets {
+            if declared.contains(q.as_str()) || interned.contains(&q) {
+                continue; // known proctype, or already interned elsewhere
+            }
+            interned.insert(q);
+            if cname == ctx {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Collect `run Q(...)` target names in source order from a sequence (recursing
+/// into nested constructs). Used by `interns_forward_run`.
+fn collect_run_targets(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
+    use spin_ast::{Expr, StepKind, Stmt};
+    fn expr(e: &Expr, out: &mut Vec<String>) {
+        if let Expr::Run { name, args, .. } = e {
+            out.push(name.clone());
+            for a in args {
+                expr(a, out);
+            }
+        }
+    }
+    fn stmt(s: &Stmt, out: &mut Vec<String>) {
+        match s {
+            Stmt::Expr(e) | Stmt::Assert(e) | Stmt::Return(e) => expr(e, out),
+            Stmt::Assign(_, e) => expr(e, out),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().for_each(|o| collect_run_targets(o, out))
+            }
+            Stmt::Atomic(sq, ..) | Stmt::DStep(sq, ..) | Stmt::Block(sq, ..) => {
+                collect_run_targets(sq, out)
+            }
+            Stmt::Label { body: Some(b), .. } => stmt(b, out),
+            Stmt::Unless { body, escape } => {
+                stmt(body, out);
+                stmt(escape, out);
+            }
+            Stmt::For { body, .. } => collect_run_targets(body, out),
+            _ => {}
+        }
+    }
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            stmt(s, out);
+        }
+    }
 }
 
 /// The formal-parameter names of a proctype, in declaration order (empty for

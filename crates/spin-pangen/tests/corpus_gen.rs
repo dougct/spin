@@ -33,7 +33,11 @@ use std::path::Path;
 // a src-map edge (p123).
 // 68->69: a labelled inline call's wrapper element takes the inline's start line
 // (spin-parser), not the call site. Closes diskhead (`progress_N: Serve_client(N)`).
-const FLOOR_PAN_C: usize = 69;
+// 69->70: dolocal's k counts forward `run` targets (C interns a `run Q` with the
+// running proc's context when Q is declared later — a type-0 symbol that emits
+// nothing but bumps k). Closes dtp pan.c (empty VAR_RANGES for :init:). dtp still
+// fails pan.t (Global_ref=1 for atomic-block elements + a mark-down comment).
+const FLOOR_PAN_C: usize = 70;
 // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
 // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
 // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).

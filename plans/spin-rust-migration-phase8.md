@@ -104,8 +104,16 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, + scan_seq goto-escape — pan.c 73/78, pan.t 73/78).**
-Corpus **pan.c 73/78**, pan.h 73, **pan.t 73**, pan.m 74, pan.b 74, pan.p 78, gen.txt 77.
+**CURRENT (2026-07-06, + for/select lowering — pan.c 73/78, pan.t 75/78).**
+Corpus **pan.c 73/78**, pan.h **75**, **pan.t 75**, pan.m **76**, pan.b **76**, pan.p 78, gen.txt 77.
+**Stage F for/select lowering** (`for (structvar in chan)` → C's `for_index` STRUCT branch +
+`for_body`, a pre-flow `forsel` pass with block-scope `_f0r_t3mp` temp naming, struct recv/send
+rotation, + a dead-var struct-field identity fix) closed **for_example** and
+**for_select_example** on pan.t/h/m/b. pan.c for both still needs **walk_struct** (struct-LOCAL
+variable dumping: per-field INIV/LOGV/c_var + chan-field conditionals + the `logval("m")`
+typedef-leak fix + the synthetic-temp INIV skip) — a distinct next stage.
+
+**Older CURRENT (scan_seq goto-escape — pan.t 73).**
 The **scan_seq goto-ESCAPE** (pangen2.c:2207 — a goto leaving an atomic marks the body
 I_GLOB via mark_seq and prints `/* mark-down line N status 772 = 0 */` before the head
 settr) is now DONE, closing **dtp** and **cambridge** FULLY (all 7 files each). Ported

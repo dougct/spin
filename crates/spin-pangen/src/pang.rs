@@ -822,8 +822,15 @@ fn struct_field_chan_nids(
     }
     let mut map = HashMap::new();
     let mut nid = base;
-    // Globals first, then each proctype's locals — C's `ini_struct` first-touch order.
-    let contexts = std::iter::once(None).chain(g.procs.iter().map(|p| Some(p.name.clone())));
+    // C's `ini_struct` first-touch order (genheader): `put_ptype` (P-structs, one per proc in
+    // `ready` = reverse-declaration order) runs BEFORE `doglobal` (the global State struct). So
+    // struct LOCALS are numbered first (per proc, ready order), THEN globals.
+    let contexts = g
+        .procs
+        .iter()
+        .rev()
+        .map(|p| Some(p.name.clone()))
+        .chain(std::iter::once(None));
     for ctx in contexts {
         for s in syms.syms.iter().filter(|s| {
             s.context == ctx && s.type_code == STRUCT && syms.struct_def(&s.name).is_none()

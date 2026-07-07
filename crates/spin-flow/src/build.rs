@@ -894,6 +894,14 @@ impl Builder {
         entry
     }
 
+    // Only reached for a NON-struct index var (a for-in with a STRUCT index is lowered to a
+    // channel do-loop pre-flow by `spin-pangen::forsel`). ZERO-CORPUS GAP (codex review):
+    // `for (i in struct.arrayfield)` — where the source is a struct's array FIELD — should be
+    // an array-range over that field's bound (C's `for_index` descends the `.field` chain to
+    // the leaf and checks `leaf->sym->isarray`, flow.c:1023). Here we only look the base name
+    // up in `array_lens`, so a struct-field array source is misclassified as a channel
+    // rotation. No corpus model iterates a struct array field; a faithful fix needs the
+    // struct layout (which this builder does not carry).
     fn build_for_in(
         &mut self,
         var: &VarRef,

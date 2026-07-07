@@ -498,9 +498,14 @@ fn ana_field(
         // A field array element records only its index (a read), like a top-level array.
         Some(ix) => ana_expr(syms, owner.as_deref(), ix, RVAL, val),
         None => {
+            // C keys the field on its *member* symbol, whose `context` is NULL (a global
+            // typedef member, not a proctype local) — so `FSM_ANA` skips it as "global"
+            // (`!u->var->context`, pangen5.c:375) and never dead-resets a struct field.
+            // `owner = None` reproduces that skip (and still avoids colliding with a
+            // same-named top-level local, the original bug).
             let u = UseVar {
                 name: full.clone(),
-                owner: owner.clone(),
+                owner: None,
                 type_code: field.type_code,
                 special: 0,
             };

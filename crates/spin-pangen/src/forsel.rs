@@ -24,6 +24,12 @@
 //! user's index variable and are lowered in `spin_flow::build` (`build_for_in`'s array
 //! branch / `build_for_range` / `build_select`). Discrimination matches C's `for_index`:
 //! the index variable's type is `STRUCT` ⇒ for-in-channel.
+//!
+//! ZERO-CORPUS GAP (codex review): a for-in-channel inside an `inline` captures its
+//! `CurScope` when the inline *definition* is parsed, whereas C re-lexes the inline body at
+//! each call site (`pickup_inline`), so C's `for_index` sees the call-site braces. The temp
+//! name (and its state-vector member) would then differ. No corpus model puts a `for` in an
+//! inline; a faithful fix would re-derive the scope during the AST-level inline expansion.
 
 use std::collections::HashMap;
 
@@ -156,8 +162,12 @@ fn make_temp(
 ) -> VarRef {
     let name = mangle_temp_name(scope);
     // C: `z0->val > 255 ? SHORT : BYTE` (flow.c:1002) — the counter must hold a slot index.
+    // `a5->sym` is the resolved channel (lookup: same-context first, then global), so a
+    // proctype iterating a GLOBAL channel still sizes off that channel — fall back to the
+    // global (`None`) decl when there is no same-context one.
     let buf = chan_bufs
         .get(&(ctx.map(str::to_string), src.name.clone()))
+        .or_else(|| chan_bufs.get(&(None, src.name.clone())))
         .copied()
         .unwrap_or(0);
     let type_code = if buf > 255 { SHORT } else { BYTE };

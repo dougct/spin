@@ -15,11 +15,10 @@
 //!   for `do` only — the break-target element.
 //! * each body ends with a terminal `@` (`Stop`) element, which is numbered.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use spin_ast::{
-    BinOp, Expr, ForRange, Init, Program, RecvArg, Sequence as AstSeq, Step, StepKind, Stmt, Unit,
-    VarRef,
+    BinOp, Expr, ForRange, Program, RecvArg, Sequence as AstSeq, Step, StepKind, Stmt, Unit, VarRef,
 };
 
 use crate::model::*;
@@ -28,7 +27,6 @@ use crate::model::*;
 pub fn build(prog: &Program) -> FlowGraph {
     let mut b = Builder {
         array_lens: collect_array_lens(prog),
-        remote_labels: collect_remote_labels(prog),
         ..Default::default()
     };
     for unit in &prog.0 {
@@ -184,199 +182,120 @@ fn collect_stmt_array_lens(s: &Stmt, out: &mut HashMap<String, i32>) {
     }
 }
 
-fn collect_remote_labels(prog: &Program) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for unit in &prog.0 {
-        match unit {
-            Unit::Proc(p) => {
-                for d in &p.params {
-                    collect_decl_remote_labels(d, &mut out);
-                }
-                collect_seq_remote_labels(&p.body, &mut out);
-                if let Some(e) = &p.active {
-                    collect_expr_remote_labels(e, &mut out);
-                }
-                if let Some(e) = &p.provided {
-                    collect_expr_remote_labels(e, &mut out);
-                }
-            }
-            Unit::Init(i) => collect_seq_remote_labels(&i.body, &mut out),
-            Unit::Never(n) => collect_seq_remote_labels(&n.body, &mut out),
-            Unit::Decl(d) => collect_decl_remote_labels(d, &mut out),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn collect_decl_remote_labels(d: &spin_ast::Decl, out: &mut HashSet<String>) {
-    for v in &d.vars {
-        if let Some(e) = &v.array {
-            collect_expr_remote_labels(e, out);
-        }
-        if let Some(init) = &v.init {
-            collect_init_remote_labels(init, out);
-        }
-    }
-}
-
-fn collect_seq_remote_labels(seq: &AstSeq, out: &mut HashSet<String>) {
-    for step in &seq.0 {
-        match &step.kind {
-            StepKind::Decl(d) => collect_decl_remote_labels(d, out),
-            StepKind::Stmt(s) => collect_stmt_remote_labels(s, out),
-            StepKind::Xu { chans, .. } => {
-                for ch in chans {
-                    collect_varref_remote_labels(ch, out);
-                }
-            }
-        }
-    }
-}
-
-fn collect_init_remote_labels(init: &Init, out: &mut HashSet<String>) {
-    match init {
-        Init::Scalar(e) => collect_expr_remote_labels(e, out),
-        Init::Chan(ch) => collect_expr_remote_labels(&ch.len, out),
-        Init::Array(_) => {}
-    }
-}
-
-fn collect_stmt_remote_labels(s: &Stmt, out: &mut HashSet<String>) {
+/// Collect the decomposed remote-label refs `RemoteLabelNum { proc, label }` that
+/// appear directly in a *leaf* statement's own expressions, in traversal order. C
+/// fires `rem_lab`/`fix_dest` (main.c:1425) as each `proc[i]@label` expression
+/// reduces — before the enclosing element is created — so the goto split it performs
+/// takes a late `Unique` mid-claim (see [`Builder::fix_dest`]). Only leaf statements
+/// are scanned; compound statements build their nested leaves separately, and those
+/// leaves fire `fix_dest` themselves at the right point in the numbering.
+fn stmt_remote_refs(s: &Stmt, out: &mut Vec<(String, String)>) {
     match s {
         Stmt::Assign(v, e) => {
-            collect_varref_remote_labels(v, out);
-            collect_expr_remote_labels(e, out);
+            varref_remote_refs(v, out);
+            expr_remote_refs(e, out);
         }
-        Stmt::Incr(v) | Stmt::Decr(v) => collect_varref_remote_labels(v, out),
+        Stmt::Incr(v) | Stmt::Decr(v) => varref_remote_refs(v, out),
         Stmt::Send { chan, args, .. } => {
-            collect_varref_remote_labels(chan, out);
+            varref_remote_refs(chan, out);
             for e in args {
-                collect_expr_remote_labels(e, out);
+                expr_remote_refs(e, out);
             }
         }
         Stmt::Recv { chan, args, .. } => {
-            collect_varref_remote_labels(chan, out);
+            varref_remote_refs(chan, out);
             for a in args {
-                collect_recv_arg_remote_labels(a, out);
+                recv_arg_remote_refs(a, out);
             }
         }
         Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => {
-            collect_expr_remote_labels(e, out);
+            expr_remote_refs(e, out);
         }
         Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
             for e in args {
-                collect_expr_remote_labels(e, out);
+                expr_remote_refs(e, out);
             }
         }
         Stmt::SetPriority(a, b) => {
-            collect_expr_remote_labels(a, out);
-            collect_expr_remote_labels(b, out);
+            expr_remote_refs(a, out);
+            expr_remote_refs(b, out);
         }
-        Stmt::Label {
-            body: Some(inner), ..
-        } => collect_stmt_remote_labels(inner, out),
-        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
-            for seq in opts {
-                collect_seq_remote_labels(seq, out);
-            }
-        }
-        Stmt::Atomic(seq, _, _) | Stmt::DStep(seq, _, _) | Stmt::Block(seq, _, _) => {
-            collect_seq_remote_labels(seq, out)
-        }
-        Stmt::Unless { body, escape } => {
-            collect_stmt_remote_labels(body, out);
-            collect_stmt_remote_labels(escape, out);
-        }
-        Stmt::For {
-            var, range, body, ..
-        } => {
-            collect_varref_remote_labels(var, out);
-            collect_seq_remote_labels(body, out);
-            if let ForRange::Range(lo, hi) = range {
-                collect_expr_remote_labels(lo, out);
-                collect_expr_remote_labels(hi, out);
-            }
-        }
-        Stmt::Select { var, from, to } => {
-            collect_varref_remote_labels(var, out);
-            collect_expr_remote_labels(from, out);
-            collect_expr_remote_labels(to, out);
-        }
-        Stmt::Else | Stmt::Break | Stmt::Goto(_) | Stmt::Label { body: None, .. } => {}
+        // Compound / control statements build their sub-statements separately; a ref
+        // inside them is scanned when the nested leaf is built. Break/Goto/Else and
+        // bare labels carry no expression.
+        _ => {}
     }
 }
 
-fn collect_expr_remote_labels(e: &Expr, out: &mut HashSet<String>) {
+fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
     match e {
         Expr::Bin(_, l, r) => {
-            collect_expr_remote_labels(l, out);
-            collect_expr_remote_labels(r, out);
+            expr_remote_refs(l, out);
+            expr_remote_refs(r, out);
         }
         Expr::Un(_, e) | Expr::Enabled(e) | Expr::PcValue(e) | Expr::GetPriority(e) => {
-            collect_expr_remote_labels(e, out)
+            expr_remote_refs(e, out)
         }
         Expr::Cond(c, t, f) => {
-            collect_expr_remote_labels(c, out);
-            collect_expr_remote_labels(t, out);
-            collect_expr_remote_labels(f, out);
+            expr_remote_refs(c, out);
+            expr_remote_refs(t, out);
+            expr_remote_refs(f, out);
         }
-        Expr::Var(v) | Expr::Len(v) | Expr::Probe(_, v) => collect_varref_remote_labels(v, out),
+        Expr::Var(v) | Expr::Len(v) | Expr::Probe(_, v) => varref_remote_refs(v, out),
         Expr::Run { args, .. } => {
             for e in args {
-                collect_expr_remote_labels(e, out);
+                expr_remote_refs(e, out);
             }
         }
         Expr::Recv { chan, args, .. } => {
-            collect_varref_remote_labels(chan, out);
+            varref_remote_refs(chan, out);
             for a in args {
-                collect_recv_arg_remote_labels(a, out);
+                recv_arg_remote_refs(a, out);
             }
         }
-        Expr::RemoteLabel { index, label, .. } => {
-            out.insert(label.clone());
+        // The `fix_dest` trigger: the decomposed ref (C's `'q'` node) in the codegen
+        // build, and the source form `proc[i]@label` in the sim's undecomposed build —
+        // both must split a remotely-referenced goto so the label marks a real state.
+        Expr::RemoteLabelNum { proc, label } => out.push((proc.clone(), label.clone())),
+        Expr::RemoteLabel { proc, index, label } => {
+            out.push((proc.clone(), label.clone()));
             if let Some(i) = index {
-                collect_expr_remote_labels(i, out);
+                expr_remote_refs(i, out);
             }
-        }
-        // Decomposed remote-label form (spin_pangen pass): the label must stay
-        // visible for goto fixup exactly as `RemoteLabel` above.
-        Expr::RemoteLabelNum { label, .. } => {
-            out.insert(label.clone());
         }
         Expr::RemotePc { index, .. } => {
             if let Some(i) = index {
-                collect_expr_remote_labels(i, out);
+                expr_remote_refs(i, out);
             }
         }
         Expr::RemoteVar {
             index, var_index, ..
         } => {
             if let Some(i) = index {
-                collect_expr_remote_labels(i, out);
+                expr_remote_refs(i, out);
             }
             if let Some(vi) = var_index {
-                collect_expr_remote_labels(vi, out);
+                expr_remote_refs(vi, out);
             }
         }
         Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
     }
 }
 
-fn collect_recv_arg_remote_labels(a: &RecvArg, out: &mut HashSet<String>) {
+fn recv_arg_remote_refs(a: &RecvArg, out: &mut Vec<(String, String)>) {
     match a {
-        RecvArg::Var(v) => collect_varref_remote_labels(v, out),
-        RecvArg::Eval(e) => collect_expr_remote_labels(e, out),
+        RecvArg::Var(v) => varref_remote_refs(v, out),
+        RecvArg::Eval(e) => expr_remote_refs(e, out),
         RecvArg::Const(_) => {}
     }
 }
 
-fn collect_varref_remote_labels(v: &VarRef, out: &mut HashSet<String>) {
+fn varref_remote_refs(v: &VarRef, out: &mut Vec<(String, String)>) {
     if let Some(e) = &v.index {
-        collect_expr_remote_labels(e, out);
+        expr_remote_refs(e, out);
     }
     if let Some(f) = &v.field {
-        collect_varref_remote_labels(f, out);
+        varref_remote_refs(f, out);
     }
 }
 
@@ -402,9 +321,6 @@ struct Builder {
     next_file: Option<String>,
     /// Constant array lengths, used to lower `for (i in array)` like `flow.c`.
     array_lens: HashMap<String, i32>,
-    /// Labels referenced through `P@L`; labels on gotos need a visible skip
-    /// state so the remote reference can observe that control point.
-    remote_labels: HashSet<String>,
     /// Counter for synthetic `_f0r_t3mpN` locals introduced when lowering
     /// `for (x in chan)`; the names are recorded on each `ProcEntry`
     /// (`synth_locals`) so the runtime can register them as INT locals.
@@ -429,6 +345,62 @@ impl Builder {
             Some(l) => self.g.els[l].nxt = Some(el),
         }
         seq.last = Some(el);
+    }
+
+    /// C's `fix_dest` (flow.c:726), applied when a `proc[i]@label` remote reference is
+    /// parsed. If `label` in proctype `proc` marks a `goto`, C splits it: the original
+    /// element becomes a `(1)` skip (keeping its `seqno`/`Seqno`), and a NEW goto is
+    /// appended with `find_maxel(proc)` — a local seqno past the proc's `-end-` — and a
+    /// LATE `Unique++` — a global Seqno numbered now (mid-claim), so *after* the
+    /// referencing claim's own elements. The skip flows to the new goto, which inherits
+    /// the original target. `p123` is the only corpus model that hits this.
+    ///
+    /// The `CHECK2` ("treat as global") marking C also applies here is derived downstream
+    /// from `ProcEntry::labels` (`pant::collect_check2`) — the label still resolves to the
+    /// now-`(1)` element — so no status bit is set here. If the label is not a goto (or is
+    /// unknown, e.g. a forward ref), nothing changes: C only marks it CHECK2.
+    fn fix_dest(&mut self, proc: &str, label: &str) {
+        // Resolve (proc, label) -> the label's element via the already-built proctype.
+        let Some((body, elid)) = self
+            .g
+            .procs
+            .iter()
+            .find(|pe| pe.name == proc)
+            .and_then(|pe| pe.labels.get(label).map(|&e| (pe.body, e)))
+        else {
+            return;
+        };
+        // Only a goto is split (flow.c:750). Grab its label + resolved target.
+        let (glabel, gtarget) = match &self.g.els[elid].node {
+            ElNode::Goto { label, target } => (label.clone(), *target),
+            _ => return,
+        };
+        // The new goto keeps the original goto's source position (flow.c:752-753).
+        let line = self.g.els[elid].line;
+        let file = self.g.els[elid].file.clone();
+        let orig_nxt = self.g.els[elid].nxt;
+
+        // `find_maxel` (sched.c:158): a fresh local seqno past the proc's last element;
+        // `Unique++` (flow.c:759): a fresh global Seqno assigned now (mid-claim).
+        let y_seqno = self.g.seqs[body].maxel;
+        self.g.seqs[body].maxel += 1;
+        let y_global = self.unique;
+        self.unique += 1;
+        let y = self.g.add_el(
+            ElNode::Goto {
+                label: glabel,
+                target: gtarget,
+            },
+            y_seqno,
+            y_global,
+            line,
+            file,
+        );
+        self.g.els[y].nxt = orig_nxt;
+
+        // Turn the original element into the `(1)` skip that flows to the new goto.
+        self.g.els[elid].node = ElNode::Stmt(skip_stmt());
+        self.g.els[elid].nxt = Some(y);
     }
 
     /// Build a proctype/init/never body: reset `Elcnt`, build the steps, append
@@ -622,14 +594,12 @@ impl Builder {
                             }
                             self.g.els[skip].nxt = Some(goto_eid);
                             Some(skip)
-                        } else if self.remote_labels.contains(name)
-                            && matches!(inner.as_ref(), Stmt::Goto(_))
-                        {
-                            let e = self.new_el(ElNode::Stmt(skip_stmt()));
-                            self.append(seq, e);
-                            self.build_stmt(inner, seq);
-                            Some(e)
                         } else {
+                            // A plain (non-special) label on a `goto` is built as an
+                            // ordinary goto. If it is remotely referenced, C's
+                            // `fix_dest` rewrites it into a `(1)` skip + a new goto with
+                            // a LATE `Unique` — but only when the ref parses (mid-claim),
+                            // so that split runs later in [`Builder::fix_dest`], not here.
                             self.build_stmt(inner, seq)
                         }
                     }
@@ -679,6 +649,15 @@ impl Builder {
 
             // Every other statement is a single leaf element.
             other => {
+                // C fires `rem_lab`/`fix_dest` as each `proc[i]@label` in this
+                // statement's expressions reduces — BEFORE this element is created —
+                // so a goto it splits gets a late `Unique` (a global Seqno numbered
+                // mid-claim, after the enclosing claim's other elements).
+                let mut refs = Vec::new();
+                stmt_remote_refs(other, &mut refs);
+                for (proc, label) in refs {
+                    self.fix_dest(&proc, &label);
+                }
                 let e = self.new_el(ElNode::Stmt(other.clone()));
                 self.append(seq, e);
                 Some(e)

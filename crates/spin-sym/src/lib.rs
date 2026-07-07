@@ -51,6 +51,12 @@ pub struct Symbol {
     /// Channel id (`sym->Nid`, sym.c:296): 1-based, assigned in declaration order to
     /// every `CHAN` symbol (0 for non-channels). Drives `getNid` in the settr `tpe`.
     pub nid: i32,
+    /// C's `sp->ini == NULL`: this symbol has NO initializer at all, so `put_pinit`
+    /// (INIV) emits nothing for it (`do_var`: `if (!sp->ini && dowhat != LOGV) break`).
+    /// True only for the synthetic `for (x in chan)` counter, which `for_index` creates
+    /// via `lookup` (not the declaration rule, which defaults a scalar's `ini` to
+    /// `CONST 0`) — so unlike a source `byte b;`, it gets no `= 0` in `put_pinit`.
+    pub no_init: bool,
 }
 
 impl Symbol {
@@ -66,6 +72,7 @@ impl Symbol {
             mtype_name: None,
             vis: Vis::None,
             nid: 0,
+            no_init: false,
         }
     }
 }

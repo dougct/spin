@@ -85,7 +85,9 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
             stmt_visit(body, visit);
             stmt_visit(escape, visit);
         }
-        Stmt::For { var, range, body } => {
+        Stmt::For {
+            var, range, body, ..
+        } => {
             vref_visit(var, visit);
             match range {
                 ForRange::Range(a, b) => {

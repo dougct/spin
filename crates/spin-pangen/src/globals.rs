@@ -633,7 +633,9 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
             reads_seq(syms, ctx, b, reads)
         }
         // `for`/`select` control vars ARE read (trapwonly, spin.y:579/609).
-        Stmt::For { var, range, body } => {
+        Stmt::For {
+            var, range, body, ..
+        } => {
             reads_varref(syms, ctx, var, reads);
             match range {
                 ForRange::Range(lo, hi) => {

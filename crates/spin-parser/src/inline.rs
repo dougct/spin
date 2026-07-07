@@ -276,7 +276,9 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, Expr>) {
         // `for (var : lo .. hi)` / `for (var in src)` — substitute the loop var,
         // the range, and the body together (S1p1: previously split across the
         // match and a trailing `if let`, and the loop var was never substituted).
-        Stmt::For { var, range, body } => {
+        Stmt::For {
+            var, range, body, ..
+        } => {
             subst_varref(var, map);
             match range {
                 ForRange::In(vr, _) => subst_varref(vr, map),

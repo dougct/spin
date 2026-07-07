@@ -684,7 +684,10 @@ fn return_and_unless() {
 fn for_loops_and_select() {
     // range for
     let st = s("for (i : 0 .. 9) { x = i }");
-    let Stmt::For { var, range, body } = st else {
+    let Stmt::For {
+        var, range, body, ..
+    } = st
+    else {
         panic!("expected for")
     };
     assert_eq!(var, VarRef::scalar("i"));

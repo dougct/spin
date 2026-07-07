@@ -2070,6 +2070,7 @@ mod tests {
             mtype_name: mt.map(str::to_string),
             vis: Vis::None,
             nid: 0,
+            no_init: false,
         };
         let mut syms = SymbolTable::new();
         syms.syms.push(mk("x", Some("colors"))); // mtype:colors x

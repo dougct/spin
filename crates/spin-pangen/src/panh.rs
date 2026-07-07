@@ -1226,6 +1226,7 @@ mod tests {
             mtype_name: None,
             vis: Vis::None,
             nid: 0,
+            no_init: false,
         };
         let mut syms = SymbolTable::new();
         syms.syms.push(g("arr", 3, true)); // `byte arr[3]` declared first

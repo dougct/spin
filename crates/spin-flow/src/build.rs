@@ -288,7 +288,9 @@ fn collect_stmt_remote_labels(s: &Stmt, out: &mut HashSet<String>) {
             collect_stmt_remote_labels(body, out);
             collect_stmt_remote_labels(escape, out);
         }
-        Stmt::For { var, range, body } => {
+        Stmt::For {
+            var, range, body, ..
+        } => {
             collect_varref_remote_labels(var, out);
             collect_seq_remote_labels(body, out);
             if let ForRange::Range(lo, hi) = range {
@@ -655,9 +657,19 @@ impl Builder {
             // `for (v : lo..hi) BODY` expands to a counting do-loop (`for_setup`
             // + `for_body`); `for (v in ...)` needs the symbol table (array size
             // / channel rotation) and is completed with the simulator (Stage E).
-            Stmt::For { var, range, body } => match range {
-                ForRange::Range(lo, hi) => Some(self.build_for_range(var, lo, hi, body, seq)),
-                ForRange::In(src, _) => Some(self.build_for_in(var, src, body, seq)),
+            Stmt::For {
+                var,
+                range,
+                body,
+                end_line,
+                end_file,
+            } => match range {
+                ForRange::Range(lo, hi) => {
+                    Some(self.build_for_range(var, lo, hi, body, *end_line, end_file.clone(), seq))
+                }
+                ForRange::In(src, _) => {
+                    Some(self.build_for_in(var, src, body, *end_line, end_file.clone(), seq))
+                }
             },
 
             // `select (v : lo..hi)` → `v=lo; do :: v<hi -> v++ :: break od`
@@ -846,51 +858,55 @@ impl Builder {
 
     /// Expand `for (var : lo..hi) BODY` into `var=lo; do :: var<=hi -> BODY;
     /// var++ :: else -> break od` (`for_setup` + `for_body`).
+    #[allow(clippy::too_many_arguments)]
     fn build_for_range(
         &mut self,
         var: &VarRef,
         lo: &Expr,
         hi: &Expr,
         body: &AstSeq,
+        end_line: u32,
+        end_file: Option<String>,
         seq: &mut Sequence,
     ) -> ElId {
-        // C's `for_setup`/`for_body` stamp every synthesized node with `lineno` at parse
-        // time — the `for` keyword's line (`self.cur_line`) — just as `build_select` does
-        // for a `select`. The loop BODY keeps its own lines; the guard, increment, else,
-        // break, and the do-loop's join/break-target all take the `for` head's line/file.
-        let line = self.cur_line;
-        let file = self.cur_file.clone();
-        let at = |k: Stmt| Step::new_at(line, file.clone(), StepKind::Stmt(k));
+        // C splits the line stamping (mirroring `for_index`/`for_body`): the `for_setup`
+        // nodes built from the index-var token (init `var=lo`, `<=` guard, `var++`) take the
+        // `for` HEAD line (`self.cur_line`); the `for_body` structural nodes (`do` head,
+        // join, `else`, `goto :b`, break-target) take `lineno` at `for_body` — the for-body
+        // CLOSING `}` (`end_line`). The BODY keeps its own lines.
+        let head = self.cur_line;
+        let head_file = self.cur_file.clone();
+        let at_head = |k: Stmt| Step::new_at(head, head_file.clone(), StepKind::Stmt(k));
+        let at_close = |k: Stmt| Step::new_at(end_line, end_file.clone(), StepKind::Stmt(k));
 
-        // var = lo
+        // var = lo (head line)
         let init = Stmt::Assign(var.clone(), Box::new(lo.clone()));
         let entry = self.build_stmt(&init, seq).unwrap();
 
-        // option 1: guard `var <= hi`, then BODY, then `var++`
+        // option 1: guard `var <= hi` (head), BODY (own lines), `var++` (head)
         let guard = Stmt::Expr(Box::new(Expr::Bin(
             BinOp::Le,
             Box::new(Expr::Var(var.clone())),
             Box::new(hi.clone()),
         )));
-        let mut opt1 = vec![at(guard)];
+        let mut opt1 = vec![at_head(guard)];
         opt1.extend(body.0.iter().cloned());
-        opt1.push(at(Stmt::Incr(var.clone())));
-        // option 2: else -> break
-        let opt2 = vec![at(Stmt::Else), at(Stmt::Break)];
+        opt1.push(at_head(Stmt::Incr(var.clone())));
+        // option 2: else -> break (for-body close line)
+        let opt2 = vec![at_close(Stmt::Else), at_close(Stmt::Break)];
 
-        let saved_next = self.next_line;
-        let saved_next_file = self.next_file.clone();
-        self.next_line = line;
-        self.next_file = file.clone();
+        // The `do` head + break-target take the close line (`build_branch` reads
+        // `self.cur_line`); the loop-back join takes the natural continuation
+        // (`self.next_line`, the statement after the `for`), so leave it unpinned.
+        self.cur_line = end_line;
+        self.cur_file = end_file.clone();
         self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
-            line,
-            file,
+            end_line,
+            end_file,
             seq,
         );
-        self.next_line = saved_next;
-        self.next_file = saved_next_file;
         entry
     }
 
@@ -902,11 +918,14 @@ impl Builder {
     // up in `array_lens`, so a struct-field array source is misclassified as a channel
     // rotation. No corpus model iterates a struct array field; a faithful fix needs the
     // struct layout (which this builder does not carry).
+    #[allow(clippy::too_many_arguments)]
     fn build_for_in(
         &mut self,
         var: &VarRef,
         src: &VarRef,
         body: &AstSeq,
+        end_line: u32,
+        end_file: Option<String>,
         seq: &mut Sequence,
     ) -> ElId {
         if var.field.is_none() {
@@ -916,10 +935,16 @@ impl Builder {
                     &Expr::Const(0),
                     &Expr::Const((nel - 1).max(0) as i64),
                     body,
+                    end_line,
+                    end_file,
                     seq,
                 );
             }
         }
+        // The channel-rotation fallback below is the SIMULATOR path only (codegen lowers a
+        // struct-var for-in-channel pre-flow via `forsel`); the sim ignores source lines, so
+        // its synthesized steps keep the default `Step::stmt` line. `end_line` is unused here.
+        let _ = (end_line, &end_file);
 
         let tmp = VarRef::scalar(for_temp_name(self.for_temp));
         self.for_temp += 1;

@@ -347,16 +347,22 @@ impl Parser {
             Ok(src) => ForRange::In(src, self.cur_scope()),
             Err(range) => range,
         };
-        let body = self.for_post()?;
-        Ok(Stmt::For { var, range, body })
+        let (body, end_line, end_file) = self.for_post()?;
+        Ok(Stmt::For {
+            var,
+            range,
+            body,
+            end_line,
+            end_file,
+        })
     }
 
-    /// `for_post : ['; '] '{' sequence '}'`.
-    fn for_post(&mut self) -> Result<Sequence, String> {
+    /// `for_post : ['; '] '{' sequence '}'`, returning the body's closing `}` line/file.
+    fn for_post(&mut self) -> Result<(Sequence, u32, Option<String>), String> {
         if *self.peek() == Tok::Semi {
             self.bump();
         }
-        self.body()
+        self.body_end_loc()
     }
 
     /// `SELECT l_par varref ':' expr DOTDOT expr r_par`.

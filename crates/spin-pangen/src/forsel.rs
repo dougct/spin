@@ -77,11 +77,13 @@ fn lower_seq(
                 if syms.resolve(ctx, var).map(|r| r.type_code) == Some(STRUCT)
         );
         if is_chan_for {
-            let meta = step_meta(&step);
+            let head = step_meta(&step);
             let StepKind::Stmt(Stmt::For {
                 var,
                 range,
                 mut body,
+                end_line,
+                end_file,
             }) = step.kind
             else {
                 unreachable!()
@@ -94,7 +96,11 @@ fn lower_seq(
             // then recurse. Keeps `all_names` order = outer-before-inner.
             let temp = make_temp(ctx, &scope, &src, chan_bufs, temps);
             lower_seq(&mut body, ctx, syms, chan_bufs, temps);
-            let (assign, do_step) = build_for_in_channel(&meta, &temp, &var, &src, body);
+            let close = StepMeta {
+                line: end_line,
+                file: end_file,
+            };
+            let (assign, do_step) = build_for_in_channel(&head, &close, &temp, &var, &src, body);
             out.push(assign);
             out.push(do_step);
         } else {
@@ -179,6 +185,10 @@ fn make_temp(
     if !already {
         let mut sym = Symbol::new(name.clone(), type_code);
         sym.context = ctx.map(str::to_string);
+        // C's `for_index` creates the counter via `lookup`, not the declaration rule, so its
+        // `ini` stays NULL — `put_pinit` emits no `= 0` for it (the loop's runtime `temp = 0`
+        // initializes it). Distinct from a source `byte b;`, whose `ini` defaults to `CONST 0`.
+        sym.no_init = true;
         temps.push(sym);
     }
     VarRef::scalar(name)
@@ -200,19 +210,24 @@ fn mangle_temp_name(scope: &str) -> String {
 }
 
 /// Build the two replacement steps for a for-in-channel: the `counter = 0` initializer and
-/// the `do` loop. Every synthesized node carries the `for` head's line/file; `body` (whose
-/// nested loops are already lowered) keeps its own lines.
+/// the `do` loop. C splits the line stamping: nodes built from the index var / channel
+/// tokens (`for_index`: counter init, `<` guard, recv, send, `counter++`) take the `for`
+/// HEAD line (`head`); the structural nodes `for_body` builds with bare `nn(ZN,…)` (`do`,
+/// join, `else`, `goto :b`) take `lineno` at `for_body` time — the for-body CLOSING `}`
+/// (`close`). The `body`'s own steps keep their own lines.
 fn build_for_in_channel(
-    m: &StepMeta,
+    head: &StepMeta,
+    close: &StepMeta,
     temp: &VarRef,
     var: &VarRef,
     src: &VarRef,
     body: Sequence,
 ) -> (Step, Step) {
-    let at = |k: StepKind| Step::new_at(m.line, m.file.clone(), k);
-    let stmt = |s: Stmt| at(StepKind::Stmt(s));
+    let at_head = |s: Stmt| Step::new_at(head.line, head.file.clone(), StepKind::Stmt(s));
+    let at_close = |s: Stmt| Step::new_at(close.line, close.file.clone(), StepKind::Stmt(s));
 
-    // Main option: (counter < len(src)); src?var; src!var; BODY; counter++.
+    // Main option: (counter < len(src)); src?var; src!var; BODY; counter++ — all `for_index`
+    // nodes at the head line (the body keeps its own).
     let guard = Stmt::Expr(Box::new(Expr::Bin(
         BinOp::Lt,
         Box::new(Expr::Var(temp.clone())),
@@ -229,16 +244,26 @@ fn build_for_in_channel(
         args: vec![Expr::Var(var.clone())],
         sorted: false,
     };
-    let mut main = vec![stmt(guard), stmt(recv), stmt(send)];
+    let mut main = vec![at_head(guard), at_head(recv), at_head(send)];
     main.extend(body.0);
-    main.push(stmt(Stmt::Incr(temp.clone())));
+    main.push(at_head(Stmt::Incr(temp.clone())));
 
-    // Else option: else -> break (C's `for_body(_, with_else=1)`).
-    let els = vec![stmt(Stmt::Else), stmt(Stmt::Break)];
+    // Else option: else -> break (C's `for_body(_, with_else=1)`) — `for_body` nodes at the
+    // for-body close line.
+    let els = vec![at_close(Stmt::Else), at_close(Stmt::Break)];
 
-    let do_stmt = Stmt::Do(vec![Sequence(main), Sequence(els)], m.line, m.file.clone());
-    let assign = stmt(Stmt::Assign(temp.clone(), Box::new(Expr::Const(0))));
-    (assign, stmt(do_stmt))
+    // The `do` (its head + break-target) is a `for_body` node → close line; its `Stmt::Do`
+    // end-line (the last option's join lookahead) is also the close line.
+    let do_stmt = Stmt::Do(
+        vec![Sequence(main), Sequence(els)],
+        close.line,
+        close.file.clone(),
+    );
+    let assign = at_head(Stmt::Assign(temp.clone(), Box::new(Expr::Const(0))));
+    (
+        assign,
+        Step::new_at(close.line, close.file.clone(), StepKind::Stmt(do_stmt)),
+    )
 }
 
 /// Map every declared channel's `(context, name)` to its buffer length (slot count), so

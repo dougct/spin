@@ -81,11 +81,15 @@ pub enum Stmt {
     Return(Box<Expr>),
     /// `stmt unless stmt` — `escape` interrupts `body`.
     Unless { body: Box<Stmt>, escape: Box<Stmt> },
-    /// `for (var : lo .. hi) { ... }` or `for (var in array) { ... }`.
+    /// `for (var : lo .. hi) { ... }` or `for (var in array) { ... }`. `end_line`/
+    /// `end_file` are the for-body's closing `}` — C's `for_body` runs there (`lineno` at
+    /// the `}`), stamping the synthesized `do`/join/`else`/`break` structural elements.
     For {
         var: VarRef,
         range: ForRange,
         body: Sequence,
+        end_line: u32,
+        end_file: Option<String>,
     },
     /// `select (var : lo .. hi)`.
     Select {

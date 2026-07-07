@@ -737,18 +737,158 @@ fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &Flow
     );
     b.extend_from_slice(b"(II+1 == (short) now._nr_pr && II+1 < MAXPROC);\n#endif\n");
     b.extend_from_slice(b"\t\tswitch (t->qu[i]) {\n\t\tcase 0: break;\n");
-    // Per-channel `Docase` arms, in declaration order, deduped by `Nid` (a chan
-    // array shares one Nid). Struct-typed chans (`walk2_struct`) are deferred.
+    // Per-channel `Docase` arms, iterating `all_names` in declaration order (pangen2.c:937):
+    // a top-level CHAN → `docase` (deduped by `Nid`, since a chan array shares one Nid); a
+    // struct VARIABLE → `walk2_struct` (a `done_case` per chan field, using its per-instance
+    // Nid). Typedef definitions and struct field members are skipped (`s->owner`, and the
+    // typedef name is not a `now.`-dumped variable).
+    let field_nids = struct_field_chan_nids(syms, g);
     let mut last = -1;
-    for s in syms.syms.iter().filter(|s| s.type_code == CHAN) {
-        if s.nid == last {
-            continue;
+    for s in &syms.syms {
+        if s.type_code == CHAN {
+            if s.nid == last {
+                continue; // chan array shares one Nid
+            }
+            last = s.nid;
+            docase(b, s, find_id(g, s.context.as_deref()), f.has_unless > 0);
+        } else if s.type_code == STRUCT && syms.struct_def(&s.name).is_none() {
+            // A struct variable (not a typedef definition) may hold chan fields.
+            if let Some(ut) = s.user_type.clone() {
+                let pref = match &s.context {
+                    Some(_) => format!("((P{} *)_this)->", find_id(g, s.context.as_deref())),
+                    None => "now.".to_string(),
+                };
+                walk2_struct(
+                    b,
+                    syms,
+                    &field_nids,
+                    &pref,
+                    &s.name,
+                    &ut,
+                    s.context.as_deref(),
+                    f.has_unless > 0,
+                );
+            }
         }
-        last = s.nid;
-        docase(b, s, find_id(g, s.context.as_deref()), f.has_unless > 0);
     }
     b.extend_from_slice(b"\t\tdefault: Uerror(\"unknown qid - q_cond\");\n");
     b.extend_from_slice(b"\t\t\t\treturn 0;\n\t\t}\n\t}\n\treturn 1;\n}\n");
+}
+
+/// Per-instance Nids for struct-*variable* channel fields (C's `ini_struct`/`cpnn`,
+/// structs.c:342): when a struct variable is first materialized during state-vector
+/// generation, `cpnn` copies its template and assigns each chan field a FRESH Nid,
+/// continuing past the `setptype` Nids of top-level channels + typedef fields. So
+/// `getNid(foo.c)` resolves to the variable's own field Nid, distinct per variable
+/// (`foo.c`, `bar.c`, `goo.c` → 4, 5, 6). Key: `(context, "var.field[.field…]")`.
+/// First-touch order = P-struct generation: globals, then each proctype's locals in
+/// declaration order (matches the corpus; documented assumption for cross-proc mixes).
+fn struct_field_chan_nids(
+    syms: &SymbolTable,
+    g: &FlowGraph,
+) -> HashMap<(Option<String>, String), i32> {
+    // base = highest Nid the `setptype` pass assigned (top-level chans + typedef fields).
+    let mut base = 0;
+    for s in &syms.syms {
+        base = base.max(s.nid);
+    }
+    for sd in &syms.structs {
+        for f in &sd.fields {
+            base = base.max(f.nid);
+        }
+    }
+    fn assign(
+        syms: &SymbolTable,
+        path: &str,
+        struct_type: &str,
+        ctx: Option<&str>,
+        nid: &mut i32,
+        map: &mut HashMap<(Option<String>, String), i32>,
+    ) {
+        let Some(sd) = syms.struct_def(struct_type).cloned() else {
+            return;
+        };
+        for f in &sd.fields {
+            let full = format!("{path}.{}", f.name);
+            if f.type_code == STRUCT {
+                if let Some(ut) = &f.user_type {
+                    assign(syms, &full, ut, ctx, nid, map);
+                }
+            } else if f.type_code == CHAN {
+                *nid += 1;
+                map.insert((ctx.map(str::to_string), full), *nid);
+            }
+        }
+    }
+    let mut map = HashMap::new();
+    let mut nid = base;
+    // Globals first, then each proctype's locals — C's `ini_struct` first-touch order.
+    let contexts = std::iter::once(None).chain(g.procs.iter().map(|p| Some(p.name.clone())));
+    for ctx in contexts {
+        for s in syms.syms.iter().filter(|s| {
+            s.context == ctx && s.type_code == STRUCT && syms.struct_def(&s.name).is_none()
+        }) {
+            if let Some(ut) = &s.user_type {
+                assign(syms, &s.name, ut, ctx.as_deref(), &mut nid, &mut map);
+            }
+        }
+    }
+    map
+}
+
+/// `walk2_struct` (structs.c:413): emit a `q_cond` arm ([`done_case`]) for each channel
+/// field of struct variable `s` at access prefix `pref` (`((Pn*)_this)->`/`now.`),
+/// recursing nested struct fields. Uses the per-instance field Nids from
+/// [`struct_field_chan_nids`].
+#[allow(clippy::too_many_arguments)]
+fn walk2_struct(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    nids: &HashMap<(Option<String>, String), i32>,
+    pref: &str,
+    path: &str,
+    struct_type: &str,
+    ctx: Option<&str>,
+    has_unless: bool,
+) {
+    let Some(sd) = syms.struct_def(struct_type).cloned() else {
+        return;
+    };
+    for f in &sd.fields {
+        let full = format!("{path}.{}", f.name);
+        if f.type_code == STRUCT {
+            if let Some(ut) = &f.user_type {
+                walk2_struct(b, syms, nids, pref, &full, ut, ctx, has_unless);
+            }
+        } else if f.type_code == CHAN {
+            if let Some(&nid) = nids.get(&(ctx.map(str::to_string), full.clone())) {
+                done_case(b, nid, &format!("{pref}{full}"), f.nel.max(1), has_unless);
+            }
+        }
+    }
+}
+
+/// `Done_case` (pangen2.c:843): the `q_cond` arm for a struct chan field — like [`docase`]
+/// but the access is a plain member reference (`{pref}foo.c`, no `(int) (…)` cast).
+fn done_case(b: &mut Vec<u8>, nid: i32, access: &str, nel: i32, has_unless: bool) {
+    let tbl = if has_unless { &DD } else { &BB };
+    write!(b, "\t\tcase {nid}: if (").unwrap();
+    for (j, (tt, cc)) in tbl.iter().enumerate() {
+        write!(b, "\t(t->ty[i] == {tt} && (").unwrap();
+        for k in 0..nel {
+            if k > 0 {
+                b.extend_from_slice(b"\n\t\t\t ||    ");
+            }
+            write!(b, "{cc}({access}").unwrap();
+            if nel > 1 {
+                write!(b, "[{k}]").unwrap();
+            }
+            b.push(b')');
+        }
+        b.extend_from_slice(b"))\n\t\t\t ");
+        b.extend_from_slice(if j < 3 { b"|| " } else { b"   " });
+    }
+    b.extend_from_slice(b") return 0; break;\n");
 }
 
 /// The `BB[]` table (pangen2.c:803) used by `Docase`: the ty tag and the
@@ -1091,7 +1231,7 @@ fn dolocal_logv(b: &mut Vec<u8>, syms: &SymbolTable, context: &str, tn: i32) {
                 if s.type_code == CHAN {
                     continue;
                 }
-                do_var_logv(b, s, &pre, &sep);
+                do_var_logv(b, syms, s, &pre, &sep);
             }
         }
     }
@@ -1145,7 +1285,7 @@ fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) 
         for s in syms.syms.iter().filter(|s| {
             is_global_typed(syms, s, tc) && s.type_code != CHAN && !hidden.contains(&s.name)
         }) {
-            do_var_logv(b, s, "logval(\"", "\", now.");
+            do_var_logv(b, syms, s, "logval(\"", "\", now.");
         }
     }
 }
@@ -1163,13 +1303,19 @@ fn do_var_iniv(
     init: Option<&Init>,
     pref: &str,
 ) {
+    // C: `if (!sp->ini && dowhat != LOGV) break` — a symbol with no initializer at all (the
+    // synthetic `for` counter) emits nothing in `put_pinit`.
+    if s.no_init {
+        return;
+    }
     if s.type_code == STRUCT {
-        // DEFERRED: C's `walk_struct` (pangen1.c:905) recurses a struct's fields,
-        // initializing scalar leaves and `addqueue`-ing channel-typed fields. A
-        // reached model with a struct *channel* field would thus miss its per-field
-        // init here (wrong bytes, not a clean bail). No corpus model reaches codegen
-        // with a struct channel field (for_example/for_select bail on `for`/`select`),
-        // so this is latent; the port lands with full struct-field channel support.
+        // C's `walk_struct` (pangen1.c:905 / structs.c:435): recurse the struct's fields,
+        // initializing each scalar leaf (`foo.b = 0`) and channel field (`foo.c = 0` — a
+        // struct chan FIELD has no `= [N] of {}` init, so it defaults to 0), descending
+        // into nested struct fields. `s.user_type` is the typedef name.
+        if let Some(ut) = s.user_type.clone() {
+            walk_struct_iniv(b, ctx, chans, dcx, &s.name, &ut, pref);
+        }
         return;
     }
     // A queued chan (`= [N] of {…}`) initializes each element to its queue id via
@@ -1237,7 +1383,15 @@ fn do_scalar_init(b: &mut Vec<u8>, ctx: &mut PutCtx, init: Option<&Init>) {
 /// for a scalar (display name strips a leading `_`/digit run — C's
 /// non-`old_scope_rules` path), or a per-element `l_in` loop for an array (C writes
 /// the literal `[l_in]` index into both the label string and the access).
-fn do_var_logv(b: &mut Vec<u8>, s: &Symbol, pre: &str, sep: &str) {
+fn do_var_logv(b: &mut Vec<u8>, syms: &SymbolTable, s: &Symbol, pre: &str, sep: &str) {
+    if s.type_code == STRUCT {
+        // C's `walk_struct` (structs.c:435) LOGV: one `logval` per field (a struct chan
+        // FIELD is logged too — the `verbose==0` CHAN skip is in `dolocal`, not `do_var`).
+        if let Some(ut) = s.user_type.clone() {
+            walk_struct_logv(b, syms, &s.name, &ut, pre, sep);
+        }
+        return;
+    }
     if s.nel == 1 && !s.is_array {
         let disp = strip_ptr(&s.name);
         writeln!(b, "\t\t{pre}{disp}{sep}{});", s.name).unwrap();
@@ -1247,6 +1401,74 @@ fn do_var_logv(b: &mut Vec<u8>, s: &Symbol, pre: &str, sep: &str) {
         b.extend_from_slice(b"\t\t{\n");
         writeln!(b, "\t\t\t{pre}{}[l_in]{sep}{}[l_in]);", s.name, s.name).unwrap();
         b.extend_from_slice(b"\t\t}\n\t}\n");
+    }
+}
+
+/// A synthetic [`Symbol`] for a struct field at dotted path `full` (e.g. `foo.b`), so the
+/// existing `do_var_*` emitters render its member access `pref foo.b` directly. `context`
+/// is the enclosing variable's (for the `((Pn*)…)` vs `now.` prefix decision upstream).
+fn field_symbol(field: &spin_sym::Field, full: String, context: Option<&str>) -> Symbol {
+    let mut sym = Symbol::new(full, field.type_code);
+    sym.nbits = field.nbits;
+    sym.nel = field.nel;
+    sym.is_array = field.is_array;
+    sym.user_type = field.user_type.clone();
+    sym.mtype_name = field.mtype_name.clone();
+    sym.context = context.map(str::to_string);
+    sym
+}
+
+/// `walk_struct` INIV (structs.c:435): initialize each field of struct `path` (typedef
+/// `struct_type`), recursing into nested struct fields. A scalar/chan leaf uses
+/// [`do_var_iniv`] with a synthetic field symbol (no init → `= 0`).
+fn walk_struct_iniv(
+    b: &mut Vec<u8>,
+    ctx: &mut PutCtx,
+    chans: &[ChanFacts],
+    dcx: Option<&str>,
+    path: &str,
+    struct_type: &str,
+    pref: &str,
+) {
+    let Some(sd) = ctx.syms().struct_def(struct_type).cloned() else {
+        return;
+    };
+    for field in &sd.fields {
+        let full = format!("{path}.{}", field.name);
+        if field.type_code == STRUCT {
+            if let Some(ut) = &field.user_type {
+                walk_struct_iniv(b, ctx, chans, dcx, &full, ut, pref);
+            }
+        } else {
+            let synth = field_symbol(field, full, dcx);
+            do_var_iniv(b, ctx, chans, dcx, &synth, None, pref);
+        }
+    }
+}
+
+/// `walk_struct` LOGV (structs.c:435): one `logval` per field of struct `path`, recursing
+/// into nested struct fields.
+fn walk_struct_logv(
+    b: &mut Vec<u8>,
+    syms: &SymbolTable,
+    path: &str,
+    struct_type: &str,
+    pre: &str,
+    sep: &str,
+) {
+    let Some(sd) = syms.struct_def(struct_type).cloned() else {
+        return;
+    };
+    for field in &sd.fields {
+        let full = format!("{path}.{}", field.name);
+        if field.type_code == STRUCT {
+            if let Some(ut) = &field.user_type {
+                walk_struct_logv(b, syms, &full, ut, pre, sep);
+            }
+        } else {
+            let synth = field_symbol(field, full, None);
+            do_var_logv(b, syms, &synth, pre, sep);
+        }
     }
 }
 
@@ -1587,13 +1809,25 @@ fn collect_label_names(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
 /// mtype constant (`mtype = {…}` names, which share the `MTYPE` type code but are
 /// values, not storage — C's `Types[j] != MTYPE || !ismtype(name)` guard).
 fn is_global_typed(syms: &SymbolTable, s: &Symbol, tc: i32) -> bool {
-    s.context.is_none() && s.type_code == tc && !is_mtype_const(syms, s)
+    // A `typedef` registers a STRUCT symbol whose name is the *type* name — a type, not a
+    // variable instance (`struct_def(name)` exists) — so `doglobal` must skip it
+    // (`dumpglobals` filters it too, sym `globals()`). Without this the typedef name leaks
+    // as a bogus `logval("m", now.m)` / `now.m = …`.
+    s.context.is_none()
+        && s.type_code == tc
+        && !is_mtype_const(syms, s)
+        && syms.struct_def(&s.name).is_none()
 }
 
 /// A non-hidden global for `c_globals` — this includes mtype **constants** (which
 /// `c_var` prints with their fixed value), unlike `doglobal`, which excludes them.
-fn is_global(_syms: &SymbolTable, s: &Symbol, hidden: &HashSet<String>) -> bool {
-    s.context.is_none() && TYPES.contains(&s.type_code) && !hidden.contains(&s.name)
+fn is_global(syms: &SymbolTable, s: &Symbol, hidden: &HashSet<String>) -> bool {
+    // Exclude `typedef` definitions (a STRUCT symbol whose name is the type name) — they
+    // are types, not variable instances, so `c_globals` must not dump them.
+    s.context.is_none()
+        && TYPES.contains(&s.type_code)
+        && !hidden.contains(&s.name)
+        && syms.struct_def(&s.name).is_none()
 }
 
 /// An mtype **constant** (an `mtype = {…}` value) — distinct from an mtype-typed
@@ -1669,7 +1903,15 @@ fn c_var(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, s: &Symbol) {
                 }
             }
         }
-        STRUCT => {} // deferred: c_struct
+        STRUCT => {
+            // c_var STRUCT (pangen1.c:687): a `(struct <var>)` header (2 tabs, C uses
+            // `sp->name` verbatim — not the stripped `ptr`), then each field via `c_struct`
+            // (structs.c:456) with prefix `pref<var>.`.
+            writeln!(b, "\t\tprintf(\"\t(struct {name})\\n\");").unwrap();
+            if let Some(ut) = s.user_type.clone() {
+                c_struct(b, syms, &format!("{pref}{name}."), &ut);
+            }
+        }
         _ => {
             if s.nel == 1 && !s.is_array {
                 writeln!(b, "\tprintf(\"\t{ty} {ptr}:\t%d\\n\", {pref}{name});").unwrap();
@@ -1684,6 +1926,25 @@ fn c_var(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, s: &Symbol) {
                 .unwrap();
                 b.extend_from_slice(b"\t\t}\n\t}\n");
             }
+        }
+    }
+}
+
+/// `c_struct` (structs.c:456): dump each field of struct `struct_type` at access prefix
+/// `pref` (`…->foo.`). A nested struct field recurses (no `(struct …)` header — only the
+/// top-level `c_var` STRUCT case prints one); a scalar/chan field goes through [`c_var`].
+fn c_struct(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, struct_type: &str) {
+    let Some(sd) = syms.struct_def(struct_type).cloned() else {
+        return;
+    };
+    for field in &sd.fields {
+        if field.type_code == STRUCT {
+            if let Some(ut) = &field.user_type {
+                c_struct(b, syms, &format!("{pref}{}.", field.name), ut);
+            }
+        } else {
+            let synth = field_symbol(field, field.name.clone(), None);
+            c_var(b, syms, pref, &synth);
         }
     }
 }

@@ -160,6 +160,9 @@ pub struct ProcEntry {
     pub name: String,
     pub kind: ProcKind,
     pub body: SeqId,
+    /// The start element computed at C parse-time `runnable` for active
+    /// instances. Later `fix_dest` rewrites do not update already-created PCs.
+    pub active_start: Option<ElId>,
     /// `active [n]` instance count (0 = passive, instantiated via `run`).
     pub active: i32,
     /// `priority N` (default 1).

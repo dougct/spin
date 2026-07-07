@@ -136,10 +136,48 @@ impl<'a> Sim<'a> {
             Expr::Recv { chan, args, random } => {
                 (self.recv_ready(pid, chan, args, *random) == Exec::Done) as i64
             }
-            // Remaining forms (remote refs, np_, pc_value, enabled) arrive in
+            Expr::RemoteLabel { proc, index, label } => {
+                (self.remote_pc(pid, proc, index.as_deref()) == self.remote_label_num(proc, label))
+                    as i64
+            }
+            Expr::RemotePc { proc, index } => self.remote_pc(pid, proc, index.as_deref()) as i64,
+            Expr::RemoteLabelNum { proc, label } => self.remote_label_num(proc, label) as i64,
+            // Remaining forms (remote vars, np_, pc_value, enabled) arrive in
             // later iterations.
             _ => 0,
         }
+    }
+
+    fn remote_pc(&mut self, pid: usize, proc: &str, index: Option<&Expr>) -> i32 {
+        let prno = match index {
+            Some(i) => self.eval(pid, i) as i32,
+            None => match self
+                .rt
+                .run_lst
+                .iter()
+                .find(|&&pidx| self.rt.procs[pidx].name == proc)
+            {
+                Some(&pidx) => self.rt.procs[pidx].pid,
+                None => return 0,
+            },
+        };
+        self.rt
+            .procs
+            .iter()
+            .find(|p| p.pid == prno && p.name == proc)
+            .and_then(|p| p.pc)
+            .map(|pc| self.flow.els[pc].seqno)
+            .unwrap_or(0)
+    }
+
+    fn remote_label_num(&self, proc: &str, label: &str) -> i32 {
+        self.flow
+            .procs
+            .iter()
+            .find(|pe| pe.name == proc)
+            .and_then(|pe| pe.labels.get(label))
+            .map(|&e| self.flow.els[e].seqno)
+            .unwrap_or(0)
     }
 
     /// `&&`/`||` short-circuit exactly like C `eval` (`run.c:401-402`); the rest

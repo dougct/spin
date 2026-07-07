@@ -34,6 +34,7 @@ pub fn build(prog: &Program) -> FlowGraph {
             Unit::Proc(p) => {
                 let t0 = b.for_temp;
                 let body = b.build_body(&p.name, &p.body, p.end_line, p.end_file.clone());
+                let active_start = b.start_pc(body);
                 let active = match &p.active {
                     Some(e) => const_or(e, 1),
                     None => 0,
@@ -42,6 +43,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     name: p.name.clone(),
                     kind: ProcKind::Proctype,
                     body,
+                    active_start,
                     active,
                     priority: if p.priority == 0 { 1 } else { p.priority },
                     provided: p.provided.as_deref().cloned(),
@@ -52,10 +54,12 @@ pub fn build(prog: &Program) -> FlowGraph {
             Unit::Init(i) => {
                 let t0 = b.for_temp;
                 let body = b.build_body(":init:", &i.body, i.end_line, i.end_file.clone());
+                let active_start = b.start_pc(body);
                 b.g.procs.push(ProcEntry {
                     name: ":init:".into(),
                     kind: ProcKind::Init,
                     body,
+                    active_start,
                     active: 1,
                     priority: if i.priority == 0 { 1 } else { i.priority },
                     provided: None,
@@ -70,6 +74,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     name: n.name.clone(),
                     kind: ProcKind::Never,
                     body,
+                    active_start: None,
                     active: 0,
                     priority: 1,
                     provided: None,
@@ -93,6 +98,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                         ProcKind::ETrace
                     },
                     body,
+                    active_start: None,
                     active: 0,
                     priority: 1,
                     provided: None,
@@ -502,6 +508,36 @@ impl Builder {
                 }
             }
         }
+    }
+
+    fn start_pc(&self, body: SeqId) -> Option<ElId> {
+        let first = self.g.seqs[body].frst?;
+        Some(self.huntele(first, self.g.els[first].status))
+    }
+
+    fn huntele(&self, mut e: ElId, o: u32) -> ElId {
+        for _ in 0..500 {
+            let g = match &self.g.els[e].node {
+                ElNode::Goto {
+                    target: Some(t), ..
+                } => *t,
+                ElNode::Goto { target: None, .. } => return e,
+                ElNode::Nop | ElNode::Break => match self.g.els[e].nxt {
+                    Some(n) => n,
+                    None => return e,
+                },
+                ElNode::Unless { normal, .. } => match self.g.seqs[*normal].frst {
+                    Some(f) => self.huntele(f, o),
+                    None => return e,
+                },
+                _ => return e,
+            };
+            if (o & ATOM != 0) && (self.g.els[g].status & ATOM == 0) {
+                return e;
+            }
+            e = g;
+        }
+        e
     }
 
     /// Build a fresh sequence from `steps` (a nested `open_seq(0)`).

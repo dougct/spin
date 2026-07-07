@@ -218,7 +218,7 @@ impl Runtime {
                     pid,
                     priority: pe.priority,
                     provided: pe.provided.clone(),
-                    pc: flow.seqs[pe.body].frst,
+                    pc: pe.active_start.or(flow.seqs[pe.body].frst),
                     body: pe.body,
                     locals,
                 });

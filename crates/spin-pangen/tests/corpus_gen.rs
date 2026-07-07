@@ -40,7 +40,7 @@ use std::path::Path;
 // 70->71: trace/notrace event-map monitor (8.E17) — the `notrace {}` block is a
 // passive monitor process at tn 0, with EVENT_TRACE/in_r_scope/in_s_scope and the
 // compact event-scope send/recv form. Closes leader_trace (all five files).
-const FLOOR_PAN_C: usize = 73; // +App.F.pftp/p337.pftp.ses (special-label goto skip)
+const FLOOR_PAN_C: usize = 75; // +for_example,for_select_example (walk_struct struct locals)
                                // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
                                // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
                                // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).

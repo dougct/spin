@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use spin_ast::{
     Expr, ForRange, Init, Proctype, Program, RecvArg, Sequence, StepKind, Stmt, Unit, VarDecl,
-    VarRef,
+    VarRef, Vis,
 };
 use spin_flow::{ElNode, FlowGraph};
 use spin_sym::{SymbolTable, BIT, BYTE, INT, MTYPE, SHORT, UNSIGNED};
@@ -415,15 +415,16 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
 /// resolves to a global symbol (and is not one of the per-process predefineds).
 fn has_global_var(syms: &SymbolTable, ctx: Option<&str>, v: &VarRef) -> bool {
     // C's `has_global` NAME case (pangen2.c:2296-2310): `_pid`/`_`/`_priority` are
-    // never global; every other name is global UNLESS it resolves to a local
-    // (`n->sym->context`). A predefined global like `_nr_pr` (process count) or
-    // `_last` is a `now.` field that is not in the user symbol table, so — matching
-    // C's default for a non-local NAME — an unresolved name is treated as global.
+    // never global; a `local`-declared global (`n->sym->hidden&64`, sym.c:291) is also
+    // never global; every other name is global UNLESS it resolves to a proctype-local
+    // (`n->sym->context`). A predefined global like `_nr_pr` (process count) or `_last`
+    // is a `now.` field that is not in the user symbol table, so — matching C's default
+    // for a non-local NAME — an unresolved name is treated as global.
     if matches!(v.name.as_str(), "_pid" | "_" | "_priority") {
         return false;
     }
     match syms.lookup(ctx, &v.name) {
-        Some(s) => s.context.is_none(),
+        Some(s) => s.context.is_none() && s.vis != Vis::Local,
         None => true,
     }
 }

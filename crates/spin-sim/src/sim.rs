@@ -148,6 +148,12 @@ impl<'a> Sim<'a> {
         }
     }
 
+    // NO-CORPUS GAP (session review): C's `remotelab` (sched.c:1169) resolves `proc[i]`
+    // by walking the live-process run list in slot order and emits a runtime diagnostic
+    // ("remote reference error … refers to wrong proctype") when slot `i` holds a
+    // different proctype; this pid-keyed lookup silently yields 0 in that error case.
+    // Valid corpus refs (a correct proctype at slot `i`, e.g. p123's `Receiver[2]`) agree,
+    // so the sim corpus is unaffected; faithful slot-order + diagnostics is deferred.
     fn remote_pc(&mut self, pid: usize, proc: &str, index: Option<&Expr>) -> i32 {
         let prno = match index {
             Some(i) => self.eval(pid, i) as i32,

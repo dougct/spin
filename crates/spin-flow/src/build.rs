@@ -395,7 +395,13 @@ impl Builder {
                 }
             });
         let Some((body, elid)) = target else {
-            return; // forward/unknown ref (C prints "unknown label"); no split.
+            // Forward/unknown ref: no split. NO-CORPUS GAP (session review): C's `fix_dest`
+            // (flow.c:741) prints a parse-time `unknown label` error (and, for a same-proctype
+            // forward ref, `cannot remote ref a label inside the same proctype`) and produces
+            // no matching claim/tables; here the later `RemoteLabelNum` render still resolves
+            // the label once defined, so an (invalid) forward self-ref emits a transition
+            // rather than erroring. No corpus model has a forward remote ref.
+            return;
         };
         // Only a `goto` is split (flow.c:750); C calls `find_maxel`/`Unique++` — i.e.
         // consumes a seqno — ONLY inside that branch. A non-goto label is left untouched

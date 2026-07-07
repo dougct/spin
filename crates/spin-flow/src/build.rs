@@ -33,7 +33,7 @@ pub fn build(prog: &Program) -> FlowGraph {
         match unit {
             Unit::Proc(p) => {
                 let t0 = b.for_temp;
-                let body = b.build_body(&p.body, p.end_line, p.end_file.clone());
+                let body = b.build_body(&p.name, &p.body, p.end_line, p.end_file.clone());
                 let active = match &p.active {
                     Some(e) => const_or(e, 1),
                     None => 0,
@@ -51,7 +51,7 @@ pub fn build(prog: &Program) -> FlowGraph {
             }
             Unit::Init(i) => {
                 let t0 = b.for_temp;
-                let body = b.build_body(&i.body, i.end_line, i.end_file.clone());
+                let body = b.build_body(":init:", &i.body, i.end_line, i.end_file.clone());
                 b.g.procs.push(ProcEntry {
                     name: ":init:".into(),
                     kind: ProcKind::Init,
@@ -65,7 +65,7 @@ pub fn build(prog: &Program) -> FlowGraph {
             }
             Unit::Never(n) => {
                 let t0 = b.for_temp;
-                let body = b.build_body(&n.body, n.end_line, n.end_file.clone());
+                let body = b.build_body(&n.name, &n.body, n.end_line, n.end_file.clone());
                 b.g.procs.push(ProcEntry {
                     name: n.name.clone(),
                     kind: ProcKind::Never,
@@ -83,7 +83,8 @@ pub fn build(prog: &Program) -> FlowGraph {
             // but it is passive (`active=0`, never instantiated by the simulator).
             Unit::Trace(t) => {
                 let t0 = b.for_temp;
-                let body = b.build_body(&t.body, t.end_line, t.end_file.clone());
+                let tname = if t.notrace { ":notrace:" } else { ":trace:" };
+                let body = b.build_body(tname, &t.body, t.end_line, t.end_file.clone());
                 b.g.procs.push(ProcEntry {
                     name: if t.notrace { ":notrace:" } else { ":trace:" }.into(),
                     kind: if t.notrace {
@@ -321,6 +322,10 @@ struct Builder {
     next_file: Option<String>,
     /// Constant array lengths, used to lower `for (i in array)` like `flow.c`.
     array_lens: HashMap<String, i32>,
+    /// Name of the proctype/init/never/trace body currently being built. Lets
+    /// `fix_dest` recognise a remote ref to the *current* (not-yet-`ready`) proctype's
+    /// own label (C's `find_maxel` `Elcnt++` fallback, sched.c:161).
+    cur_proc: Option<String>,
     /// Counter for synthetic `_f0r_t3mpN` locals introduced when lowering
     /// `for (x in chan)`; the names are recorded on each `ProcEntry`
     /// (`synth_locals`) so the runtime can register them as INT locals.
@@ -360,17 +365,59 @@ impl Builder {
     /// now-`(1)` element — so no status bit is set here. If the label is not a goto (or is
     /// unknown, e.g. a forward ref), nothing changes: C only marks it CHECK2.
     fn fix_dest(&mut self, proc: &str, label: &str) {
-        // Resolve (proc, label) -> the label's element via the already-built proctype.
-        let Some((body, elid)) = self
+        // Resolve (proc, label) -> the target element and how to allocate the new goto's
+        // local seqno (C's `find_maxel`, sched.c:158):
+        //  * cross-proctype ref — the target proctype is already built (in `ready`/
+        //    `g.procs`); `find_maxel` returns its finalized sequence `maxel` (a local
+        //    seqno past the proc's `-end-`). `Maxel(Some(body))`.
+        //  * self-ref — the target is the proctype currently being built, not yet in
+        //    `ready`; `find_maxel` falls through to `Elcnt++` (the live per-proc counter,
+        //    sched.c:161), and the label is in `self.labels` (this body). `Maxel(None)`.
+        //    Guarded on the proc name so a forward ref to a *different* not-yet-built
+        //    proctype (an unknown label in C — no split) stays a no-op.
+        let target = self
             .g
             .procs
             .iter()
             .find(|pe| pe.name == proc)
-            .and_then(|pe| pe.labels.get(label).map(|&e| (pe.body, e)))
-        else {
-            return;
+            .and_then(|pe| pe.labels.get(label).map(|&e| (Some(pe.body), e)))
+            .or_else(|| {
+                if self.cur_proc.as_deref() == Some(proc) {
+                    self.labels.get(label).map(|&e| (None, e))
+                } else {
+                    None
+                }
+            });
+        let Some((body, elid)) = target else {
+            return; // forward/unknown ref (C prints "unknown label"); no split.
         };
-        // Only a goto is split (flow.c:750). Grab its label + resolved target.
+        // Only a `goto` is split (flow.c:750); C calls `find_maxel`/`Unique++` — i.e.
+        // consumes a seqno — ONLY inside that branch. A non-goto label is left untouched
+        // here (its CHECK2 mark is derived downstream), so it must NOT bump any counter.
+        if !matches!(self.g.els[elid].node, ElNode::Goto { .. }) {
+            return;
+        }
+        let y_seqno = match body {
+            Some(b) => {
+                let s = self.g.seqs[b].maxel;
+                self.g.seqs[b].maxel += 1;
+                s
+            }
+            None => {
+                let s = self.elcnt;
+                self.elcnt += 1;
+                s
+            }
+        };
+        self.split_goto(elid, y_seqno);
+    }
+
+    /// Perform C's `fix_dest` goto rewrite on element `elid` (flow.c:750-767): turn the
+    /// `goto` into a `(1)` skip (keeping its `seqno`/`Seqno`) and append a fresh goto with
+    /// local seqno `y_seqno` and a LATE `Unique++` global Seqno, inheriting the original
+    /// target/line/file. `elid` is a goto (checked by the caller, which also allocated
+    /// `y_seqno`).
+    fn split_goto(&mut self, elid: ElId, y_seqno: i32) {
         let (glabel, gtarget) = match &self.g.els[elid].node {
             ElNode::Goto { label, target } => (label.clone(), *target),
             _ => return,
@@ -380,10 +427,7 @@ impl Builder {
         let file = self.g.els[elid].file.clone();
         let orig_nxt = self.g.els[elid].nxt;
 
-        // `find_maxel` (sched.c:158): a fresh local seqno past the proc's last element;
-        // `Unique++` (flow.c:759): a fresh global Seqno assigned now (mid-claim).
-        let y_seqno = self.g.seqs[body].maxel;
-        self.g.seqs[body].maxel += 1;
+        // `Unique++` (flow.c:759): a fresh global Seqno assigned now (mid-claim/mid-body).
         let y_global = self.unique;
         self.unique += 1;
         let y = self.g.add_el(
@@ -398,16 +442,28 @@ impl Builder {
         );
         self.g.els[y].nxt = orig_nxt;
 
-        // Turn the original element into the `(1)` skip that flows to the new goto.
+        // Turn the original element into the `(1)` skip that flows to the new goto. For a
+        // self-ref the sequence is still being built, so the next `append` re-points this
+        // skip's `nxt` to the following statement — orphaning the new goto exactly as C
+        // does (its `cur_s->last` is unchanged by `fix_dest`, so `add_seq` overwrites the
+        // link). For a cross-proctype ref the target sequence is frozen, so `skip -> y`
+        // stands.
         self.g.els[elid].node = ElNode::Stmt(skip_stmt());
         self.g.els[elid].nxt = Some(y);
     }
 
     /// Build a proctype/init/never body: reset `Elcnt`, build the steps, append
     /// the terminal `@`, freeze the sequence, then resolve goto/break targets.
-    fn build_body(&mut self, steps: &AstSeq, end_line: u32, end_file: Option<String>) -> SeqId {
+    fn build_body(
+        &mut self,
+        name: &str,
+        steps: &AstSeq,
+        end_line: u32,
+        end_file: Option<String>,
+    ) -> SeqId {
         self.elcnt = 1; // open_seq(top): reset per-proctype counter
         self.labels.clear();
+        self.cur_proc = Some(name.to_string());
         let start = self.g.els.len();
 
         // The body's last `if`/`do` join target and the terminal `@` carry the

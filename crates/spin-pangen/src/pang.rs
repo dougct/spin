@@ -1319,9 +1319,17 @@ fn do_var_iniv(
         // C's `walk_struct` (pangen1.c:905 / structs.c:435): recurse the struct's fields,
         // initializing each scalar leaf (`foo.b = 0`) and channel field (`foo.c = 0` — a
         // struct chan FIELD has no `= [N] of {}` init, so it defaults to 0), descending
-        // into nested struct fields. `s.user_type` is the typedef name.
+        // into nested struct fields. `s.user_type` is the typedef name. For a struct ARRAY
+        // (`m foo[n]`) `walk_struct` loops `ix = 0..nel`, using the `foo[ix].` element
+        // prefix (structs.c:442-446); a scalar struct uses the bare `foo.` prefix.
         if let Some(ut) = s.user_type.clone() {
-            walk_struct_iniv(b, ctx, chans, dcx, &s.name, &ut, pref);
+            if s.nel == 1 && !s.is_array {
+                walk_struct_iniv(b, ctx, chans, dcx, &s.name, &ut, pref);
+            } else {
+                for ix in 0..s.nel {
+                    walk_struct_iniv(b, ctx, chans, dcx, &format!("{}[{ix}]", s.name), &ut, pref);
+                }
+            }
         }
         return;
     }
@@ -1394,8 +1402,15 @@ fn do_var_logv(b: &mut Vec<u8>, syms: &SymbolTable, s: &Symbol, pre: &str, sep: 
     if s.type_code == STRUCT {
         // C's `walk_struct` (structs.c:435) LOGV: one `logval` per field (a struct chan
         // FIELD is logged too — the `verbose==0` CHAN skip is in `dolocal`, not `do_var`).
+        // A struct ARRAY loops `ix = 0..nel` with the `foo[ix].` element prefix.
         if let Some(ut) = s.user_type.clone() {
-            walk_struct_logv(b, syms, &s.name, &ut, pre, sep);
+            if s.nel == 1 && !s.is_array {
+                walk_struct_logv(b, syms, &s.name, &ut, pre, sep);
+            } else {
+                for ix in 0..s.nel {
+                    walk_struct_logv(b, syms, &format!("{}[{ix}]", s.name), &ut, pre, sep);
+                }
+            }
         }
         return;
     }
@@ -1924,7 +1939,16 @@ fn c_var(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, s: &Symbol) {
             // (structs.c:456) with prefix `pref<var>.`.
             writeln!(b, "\t\tprintf(\"\t(struct {name})\\n\");").unwrap();
             if let Some(ut) = s.user_type.clone() {
-                c_struct(b, syms, &format!("{pref}{name}."), &ut);
+                // A struct ARRAY dumps every element (structs.c:464-472): C's `c_struct`
+                // inserts `[ ix ]` (note the spaces) before the trailing `.` of the
+                // element prefix — `now.foo[ 0 ].b`. One `(struct foo)` header precedes all.
+                if s.nel == 1 && !s.is_array {
+                    c_struct(b, syms, &format!("{pref}{name}."), &ut);
+                } else {
+                    for ix in 0..s.nel {
+                        c_struct(b, syms, &format!("{pref}{name}[ {ix} ]."), &ut);
+                    }
+                }
             }
         }
         _ => {

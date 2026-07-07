@@ -40,7 +40,7 @@ use std::path::Path;
 // 70->71: trace/notrace event-map monitor (8.E17) — the `notrace {}` block is a
 // passive monitor process at tn 0, with EVENT_TRACE/in_r_scope/in_s_scope and the
 // compact event-scope send/recv form. Closes leader_trace (all five files).
-const FLOOR_PAN_C: usize = 75; // +for_example,for_select_example (walk_struct struct locals)
+const FLOOR_PAN_C: usize = 76; // +p123 (fix_dest goto split: late Unique/find_maxel)
                                // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
                                // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
                                // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).
@@ -68,7 +68,7 @@ const FLOOR_PAN_C: usize = 75; // +for_example,for_select_example (walk_struct s
                                // pftp, train pan.h.
                                // 69->70: the cross-scope channel qid fix (codex review #7, mesg.c qmake — locals before
                                // globals) closes calculator, which mixes a global `chan f` with per-proctype `chan me`.
-const FLOOR_PAN_H: usize = 75; // +for_example,for_select_example (for-in-channel)
+const FLOOR_PAN_H: usize = 76; // +p123 (fix_dest goto split: minseq/maxseq/endstate)
                                // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
                                // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
                                // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b
@@ -151,7 +151,7 @@ const FLOOR_PAN_H: usize = 75; // +for_example,for_select_example (for-in-channe
                                // `comwork`/`symbolic` resolve its value against the global list (mesg.c:707 sr_buf).
                                // Closes test_mtype pan.t (`snack = pear` -> `snack = two`, `run recipient(pear,...)` ->
                                // `run recipient(two,...)`).
-const FLOOR_PAN_T: usize = 75; // +for_example,for_select_example (for-in-channel)
+const FLOOR_PAN_T: usize = 76; // +p123 (fix_dest goto split: late Unique/find_maxel)
                                // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
                                // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
                                // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.

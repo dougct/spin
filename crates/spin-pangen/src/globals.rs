@@ -414,11 +414,18 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
 /// `case NAME` (pangen2.c:2294): a bare variable reference is global iff it
 /// resolves to a global symbol (and is not one of the per-process predefineds).
 fn has_global_var(syms: &SymbolTable, ctx: Option<&str>, v: &VarRef) -> bool {
+    // C's `has_global` NAME case (pangen2.c:2296-2310): `_pid`/`_`/`_priority` are
+    // never global; every other name is global UNLESS it resolves to a local
+    // (`n->sym->context`). A predefined global like `_nr_pr` (process count) or
+    // `_last` is a `now.` field that is not in the user symbol table, so — matching
+    // C's default for a non-local NAME — an unresolved name is treated as global.
     if matches!(v.name.as_str(), "_pid" | "_" | "_priority") {
         return false;
     }
-    syms.lookup(ctx, &v.name)
-        .is_some_and(|s| s.context.is_none())
+    match syms.lookup(ctx, &v.name) {
+        Some(s) => s.context.is_none(),
+        None => true,
+    }
 }
 
 // ---- Auto-hide read analysis (`chanaccess`, sym.c:665-680) ------------------

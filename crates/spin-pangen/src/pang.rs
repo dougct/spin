@@ -1427,7 +1427,15 @@ fn field_symbol(field: &spin_sym::Field, full: String, context: Option<&str>) ->
 
 /// `walk_struct` INIV (structs.c:435): initialize each field of struct `path` (typedef
 /// `struct_type`), recursing into nested struct fields. A scalar/chan leaf uses
-/// [`do_var_iniv`] with a synthetic field symbol (no init → `= 0`).
+/// [`do_var_iniv`] with a synthetic field symbol (`init = None → = 0`).
+///
+/// ZERO-CORPUS GAP (codex review): a `chan` field with a *queue* initializer inside the
+/// typedef (`chan c = [N] of {…}`) is a real per-instance queue in C — `ini_struct`/`cpnn`
+/// clone it and `do_init` emits `addqueue(...)` — but `spin_sym::Field` does not carry the
+/// field initializer, so we always pass `None` (`= 0`) and omit its `Qn` case. This is part
+/// of the deferred chan-field-as-channel feature (a struct field used as a channel already
+/// bails, `seq_has_struct_chan_arg`); the corpus's struct chan fields are all *uninitialized*
+/// (`chan c;`), which correctly defaults to 0.
 fn walk_struct_iniv(
     b: &mut Vec<u8>,
     ctx: &mut PutCtx,

@@ -86,6 +86,15 @@ pub fn emit_tables(
             return None;
         }
     }
+    // A STRUCT-typed ARRAY (a var `m foo[2]`, or a struct field that is a struct array)
+    // needs C's per-element `walk_struct`/`c_struct` loop (`for ix in 0..nel`, inserting
+    // `[ix]` into the prefix, structs.c:444) — and per-element channel-field Nids
+    // (`ini_struct`'s `for i`). The `(path, type)` walkers here do not model the enclosing
+    // `nel`, so they would emit `foo.b` for `foo[2]` (invalid C). Bail rather than emit
+    // wrong/uncompilable bytes (codex review). No corpus model has a struct array.
+    if has_struct_array(syms) {
+        return None;
+    }
     let check2 = collect_check2(program, &g);
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
@@ -1392,6 +1401,27 @@ fn sub_seqs(node: &ElNode) -> Vec<SeqId> {
 ///
 /// Bailing (empty pan.t/m/b, truncated pan.h) is always correct — never wrong bytes. No
 /// corpus model reaches any of these.
+/// Does the model declare any STRUCT-typed array — a variable `m foo[2]`, or a `typedef`
+/// field that is itself a struct array? C's `walk_struct`/`c_struct`/`walk2_struct` loop
+/// `for ix in 0..nel` and index each element (`foo[ix].…`); the `(path, type)` walkers here
+/// do not, so a struct array would emit uncompilable `foo.field` (see the `emit_tables`
+/// gate). Scalar arrays are fine (`do_var` loops them); only STRUCT arrays are gated. No
+/// corpus model has one; full support (per-element walk + per-element channel Nids) is a
+/// deferred struct extension.
+fn has_struct_array(syms: &SymbolTable) -> bool {
+    // A struct VARIABLE that is an array (a var's name is never a `struct_def`).
+    let var_array = syms.syms.iter().any(|s| {
+        s.type_code == STRUCT && syms.struct_def(&s.name).is_none() && (s.nel > 1 || s.is_array)
+    });
+    // A `typedef` field that is a struct array (recursion into it would miss `[ix]`).
+    let field_array = syms
+        .structs
+        .iter()
+        .flat_map(|sd| sd.fields.iter())
+        .any(|f| f.type_code == STRUCT && (f.nel > 1 || f.is_array));
+    var_array || field_array
+}
+
 fn seq_has_struct_chan_arg(
     g: &FlowGraph,
     syms: &SymbolTable,

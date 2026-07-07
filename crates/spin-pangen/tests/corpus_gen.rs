@@ -40,7 +40,7 @@ use std::path::Path;
 // 70->71: trace/notrace event-map monitor (8.E17) — the `notrace {}` block is a
 // passive monitor process at tn 0, with EVENT_TRACE/in_r_scope/in_s_scope and the
 // compact event-scope send/recv form. Closes leader_trace (all five files).
-const FLOOR_PAN_C: usize = 76; // +p123 (fix_dest goto split: late Unique/find_maxel)
+const FLOOR_PAN_C: usize = 77; // +ltl_gen (global struct-array init: walk_struct per-element)
                                // pan.h whole-file: 28/78 after 8.H1 (H10-H12 tail). The channel-free models that
                                // match through H1-H9 now complete; channel-bearing models wait on per-channel Q{n}
                                // structs (genaddqueue), and the rest diverge earlier (REM_REFS/event-trace/pftp).
@@ -68,7 +68,7 @@ const FLOOR_PAN_C: usize = 76; // +p123 (fix_dest goto split: late Unique/find_m
                                // pftp, train pan.h.
                                // 69->70: the cross-scope channel qid fix (codex review #7, mesg.c qmake — locals before
                                // globals) closes calculator, which mixes a global `chan f` with per-proctype `chan me`.
-const FLOOR_PAN_H: usize = 76; // +p123 (fix_dest goto split: minseq/maxseq/endstate)
+const FLOOR_PAN_H: usize = 77; // +ltl_gen (struct array)
                                // Stage E walker: the leaf-linear models — hello, p95.1 (printf/@), p94, p96.1,
                                // p96.2 (global-var `(cond) -> stmt`, which do not merge), plus p95.2 (a *local*-var
                                // `(cond) -> stmt` chain that DOES merge — the FSM merger, 8.F1/8.F2). #7 is ex_3b
@@ -151,7 +151,7 @@ const FLOOR_PAN_H: usize = 76; // +p123 (fix_dest goto split: minseq/maxseq/ends
                                // `comwork`/`symbolic` resolve its value against the global list (mesg.c:707 sr_buf).
                                // Closes test_mtype pan.t (`snack = pear` -> `snack = two`, `run recipient(pear,...)` ->
                                // `run recipient(two,...)`).
-const FLOOR_PAN_T: usize = 76; // +p123 (fix_dest goto split: late Unique/find_maxel)
+const FLOOR_PAN_T: usize = 77; // +ltl_gen (_nr_pr global + struct array)
                                // 30->31: the `spin_assert(...)` source-text arg is rendered by putstmnt-terse
                                // (pangen2.c:3282, `terse=nocast=1`), which space-prefixes unary ops (` !(`), unlike
                                // comwork (the settr/ltl-echo renderer, `!(`). Closes sat's pan.m.
@@ -199,7 +199,7 @@ const FLOOR_PAN_T: usize = 76; // +p123 (fix_dest goto split: late Unique/find_m
                                // 70->71: an mtype CONSTANT renders via the GLOBAL `_unnamed_` list (8.E15, task #27) —
                                // the `//STATE` comment uses the same source text as the settr, so test_mtype's pan.m
                                // closes alongside its pan.t. (Its executable body already numbered mtypes via value_of.)
-const FLOOR_PAN_M: usize = 76; // +for_example,for_select_example (for-in-channel + dead-var struct-field)
+const FLOOR_PAN_M: usize = 77; // +ltl_gen
                                // 32->37: a claim heads its pan.m/pan.b blocks with `/* CLAIM name */`, not `/* PROC
                                // name */` (pangen2.c:1009). This was the sole pan.b diff for the claim-bearing walked
                                // models (ex_6, ltl_always_eventually, salesman1/2, sat, werkplaats).
@@ -227,7 +227,7 @@ const FLOOR_PAN_M: usize = 76; // +for_example,for_select_example (for-in-channe
                                // pangen2.c:1446) fixes train's poll vector-backup accounting -> train's pan.b closes.
                                // 69->71: channel-status ops global in has_global (pangen2.c:2282) — closes
                                // diskhead + dtp (their undo settr Global_ref).
-const FLOOR_PAN_B: usize = 76; // +for_example,for_select_example (for-in-channel)
+const FLOOR_PAN_B: usize = 77; // +ltl_gen
 const FLOOR_PAN_P: usize = 78;
 // 77/78: 61 empty + 16 well-formed non-empty echoes (8.I0). The 78th,
 // patterns.pml, diverges by an ORACLE QUIRK: its `pc10` formula contains

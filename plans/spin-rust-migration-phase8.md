@@ -104,14 +104,17 @@ message args, then rendezvous (`u_sync`) and sorted (`!!`)/random (`??`)/poll.
 `wordcount` matches pan.t
 but not pan.m/pan.b — a separate near-miss to chase.
 
-**CURRENT (2026-07-06, + for/select lowering — pan.c 73/78, pan.t 75/78).**
-Corpus **pan.c 73/78**, pan.h **75**, **pan.t 75**, pan.m **76**, pan.b **76**, pan.p 78, gen.txt 77.
-**Stage F for/select lowering** (`for (structvar in chan)` → C's `for_index` STRUCT branch +
-`for_body`, a pre-flow `forsel` pass with block-scope `_f0r_t3mp` temp naming, struct recv/send
-rotation, + a dead-var struct-field identity fix) closed **for_example** and
-**for_select_example** on pan.t/h/m/b. pan.c for both still needs **walk_struct** (struct-LOCAL
-variable dumping: per-field INIV/LOGV/c_var + chan-field conditionals + the `logval("m")`
-typedef-leak fix + the synthetic-temp INIV skip) — a distinct next stage.
+**CURRENT (2026-07-07, + for/select FULLY closed — pan.c 75/78, pan.t 75/78).**
+Corpus **pan.c 75**, pan.h **75**, **pan.t 75**, pan.m **76**, pan.b **76**, pan.p 78, gen.txt 77.
+**Stage F for/select is DONE**: **for_example** and **for_select_example** are byte-exact on
+ALL 7 files. Two parts: (1) the **forsel lowering** (`for (structvar in chan)` → C's
+`for_index` STRUCT branch + `for_body`, a pre-flow pass with block-scope `_f0r_t3mp` temp
+naming + struct recv/send rotation + a dead-var struct-field identity fix); (2) **walk_struct**
+(struct-LOCAL variable dumping in pan.c: per-field INIV/LOGV/c_var byte-dump + genconditionals
+walk2_struct/Done_case with per-instance `ini_struct`/`cpnn` field Nids + the `logval("m")`
+typedef-leak fix + `Symbol.no_init` synthetic-temp INIV skip + the for-body-close DO src_ln
+line). The **3 remaining pan.c misses**: ltl_gen (LTL struct-array global), patterns (50-claim +
+malformed formula), p123 (fix_dest). pan.t also misses those 3.
 
 **Older CURRENT (scan_seq goto-escape — pan.t 73).**
 The **scan_seq goto-ESCAPE** (pangen2.c:2207 — a goto leaving an atomic marks the body

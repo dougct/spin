@@ -236,12 +236,21 @@ capture — may stay as storage), `crates/spin-pangen/src/{facts.rs, walk.rs}`
   compared to `./Src/spin -a`. **Build the differential fuzzer (§6.B) FIRST** and
   run it over LTL-mixed models before raising the floor.
 
-### 3.2 Random receive `??` statement — NO-CORPUS GAP
+### 3.2 Random receive `??` statement — CLOSED (2026-07-08, commit d296249)
 
-Random-receive *statement* `ch??vars` (destructive, scans the queue for a
-matching message). The poll *expression* `ch??[args]` and the const/eval-match
-recv are already ported; only the destructive `??` **statement** (the `Q_has`
-undo path) still bails.
+**DONE.** Ported the destructive `ch??vars` AND the non-destructive random poll
+`ch??<vars>` (C's `now->val` 1/3): `putstmnt::recv` threads `random`, emitting the
+`Q_has(ch, <is_const,val> pairs)` scan + `XX` backup (store reads `qrecv(ch, XX-1,
+…)`); `undostmnt` restores `XX` for the destructive form; `panh` emits the
+`int Q_has(int,…)` prototype on `has_random`; `pant` recv gate lifted. Also fixed a
+pre-existing latent bug (EVAL field's HAS_CODE `%d?` echo takes a leading `\n`,
+pangen2.c:3003). 11 synthetic probes byte-exact (`tests/stagek_oracle.rs`
+`random_recv_matches_oracle`). No corpus model uses `??`, so no floor change.
+
+Original notes: Random-receive *statement* `ch??vars` (destructive, scans the queue
+for a matching message). The poll *expression* `ch??[args]` and the const/eval-match
+recv were already ported; only the destructive `??` **statement** (the `Q_has`
+undo path) bailed.
 
 - **C refs:** grammar `Src/spin.y:690,702,850`; recv codegen `Src/pangen2.c:2814-2841`
   (`random receive: val 1 or 3` → `if (!(XX = Q_has(...`); the `nr_bup` extra-slot
@@ -279,9 +288,22 @@ formula body.
 - **Exit criterion:** synthetic `ltl { [] (P[0]:x == 1) }` vs oracle — byte-exact
   incl. `REM_VARS`/`REM_REFS` and the disabled merger/dataflow.
 
-### 3.4 `unless` — NO-CORPUS GAP (parsed; flow + pangen bail)
+### 3.4 `unless` — CLOSED (2026-07-08, commit 0770078; d_step tail gated)
 
-`unless` is parsed and represented in flow, but the pangen table walker bails.
+**DONE.** Ported `put_escp` (the escape `escp[]` entries + escape-sequence walk),
+the FSM escape edges (`Edge.step: Option`, null-step edges prepended so the
+dead-var DFS sees an escape read before the step's own write), `has_unless` →
+`#define HAS_UNLESS`, and the flow fixes (UNLESS element line = normal body's; each
+operand's `last` = join target). 7 synthetic probes byte-exact (block / multi /
+do-loop / atomic / nested / in-do-option / global — `tests/stagek_oracle.rs`
+`unless_matches_oracle`). C only accepts `unless` when the normal body ends in `}`.
+**Remaining tail (gated, no corpus):** a `d_step` that INTERACTS with an `unless`
+(is the normal body of one, or contains one) needs C's `put_sub` `put_escp` +
+`putcode` unless handling — unported; gated to a clean empty bail
+(`dstep_unless_interaction`, commit d296249) so it never emits wrong bytes.
+
+Original notes: `unless` is parsed and represented in flow; the pangen table walker
+bailed.
 
 - **C refs:** `Src/pangen2.c:1165-1183` (`put_escp`), `Src/pangen2.c:1964-2037`
   (nested-unless handling), `Src/flow.c` unless sequencing (`unless_seq`).

@@ -8,11 +8,14 @@
 #                       corpus_sym / corpus_flow / corpus_sim, plus the LTL
 #                       golden gate) across the whole workspace
 #   4. LTL fuzzer     — random LTL formulas, oracle-differential (tools/oracle)
+#   5. Stage J        — (opt-in) compile+run every generated verifier and compare
+#                       the verdict/counts to the oracle (VERIFY_PAN=1)
 #
 # Usage:
 #   ./run-tests.sh               # full suite (fuzz: 500 formulas x 5 seeds)
 #   FUZZ_N=0    ./run-tests.sh    # skip the fuzzer (fast)
 #   FUZZ_N=2000 ./run-tests.sh    # heavier fuzz pass
+#   VERIFY_PAN=1 ./run-tests.sh   # also compile+run all 78 verifiers (Stage J)
 #
 # Exits non-zero if any step fails. Per-step logs are written under /tmp.
 set -uo pipefail
@@ -92,6 +95,27 @@ else
         pass "$eres"
     else
         bad "echo fuzz mismatch: ${eres:-no output}"
+    fi
+fi
+
+step "5/5 Stage J verifier verdict-equivalence (opt-in: VERIFY_PAN=1)"
+if [ "${VERIFY_PAN:-0}" = 0 ]; then
+    printf '  [SKIP] set VERIFY_PAN=1 to compile+run all 78 verifiers vs the oracle\n'
+else
+    # Compiles+runs 156 C verifiers (oracle golden + spin-rs) and diffs the
+    # normalized verification summary; also the non-vacuity perturbation tripwire.
+    if cargo test -p spin-pangen --test compile_verifier -- --ignored --nocapture \
+        >"$LOG/verify.log" 2>&1; then
+        res=$(grep -oE "verifier corpus default: [0-9]+/[0-9]+ match" "$LOG/verify.log" | tail -1)
+        m=$(printf '%s' "$res" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$m" ] && [ "${m%/*}" = "${m#*/}" ]; then
+            pass "$res"
+        else
+            bad "verifier gate: ${res:-no output} -> $LOG/verify.log"
+        fi
+    else
+        bad "verifier verdict-equivalence -> $LOG/verify.log"
+        grep -E "DIFF:|verifier corpus default|panicked" "$LOG/verify.log" | head
     fi
 fi
 

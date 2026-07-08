@@ -23,6 +23,23 @@ impl Parser {
         self.led_loop(lhs, min_bp)
     }
 
+    /// Parse a sub-expression filling a grammar `expr` slot (a builtin argument,
+    /// `eval(...)`, or an array index). Inside an `ltl {}` body (`lx.ltl_mode`),
+    /// C's `expr` includes `ltl_expr` (`spin.y:872`), so a temporal operator may
+    /// appear in these positions too; parse via the unified LTL Pratt and lower
+    /// with [`ltl_to_expr`], so a temporal root becomes an `Expr::Ltl` leak — e.g.
+    /// `enabled(X P)` echoes `enabled(337)`, matching C's `comwork` (which renders
+    /// `enabled(...)` and leaks the NEXT token, pangen3.c:396/530). Outside ltl_mode
+    /// this is exactly `self.expr(0)`, so ordinary statement/decl parsing is
+    /// unchanged.
+    fn sub_expr(&mut self) -> Result<Expr, String> {
+        if self.lx.ltl_mode {
+            Ok(ltl_to_expr(self.ltl_bp(0)?))
+        } else {
+            self.expr(0)
+        }
+    }
+
     /// Parse an LTL formula body as a single Pratt over `spin.y`'s *unified*
     /// precedence ladder (lines 79-97) — the one grammar C uses, where `ltl_expr`
     /// is reachable as an `expr` (`spin.y:872`), so temporal and ProMeLa-expression
@@ -188,11 +205,14 @@ impl Parser {
         Ok(Expr::Probe(kind, vr))
     }
 
-    /// Consume a keyword then `( expr )`, returning the inner expression.
+    /// Consume a keyword then `( expr )`, returning the inner expression. The arg
+    /// is a grammar `expr` slot (`ENABLED`/`GET_P`/`PC_VAL`, spin.y:841-863), so it
+    /// is LTL-aware (see [`Self::sub_expr`]): `enabled(X P)` -> the `enabled(337)`
+    /// leak echo, matching C.
     fn paren_expr_after_kw(&mut self) -> Result<Expr, String> {
         self.bump(); // the keyword
         self.expect_char('(')?;
-        let e = self.expr(0)?;
+        let e = self.sub_expr()?;
         self.expect_char(')')?;
         Ok(e)
     }
@@ -306,6 +326,10 @@ impl Parser {
         index: Option<Box<Expr>>,
     ) -> Result<Expr, String> {
         let var = self.name()?;
+        // An array index is a grammar `expr` but is rendered by the *executable*
+        // path (putstmnt), not comwork — so a temporal index makes C abort codegen
+        // ("bad node type", pangen2.c). Keep it non-LTL-aware so Rust rejects such
+        // input at parse rather than accepting what C rejects (same for `cmpnd`).
         let var_index = if *self.peek() == Tok::Char('[') {
             self.bump();
             let ix = self.expr(0)?;
@@ -380,7 +404,10 @@ impl Parser {
             Tok::Eval => {
                 self.bump();
                 self.expect_char('(')?;
-                let e = self.expr(0)?;
+                // `eval(...)` is a grammar `expr` slot rendered by comwork
+                // (pangen3.c:415), so it is LTL-aware: `q??[eval(P & X Q)]` echoes
+                // `q??[eval((P&337))]`, matching C.
+                let e = self.sub_expr()?;
                 self.expect_char(')')?;
                 Ok(RecvArg::Eval(Box::new(e)))
             }

@@ -37,18 +37,30 @@ def leaf():
     return random.choice(ATOMS + CONSTS)
 
 
+# Builtins whose argument is a grammar `expr` slot rendered by comwork (so a
+# temporal arg leaks its token cleanly, and `spin -a` still generates): enabled /
+# pc_value / get_priority, plus the `eval(...)` receive-poll form.
+BUILTIN = ["enabled", "pc_value", "get_priority"]
+
+
 def gen(depth):
     if depth <= 0:
         return leaf()
     k = random.random()
-    if k < 0.20:
+    if k < 0.18:
         return leaf()
-    if k < 0.40:
+    if k < 0.36:
         return "%s(%s)" % (random.choice(TEMP_UN), gen(depth - 1))
-    if k < 0.55:
+    if k < 0.50:
         return "(%s %s %s)" % (gen(depth - 1), random.choice(TEMP_BIN), gen(depth - 1))
-    if k < 0.70:
+    if k < 0.62:
         return "%s(%s)" % (random.choice(EXPR_UN), gen(depth - 1))
+    if k < 0.72:
+        # A builtin arg is an `expr` slot: a temporal operand leaks (enabled(337)).
+        return "%s(%s)" % (random.choice(BUILTIN), gen(depth - 1))
+    if k < 0.78:
+        # A receive-poll `eval(...)` arg is likewise an `expr` slot.
+        return "q??[eval(%s)]" % gen(depth - 1)
     # A ProMeLa binary op whose operands may themselves be temporal — the leak case.
     return "(%s %s %s)" % (gen(depth - 1), random.choice(EXPR_BIN), gen(depth - 1))
 

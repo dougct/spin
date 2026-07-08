@@ -27,7 +27,7 @@ for seed in $SEEDS; do
   mapfile -t rustechoes < <(printf '%s\n' "${forms[@]}" | "$RS")
   for i in "${!forms[@]}"; do
     F="${forms[$i]}"
-    printf 'byte P, Q, R, S, T;\nltl p { %s }\n' "$F" > "$scratch/m.pml"
+    printf 'byte P, Q, R, S, T;\nchan q = [1] of { byte };\nltl p { %s }\n' "$F" > "$scratch/m.pml"
     # Oracle echo is printed during parsing; grab it even if a later stage errors.
     o=$(cd "$scratch" && timeout "$T" "$ORACLE" -a "$scratch/m.pml" 2>/dev/null | sed -n 's/^ltl p: //p')
     [ -z "$o" ] && { skip=$((skip+1)); continue; }   # oracle rejected -> skip

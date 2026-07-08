@@ -126,6 +126,11 @@ Everything remaining in §3 is a no-corpus gap, a documented deferral, or
 out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; item 4
 (classify every remaining §3 gap) is the Stage-K sweep — the main open work.**
 
+**Stage-K sweep progress (2026-07-08):** §3.4 `unless` (CLOSED, commit 0770078 +
+d296249 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var
+in `ltl {}` (CLOSED, commit a816c8e). Each byte-exact vs the frozen oracle via
+`tests/stagek_oracle.rs` synthetic probes. NEXT: §3.6 struct-field channels.
+
 ## 3. The Heart: Exhaustive Gap Inventory
 
 Every remaining gap between Rust and the oracle. Each entry has: **status**
@@ -266,27 +271,24 @@ undo path) bailed.
   `ch??eval(x),c`, and a random recv inside atomic — byte-exact on pan.t/m/b/c;
   add to the corpus (§6.D) with a floor raise.
 
-### 3.3 Remote variable inside `ltl {}` — NO-CORPUS GAP
+### 3.3 Remote variable inside `ltl {}` — CLOSED (2026-07-08, commit a816c8e)
 
-A remote *variable* reference `P[i]:v` inside an `ltl {}` formula. The remote-var
-mechanism itself is ported for proctype/never bodies (`Expr::RemoteVar`,
-session 8.E13); the gap is specifically parsing/rendering it inside an LTL
-formula body.
+**DONE.** A remote *variable* reference `P[i]:v` inside an `ltl {}` formula.
+Ported: proctype-seeded parse (`parse_ltl_seeded` /
+`parse_program_with_origin_seeded` declare the model's proctypes NameKind::Proctype
+so `P` classifies as a PNAME, not a ternary `:`); `comwork_ltl` colon-form render
+(vs terse dot form) used by `render_ltl` so BOTH the gen.txt echo AND the translated
+claim text carry `P[i]:v` — letting the claim-text re-parse recover the RemoteVar
+(the Rust side round-trips claims through text, unlike C which keeps the AST); and a
+formula-level remote-var scan in `facts.rs` setting `has_remvar` → forces
+`merger=0` + `dataflow=0` (C's REM_VARS/REM_REFS). Byte-exact on all six pan.*
+artifacts + gen.txt echo; 5 synthetic probes (eq / noidx / arr / implies / two)
+in `tests/stagek_oracle.rs` `remote_var_in_ltl_matches_oracle`. Corpus 78/78 +
+sim 78/78 + Stage J on the remote-var verifier all green.
 
 - **C refs:** `Src/spin.y:868-871` (`PNAME ':' pfld` → `rem_var`),
   `Src/main.c:1443-1454` (`rem_var`: sets `has_remote++`, `has_remvar++`, and
   crucially `dataflow = 0` / `merger = 0`), render `Src/pangen3.c:496-506`.
-- **Rust refs:** `crates/spin-parser/src/expr.rs:288-297` (remote-var suffix is
-  gated on a bare PNAME and deliberately not attempted in LTL context — comment
-  at :291 "no model uses a remote var inside an LTL formula"),
-  `crates/spin-pangen/src/{facts.rs, comment.rs, putstmnt.rs}`.
-- **Mechanism:** parse `P:v` in the LTL body (needs proctype-seeded parse so
-  `P` is recognized as a PNAME), render via `ltl_mode` `:` form, and — the
-  faithful part — set the cross-cutting flags: `has_remvar` → `REM_VARS`,
-  `has_remote` → `REM_REFS`, and force `merger=0` + `dataflow=0`
-  (`MergeFacts::analyze`). A render-only port here would be a HACK.
-- **Exit criterion:** synthetic `ltl { [] (P[0]:x == 1) }` vs oracle — byte-exact
-  incl. `REM_VARS`/`REM_REFS` and the disabled merger/dataflow.
 
 ### 3.4 `unless` — CLOSED (2026-07-08, commit 0770078; d_step tail gated)
 

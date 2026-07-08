@@ -420,6 +420,7 @@ impl ModelFacts {
         let mut remvar = false;
         let mut io = false;
         let (mut sorted, mut random) = (false, false);
+        let mut unless = 0i32;
         let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
@@ -481,6 +482,10 @@ impl ModelFacts {
                 io = true;
                 random |= *r;
             }
+            // Each `unless` statement -> has_unless++ (do_unless, flow.c:235). C uses
+            // the total count as the `escp[HAS_UNLESS]` array size (pangen2.c:395), a
+            // safe upper bound on the escapes any one element can carry (nested unless).
+            Stmt::Unless { .. } => unless += 1,
             _ => {}
         });
         if run {
@@ -504,6 +509,7 @@ impl ModelFacts {
         }
         self.has_priority += prio;
         self.has_remote += remote;
+        self.has_unless += unless;
         if countable {
             self.e_timeouts += etim;
         }

@@ -296,8 +296,8 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
 /// Which element kinds the walker can emit byte-exactly: leaf statements whose every
 /// sub-expression the renderer handles, the `@` end state, the `if`/`do` branch nodes
 /// and their generic control elements (`.` join, `do` break-target, `goto`/`break`).
-/// Atomic/d_step (`Seq`), `unless`, and channel ops still bail, keeping the ratchet
-/// honest.
+/// Unsupported leaf statements (see [`stmt_supported`]) still bail, keeping the
+/// ratchet honest; all control-flow node kinds are now walked.
 fn node_supported(node: &ElNode) -> bool {
     match node {
         ElNode::Stmt(s) => stmt_supported(s),
@@ -307,7 +307,9 @@ fn node_supported(node: &ElNode) -> bool {
         // (the `crate::dstep` `putcode`/`putCode` port). The inner elements self-gate
         // (they appear separately in `g.els`).
         ElNode::Seq { .. } => true,
-        ElNode::Unless { .. } => false,
+        // `unless`: the walker recurses into `normal` (put_seq) and emits the escape
+        // clauses via `put_escp`; the flow already attached the escapes (§3.4).
+        ElNode::Unless { .. } => true,
     }
 }
 
@@ -557,9 +559,12 @@ impl Walk<'_> {
                 // atomic / `{…}` block: the `put_sub` wrapper (d_step still bails in
                 // `node_supported`).
                 ElNode::Seq { .. } => self.put_sub(b, ctx, eid, tt0, tt1),
-                // unless bails in `node_supported`, so the model never reaches here.
-                ElNode::Unless { .. } => {
-                    unreachable!("unless not yet supported (walker should bail)")
+                // `unless` element (pangen2.c:2014-2017): emit nothing for the guard
+                // itself, just walk the NORMAL sequence. Each normal leaf carries the
+                // escape in its `esc`, emitted by `put_escp` from `put_el`.
+                ElNode::Unless { normal, .. } => {
+                    let normal = *normal;
+                    self.put_seq(b, ctx, normal, tt0, tt1);
                 }
                 _ => self.put_el(b, ctx, eid, tt0, tt1),
             }
@@ -1082,6 +1087,50 @@ impl Walk<'_> {
         if generic.is_some() {
             self.srcmap.putskip(e.seqno);
         }
+
+        // put_escp(e) (pangen2.c:1960): if this leaf carries `unless` escapes, emit its
+        // escp[] entries and walk the escape sequences. (The unreachable-stub path
+        // returned early above, matching C's `casenr<0` return before put_escp.)
+        self.put_escp(b, ctx, eid);
+    }
+
+    /// put_escp (pangen2.c:1164): an element of an `unless` normal sequence carries the
+    /// escape clause(s) in its `esc` list. Emit, per escape `n`:
+    ///   `trans[tn][seqno]->escp[n] = <target>;` + `reached[tn][target] = 1;`
+    /// where `target` is the escape sequence's first real state (`huntele`), then walk
+    /// each escape sequence (`/* escape #n: t */` + `put_seq`, at top-level TPE 2,0).
+    /// Skipped for the `.` join target (C's `e->n->ntyp != '.'`). The `done` set in
+    /// `put_seq` ensures a shared escape body is emitted once even when several normal
+    /// states reference it.
+    fn put_escp(&mut self, b: &mut Buffers, ctx: &mut PutCtx, eid: ElId) {
+        let e = self.g.el(eid);
+        if e.esc.is_empty() || matches!(e.node, ElNode::Nop) {
+            return;
+        }
+        let tn = self.tn;
+        let (seqno, status) = (e.seqno, e.status);
+        let esc = e.esc.clone();
+        // Escape targets (first real state of each escape sequence, via huntele).
+        let targets: Vec<i32> = esc
+            .iter()
+            .map(|&s| {
+                let frst = self.g.seq(s).frst.expect("unless escape sequence is empty");
+                self.g
+                    .el(crate::fsm::huntele(self.g, frst, status, -1))
+                    .seqno
+            })
+            .collect();
+        for (n, &i) in targets.iter().enumerate() {
+            b.tt.extend_from_slice(
+                format!("\ttrans[{tn}][{seqno}]->escp[{n}] = {i};\n").as_bytes(),
+            );
+            b.tt.extend_from_slice(format!("\treached{tn}[{i}] = 1;\n").as_bytes());
+        }
+        for (n, (&s, &i)) in esc.iter().zip(targets.iter()).enumerate() {
+            b.tt.extend_from_slice(format!("\t/* escape #{n}: {i} */\n").as_bytes());
+            self.put_seq(b, ctx, s, 2, 0);
+        }
+        b.tt.extend_from_slice(b"\t/* end-escapes */\n");
     }
 
     /// Emit the settr prefix for a non-generic leaf, returning the case number for

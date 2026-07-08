@@ -44,10 +44,13 @@ impl UseVar {
 }
 
 /// One FSM edge (`FSM_trans`): the successor state, the element it executes, and
-/// the read/write variable sets `Val[0]`/`Val[1]`.
+/// the read/write variable sets `Val[0]`/`Val[1]`. `step` is `None` for an
+/// `unless` escape edge (C's `FSM_EDGE(From, To, ZE)`, pangen5.c:876) — it exists
+/// only to give the escape's start state an incoming count; the merger skips it
+/// (`if (!t->step) continue`, pangen5.c:268/319).
 struct Edge {
     to: i32,
-    step: ElId,
+    step: Option<ElId>,
     val: [Vec<UseVar>; 2],
 }
 
@@ -271,7 +274,7 @@ fn ana_seq(
                         if !is_dead_link(g, gel) {
                             edges.push(Edge {
                                 to: g.el(gel).seqno,
-                                step: eid,
+                                step: Some(eid),
                                 val: [Vec::new(), Vec::new()],
                             });
                         }
@@ -293,7 +296,7 @@ fn ana_seq(
                     from,
                     mkstate(vec![Edge {
                         to,
-                        step: eid,
+                        step: Some(eid),
                         val: [Vec::new(), Vec::new()],
                     }]),
                 );
@@ -315,7 +318,44 @@ fn ana_seq(
                 if let ElNode::Stmt(s) = &e.node {
                     ana_stmt(syms, ctx, s, &mut val);
                 }
-                fsm.insert(from, mkstate(vec![Edge { to, step: eid, val }]));
+                let mut edges = vec![Edge {
+                    to,
+                    step: Some(eid),
+                    val,
+                }];
+                // `unless` escapes (pangen5.c:870-878): a non-goto/non-`.` leaf with
+                // escapes gets an extra `From -> escape_start` edge (null step) per
+                // escape, then each escape sequence is analysed. The edge gives the
+                // escape's start state an incoming count (so it is not treated as a
+                // nominally-unreachable merge state); the merger skips the null step.
+                let esc = e.esc.clone();
+                let is_goto_or_nop = matches!(e.node, ElNode::Goto { .. } | ElNode::Nop);
+                if !esc.is_empty() && !is_goto_or_nop {
+                    for &s in &esc {
+                        if let Some(f) = g.seq(s).frst {
+                            let to = g.el(huntstart(g, f)).seqno;
+                            // PREPEND (C's `FSM_EDGE` links `t->nxt = f->t; f->t = t`,
+                            // pangen5.c:508): escape edges precede the normal edge, so the
+                            // dataflow DFS (`fsm_dfs`) sees an escape's downstream *read*
+                            // before this step's own *write* — otherwise a variable read
+                            // only by the escape is wrongly marked dead-after-write.
+                            edges.insert(
+                                0,
+                                Edge {
+                                    to,
+                                    step: None,
+                                    val: [Vec::new(), Vec::new()],
+                                },
+                            );
+                        }
+                    }
+                }
+                fsm.insert(from, mkstate(edges));
+                for &s in &esc {
+                    if !is_goto_or_nop {
+                        ana_seq(g, syms, ctx, s, fsm, done);
+                    }
+                }
             }
         }
 
@@ -559,12 +599,15 @@ fn fsm_ana(fsm: &mut HashMap<i32, FsmState>, g: &FlowGraph, per_el: &mut HashMap
     for from in &froms {
         let nedges = fsm[from].edges.len();
         for ei in 0..nedges {
+            // Escape edges (null step) carry no uses, so the inner loop never runs;
+            // a real step is guaranteed whenever `val` is non-empty.
             let step = fsm[from].edges[ei].step;
             for n in 0..2 {
                 let uses = std::mem::take(&mut fsm.get_mut(from).unwrap().edges[ei].val[n]);
                 let mut keep = Vec::new();
                 for u in uses {
                     if u.special != 0 {
+                        let step = step.expect("edge with uses has a real step");
                         if good_dead(g, step, &u) {
                             // C prepends (`u->nxt = dead; dead = u`).
                             per_el.get_mut(&step).unwrap().dead.insert(
@@ -681,7 +724,8 @@ fn fsm_merger(
     for from in &froms {
         let st = &fsm[from];
         for t in &st.edges {
-            let step = t.step;
+            // `if (!t->step) continue` (pangen5.c:268) — skip `unless` escape edges.
+            let Some(step) = t.step else { continue };
             per_el.get_mut(&step).unwrap().merge_in = st.incoming;
             if per_el[&step].merge != 0 {
                 continue;
@@ -711,7 +755,8 @@ fn fsm_merger(
     for from in &froms {
         let st = &fsm[from];
         for t in &st.edges {
-            let step = t.step;
+            // `if (!t->step || t->step->merge) continue` (pangen5.c:319).
+            let Some(step) = t.step else { continue };
             if per_el[&step].merge != 0 {
                 continue;
             }
@@ -737,7 +782,8 @@ fn fsm_merger(
             let Some(gedge) = gstate.edges.first() else {
                 continue;
             };
-            let gstep = gedge.step;
+            // C: `if (!g || !g->t || !g->t->step) continue` (pangen5.c:325).
+            let Some(gstep) = gedge.step else { continue };
             let gf = &per_el[&gstep];
             let start = if gf.merge != 0 {
                 gf.merge
@@ -771,7 +817,9 @@ fn build_step(
     let Some(edge) = state.edges.first() else {
         return -1;
     };
-    let step = edge.step;
+    // The first edge of a state is always a real step (escape edges are appended
+    // after the normal edge); guard defensively to mirror C's null-step checks.
+    let Some(step) = edge.step else { return -1 };
     let to = edge.to;
     if per_el[&step].merge != 0 {
         return per_el[&step].merge;
@@ -808,9 +856,9 @@ fn eligible(
         return false;
     };
     if state.edges.len() > 1 {
-        return false; // has alternatives (v->nxt)
+        return false; // has alternatives (v->nxt) — incl. an escaped leaf's edges
     }
-    let el = g.el(edge.step);
+    let el = g.el(edge.step.expect("single-edge state has a real step"));
     if !el.esc.is_empty() {
         return false; // has an escape
     }
@@ -850,10 +898,10 @@ fn canfill_in(
     let Some(edge) = state.edges.first() else {
         return false;
     };
-    if state.edges.len() > 1 || !g.el(edge.step).esc.is_empty() {
+    if state.edges.len() > 1 || !g.el(edge.step.expect("single-edge state")).esc.is_empty() {
         return false;
     }
-    let el = g.el(edge.step);
+    let el = g.el(edge.step.expect("single-edge state has a real step"));
     if el.status & (ATOM | L_ATOM) == 0
         && globals::has_global_node(syms, ctx, all_global, meta, &el.node)
     {

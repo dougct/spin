@@ -873,20 +873,34 @@ impl Builder {
     /// are numbered first, then the guard, then the `.` join target; the escape
     /// is wired into each normal-sequence element's `esc`. Returns the guard.
     fn build_unless(&mut self, body: &Stmt, escape: &Stmt, seq: &mut Sequence) -> ElId {
+        // The UNLESS element takes the NORMAL body's line (C's `Re->ln = No->ln`,
+        // flow.c:233), which is the `unless` step's line on entry — capture it before
+        // building the operands advances `cur_line` past the escape.
+        let (guard_line, guard_file) = (self.cur_line, self.cur_file.clone());
         let normal = self.build_operand_seq(body);
         let esc = self.build_operand_seq(escape);
+        let (after_line, after_file) = (self.cur_line, self.cur_file.clone());
 
+        self.cur_line = guard_line;
+        self.cur_file = guard_file;
         let guard = self.new_el(ElNode::Unless {
             normal,
             escape: esc,
         });
+        // The join `.` target keeps the post-operand line (the escape's end).
+        self.cur_line = after_line;
+        self.cur_file = after_file;
         let target = self.new_el(ElNode::Nop);
 
-        // Both sequences flow to the join target when they complete.
+        // Both sequences flow to the join target when they complete. C's `add_el(t,
+        // z->this)` (flow.c:527) both links `last->nxt = t` AND makes `t` the new
+        // `last` of each sequence, so a later `put_seq`/`ana_seq` walk of the escape
+        // includes the join `.` element (it emits the escape's `.(goto)` in-block).
         for &s in &[normal, esc] {
             if let Some(last) = self.g.seqs[s].last {
                 self.g.els[last].nxt = Some(target);
             }
+            self.g.seqs[s].last = Some(target);
         }
         // Attach the escape to every element of the normal sequence.
         self.attach_escape(normal, esc);

@@ -804,8 +804,11 @@ impl<'a> PutCtx<'a> {
             // channel recv `ch?args` (pangen2.c:2671, the async store path): block if
             // the queue is empty, back up each store var, then qrecv into it.
             Stmt::Recv {
-                chan, args, poll, ..
-            } => self.recv(b, bup, chan, args, *poll),
+                chan,
+                args,
+                poll,
+                random,
+            } => self.recv(b, bup, chan, args, *poll, *random),
             // assert: `spin_assert(<exec>, "<terse>", II, tt, t)` (pangen2.c:3278).
             Stmt::Assert(e) => {
                 if self.tst_only {
@@ -1033,6 +1036,7 @@ impl<'a> PutCtx<'a> {
         chan: &VarRef,
         args: &[RecvArg],
         poll: bool,
+        random: bool,
     ) {
         // Event-trace monitor recv (pangen2.c:2672-2692): the compact scope guard
         // `if ((II == -EVENT_TRACE && _tp != 'r') || _qid+1 != <ch> [|| qrecv(...) !=
@@ -1075,10 +1079,9 @@ impl<'a> PutCtx<'a> {
         // offer (`boq == <ch>`); mixed applies the guard only at rendezvous (`q_zero`),
         // else behaves as a buffered recv but must not steal an outstanding offer
         // (`boq == -1`).
-        // NOTE (codex review #2/G): `poll` here is C's `now->val >= 2` regardless of the
-        // random `??` bit. A RANDOM poll statement (`??<...>`, val==3) is gated out of the
-        // walker (`stmt_supported`), so `recv` need not thread `random` yet; if that gate is
-        // ever lifted, the `random` bit must be passed in for C's `Q_has` path (2814-2841).
+        // NOTE: `poll` here is C's `now->val >= 2` (non-destructive), orthogonal to the
+        // `random` `??` bit (C's `now->val & 1`). The rendezvous handshake keys only on
+        // `poll` (a rendezvous chan has no queue to scan, so `random` does not change it).
         if self.u_sync > 0 {
             if poll {
                 if self.u_async > 0 {
@@ -1117,20 +1120,54 @@ impl<'a> PutCtx<'a> {
         let j = args.iter().filter(|a| !is_const_eval(a)).count();
         let n = args.len();
 
-        // Const/eval match test (pangen2.c:2797-2811): for each const/eval field,
-        // peek the queue front (`qrecv(ch, 0, i, 0)`) and bail if it differs.
-        for (i, a) in args.iter().enumerate() {
-            if let Some(e) = match_expr(a) {
-                b.extend_from_slice(b";\n\t\tif (");
-                self.expr(b, e);
-                b.extend_from_slice(b" != ");
-                self.name(b, "qrecv(", chan, ", ");
-                write!(b, "0, {i}, 0)) ").unwrap();
-                self.bailout(b, "");
+        // Match test (pangen2.c:2797-2841). A non-random recv peeks the queue FRONT
+        // (`qrecv(ch, 0, i, 0)`) for each const/eval field and bails on a mismatch. A
+        // RANDOM recv (`??`, C's `now->val` 1/3) instead scans the whole queue with
+        // `Q_has(ch, <is_const, val> pairs padded to Mpars)`, which returns the 1-based
+        // matching slot in `XX` (0 -> bail); the store below reads that slot via
+        // `qrecv(ch, XX-1, …)` (the same `XX-1` a non-random recv uses with `XX==1`).
+        if random {
+            b.extend_from_slice(b";\n\t\tif (!(XX = ");
+            self.name(b, "Q_has(", chan, "");
+            for a in args {
+                match a {
+                    // NOTE (as in the poll `'R'` path): a `usertype2` eval comma-list
+                    // (`eval((a,b))`, pangen2.c:2822-2829) would expand to several pairs;
+                    // no corpus/probe hits it, so a single `, 1, <e>` mirrors the common case.
+                    RecvArg::Const(e) | RecvArg::Eval(e) => {
+                        b.extend_from_slice(b", 1, ");
+                        self.expr(b, e);
+                    }
+                    RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
+                }
+            }
+            for _ in (args.len() as i32)..self.mpars {
+                b.extend_from_slice(b", 0, 0");
+            }
+            b.extend_from_slice(b"))) ");
+            self.bailout(b, "");
+        } else {
+            for (i, a) in args.iter().enumerate() {
+                if let Some(e) = match_expr(a) {
+                    b.extend_from_slice(b";\n\t\tif (");
+                    self.expr(b, e);
+                    b.extend_from_slice(b" != ");
+                    self.name(b, "qrecv(", chan, ", ");
+                    write!(b, "0, {i}, 0)) ").unwrap();
+                    self.bailout(b, "");
+                }
             }
         }
         if self.tst_only {
             b.extend_from_slice(b";\n\t\tif (TstOnly) return 1 /* T2 */");
+        }
+        // Random recv backs up the found slot `XX` (pangen2.c:2846-2857) as the FIRST
+        // backup slot, so undo (unrecv) can re-enqueue at slot XX. `nr_bup` already
+        // reserves this extra slot (`random || poll`), so it lands in `ovals[0]`.
+        if random && !self.gen_code {
+            b.extend_from_slice(b";\n\t\t");
+            bup.bup_target(b);
+            b.extend_from_slice(b"XX");
         }
 
         // Poll without side-effect (pangen2.c:2859): a poll `ch?<…>` whose args are all
@@ -1148,7 +1185,9 @@ impl<'a> PutCtx<'a> {
             b.extend_from_slice(b";\n\t\t");
             // q_flds check (pangen2.c:2868-2876): when no field is stored (`j == 0`),
             // assert the message has exactly `n` fields — else the recv is malformed.
-            if j == 0 {
+            // Only for a plain recv (C's `now->val == 0`): a random `??` (val 1) already
+            // matched via `Q_has`, and a poll (val 2/3) returned above.
+            if j == 0 && !random {
                 b.extend_from_slice(b"\n#ifndef BFS_PAR\n\t\tif (q_flds[((Q0 *)qptr(");
                 self.name(b, "", chan, "");
                 write!(b, "-1))->_t] != {n})\n\t\t\t").unwrap();
@@ -1224,11 +1263,23 @@ impl<'a> PutCtx<'a> {
         self.name(b, "", chan, "");
         b.extend_from_slice(b");\n");
         for (i, a) in args.iter().enumerate() {
-            b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
+            // An EVAL field's echo has a LEADING `\n` (pangen2.c:3003), unlike a
+            // Var/Const field (pangen2.c:2993) — so an eval recv gets a blank line
+            // before its first echoed field. (usertype4 comma-list eval,
+            // pangen2.c:2995-3001, is a no-corpus deferral like the poll path.)
             match a {
-                RecvArg::Var(v) => self.read_var(b, v),
-                RecvArg::Const(e) => self.expr(b, e),
-                RecvArg::Eval(e) => self.expr(b, e),
+                RecvArg::Eval(e) => {
+                    b.extend_from_slice(b"\n\t\t\tsprintf(simtmp, \"%d\", ");
+                    self.expr(b, e);
+                }
+                RecvArg::Var(v) => {
+                    b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
+                    self.read_var(b, v);
+                }
+                RecvArg::Const(e) => {
+                    b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
+                    self.expr(b, e);
+                }
             }
             b.extend_from_slice(b"); strcat(simvals, simtmp);");
             if i + 1 < n {
@@ -1365,21 +1416,39 @@ impl<'a> PutCtx<'a> {
             // value, the `_` sink its backed-up value), then restore each store var from
             // its backup. `ii` = the settable (non-const/eval) count.
             Stmt::Recv {
-                chan, args, poll, ..
+                chan,
+                args,
+                poll,
+                random,
             } => {
                 if self.is_event {
                     return; // event-trace recv has no undo (pangen4.c:62 break)
                 }
-                b.extend_from_slice(b"XX = 1;\n\t\t");
-                let ii = args.iter().filter(|a| !is_const_eval(a)).count() as i32;
                 let mo = bup.multi_oval();
+                // `ii` counts backed-up fields; a random recv adds the XX slot
+                // (pangen4.c:78). Restore XX from its backup for a random recv
+                // (pangen4.c:77-85); a plain recv always received the head (XX==1).
+                let ii = args.iter().filter(|a| !is_const_eval(a)).count() as i32 + *random as i32;
+                // Only a random DESTRUCTIVE recv (C's `now->val == 1`) restores the found
+                // slot; a plain recv or a poll (`now->val != 1`) used the head (XX==1).
+                if *random && !*poll {
+                    b.extend_from_slice(b"XX = trpt->bup.oval");
+                    if mo > 0 {
+                        write!(b, "s[{}]", mo - ii - 1).unwrap();
+                    }
+                    b.extend_from_slice(b";\n\t\t");
+                } else {
+                    b.extend_from_slice(b"XX = 1;\n\t\t");
+                }
                 // unrecv loop: re-enqueue field `i` (fully=1 only on the first, which
                 // re-creates the message slot). The ascending `jj` cursor indexes the
                 // sink's backup slot; it advances on every settable (Var/sink) field.
                 // Skipped for a poll `?<…>` (pangen4.c:92 `if (now->val < 2)`): it never
                 // dequeued, so there is nothing to re-enqueue — only the vars are restored.
                 if !*poll {
-                    let mut jj = mo - ii - 1;
+                    // A random recv's `_`-sink cursor starts one slot later — its first
+                    // backup slot held XX, not a field value (pangen4.c:83 `jj++`).
+                    let mut jj = mo - ii - 1 + (*random && mo > 0) as i32;
                     for (i, a) in args.iter().enumerate() {
                         b.extend_from_slice(b"unrecv");
                         self.name(b, "(", chan, ", XX-1, ");
@@ -1406,7 +1475,9 @@ impl<'a> PutCtx<'a> {
                 // cursor `jj = multi_oval - ii - 1` so vars land in the slots the forward
                 // `bup_target` wrote — then a single bulk `multi_oval -= ii`. The `_`
                 // sink has nowhere to restore but still consumes a slot.
-                let mut jj = mo - ii - 1;
+                // A random recv's store-var cursor starts one slot later — its first
+                // backup slot held XX, not a store var (pangen4.c:129 `jj++`).
+                let mut jj = mo - ii - 1 + (*random && mo > 0) as i32;
                 for a in args {
                     if let RecvArg::Var(v) = a {
                         if v.name != "_" {

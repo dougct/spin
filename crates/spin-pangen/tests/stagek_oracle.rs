@@ -21,10 +21,13 @@ fn root() -> String {
 
 const ARTIFACTS: [&str; 6] = ["pan.c", "pan.h", "pan.t", "pan.m", "pan.b", "pan.p"];
 
-/// Run `Src/spin -a` on `src` and diff `pan.{c,h,t,m,b,p}` against
-/// `spin_pangen::generate`. `Ok(vec![])` = byte-exact; `Ok(diffs)` = the files
-/// that differ; `Err("no oracle")` = the oracle binary is absent (skip).
-fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
+/// The six compilable artifacts (`ARTIFACTS` order).
+type Artifacts = [Vec<u8>; 6];
+
+/// Run `Src/spin -a` on `src` (oracle) and `spin_pangen::generate` (spin-rs),
+/// returning each side's six artifacts in `ARTIFACTS` order. `Err("no oracle")`
+/// when the oracle binary is absent (skip).
+fn run_both(name: &str, src: &str) -> Result<(Artifacts, Artifacts), String> {
     let root = root();
     let oracle = format!("{root}/Src/spin");
     if !Path::new(&oracle).exists() {
@@ -46,30 +49,31 @@ fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
         .arg(&abs)
         .output()
         .map_err(|e| e.to_string())?;
+    let oracle_arts = ARTIFACTS.map(|n| std::fs::read(odir.join(n)).unwrap_or_default());
 
     // Rust side.
     let pre = spin_lexer::preprocess(&abs, &[]).map_err(|e| format!("preprocess: {e}"))?;
     let prog = spin_parser::parse_program(&pre).map_err(|e| format!("parse: {e:?}"))?;
     let pan = spin_pangen::generate(&prog, &abs.to_string_lossy())
         .map_err(|e| format!("generate: {e}"))?;
-    let got: [(&str, &[u8]); 6] = [
-        ("pan.c", &pan.pan_c),
-        ("pan.h", &pan.pan_h),
-        ("pan.t", &pan.pan_t),
-        ("pan.m", &pan.pan_m),
-        ("pan.b", &pan.pan_b),
-        ("pan.p", &pan.pan_p),
+    let rust_arts = [
+        pan.pan_c, pan.pan_h, pan.pan_t, pan.pan_m, pan.pan_b, pan.pan_p,
     ];
 
-    let mut diffs = Vec::new();
-    for (n, bytes) in got {
-        debug_assert!(ARTIFACTS.contains(&n));
-        let ob = std::fs::read(odir.join(n)).unwrap_or_default();
-        if ob.as_slice() != bytes {
-            diffs.push(n.to_string());
-        }
-    }
     let _ = std::fs::remove_dir_all(&tmp);
+    Ok((oracle_arts, rust_arts))
+}
+
+/// Diff `pan.{c,h,t,m,b,p}` oracle-vs-spin-rs. `Ok(vec![])` = byte-exact;
+/// `Ok(diffs)` = the differing files; `Err("no oracle")` = skip.
+fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
+    let (oracle, rust) = run_both(name, src)?;
+    let diffs = ARTIFACTS
+        .iter()
+        .zip(oracle.iter().zip(rust.iter()))
+        .filter(|(_, (o, r))| o != r)
+        .map(|(n, _)| n.to_string())
+        .collect();
     Ok(diffs)
 }
 
@@ -141,4 +145,63 @@ fn unless_matches_oracle() {
             ),
         ],
     );
+}
+
+/// §3.2 random receive statement — the `Q_has` queue scan. `ch??x` (destructive,
+/// C `now->val`=1) scans for a matching message and receives it via `qrecv(ch,
+/// XX-1, …)`; `ch??<x>` (non-destructive poll, val 3) keeps it. The undo restores
+/// `XX` (destructive only) and re-enqueues at that slot.
+#[test]
+fn random_recv_matches_oracle() {
+    assert_all(
+        "random_recv",
+        &[
+            // destructive `??` (val 1): store / const-match / two-field / sink / mixed / eval
+            ("store", "chan c=[2] of {byte}; active proctype P(){byte x; c!1;c!2; c??x}\n"),
+            ("const", "chan c=[2] of {byte}; active proctype P(){c!1;c!2; c??2}\n"),
+            ("two", "chan c=[2] of {byte,byte}; active proctype P(){byte a;byte b; c!1,2; c??a,b}\n"),
+            ("sink", "chan c=[2] of {byte,byte}; active proctype P(){byte x; c!1,2; c??_,x}\n"),
+            ("sink2", "chan c=[2] of {byte,byte,byte}; active proctype P(){byte x; c!1,2,3; c??_,x,_}\n"),
+            ("mixed", "chan c=[2] of {byte,byte}; active proctype P(){byte x; c!1,2; c??x,2}\n"),
+            ("eval", "chan c=[2] of {byte}; active proctype P(){byte v=2; c!2; c??eval(v)}\n"),
+            // non-destructive random poll (`??<…>`, val 3)
+            ("poll_store", "chan c=[2] of {byte}; active proctype P(){byte x; c!1; c??<x>}\n"),
+            ("poll_two", "chan c=[2] of {byte,byte}; active proctype P(){byte a;byte b; c!1,2; c??<a,b>}\n"),
+            ("poll_sink", "chan c=[2] of {byte,byte}; active proctype P(){byte x; c!1,2; c??<_,x>}\n"),
+            // random recv driving a do-loop guard, with an assert after
+            ("in_loop", "chan c=[3] of {byte}; active proctype P(){byte x; c!1;c!2;c!3; do :: c??x -> assert(x<9) :: empty(c) -> break od}\n"),
+        ],
+    );
+}
+
+/// §3.4 deferral tail: a `d_step` that INTERACTS with an `unless` (it is the normal
+/// body of one, or contains one) needs C's `put_sub` `put_escp` / `putcode` unless
+/// handling, which is unported. The walker must BAIL to empty `pan.t` (never emit
+/// wrong bytes) — the oracle accepts these, so this is a documented clean deferral,
+/// not a match. `pan.t` index in `ARTIFACTS` is 2.
+#[test]
+fn dstep_unless_interaction_bails() {
+    let cases = [
+        // d_step as an unless normal body
+        "active proctype P() { byte x; d_step { x = 1 } unless { x == 9 -> x = 10 } }\n",
+        // unless nested inside a d_step
+        "active proctype P() { byte x; d_step { { x = 1 } unless { x == 5 -> x = 10 } } }\n",
+    ];
+    for (i, src) in cases.iter().enumerate() {
+        match run_both(&format!("dsu{i}"), src) {
+            Ok((oracle, rust)) => {
+                assert!(!oracle[2].is_empty(), "dsu{i}: oracle should emit pan.t");
+                assert!(
+                    rust[2].is_empty(),
+                    "dsu{i}: d_step+unless must bail to empty pan.t, not emit wrong bytes"
+                );
+            }
+            Err(e) if e == "no oracle" => {
+                eprintln!("stagek dstep_unless: SKIPPED (no oracle)");
+                return;
+            }
+            Err(e) => panic!("dsu{i}: {e}"),
+        }
+    }
+    eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
 }

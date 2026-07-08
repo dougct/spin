@@ -95,6 +95,15 @@ pub fn emit_tables(
     if has_struct_array(syms) {
         return None;
     }
+    // A `d_step` that INTERACTS with an `unless` — it is the normal body of one (an
+    // escape is attached to the d_step element), or it CONTAINS one — needs C's
+    // `put_sub` `put_escp(e)` (pangen2.c:1251) and `putcode` unless handling, neither of
+    // which the `put_dstep`/`dstep` port does yet. Bail to empty rather than emit wrong
+    // bytes (§3.4 deferral). Plain `d_step` and a `d_step` coexisting with an *unrelated*
+    // `unless` are unaffected; no corpus model hits this.
+    if dstep_unless_interaction(&g) {
+        return None;
+    }
     let check2 = collect_check2(program, &g);
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
@@ -337,13 +346,10 @@ fn stmt_supported(s: &Stmt) -> bool {
         // renderer (8.E10), gated on `u_sync`, so rendezvous models match pan.m too.
         // A STRUCT-typed arg IS gated, but at the model level in [`emit_tables`]
         // (`seq_has_struct_chan_arg`) since it needs per-proctype symbol resolution.
-        Stmt::Recv {
-            chan, args, random, ..
-        } => {
-            // `?<…>` non-destructive poll (poll=true) IS supported (8.E11); only the
-            // random `??` recv statement (Q_has path) still bails.
-            !*random
-                && varref_supported(chan)
+        Stmt::Recv { chan, args, .. } => {
+            // All recv modes are supported: normal (`ch?…`), non-destructive poll
+            // (`ch?<…>`), and the random `??` recv/poll (the `Q_has` scan path, §3.2).
+            varref_supported(chan)
                 && args.iter().all(|a| match a {
                     spin_ast::RecvArg::Var(v) => varref_supported(v),
                     spin_ast::RecvArg::Const(e) | spin_ast::RecvArg::Eval(e) => expr_supported(e),
@@ -1413,6 +1419,41 @@ impl Walk<'_> {
         bup.yzcnt -= 1;
         true
     }
+}
+
+/// Gate for the unported `d_step` × `unless` interaction (see `emit_tables`): a d_step
+/// that carries an escape (it is an unless's normal body) or contains an `unless`.
+fn dstep_unless_interaction(g: &FlowGraph) -> bool {
+    g.els.iter().any(|e| match &e.node {
+        ElNode::Seq {
+            kind: SeqKind::DStep,
+            body,
+        } => !e.esc.is_empty() || seq_has_unless(g, *body),
+        _ => false,
+    })
+}
+
+/// Does `seq` (recursively, through nested sub-sequences) contain an `unless` element?
+fn seq_has_unless(g: &FlowGraph, seq: SeqId) -> bool {
+    let last = g.seq(seq).last;
+    let mut cur = g.seq(seq).frst;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(eid) = cur {
+        if !seen.insert(eid) {
+            break; // do-loop back-edge cycle guard
+        }
+        let node = &g.el(eid).node;
+        if matches!(node, ElNode::Unless { .. })
+            || child_seqs(node).into_iter().any(|s| seq_has_unless(g, s))
+        {
+            return true;
+        }
+        if Some(eid) == last {
+            break;
+        }
+        cur = g.el(eid).nxt;
+    }
+    false
 }
 
 /// The sub-sequences hanging off an element (branch options / atomic-block body /

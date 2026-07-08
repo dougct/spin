@@ -543,6 +543,16 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     b.extend_from_slice(b"typedef struct Q0 {\t/* generic q */\n");
     qlen_type(b, qmax);
     b.extend_from_slice(b"\tuchar _t;\n} Q0;\n");
+    // `int Q_has(int, int, int…)` prototype (pangen1.c:1443): the random-receive /
+    // poll queue scan, emitted (with its pan.c body) whenever `has_random`. One
+    // `, int, int` (want/fld) pair per message field (Mpars).
+    if f.has_random > 0 {
+        b.extend_from_slice(b"int Q_has(int");
+        for _ in 0..f.mpars {
+            b.extend_from_slice(b", int, int");
+        }
+        b.extend_from_slice(b");\n");
+    }
     ntimes(b, 0, 1, PROTO);
     // qsend prototype: `void qsend(int, int` + Mpars×`, int` + `, int);`.
     b.extend_from_slice(b"void qsend(int, int");

@@ -559,7 +559,9 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
         }
         // A label-number is a compile-time constant (its seqno): reads nothing.
         Expr::RemoteLabelNum { .. } => {}
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
+        // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree, which this
+        // read-set analysis (over proctype bodies) never processes.
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress | Expr::Ltl(_) => {}
     }
 }
 

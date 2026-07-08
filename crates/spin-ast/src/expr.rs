@@ -154,6 +154,25 @@ pub enum Expr {
         /// tail in putremote, pangen2.c:3492). `None` for a scalar remote var.
         var_index: Option<Box<Expr>>,
     },
+
+    /// A temporal sub-formula appearing as an operand *inside* a ProMeLa expression
+    /// — C's `ltl_expr` reached through `expr` (`spin.y:872`, `| ltl_expr`). One
+    /// node type (`Lextok`) in C carries both worlds; here [`Expr`] and
+    /// [`crate::Ltl`] are split, so a temporal operator used where a ProMeLa
+    /// expression is expected is wrapped here (produced only by the `ltl {}` body
+    /// parser, never by ordinary statement/expression parsing).
+    ///
+    /// It exists to reproduce C's LTL-echo *leak*: `spin.y::recursive` renders
+    /// temporal/logical operators, but delegates any other node (a bitwise `&`, say)
+    /// to `comment()`/`comwork` (`pangen3.c`), which has no temporal case and so
+    /// prints the operator's raw bison token number without recursing
+    /// (`pangen3.c:530-534`, `default:`). E.g. `!R & X(!R U (T && !R))` echoes as
+    /// `(!(R)&337)` — `337` is `NEXT`'s token ([`crate::LtlUn::token`]). The dropped
+    /// operand is kept in the [`crate::Ltl`] here (not discarded) so that fact
+    /// passes that walk the parsed formula — e.g. remote-ref counting
+    /// (`spin_pangen::facts`) — still see references inside it, exactly as C's
+    /// parse-time accounting does.
+    Ltl(Box<crate::Ltl>),
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

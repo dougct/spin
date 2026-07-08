@@ -1989,6 +1989,10 @@ pub(crate) fn render_expr(e: &Expr) -> String {
             let items: Vec<String> = args.iter().map(render_expr).collect();
             format!("run {name}({})", items.join(","))
         }
+        // A temporal operator reached in a ProMeLa-expression context leaks its raw
+        // bison token number, exactly as C's `comwork` `default:` does
+        // (pangen3.c:530-534) — the operand subtree is dropped, not rendered.
+        Expr::Ltl(l) => spin_ast::leak_token(l).to_string(),
     }
 }
 

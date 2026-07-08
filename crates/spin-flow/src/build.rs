@@ -285,7 +285,9 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
                 expr_remote_refs(vi, out);
             }
         }
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => {}
+        // `Expr::Ltl` only appears in a parsed `ltl {}` echo tree; flow never sees it
+        // (claims reach flow as re-parsed `never {}` bodies of ordinary statements).
+        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress | Expr::Ltl(_) => {}
     }
 }
 

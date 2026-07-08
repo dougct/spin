@@ -590,7 +590,9 @@ impl<'a> PutCtx<'a> {
             }
             // The undecomposed remote-label ref should not survive the pre-flow
             // decomposition; reaching here is a wiring bug, not a model feature.
-            Expr::RemoteLabel { .. } => {
+            // `Expr::Ltl` only lives in an `ltl {}` echo tree (never an executable
+            // body) and is gated out by `expr_supported`, so it is unreachable too.
+            Expr::RemoteLabel { .. } | Expr::Ltl(_) => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
         }

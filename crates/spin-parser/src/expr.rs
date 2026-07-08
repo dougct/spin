@@ -8,7 +8,7 @@
 //! `* / %` < prefix `~ - !`. All binary operators are left-associative, so a
 //! left binding power `bp` parses its right operand at `bp + 1`.
 
-use spin_ast::{BinOp, Expr, ProbeKind, RecvArg, UnOp, VarRef};
+use spin_ast::{BinOp, Expr, Ltl, LtlBin, LtlUn, ProbeKind, RecvArg, UnOp, VarRef};
 use spin_lexer::Tok;
 
 use crate::Parser;
@@ -23,85 +23,67 @@ impl Parser {
         self.led_loop(lhs, min_bp)
     }
 
-    /// Parse an LTL formula (Pratt), with the `spin.y` precedence ladder
-    /// (loosest → tightest): `->`/`<->` < `||` < `&&` < `U`/`W`/`V` <
-    /// `[]`/`<>`/`X`/`!` < ProMeLa expression leaves. The unary temporal/`!`
-    /// operators all reduce with `%prec NEG` (`spin.y:892-894`), i.e. they bind
-    /// *tighter* than the binary `U`/`V`/`W`, so `[] p U q` is `([] p) U q`.
-    /// Leaves use [`Parser::expr`] with a binding floor of 21 so `||`/`&&` stay at
-    /// the LTL level (bp 10/20 in `bin_op`).
-    pub(crate) fn ltl_bp(&mut self, min_bp: u8) -> Result<spin_ast::Ltl, String> {
-        use spin_ast::LtlBin::*;
-        let mut lhs = self.ltl_factor()?;
-        loop {
-            let (op, lbp, rbp) = match self.peek() {
-                Tok::Implies | Tok::Arrow => (Implies, 1, 2),
-                Tok::Equiv => (Equiv, 1, 2),
-                Tok::Or => (Or, 2, 3),
-                Tok::And => (And, 3, 4),
-                Tok::Until => (Until, 5, 6),
-                Tok::WeakUntil => (WeakUntil, 5, 6),
-                Tok::Release => (Release, 5, 6),
-                _ => break,
-            };
+    /// Parse an LTL formula body as a single Pratt over `spin.y`'s *unified*
+    /// precedence ladder (lines 79-97) — the one grammar C uses, where `ltl_expr`
+    /// is reachable as an `expr` (`spin.y:872`), so temporal and ProMeLa-expression
+    /// operators interleave in one tree. Ladder (loosest → tightest):
+    /// `->`/`<->` < `||` < `&&` < `U`/`W`/`V` < `|` < `^` < `&` < `== !=` <
+    /// relational < shift < `+ -` < `* / %`; the prefix operators
+    /// (`! ~ - [] <> X`) all bind tightest (`%prec NEG`, [`PREFIX_BP`]).
+    ///
+    /// The returned [`Ltl`] mirrors C's *render* split (`spin.y::recursive` vs
+    /// `pangen3.c::comwork`): a temporal/logical operator is an `Ltl::Un`/`Ltl::Bin`
+    /// (rendered by `recursive`), while a ProMeLa-expression operator becomes an
+    /// `Ltl::Leaf` whose operands are lowered through [`ltl_to_expr`] — the exact
+    /// point where a temporal sub-node stops being rendered by `recursive` and is
+    /// handed to `comwork` (which leaks its token number; see [`Expr::Ltl`]).
+    pub(crate) fn ltl_bp(&mut self, min_bp: u8) -> Result<Ltl, String> {
+        let mut lhs = self.ltl_nud()?;
+        while let Some((op, lbp, rbp)) = ltl_infix(self.peek()) {
             if lbp < min_bp {
                 break;
             }
             self.bump();
             let rhs = self.ltl_bp(rbp)?;
-            use spin_ast::{Ltl, LtlUn};
-            lhs = match op {
-                // C expands `a -> b` to `!a || b` at parse time (`spin.y`).
-                Implies => Ltl::Bin(
-                    Or,
-                    Box::new(Ltl::Un(LtlUn::Not, Box::new(lhs))),
-                    Box::new(rhs),
-                ),
-                // and `a W b` to `([]a) || (a U b)`.
-                WeakUntil => Ltl::Bin(
-                    Or,
-                    Box::new(Ltl::Un(LtlUn::Always, Box::new(lhs.clone()))),
-                    Box::new(Ltl::Bin(Until, Box::new(lhs), Box::new(rhs))),
-                ),
-                _ => Ltl::Bin(op, Box::new(lhs), Box::new(rhs)),
-            };
+            lhs = combine(op, lhs, rhs);
         }
         Ok(lhs)
     }
 
-    /// One LTL factor: a prefix temporal/`!` operator applied to a factor, a
-    /// parenthesized sub-formula, or a ProMeLa-expression leaf.
-    fn ltl_factor(&mut self) -> Result<spin_ast::Ltl, String> {
-        use spin_ast::{Ltl, LtlUn};
-        // `[]`/`<>`/`X`/`!` are all `%prec NEG` (tightest), binding tighter than
-        // the binary `U`/`V`/`W` (lbp 5). Parsing the operand at a floor above 5
-        // stops it from absorbing a following `U`/`V`/`W`, so `[] p U q` parses as
-        // `([] p) U q` (matches the C oracle).
-        const LTL_UNARY_BP: u8 = 7;
-        let un = |s: &mut Self, op: LtlUn, bp: u8| -> Result<Ltl, String> {
+    /// One LTL operand: a prefix operator applied to an operand, a parenthesized
+    /// sub-formula, or a ProMeLa-expression atom. The prefix operators bind
+    /// tightest (`%prec NEG`), so their operand is parsed at [`PREFIX_BP`] — above
+    /// every infix operator — making e.g. `[] p U q` parse as `([] p) U q` and
+    /// `!R & X(q)` as `(!R) & (X q)` (matching the C oracle).
+    fn ltl_nud(&mut self) -> Result<Ltl, String> {
+        // `!`/`[]`/`<>`/`X` are temporal/logical (rendered by `recursive`); `~`/`-`
+        // are ProMeLa prefix ops (so their result is a leaf, rendered by `comwork`).
+        let un = |s: &mut Self, op: LtlUn| -> Result<Ltl, String> {
             s.bump();
-            let o = s.ltl_bp(bp)?;
-            Ok(Ltl::Un(op, Box::new(o)))
+            Ok(Ltl::Un(op, Box::new(s.ltl_bp(PREFIX_BP)?)))
+        };
+        let pre = |s: &mut Self, op: UnOp| -> Result<Ltl, String> {
+            s.bump();
+            let o = s.ltl_bp(PREFIX_BP)?;
+            Ok(Ltl::Leaf(Box::new(Expr::Un(op, Box::new(ltl_to_expr(o))))))
         };
         match self.peek() {
-            Tok::Snd => {
-                // `!` binds tightest; its operand is a single factor.
-                self.bump();
-                let o = self.ltl_factor()?;
-                Ok(Ltl::Un(LtlUn::Not, Box::new(o)))
-            }
-            Tok::Always => un(self, LtlUn::Always, LTL_UNARY_BP),
-            Tok::Eventually => un(self, LtlUn::Eventually, LTL_UNARY_BP),
-            Tok::Next => un(self, LtlUn::Next, LTL_UNARY_BP),
+            Tok::Snd => un(self, LtlUn::Not), // '!' boolean negation
+            Tok::Always => un(self, LtlUn::Always),
+            Tok::Eventually => un(self, LtlUn::Eventually),
+            Tok::Next => un(self, LtlUn::Next),
+            Tok::Char('~') => pre(self, UnOp::BitNot),
+            Tok::Char('-') => pre(self, UnOp::Neg), // UMIN
             Tok::Char('(') => {
                 self.bump();
                 let f = self.ltl_bp(0)?;
                 self.expect_char(')')?;
                 Ok(f)
             }
-            // A propositional leaf: a ProMeLa expression that stops before the
-            // LTL-level `||`/`&&` (bp 10/20).
-            _ => Ok(Ltl::Leaf(Box::new(self.expr(21)?))),
+            // A ProMeLa-expression atom (var/const/run/poll/len/probe/remote/…). Only
+            // the *leftmost* term — `nud` does not loop infix; `ltl_bp`'s led loop
+            // above handles every infix operator uniformly.
+            _ => Ok(Ltl::Leaf(Box::new(self.nud()?))),
         }
     }
 
@@ -455,6 +437,107 @@ impl Parser {
             None
         };
         Ok(VarRef { name, index, field })
+    }
+}
+
+/// Binding power of the LTL prefix operators (`! ~ - [] <> X`), all `%prec NEG`
+/// (`spin.y:892-894`, tightest). Set above every infix binding power in
+/// [`ltl_infix`] so a prefix operator binds only its immediate operand.
+const PREFIX_BP: u8 = 26;
+
+/// An LTL-body infix operator: either a temporal/logical operator (an
+/// `Ltl::Un`/`Ltl::Bin`, rendered by C's `recursive`) or a ProMeLa-expression
+/// operator (an `Ltl::Leaf`, rendered by `comwork`).
+enum LtlInfix {
+    Logical(LtlBin),
+    Promela(BinOp),
+}
+
+/// Map a token to its LTL-body infix operator and (left, right) binding powers,
+/// reproducing `spin.y`'s unified precedence ladder (79-97). All are
+/// left-associative (`rbp = lbp + 1`). `None` if the token is not an infix
+/// operator. Ordering (loose → tight): `-> <->` < `||` < `&&` < `U W V` <
+/// `|` < `^` < `&` < `== !=` < `> < >= <=` < `<< >>` < `+ -` < `* / %`.
+fn ltl_infix(t: &Tok) -> Option<(LtlInfix, u8, u8)> {
+    use LtlInfix::{Logical, Promela};
+    let r = match t {
+        Tok::Implies | Tok::Arrow => (Logical(LtlBin::Implies), 2, 3),
+        Tok::Equiv => (Logical(LtlBin::Equiv), 2, 3),
+        Tok::Or => (Logical(LtlBin::Or), 4, 5),
+        Tok::And => (Logical(LtlBin::And), 6, 7),
+        Tok::Until => (Logical(LtlBin::Until), 8, 9),
+        Tok::WeakUntil => (Logical(LtlBin::WeakUntil), 8, 9),
+        Tok::Release => (Logical(LtlBin::Release), 8, 9),
+        Tok::Char('|') => (Promela(BinOp::BitOr), 10, 11),
+        Tok::Char('^') => (Promela(BinOp::BitXor), 12, 13),
+        Tok::Char('&') => (Promela(BinOp::BitAnd), 14, 15),
+        Tok::Eq => (Promela(BinOp::Eq), 16, 17),
+        Tok::Ne => (Promela(BinOp::Ne), 16, 17),
+        Tok::Gt => (Promela(BinOp::Gt), 18, 19),
+        Tok::Lt => (Promela(BinOp::Lt), 18, 19),
+        Tok::Ge => (Promela(BinOp::Ge), 18, 19),
+        Tok::Le => (Promela(BinOp::Le), 18, 19),
+        Tok::Lshift => (Promela(BinOp::Shl), 20, 21),
+        Tok::Rshift => (Promela(BinOp::Shr), 20, 21),
+        Tok::Char('+') => (Promela(BinOp::Add), 22, 23),
+        Tok::Char('-') => (Promela(BinOp::Sub), 22, 23),
+        Tok::Char('*') => (Promela(BinOp::Mul), 24, 25),
+        Tok::Char('/') => (Promela(BinOp::Div), 24, 25),
+        Tok::Char('%') => (Promela(BinOp::Mod), 24, 25),
+        _ => return None,
+    };
+    Some(r)
+}
+
+/// Combine two operands under an LTL-body infix operator. A logical/temporal
+/// operator builds an `Ltl::Un`/`Ltl::Bin` (with `->`/`W` expanded at parse time
+/// exactly as `spin.y:885-890` does). A ProMeLa-expression operator lowers both
+/// operands through [`ltl_to_expr`] and builds an `Ltl::Leaf` — the recursive→
+/// comwork boundary.
+fn combine(op: LtlInfix, lhs: Ltl, rhs: Ltl) -> Ltl {
+    match op {
+        // `a -> b`  ==>  `!a || b`   (spin.y:888)
+        LtlInfix::Logical(LtlBin::Implies) => Ltl::Bin(
+            LtlBin::Or,
+            Box::new(Ltl::Un(LtlUn::Not, Box::new(lhs))),
+            Box::new(rhs),
+        ),
+        // `a W b`  ==>  `([]a) || (a U b)`   (spin.y:885-886)
+        LtlInfix::Logical(LtlBin::WeakUntil) => Ltl::Bin(
+            LtlBin::Or,
+            Box::new(Ltl::Un(LtlUn::Always, Box::new(lhs.clone()))),
+            Box::new(Ltl::Bin(LtlBin::Until, Box::new(lhs), Box::new(rhs))),
+        ),
+        LtlInfix::Logical(b) => Ltl::Bin(b, Box::new(lhs), Box::new(rhs)),
+        LtlInfix::Promela(bop) => Ltl::Leaf(Box::new(Expr::Bin(
+            bop,
+            Box::new(ltl_to_expr(lhs)),
+            Box::new(ltl_to_expr(rhs)),
+        ))),
+    }
+}
+
+/// Lower an [`Ltl`] node into the [`Expr`] world when it becomes an operand of a
+/// ProMeLa-expression operator — C's implicit `ltl_expr → expr` (`spin.y:872`)
+/// followed by `comwork`'s node dispatch (`pangen3.c`). Operators `comwork` knows
+/// (`!`, `||`, `&&`) become real [`Expr`] nodes and keep recursing; every other
+/// (temporal) operator has no `comwork` case, so it is wrapped [`Expr::Ltl`] — the
+/// token-number leak — with its whole subtree preserved for faithful ref-counting.
+fn ltl_to_expr(l: Ltl) -> Expr {
+    match l {
+        Ltl::Leaf(e) => *e,
+        Ltl::Un(LtlUn::Not, x) => Expr::Un(UnOp::Not, Box::new(ltl_to_expr(*x))),
+        Ltl::Bin(LtlBin::Or, a, b) => Expr::Bin(
+            BinOp::Or,
+            Box::new(ltl_to_expr(*a)),
+            Box::new(ltl_to_expr(*b)),
+        ),
+        Ltl::Bin(LtlBin::And, a, b) => Expr::Bin(
+            BinOp::And,
+            Box::new(ltl_to_expr(*a)),
+            Box::new(ltl_to_expr(*b)),
+        ),
+        other => Expr::Ltl(Box::new(other)),
     }
 }
 

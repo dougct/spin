@@ -399,6 +399,9 @@ fn expr_supported(e: &Expr) -> bool {
         // The undecomposed remote-label ref should not survive the pre-flow
         // decomposition pass — keep it gated as a safety net.
         Expr::RemoteLabel { .. } => false,
+        // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree; a proctype body
+        // (what this gate walks) never contains one. Gate it out as a safety net.
+        Expr::Ltl(_) => false,
     }
 }
 

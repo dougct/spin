@@ -84,6 +84,19 @@ impl std::error::Error for Error {}
 /// The body is filled in incrementally across the Phase-8 step sequence; for now
 /// `pan.p` (the model-invariant BFS_PAR boilerplate) and the empty-`gen.txt` case
 /// are emitted.
+/// Render an `ltl {}` formula body to C's `recursive()` echo form — the
+/// `<formula>` half of the `ltl <name>: <formula>` line — or `None` if it does not
+/// parse. Parse + render only (no never-claim translation), exposed for the
+/// differential echo fuzzer (`tools/oracle/ltl_echo_fuzz.sh`), which cross-checks
+/// the `comwork` token-number leak (a temporal operator used inside a ProMeLa
+/// expression) against the oracle over random temporal/expression-mixed formulas.
+/// Production echoes via `build_gen_txt`, which threads the model's mtype table; a
+/// bare mtype-constant leaf here (empty table) would render by its numeric value,
+/// which the fuzzer's atom set avoids.
+pub fn ltl_echo(formula: &str) -> Option<String> {
+    gentxt::render_formula(formula, &spin_ast::MtypeTable::default())
+}
+
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
     let mut bufs = emit::Buffers::default();
 

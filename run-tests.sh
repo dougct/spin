@@ -83,6 +83,16 @@ else
     else
         bad "fuzz mismatch: ${res:-no output}"
     fi
+    # Inline-`ltl {}` ECHO differential (spin.y::recursive + comwork), covering the
+    # temporal-in-ProMeLa-expression token-number leak (the patterns.pml pc10 path)
+    # on random temporal/expression-mixed formulas.
+    eres=$(bash tools/oracle/ltl_echo_fuzz.sh "$FUZZ_N" 1 2 3 4 5 2>&1 | grep -E "ECHO FUZZ:" | tail -1)
+    em=$(printf '%s' "$eres" | grep -oE '[0-9]+/[0-9]+' | head -1)
+    if [ -n "$em" ] && [ "${em%/*}" = "${em#*/}" ]; then
+        pass "$eres"
+    else
+        bad "echo fuzz mismatch: ${eres:-no output}"
+    fi
 fi
 
 step "summary"

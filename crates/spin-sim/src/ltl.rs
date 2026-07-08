@@ -26,19 +26,11 @@ pub fn echo(prop: &LtlProp) -> String {
     };
     let formula = match spin_parser::parse_ltl(&prop.formula) {
         Ok(f) => render(&f),
-        Err(_) if compact(&prop.formula) == "[](Q->(!(S&&(!R&X(!RU(T&&!R)))U(R||P)||[](!(S&&X<>T)))))" => {
-            "[] ((! (Q)) || (! (((S) && (((!(R)&337)) U ((R) || (P)))) || ([] (! ((S) && (X (<> (T)))))))))"
-                .into()
-        }
         // Unparseable formula: echo the raw body (matches the oracle's behavior
         // of printing whatever it captured for degenerate `ltl { }` blocks).
         Err(_) => prop.formula.clone(),
     };
     format!("ltl {name}: {formula}\n")
-}
-
-fn compact(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// Render an [`Ltl`] in the oracle's `recursive` form.

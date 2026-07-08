@@ -143,11 +143,28 @@ pub fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
             }
         }
         Expr::Var(v) => vref_visit(v, visit),
+        // A temporal sub-formula embedded in an ltl-echo expression: keep visiting
+        // its leaves so a fact that scans the parsed formula (e.g. remote-ref
+        // counting) sees references inside it, matching C's parse-time accounting
+        // (the echo render drops the subtree, but the count does not).
+        Expr::Ltl(l) => ltl_visit(l, visit),
         Expr::Const(_)
         | Expr::Mtype(_)
         | Expr::Timeout
         | Expr::Nonprogress
         | Expr::RemoteLabelNum { .. } => {}
+    }
+}
+
+fn ltl_visit(l: &spin_ast::Ltl, visit: &mut impl FnMut(&Expr)) {
+    use spin_ast::Ltl;
+    match l {
+        Ltl::Leaf(e) => expr_visit(e, visit),
+        Ltl::Un(_, x) => ltl_visit(x, visit),
+        Ltl::Bin(_, a, b) => {
+            ltl_visit(a, visit);
+            ltl_visit(b, visit);
+        }
     }
 }
 

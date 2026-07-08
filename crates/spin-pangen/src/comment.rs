@@ -223,6 +223,11 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
         Expr::GetPriority(x) => wrap(b, b"get_priority(", x, style, mtypes),
         Expr::Timeout => b.extend_from_slice(b"timeout"),
         Expr::Nonprogress => b.extend_from_slice(b"np_"),
+        // A temporal operator reached in a ProMeLa-expression context: C's `comwork`
+        // has no case for it, so its `default:` (pangen3.c:530-534) prints the raw
+        // bison token number and does NOT recurse into the operand. Reproduce that
+        // leak exactly — e.g. `X(…)` inside `!R & X(…)` renders as `337`.
+        Expr::Ltl(l) => b.extend_from_slice(spin_ast::leak_token(l).to_string().as_bytes()),
     }
 }
 

@@ -10,7 +10,7 @@
 
 use spin_ast::{Ltl, LtlBin, LtlUn, MtypeTable, Program, Unit};
 
-use crate::comment::comwork;
+use crate::comment::comwork_ltl;
 
 /// Build the `gen.txt` byte stream for a parsed model. `model_path` is the
 /// canonical source path (used in the multi-claim `spin -search` line).
@@ -22,6 +22,7 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
     // An mtype constant leaf renders via the global list (comwork's CONST case), so
     // the echo needs the model's mtype table (main.c keeps it across the re-read).
     let mtypes = MtypeTable::from_program(program);
+    let proctypes = proctype_names(program);
 
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
@@ -39,7 +40,7 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
         // The formula is raw text in the AST; parse it into the expr-leaf tree
         // and render. A parse failure leaves the formula blank (no corpus model
         // hits this — the spin-ltl golden gate covers all corpus formulas).
-        if let Ok(tree) = spin_parser::parse_ltl(&p.formula) {
+        if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
             render_ltl(&mut out, &tree, &mtypes);
         }
         out.push(b'\n');
@@ -78,7 +79,7 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
 /// `op (X)`; binary ops are `(L) op (R)`; leaves go through `comment()`.
 fn render_ltl(b: &mut Vec<u8>, t: &Ltl, mtypes: &MtypeTable) {
     match t {
-        Ltl::Leaf(e) => comwork(b, e, mtypes),
+        Ltl::Leaf(e) => comwork_ltl(b, e, mtypes),
         Ltl::Un(op, x) => {
             b.extend_from_slice(match op {
                 LtlUn::Always => b"[] (".as_slice(),
@@ -112,11 +113,29 @@ fn render_ltl(b: &mut Vec<u8>, t: &Ltl, mtypes: &MtypeTable) {
 /// Shared with the claim lowering ([`crate::claims`]), which wraps it `!(fm)` for
 /// `spin_ltl::translate_claim`. `mtypes` resolves an mtype-constant leaf to its
 /// global-list name, exactly as C's `comment()` does for the `_spin_nvr.tmp` text.
-pub(crate) fn render_formula(formula: &str, mtypes: &MtypeTable) -> Option<String> {
-    let tree = spin_parser::parse_ltl(formula).ok()?;
+pub(crate) fn render_formula(
+    formula: &str,
+    mtypes: &MtypeTable,
+    proctypes: &[String],
+) -> Option<String> {
+    let tree = spin_parser::parse_ltl_seeded(formula, proctypes).ok()?;
     let mut b = Vec::new();
     render_ltl(&mut b, &tree, mtypes);
     String::from_utf8(b).ok()
+}
+
+/// The model's proctype names — seeded into the `ltl {}` parse so a remote variable
+/// `P[i]:v` in the formula is recognized (§3.3). C parses claim bodies with the full
+/// symbol table; this reproduces the proctype half of that.
+pub(crate) fn proctype_names(program: &Program) -> Vec<String> {
+    program
+        .0
+        .iter()
+        .filter_map(|u| match u {
+            Unit::Proc(p) => Some(p.name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -205,3 +205,22 @@ fn dstep_unless_interaction_bails() {
     }
     eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
 }
+
+/// §3.3 remote variable in an `ltl {}` formula — `P[i]:v`. The parse is seeded with
+/// the model's proctype names so `P` classifies as a PNAME (else the `:` is a ternary
+/// else-branch); comwork's `ltl_mode` renders the echo/claim-text form `P[i]:v`
+/// (colon) so the claim-text re-parse recovers the `RemoteVar`; and has_remvar forces
+/// merger=0 + dataflow=0 (REM_VARS/REM_REFS). Byte-exact on all six artifacts.
+#[test]
+fn remote_var_in_ltl_matches_oracle() {
+    assert_all(
+        "remote_var_ltl",
+        &[
+            ("eq", "active proctype P() { byte x; L: x=1; goto L }\nltl p { [] (P[0]:x == 1) }\n"),
+            ("noidx", "active proctype P() { byte x; L: x=1; goto L }\nltl q { <> (P:x != 0) }\n"),
+            ("arr", "active [2] proctype P() { byte x; L: x=1; goto L }\nltl r { [] (P[1]:x == 0) }\n"),
+            ("implies", "byte g;\nactive proctype P() { byte x; L: x=1; goto L }\nltl m { [] ((P[0]:x == 1) -> (g == 0)) }\n"),
+            ("two", "active proctype P() { byte x; L: x=1; goto L }\nactive proctype Q() { byte y; M: y=1; goto M }\nltl t { [] (P[0]:x == Q[0]:y) }\n"),
+        ],
+    );
+}

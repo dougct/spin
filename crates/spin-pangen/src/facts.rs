@@ -204,6 +204,32 @@ impl ModelFacts {
             }
         }
 
+        // A remote *variable* `P[i]:v` in an `ltl {}` formula also sets has_remvar
+        // (rem_var, main.c:1447) — the body scans above miss it (the formula is raw
+        // text, parsed here with the proctype names seeded). This is why has_remvar
+        // is a cross-cutting flag, not just a render (§3.3).
+        {
+            let proctypes = crate::gentxt::proctype_names(program);
+            let count_rv = |e: &Expr, n: &mut i32| {
+                crate::walk::expr_visit(e, &mut |x| {
+                    if matches!(x, Expr::RemoteVar { .. }) {
+                        *n += 1;
+                    }
+                });
+            };
+            let mut rv = 0;
+            for u in &program.0 {
+                if let Unit::Ltl(p) = u {
+                    if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
+                        count_ltl_refs(&tree, &mut rv, &count_rv);
+                    }
+                }
+            }
+            if rv > 0 {
+                f.has_remvar = true;
+            }
+        }
+
         // merger defaults on; off iff a `provided` clause (D7/D7b) or a remote-var ref
         // is present (main.c:1450). dataflow (dead-var resets) defaults on; off iff a
         // remote-var ref is present (main.c:1449).
@@ -238,9 +264,10 @@ impl ModelFacts {
                 }
             });
         };
+        let proctypes = crate::gentxt::proctype_names(program);
         for u in &program.0 {
             if let Unit::Ltl(p) = u {
-                if let Ok(tree) = spin_parser::parse_ltl(&p.formula) {
+                if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
                     count_ltl_refs(&tree, &mut n, &count_expr);
                 }
             }

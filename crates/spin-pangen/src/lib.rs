@@ -94,7 +94,8 @@ impl std::error::Error for Error {}
 /// bare mtype-constant leaf here (empty table) would render by its numeric value,
 /// which the fuzzer's atom set avoids.
 pub fn ltl_echo(formula: &str) -> Option<String> {
-    gentxt::render_formula(formula, &spin_ast::MtypeTable::default())
+    // No proctype seeding: the fuzzer's atoms are byte vars, not proctype names.
+    gentxt::render_formula(formula, &spin_ast::MtypeTable::default(), &[])
 }
 
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {

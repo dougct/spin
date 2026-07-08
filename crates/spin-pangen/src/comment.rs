@@ -85,21 +85,36 @@ impl NameStyle for Plain {
 /// `mtypes` resolves an mtype constant's value to its global-list name (see
 /// [`render_mtype_const`]).
 pub fn comwork(b: &mut Vec<u8>, e: &Expr, mtypes: &MtypeTable) {
-    comwork_styled(b, e, &Plain, mtypes);
+    comwork_styled(b, e, &Plain, mtypes, false);
+}
+
+/// `comwork` in `ltl_mode` (C's global `ltl_mode`, set while echoing an `ltl {}`
+/// formula / building its claim text): a remote variable renders `proc[i]:var`
+/// (colon) instead of the terse `proc[i].var` (dot), so a re-parse of the claim
+/// text recovers the `RemoteVar` (§3.3). Used by the gen.txt echo + claim `fm`.
+pub fn comwork_ltl(b: &mut Vec<u8>, e: &Expr, mtypes: &MtypeTable) {
+    comwork_styled(b, e, &Plain, mtypes, true);
 }
 
 /// `comwork` with an explicit name-rendering policy (the `withprocname` hook used
-/// by `logval` labels).
-pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: &MtypeTable) {
+/// by `logval` labels). `ltl` selects the remote-var `:` (ltl echo) vs `.` (settr)
+/// spelling (see [`comwork_ltl`]); every non-ltl caller passes `false`.
+pub fn comwork_styled(
+    b: &mut Vec<u8>,
+    e: &Expr,
+    style: &dyn NameStyle,
+    mtypes: &MtypeTable,
+    ltl: bool,
+) {
     match e {
         Expr::Const(n) => b.extend_from_slice(n.to_string().as_bytes()),
         Expr::Mtype(name) => render_mtype_const(b, mtypes, name),
         Expr::Var(v) => put_varref(b, v, style, mtypes),
         Expr::Bin(op, l, r) => {
             b.push(b'(');
-            comwork_styled(b, l, style, mtypes);
+            comwork_styled(b, l, style, mtypes, ltl);
             b.extend_from_slice(binop(*op).as_bytes());
-            comwork_styled(b, r, style, mtypes);
+            comwork_styled(b, r, style, mtypes, ltl);
             b.push(b')');
         }
         Expr::Un(op, x) => {
@@ -111,7 +126,7 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
                 UnOp::Neg => b"-(",
                 UnOp::BitNot => b"~(",
             });
-            comwork_styled(b, x, style, mtypes);
+            comwork_styled(b, x, style, mtypes, ltl);
             b.push(b')');
         }
         // A `proc[idx]@label` remote ref: C builds an EQ('p','q') node and
@@ -121,7 +136,7 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes);
+                comwork_styled(b, i, style, mtypes, false);
                 b.push(b']');
             }
             b.push(b'@');
@@ -135,7 +150,7 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes);
+                comwork_styled(b, i, style, mtypes, false);
                 b.push(b']');
             }
             b.extend_from_slice(b"._p");
@@ -156,14 +171,16 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes);
+                comwork_styled(b, i, style, mtypes, false);
                 b.push(b']');
             }
-            b.push(b'.');
+            // ltl_mode: `proc[i]:var` (colon, pangen3.c:500-506) so the claim-text
+            // re-parse recovers the RemoteVar; else the terse `proc[i].var` (dot).
+            b.push(if ltl { b':' } else { b'.' });
             b.extend_from_slice(var.as_bytes());
             if let Some(vi) = var_index {
                 b.push(b'[');
-                comwork_styled(b, vi, style, mtypes);
+                comwork_styled(b, vi, style, mtypes, false);
                 b.push(b']');
             }
         }
@@ -197,11 +214,11 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
         // `( (c) -> (t) : (f) )` (pangen3.c:432-438).
         Expr::Cond(c, t, f) => {
             b.extend_from_slice(b"( (");
-            comwork_styled(b, c, style, mtypes);
+            comwork_styled(b, c, style, mtypes, ltl);
             b.extend_from_slice(b") -> (");
-            comwork_styled(b, t, style, mtypes);
+            comwork_styled(b, t, style, mtypes, ltl);
             b.extend_from_slice(b") : (");
-            comwork_styled(b, f, style, mtypes);
+            comwork_styled(b, f, style, mtypes, ltl);
             b.extend_from_slice(b") )");
         }
         // `run name(args)` (pangen3.c:344-352). Not reachable from ltl, but kept
@@ -214,13 +231,13 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
                 if i > 0 {
                     b.push(b',');
                 }
-                comwork_styled(b, a, style, mtypes);
+                comwork_styled(b, a, style, mtypes, false);
             }
             b.push(b')');
         }
-        Expr::Enabled(x) => wrap(b, b"enabled(", x, style, mtypes),
-        Expr::PcValue(x) => wrap(b, b"pc_value(", x, style, mtypes),
-        Expr::GetPriority(x) => wrap(b, b"get_priority(", x, style, mtypes),
+        Expr::Enabled(x) => wrap(b, b"enabled(", x, style, mtypes, ltl),
+        Expr::PcValue(x) => wrap(b, b"pc_value(", x, style, mtypes, ltl),
+        Expr::GetPriority(x) => wrap(b, b"get_priority(", x, style, mtypes, ltl),
         Expr::Timeout => b.extend_from_slice(b"timeout"),
         Expr::Nonprogress => b.extend_from_slice(b"np_"),
         // A temporal operator reached in a ProMeLa-expression context: C's `comwork`
@@ -231,9 +248,16 @@ pub fn comwork_styled(b: &mut Vec<u8>, e: &Expr, style: &dyn NameStyle, mtypes: 
     }
 }
 
-fn wrap(b: &mut Vec<u8>, pre: &[u8], x: &Expr, style: &dyn NameStyle, mtypes: &MtypeTable) {
+fn wrap(
+    b: &mut Vec<u8>,
+    pre: &[u8],
+    x: &Expr,
+    style: &dyn NameStyle,
+    mtypes: &MtypeTable,
+    ltl: bool,
+) {
     b.extend_from_slice(pre);
-    comwork_styled(b, x, style, mtypes);
+    comwork_styled(b, x, style, mtypes, ltl);
     b.push(b')');
 }
 
@@ -262,7 +286,7 @@ fn put_varref_pos(
     }
     if let Some(i) = &v.index {
         b.push(b'[');
-        comwork_styled(b, i, style, mtypes);
+        comwork_styled(b, i, style, mtypes, false);
         b.push(b']');
     }
     if let Some(f) = &v.field {
@@ -274,12 +298,12 @@ fn put_varref_pos(
 fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle, mtypes: &MtypeTable) {
     match a {
         RecvArg::Var(v) => put_varref(b, v, style, mtypes),
-        RecvArg::Eval(e) => wrap(b, b"eval(", e, style, mtypes),
+        RecvArg::Eval(e) => wrap(b, b"eval(", e, style, mtypes, false),
         // A const-match arg renders its constant *bare* — a number for
         // `Const(Const)`, an mtype const via the global list for `Const(Mtype)`. This
         // reproduces C's `symbolic` (mtype → global-list name) / `comwork(CONST)`
         // (number) split (pangen3.c:381), without the `eval(...)` wrapper `Eval` gets.
-        RecvArg::Const(e) => comwork_styled(b, e, style, mtypes),
+        RecvArg::Const(e) => comwork_styled(b, e, style, mtypes, false),
     }
 }
 

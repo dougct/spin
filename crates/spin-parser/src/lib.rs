@@ -63,8 +63,20 @@ pub fn parse_expr(src: &str) -> Result<Expr, String> {
 /// echo). The lexer runs in `ltl_mode` so `[]`/`<>`/`U`/`->` lex as temporal
 /// operators.
 pub fn parse_ltl(src: &str) -> Result<spin_ast::Ltl, String> {
+    parse_ltl_seeded(src, &[])
+}
+
+/// Like [`parse_ltl`], but pre-classifies `proctypes` as proctype names so a remote
+/// variable reference `P[i]:v` inside the formula is recognized (spin.y `rem_var`,
+/// main.c:1444). C parses `ltl {}` bodies with the full program symbol table; the
+/// generator threads the model's proctype names in here for the same effect (an
+/// unseeded `P:v` would parse the `:` as a ternary else-branch and fail).
+pub fn parse_ltl_seeded(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl, String> {
     let mut p = Parser::new(src);
     p.lx.ltl_mode = true;
+    for name in proctypes {
+        p.declare(name, NameKind::Proctype);
+    }
     let f = p.ltl_bp(0)?;
     p.finish()?;
     Ok(f)

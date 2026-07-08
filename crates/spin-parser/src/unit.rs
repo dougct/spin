@@ -30,24 +30,29 @@ pub fn parse_program_with_origin(
     line: u32,
     file: Option<String>,
 ) -> Result<Program, String> {
-    parse_program_with_origin_seeded(src, line, file, &[])
+    parse_program_with_origin_seeded(src, line, file, &[], &[])
 }
 
 /// As [`parse_program_with_origin`], but pre-declaring `mtypes` as mtype value names
-/// before parsing. Used to re-parse a generated never claim (`_spin_nvr.tmp`) with the
-/// originating program's mtype table in scope — C keeps that table across the re-read
-/// (`main.c:1171`), so a poll/recv arg naming an mtype classifies as a `Const(Mtype)`
-/// *match* rather than a bound variable. Seeding does not add source lines, so the
-/// claim's `line`-relative numbering is preserved.
+/// and `proctypes` as proctype names before parsing. Used to re-parse a generated never
+/// claim (`_spin_nvr.tmp`) with the originating program's symbol table in scope — C keeps
+/// it across the re-read (`main.c:1171`): an mtype-named recv/poll arg classifies as a
+/// `Const(Mtype)` *match*, and a remote var `P[i]:v` classifies as a `RemoteVar` (§3.3)
+/// rather than a ternary else-branch. Seeding does not add source lines, so the claim's
+/// `line`-relative numbering is preserved.
 pub fn parse_program_with_origin_seeded(
     src: &str,
     line: u32,
     file: Option<String>,
     mtypes: &[String],
+    proctypes: &[String],
 ) -> Result<Program, String> {
     let mut p = Parser::with_origin(src, line, file);
     for m in mtypes {
         p.declare(m, NameKind::Mtype);
+    }
+    for pt in proctypes {
+        p.declare(pt, NameKind::Proctype);
     }
     let mut prog = p.program()?;
     p.finish()?;

@@ -53,6 +53,8 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     // The formula echo resolves an mtype-constant leaf via the global list (comwork's
     // CONST case), so `render_formula` needs the model's mtype table.
     let mtype_table = MtypeTable::from_program(program);
+    // Proctype names seed the parse so a remote var `P[i]:v` in the formula parses (§3.3).
+    let proctypes = crate::gentxt::proctype_names(program);
 
     // C writes EVERY claim's `never {…}` text to a SINGLE `_spin_nvr.tmp` (ltl_list,
     // main.c:1209, appending per formula) and re-reads that one file — so a state's line
@@ -81,7 +83,7 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         // and is a real gap to close later. (Skipping a claim shifts the line numbers of
         // LATER claims vs C — an accepted divergence only for the already-diverging
         // malformed-formula model; see the panh multi-claim `nclaims` note, review #9.)
-        let Some(fm) = crate::gentxt::render_formula(&p.formula, &mtype_table) else {
+        let Some(fm) = crate::gentxt::render_formula(&p.formula, &mtype_table, &proctypes) else {
             continue;
         };
         let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
@@ -97,6 +99,7 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
             0,
             Some("_spin_nvr.tmp".into()),
             &mtypes,
+            &proctypes,
         ) {
             claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
         }

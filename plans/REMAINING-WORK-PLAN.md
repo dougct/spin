@@ -286,9 +286,21 @@ claim text carry `P[i]:v` — letting the claim-text re-parse recover the Remote
 (the Rust side round-trips claims through text, unlike C which keeps the AST); and a
 formula-level remote-var scan in `facts.rs` setting `has_remvar` → forces
 `merger=0` + `dataflow=0` (C's REM_VARS/REM_REFS). Byte-exact on all six pan.*
-artifacts + gen.txt echo; 5 synthetic probes (eq / noidx / arr / implies / two)
-in `tests/stagek_oracle.rs` `remote_var_in_ltl_matches_oracle`. Corpus 78/78 +
-sim 78/78 + Stage J on the remote-var verifier all green.
+artifacts + gen.txt echo; 8 synthetic probes in `tests/stagek_oracle.rs`
+`remote_var_in_ltl_matches_oracle`. Corpus 78/78 + sim 78/78 + Stage J on the
+remote-var verifier all green.
+
+**Review fix (commit f233af3):** the adversarial review found a real gap on valid
+input — C's `ltl_mode` is a GLOBAL flag (spin.y:201), so EVERY remote var in the
+formula (even one nested in a pid/array index) renders with `:`; the initial port
+threaded the `ltl` bool only through boolean operands and passed `false` for
+indices/args, so a nested remote var re-parsed to the wrong AST (struct access) and
+diverged in pan.h/t/m. Fixed by threading `ltl` through every recursive
+`comwork_styled` render (RemoteLabel/RemotePc/RemoteVar indices, Run args, and a new
+`ltl` param on `put_varref`/`put_varref_pos`/`rarg`). Also: C's ltl_mode echo
+(pangen3.c:504-506) renders ONLY `proc[pid]:var` — it DROPS the target-var index —
+and the claim is built from that lossy echo, so `var_index` is gated on `!ltl`. 3
+added probes: nest_pid / nest_arr / nest_vidx.
 
 - **C refs:** `Src/spin.y:868-871` (`PNAME ':' pfld` → `rem_var`),
   `Src/main.c:1443-1454` (`rem_var`: sets `has_remote++`, `has_remvar++`, and

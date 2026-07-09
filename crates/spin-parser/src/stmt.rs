@@ -250,6 +250,20 @@ impl Parser {
             Tok::For => self.for_stmt(),
             Tok::Select => self.select_stmt(),
 
+            // `c_code { ... }` embedded-C statement (the lexer captured the body).
+            Tok::CCode(_) => {
+                let cb = match self.bump() {
+                    Tok::CCode(cb) => cb,
+                    _ => unreachable!(),
+                };
+                let name = self.next_c_code_name();
+                Ok(Stmt::CCode {
+                    name,
+                    body: cb.body,
+                    prec: cb.prec,
+                })
+            }
+
             // an inline call `name(args)` (name classified as an inline)
             Tok::Name(n)
                 if self.is_kind(&n, crate::NameKind::Inline)

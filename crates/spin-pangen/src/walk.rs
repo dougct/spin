@@ -121,6 +121,8 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
             expr_visit(from, visit);
             expr_visit(to, visit);
         }
+        // A c_code statement is opaque raw C — no ProMeLa sub-expressions.
+        Stmt::CCode { .. } => {}
     }
 }
 

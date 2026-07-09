@@ -101,7 +101,7 @@ pub fn emit_tables(
     // which the `put_dstep`/`dstep` port does yet. Bail to empty rather than emit wrong
     // bytes (§3.4 deferral). Plain `d_step` and a `d_step` coexisting with an *unrelated*
     // `unless` are unaffected; no corpus model hits this.
-    if dstep_unless_interaction(&g) {
+    if dstep_unless_interaction(&g) || dstep_first_c_code(&g) {
         return None;
     }
     let check2 = collect_check2(program, &g);
@@ -169,7 +169,7 @@ pub fn emit_tables(
 
     // pan.c C7 (file order: right after the source-map): the `code_lookup[]` table
     // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc).
-    crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_frags);
+    crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_codes);
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
     np_demon(b);
@@ -395,6 +395,10 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Else => true,
         // `set_priority(a, b)` (8.E9, C's SET_P): both args must be renderable.
         Stmt::SetPriority(a, b) => expr_supported(a) && expr_supported(b),
+        // `c_code { ... }` embedded-C statement: rendered verbatim (§3.5). Only
+        // outside a `d_step` (GenCode=0) is ported; a c_code INSIDE a d_step needs
+        // the GenCode plunk form — gate that out via `dstep_has_c_code` in the walk.
+        Stmt::CCode { .. } => true,
         // Other leaf kinds (send/recv, …) have no renderer arm yet; admitting one
         // would panic the walker (C1). Gate them out.
         _ => false,
@@ -1473,6 +1477,23 @@ fn dstep_unless_interaction(g: &FlowGraph) -> bool {
     })
 }
 
+/// Gate a d_step whose FIRST body element is a `c_code` statement: C's `putcode`
+/// guard switch has no ASGN/'c'/IF/… case for it, so it hits the `default` arm that
+/// prints the raw `C_CODE` token number (dstep.c:275-276) — unported. Bail rather
+/// than emit a blank guard. A c_code elsewhere in a d_step body is fine (§3.5).
+fn dstep_first_c_code(g: &FlowGraph) -> bool {
+    g.els.iter().any(|e| match &e.node {
+        ElNode::Seq {
+            kind: SeqKind::DStep,
+            body,
+        } => g
+            .seq(*body)
+            .frst
+            .is_some_and(|f| matches!(g.el(f).node, ElNode::Stmt(Stmt::CCode { .. }))),
+        _ => false,
+    })
+}
+
 /// Does `seq` (recursively, through nested sub-sequences) contain an `unless` element?
 fn seq_has_unless(g: &FlowGraph, seq: SeqId) -> bool {
     let last = g.seq(seq).last;
@@ -1959,6 +1980,12 @@ fn comment_node(
             }
         }
         ElNode::Stmt(Stmt::Else) => b.extend_from_slice(b"else"),
+        // c_code / c_expr settr echo: `{name}` (pangen3.c:512-513, `{%s}`).
+        ElNode::Stmt(Stmt::CCode { name, .. }) => {
+            b.push(b'{');
+            b.extend_from_slice(name.as_bytes());
+            b.push(b'}');
+        }
         // Branch / control elements (pangen3.c:517-527).
         ElNode::Branch {
             kind: BranchKind::If,
@@ -2064,6 +2091,9 @@ fn any_undo(node: &ElNode) -> bool {
         ElNode::Stmt(Stmt::Expr(e)) => globals::expr_has_run(e),
         ElNode::Stmt(Stmt::Print { args, .. }) => args.iter().any(globals::expr_has_run),
         ElNode::Stmt(Stmt::Assert(e)) => globals::expr_has_run(e),
+        // c_code: C's `any_undo` default arm returns 1 — the whole step is undone
+        // by `sv_restor()` (pangen4.c:185-187/221).
+        ElNode::Stmt(Stmt::CCode { .. }) => true,
         _ => false,
     }
 }

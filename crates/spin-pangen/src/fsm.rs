@@ -922,6 +922,7 @@ fn node_mergeable(node: &ElNode) -> bool {
                 | Stmt::Send { .. }
                 | Stmt::Recv { .. }
                 | Stmt::SetPriority(..)
+                | Stmt::CCode { .. } // C_CODE / C_EXPR (pangen5.c:135-136)
         ),
         ElNode::Goto { .. } | ElNode::Nop | ElNode::Break => true,
     }

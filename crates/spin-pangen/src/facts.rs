@@ -74,9 +74,9 @@ pub struct ModelFacts {
     /// `has_state` (pangen1.c:34): the spec contains a `c_state`/`c_track`. Forces
     /// every proctype's `Air%d` to 0 (pangen1.c:1012) and sets `#define C_States 1`.
     pub has_state: bool,
-    /// Global embedded-C fragments (`c_code`/`c_decl` units) in source (parse)
-    /// order, for `plunk_c_fcts`/`plunk_c_decls`/`gencodetable`.
-    pub c_frags: Vec<spin_ast::CFrag>,
+    /// Every embedded-C code entry (`c_code`/`c_decl`/`c_expr` — global fragment,
+    /// statement, or expression), for `gencodetable`/`plunk_c_fcts`/`plunk_c_decls`.
+    pub c_codes: Vec<CCodeEntry>,
 
     // ---- channel facts (spin.y:495-505 `ch_init`) ----
     /// `Mpars` — max message-field count across all channel declarations; drives
@@ -101,6 +101,37 @@ pub struct ModelFacts {
     /// parse-time `qmake`/`expand` (mesg.c:77, structs.c:576). Transient analysis input
     /// (populated at the top of [`analyze`]), not part of the emitted facts.
     structs: Vec<spin_sym::StructDef>,
+}
+
+/// One embedded-C code entry (`spinlex.c`'s `IType`, a `CODE_FRAG`/`CODE_DECL`
+/// pseudo-inline). `num` is the parse-order `c_code<N>` counter (used to order
+/// `code_lookup[]`, which C emits newest-first). `global` = declared at file scope
+/// (context 0), so it is plunked verbatim into pan.c; a statement/expression inside
+/// a proctype is local and only ever appears in `code_lookup[]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CCodeEntry {
+    pub num: u32,
+    pub name: String,
+    pub body: String,
+    /// `CODE_DECL` (`c_decl`, plunked before `#include "pan.h"`) vs `CODE_FRAG`.
+    pub is_decl: bool,
+    /// `!sym->context` — a top-level fragment (plunk-eligible).
+    pub global: bool,
+}
+
+/// Build a [`CCodeEntry`], deriving its parse-order `num` from the `c_code<N>` name.
+fn mk_c_code(name: &str, body: &str, is_decl: bool, global: bool) -> CCodeEntry {
+    let num = name
+        .strip_prefix("c_code")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    CCodeEntry {
+        num,
+        name: name.to_string(),
+        body: body.to_string(),
+        is_decl,
+        global,
+    }
 }
 
 /// One declared channel queue (`Queue`, spin.y `ch_init` / `qmake`): its `[nslots]`
@@ -179,20 +210,25 @@ impl ModelFacts {
                     f.nr_rdy += 1;
                     f.scan_body(&t.body, true, None);
                 }
-                // Embedded-C: a global `c_code`/`c_decl` fragment sets `has_code`
-                // (disabling deadvar auto-hide, sym.c:678); a `c_state`/`c_track`
-                // additionally sets `has_state` (Air=0 + `#define C_States`).
-                Unit::CFrag(c) => {
-                    f.has_code = true;
-                    f.c_frags.push(c.clone());
-                }
+                // Embedded-C: a `c_state`/`c_track` sets `has_state` (Air=0 +
+                // `#define C_States`). The `c_code`/`c_decl` fragments and c_code
+                // statements are collected below (`collect_c_codes`), which also
+                // drives `has_code` (the deadvar-disable, sym.c:678).
                 Unit::CState(_) => {
-                    f.has_code = true;
                     f.has_state = true;
                 }
-                Unit::Decl(_) | Unit::Typedef(_) | Unit::Mtype(_) | Unit::Inline(_) => {}
+                Unit::CFrag(_)
+                | Unit::Decl(_)
+                | Unit::Typedef(_)
+                | Unit::Mtype(_)
+                | Unit::Inline(_) => {}
             }
         }
+        // Embedded-C code entries (global c_code/c_decl fragments + c_code
+        // statements), for gencodetable/plunk. `has_code` is set by ANY embedded C
+        // (a c_state/c_track — has_state — counts too, sym.c:659/678).
+        f.collect_c_codes(program);
+        f.has_code = f.has_state || !f.c_codes.is_empty();
         // Channel facts: `[len] of {types}` initialisers, in C's `qmake` qid order
         // (mesg.c:77). C assigns LOCAL channel qids first — during genaddproc/put_pinit,
         // which iterate the `ready` list (REVERSE proctype-declaration order) — then
@@ -559,6 +595,39 @@ impl ModelFacts {
         self.has_claim = true;
         self.nclaims += 1;
         self.claimnr = tn;
+    }
+
+    /// Collect every embedded-C code entry: global `c_code`/`c_decl` fragments
+    /// (`Unit::CFrag`) and `c_code` statements inside process bodies (`Stmt::CCode`).
+    /// A statement is local (context ≠ 0), so it only appears in `code_lookup[]`,
+    /// never plunked. Order does not matter — consumers sort by `num` (parse order).
+    fn collect_c_codes(&mut self, program: &Program) {
+        for u in &program.0 {
+            match u {
+                Unit::CFrag(c) => self.c_codes.push(mk_c_code(
+                    &c.name,
+                    &c.body,
+                    c.kind == spin_ast::CFragKind::Decl,
+                    true,
+                )),
+                Unit::Proc(p) => self.push_body_c_codes(&p.body),
+                Unit::Init(i) => self.push_body_c_codes(&i.body),
+                Unit::Never(n) => self.push_body_c_codes(&n.body),
+                Unit::Trace(t) => self.push_body_c_codes(&t.body),
+                _ => {}
+            }
+        }
+    }
+
+    /// Push the `c_code` statements (local `CODE_FRAG`s) of one process body.
+    fn push_body_c_codes(&mut self, seq: &Sequence) {
+        let mut found = Vec::new();
+        seq_visit_stmts(seq, &mut |s| {
+            if let Stmt::CCode { name, body, .. } = s {
+                found.push(mk_c_code(name, body, false, false));
+            }
+        });
+        self.c_codes.extend(found);
     }
 
     /// Visit a process body, accumulating run/timeout/enabled flags. `countable`

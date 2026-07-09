@@ -171,6 +171,13 @@ impl<'a> Dstep<'a> {
                 // the `ELSE_IN_GUARD` pan.h define (emitted by panh on this condition).
                 tm.extend_from_slice(b"if (boq != -1 || (trpt->o_pm&1))\n\t\t\tcontinue;");
             }
+            // case ASGN (dstep.c:272): a non-blocking first statement — just the
+            // `IfNotBlocked` boq check. `i++`/`i--` are ASGN in C.
+            ElNode::Stmt(
+                spin_ast::Stmt::Assign(..) | spin_ast::Stmt::Incr(_) | spin_ast::Stmt::Decr(_),
+            ) => {
+                tm.extend_from_slice(b"IfNotBlocked");
+            }
             // Other first-statement kinds land with later models.
             _ => {}
         }

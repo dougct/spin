@@ -946,6 +946,28 @@ impl<'a> PutCtx<'a> {
                 self.expr(b, rhs);
                 b.push(b')');
             }
+            // c_code { ... } (pangen2.c:3259): the `/* name */` comment, an optional
+            // TstOnly early return, `plunk_inline` (spinlex.c:991), then — outside a
+            // d_step (GenCode=0) — the `c_update` state capture. `plunk_inline`
+            // wraps the raw body `{ [\n\t\tsv_save();] <body> }` (sv_save only when
+            // not GenCode). Preconditions are gated out (`stmt_supported`).
+            Stmt::CCode { name, body, .. } => {
+                write!(b, "/* {name} */\n\t\t").unwrap();
+                if self.tst_only {
+                    b.extend_from_slice(b"if (TstOnly) return 1; /* T6 */\n\t\t");
+                }
+                b.extend_from_slice(b"{ ");
+                if !self.gen_code {
+                    b.extend_from_slice(b"\n\t\tsv_save();");
+                }
+                b.extend_from_slice(body.as_bytes());
+                b.extend_from_slice(b" }\n");
+                if !self.gen_code {
+                    b.extend_from_slice(
+                        b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n",
+                    );
+                }
+            }
             // Other leaf kinds (send/recv, goto, assert, …) reach the executable
             // path only with their own stages; until then the walker bails.
             _ => unreachable!("putstmnt: stmt kind not yet supported (walker should bail): {s:?}"),
@@ -1583,6 +1605,9 @@ impl<'a> PutCtx<'a> {
                     b"((P0 *)pptr((trpt->o_priority >> 8)))->_priority = trpt->o_priority & 255",
                 );
             }
+            // c_code undo (pangen4.c:185): the forward `sv_save()` snapshotted the
+            // globals, so restore them wholesale.
+            Stmt::CCode { .. } => b.extend_from_slice(b"sv_restor();\n"),
             _ => {}
         }
     }

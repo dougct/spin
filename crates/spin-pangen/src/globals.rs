@@ -371,6 +371,13 @@ pub(crate) fn has_global_node(
     }
 }
 
+/// `glob_inline` (spinlex.c:962): a `c_code`/`c_expr` fragment touches global state
+/// if its body mentions `now.` or contains a `(` past its first char (a possible C
+/// function call). Drives the settr `g` (global-reference) flag.
+pub(crate) fn glob_inline(body: &str) -> bool {
+    body.contains("now.") || body.find('(').is_some_and(|i| i > 0)
+}
+
 fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &Stmt) -> bool {
     match s {
         // 'c': has_global(lft).
@@ -407,6 +414,8 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &S
         // SET_P (pangen2.c:2321: `case SET_P: return 1`): unconditionally global (it
         // writes another process's priority).
         Stmt::SetPriority(..) => true,
+        // C_CODE (pangen2.c:2316): `glob_inline(body)`.
+        Stmt::CCode { body, .. } => glob_inline(body),
         // else/goto/break/'.' -> 0 (plain else; `n->val` chan-combined else is
         // unexercised). Other kinds are gated out of the walker.
         _ => false,

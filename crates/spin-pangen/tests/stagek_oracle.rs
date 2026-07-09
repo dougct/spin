@@ -714,3 +714,45 @@ fn c_code_frag_matches_oracle() {
         ],
     );
 }
+
+/// §3.5 embedded C — `c_code { ... }` statements (Stage K.5b). A c_code statement
+/// is one transition: the settr echo is `{c_codeN}`, pan.m plunks the body inside
+/// `{ sv_save(); ... }` + a `c_update` capture, pan.b undoes it with `sv_restor()`.
+/// The settr `g` (global) flag comes from `glob_inline` (body mentions `now.` or a
+/// `(` call). c_code is never merged (`eligible`, pangen5.c:135). A c_code inside a
+/// d_step uses the GenCode form (no sv_save/c_update); as the d_step's FIRST
+/// statement it bails cleanly (unported `default` guard).
+#[test]
+fn c_code_stmt_matches_oracle() {
+    assert_all(
+        "c_code_stmt",
+        &[
+            // a c_code statement + a following global fragment (code_lookup order)
+            (
+                "stmt",
+                "byte g;\nactive proctype P() {\n  c_code { shared++; };\n  g = 1\n}\nc_code { int shared = 0; }\n",
+            ),
+            // body references now. -> settr g flag = 1 (glob_inline)
+            (
+                "glob",
+                "byte g;\nactive proctype P() {\n  c_code { now.g = now.g + 1; };\n  g = 2\n}\n",
+            ),
+            // a c_code inside an atomic block
+            (
+                "atomic",
+                "byte g;\nactive proctype P() {\n  atomic { c_code { printf(\"hi\\n\"); }; g = 1 }\n}\n",
+            ),
+            // two consecutive c_code statements are NOT merged (pangen5.c:135)
+            (
+                "twostmt",
+                "byte g;\nc_code { int shared = 0; }\nactive proctype P() {\n  c_code { shared++; };\n  c_code { shared--; };\n  g = 1\n}\n",
+            ),
+            // a c_code as a non-first statement of a d_step (GenCode form) — plus the
+            // d_step-first-ASGN `IfNotBlocked` guard.
+            (
+                "dstep",
+                "byte g;\nactive proctype P() {\n  d_step { g = 1; c_code { shared = 2; }; g = 2 }\n}\nc_code { int shared; }\n",
+            ),
+        ],
+    );
+}

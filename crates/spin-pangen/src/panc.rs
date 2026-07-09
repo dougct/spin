@@ -7,13 +7,26 @@
 
 use std::io::Write;
 
-use spin_ast::{CFrag, CFragKind};
 use spin_flow::{FlowGraph, ProcEntry, ProcKind};
 
 use crate::emit::ntimes;
-use crate::facts::ModelFacts;
+use crate::facts::{CCodeEntry, ModelFacts};
 use crate::panh::SPIN_VERSION;
 use crate::templates::{PRE0, PREAMBLE, SEPARATE};
+
+/// The global embedded-C fragments to plunk verbatim, in parse order: `c_decl`
+/// (`is_decl` true, before the pan.h include) or `c_code` (false, after the
+/// verifier globals). Local statements/expressions are excluded (they only appear
+/// in `code_lookup[]`).
+fn plunk_order(f: &ModelFacts, is_decl: bool) -> Vec<&CCodeEntry> {
+    let mut v: Vec<&CCodeEntry> = f
+        .c_codes
+        .iter()
+        .filter(|c| c.global && c.is_decl == is_decl)
+        .collect();
+    v.sort_by_key(|c| c.num);
+    v
+}
 
 /// `plunk_reverse` (spinlex.c:842): emit one embedded-C fragment verbatim, wrapped
 /// in `/* start of NAME */` … `/* end of NAME */` markers. Leading newline/CR/`\`
@@ -66,10 +79,8 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
     // C2 — base macros/includes; plunk_c_decls (`c_decl` fragments, so declared C
     // types are visible in the state vector), then the pan.h include.
     ntimes(b, 0, 1, PRE0);
-    for c in &f.c_frags {
-        if c.kind == CFragKind::Decl {
-            plunk_frag(b, &c.name, &c.body);
-        }
+    for c in plunk_order(f, true) {
+        plunk_frag(b, &c.name, &c.body);
     }
     b.extend_from_slice(b"#include \"pan.h\"\n");
 
@@ -101,10 +112,8 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
     // The c_update/c_revert block is byte-identical across all 78 goldens (no
     // c_track → empty bodies). The `\n` inside the printf strings is *generated C
     // source* (literal backslash-n), not a newline.
-    for c in &f.c_frags {
-        if c.kind == CFragKind::Code {
-            plunk_frag(b, &c.name, &c.body);
-        }
+    for c in plunk_order(f, false) {
+        plunk_frag(b, &c.name, &c.body);
     }
     if f.has_state {
         b.extend_from_slice(b"#define C_States\t1\n");
@@ -169,14 +178,17 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
 /// `Air[]` is indexed by proctype number `0..=nrRdy` (np_ last). `procname[]`/`Btypes[]`
 /// list the ready procs in declaration order (C's `reverse_names`/`reverse_types`) then
 /// the `:np_:` demon.
-pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32, frags: &[CFrag]) {
+pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32, c_codes: &[CCodeEntry]) {
     let nr_rdy = g.procs.len() as i32;
 
-    // gencodetable (spinlex.c:237): a `{ "name", "body" }` entry per c_code/c_decl
-    // fragment (both CODE_FRAG and CODE_DECL), in REVERSE parse order (C walks the
-    // prepend-built `seqnames` list, newest first), then the sentinel.
+    // gencodetable (spinlex.c:237): a `{ "name", "body" }` entry per embedded-C code
+    // (c_code/c_decl fragment, c_code statement, c_expr — all CODE_FRAG/CODE_DECL),
+    // in REVERSE parse order (C walks the prepend-built `seqnames` list, newest
+    // first), then the sentinel.
+    let mut es: Vec<&CCodeEntry> = c_codes.iter().collect();
+    es.sort_by_key(|c| std::cmp::Reverse(c.num));
     b.extend_from_slice(b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n");
-    for c in frags.iter().rev() {
+    for c in es {
         gencode_entry(b, &c.name, &c.body);
     }
     b.extend_from_slice(b"\t{ (char *) 0, \"\" }\n};\n");

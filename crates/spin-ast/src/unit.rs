@@ -29,6 +29,57 @@ pub enum Unit {
     Trace(TraceDecl),
     /// A global variable/channel declaration.
     Decl(Decl),
+    /// A global embedded-C fragment: `c_code { ... }` or `c_decl { ... }`.
+    CFrag(CFrag),
+    /// A `c_state`/`c_track` tracked-state declaration.
+    CState(CState),
+}
+
+/// A global embedded-C fragment — `c_code { ... }` ([`CFragKind::Code`]) or
+/// `c_decl { ... }` ([`CFragKind::Decl`]). C's `prep_inline` (`spinlex.c:1183`)
+/// captures the raw body and assigns a running `c_code<N>` name (shared with
+/// `c_expr` and c_code statements) used by `gencodetable`/`plunk_reverse` when the
+/// fragment is emitted verbatim into `pan.c`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CFrag {
+    pub kind: CFragKind,
+    /// The `c_code<N>` name assigned in parse order.
+    pub name: String,
+    /// Raw C text strictly between the outer braces (C's `cn`).
+    pub body: String,
+    /// Optional `[precondition]` text (captured but unused for a global fragment).
+    pub prec: Option<String>,
+    pub line: u32,
+    pub file: Option<String>,
+}
+
+/// Which flavor of global embedded-C fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CFragKind {
+    /// `c_code { ... }` — a `CODE_FRAG`, plunked into `pan.c` via `plunk_c_fcts`
+    /// (after the global verifier vars).
+    Code,
+    /// `c_decl { ... }` — a `CODE_DECL`, plunked earlier via `plunk_c_decls` (before
+    /// `#include "pan.h"`, so declared C types are visible in the state vector).
+    Decl,
+}
+
+/// A `c_state "decl" "scope" ["init"]` or `c_track "obj" "size" ["Matched"...]`
+/// tracked-state declaration (`spin.y`'s `cstate`, `spinlex.c`'s `c_state`/
+/// `c_track`). The strings are stored verbatim (quotes included, as C keeps them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CState {
+    /// `true` for `c_track`, `false` for `c_state`.
+    pub track: bool,
+    /// First string: the C object/decl (e.g. `"int x"` or `"&obj"`).
+    pub obj: String,
+    /// Second string: the scope (`"Global"`/`"Local P"`/`"Hidden"`) or size.
+    pub scope: String,
+    /// Optional third string: the initializer, or `c_track`'s
+    /// `"Matched"`/`"UnMatched"`/`"StackOnly"`.
+    pub ival: Option<String>,
+    pub line: u32,
+    pub file: Option<String>,
 }
 
 /// A `trace { ... }` / `notrace { ... }` event-sequence assertion (`spin.y`'s

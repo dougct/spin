@@ -123,6 +123,11 @@ struct Parser {
     /// unmangled, so a reference to them falls through unchanged. Empty unless a model
     /// declares a variable inside a `{}`/atomic/d_step block (no corpus model does).
     scope_frames: Vec<std::collections::HashMap<String, String>>,
+    /// `prep_inline`'s running `c_code` counter (spinlex.c:1188, `static int c_code
+    /// = 1`): every `c_code`/`c_decl`/`c_expr` block (global fragment, statement, or
+    /// expression) is named `c_code<N>` in parse order, from a single shared
+    /// counter. Read by [`Parser::next_c_code_name`].
+    c_code_count: u32,
 }
 
 impl Parser {
@@ -150,7 +155,16 @@ impl Parser {
             scope_seq: Vec::new(),
             scope_level: 0,
             scope_frames: Vec::new(),
+            c_code_count: 1,
         }
+    }
+
+    /// `prep_inline`'s `sprintf(s->name, "c_code%d", c_code++)` (spinlex.c:1200):
+    /// the next `c_code<N>` name, in parse order, from the shared counter.
+    fn next_c_code_name(&mut self) -> String {
+        let n = self.c_code_count;
+        self.c_code_count += 1;
+        format!("c_code{n}")
     }
 
     /// `disambiguate` (sym.c:60-81) at declaration time: a variable declared in a NESTED
@@ -347,9 +361,9 @@ fn follows_token(t: &Tok) -> bool {
             | Tok::Fi
             | Tok::Else
             | Tok::Break
-            | Tok::CCode
-            | Tok::CExpr
-            | Tok::CDecl
+            | Tok::CCode(_)
+            | Tok::CExpr(_)
+            | Tok::CDecl(_)
             | Tok::Name(_)
             | Tok::Const(_)
             | Tok::Incr

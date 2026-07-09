@@ -673,3 +673,44 @@ fn block_scope_chan_decl_matches_oracle() {
         ],
     );
 }
+
+/// §3.5 embedded C — global `c_code { ... }` / `c_decl { ... }` fragments
+/// (Stage K.5a). A fragment is plunked verbatim into pan.c (`c_decl` before
+/// `#include "pan.h"`, `c_code` after the verifier globals) and registered in
+/// `code_lookup[]` (reverse parse order). Any embedded C also sets `has_code`,
+/// which disables the deadvar auto-hide (a write-only global stays `now.g`).
+#[test]
+fn c_code_frag_matches_oracle() {
+    assert_all(
+        "c_code_frag",
+        &[
+            // a single global c_code fragment (write-only `g` stays in the vector)
+            (
+                "frag",
+                "byte g;\nc_code { int shared = 0; }\nactive proctype P() { g = 1 }\n",
+            ),
+            // a c_decl fragment (plunked before the pan.h include)
+            (
+                "decl",
+                "byte g;\nc_decl { extern int foo; }\nactive proctype P() { g = 1 }\n",
+            ),
+            // multiple frags + a c_decl, interleaved: code_lookup lists them in
+            // reverse parse order; the verbatim blocks in parse order.
+            (
+                "multi",
+                "byte g; byte h;\nc_code { int a = 1; }\nc_decl { struct foo { int x; }; }\nc_code { char *s = \"hi %d\\n\"; }\nactive proctype P() { g = 1; h = g }\n",
+            ),
+            // a read+written global (deadvar would not hide it anyway): isolates
+            // the fragment emission from the has_code deadvar effect.
+            (
+                "readvar",
+                "byte g;\nc_code { void f(void){} }\nactive proctype P() { g = 1; g = g + 1 }\n",
+            ),
+            // an empty c_code body.
+            (
+                "empty",
+                "byte g;\nc_code { }\nactive proctype P() { g = 1 }\n",
+            ),
+        ],
+    );
+}

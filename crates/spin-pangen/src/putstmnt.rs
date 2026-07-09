@@ -1816,7 +1816,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
         let mut bup = CaseBackup::default();
         let mut b = Vec::new();
@@ -1921,7 +1921,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "board".into(),
@@ -1950,7 +1950,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "a".into(),
@@ -1974,7 +1974,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let ctx = PutCtx::new(&syms, 0, Some("cell"), false, false, &meta);
         let vr = VarRef {
             name: "a".into(),
@@ -2011,7 +2011,7 @@ mod tests {
         let prog = parse(P95_2);
         let syms = spin_sym::build(&prog);
         let g: FlowGraph = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         // A is declared first → proctype index 0.
         let (tn, p) = g
             .procs
@@ -2060,7 +2060,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
             PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
@@ -2092,7 +2092,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
@@ -2122,7 +2122,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let ctx = PutCtx::new(&syms, 0, Some("A"), false, false, &meta);
 
         const D: i32 = 500;
@@ -2276,7 +2276,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
@@ -2320,7 +2320,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         // mixed model: u_sync=1 (s), u_async=1 (a).
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1);
         let mut bup = CaseBackup::default();
@@ -2355,7 +2355,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
         let mut bup = CaseBackup::default();
         bup.begin_case(1); // one settable field -> scalar bup.oval
@@ -2414,7 +2414,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
         let mut bup = CaseBackup::default();
         bup.begin_case(1);
@@ -2458,7 +2458,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
         let recv = Stmt::Recv {
             chan: var("c"),
@@ -2504,7 +2504,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
         let mut bup = CaseBackup::default();
         let assert = Stmt::Assert(Box::new(eq(Expr::Var(var("cnt")), Expr::Const(1))));
@@ -2526,7 +2526,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &g, &syms);
+        let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some("user"), false, false, &meta);
 
         let mut b = Vec::new();
@@ -2563,7 +2563,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &gr, &syms);
+        let meta = ProcMeta::build(&prog, &gr, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
         let mut b = Vec::new();
         ctx.expr(&mut b, &Expr::Var(var("g")));
@@ -2581,7 +2581,7 @@ mod tests {
         let prog = parse(src);
         let syms = spin_sym::build(&prog);
         let gr = spin_flow::build(&prog);
-        let meta = ProcMeta::build(&prog, &gr, &syms);
+        let meta = ProcMeta::build(&prog, &gr, &syms, false);
         let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta);
 
         let const_ref = VarRef {

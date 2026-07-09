@@ -66,6 +66,18 @@ pub struct ModelFacts {
     pub has_badelse: i32,
     pub has_np: i32,
 
+    // ---- embedded C (spin.y `c_fcts`/`ccode`/`cexpr`; spinlex.c) ----
+    /// `has_code` (pangen2.c:58): the spec contains any `c_code`/`c_expr`/`c_decl`/
+    /// `c_state`/`c_track`. Disables the `deadvar` auto-hide (sym.c:678) so a
+    /// write-only global stays in the state vector, and enables `code_lookup`.
+    pub has_code: bool,
+    /// `has_state` (pangen1.c:34): the spec contains a `c_state`/`c_track`. Forces
+    /// every proctype's `Air%d` to 0 (pangen1.c:1012) and sets `#define C_States 1`.
+    pub has_state: bool,
+    /// Global embedded-C fragments (`c_code`/`c_decl` units) in source (parse)
+    /// order, for `plunk_c_fcts`/`plunk_c_decls`/`gencodetable`.
+    pub c_frags: Vec<spin_ast::CFrag>,
+
     // ---- channel facts (spin.y:495-505 `ch_init`) ----
     /// `Mpars` — max message-field count across all channel declarations; drives
     /// the `qsend`/`qrecv` argument padding.
@@ -167,7 +179,18 @@ impl ModelFacts {
                     f.nr_rdy += 1;
                     f.scan_body(&t.body, true, None);
                 }
-                _ => {}
+                // Embedded-C: a global `c_code`/`c_decl` fragment sets `has_code`
+                // (disabling deadvar auto-hide, sym.c:678); a `c_state`/`c_track`
+                // additionally sets `has_state` (Air=0 + `#define C_States`).
+                Unit::CFrag(c) => {
+                    f.has_code = true;
+                    f.c_frags.push(c.clone());
+                }
+                Unit::CState(_) => {
+                    f.has_code = true;
+                    f.has_state = true;
+                }
+                Unit::Decl(_) | Unit::Typedef(_) | Unit::Mtype(_) | Unit::Inline(_) => {}
             }
         }
         // Channel facts: `[len] of {types}` initialisers, in C's `qmake` qid order

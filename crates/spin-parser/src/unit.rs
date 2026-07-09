@@ -1,13 +1,14 @@
 //! Unit & program parsing — `spin.y`'s `program`/`unit` and `proc`/`init`/
-//! `claim`/`utype`, plus `mtype`, `inline`, `ltl`, and `trace`/`notrace` units.
-//! With automatic semicolon insertion wired up (see `lib.rs`), whole
-//! real-source models parse directly; only embedded-C (`c_code`/`c_state`)
-//! units remain unmodelled.
+//! `claim`/`utype`, plus `mtype`, `inline`, `ltl`, `trace`/`notrace`, and global
+//! embedded-C fragments (`c_code`/`c_decl`). With automatic semicolon insertion
+//! wired up (see `lib.rs`), whole real-source models parse directly; only the
+//! `c_state`/`c_track` tracked-state units remain unmodelled (Stage K.5e).
 
 use spin_ast::{
-    Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program, TraceDecl, Typedef, Unit,
+    CFrag, CFragKind, Decl, InitProc, InlineDef, LtlProp, Mtype, Never, Proctype, Program,
+    TraceDecl, Typedef, Unit,
 };
-use spin_lexer::Tok;
+use spin_lexer::{CBody, Tok};
 
 use crate::{NameKind, Parser};
 
@@ -103,12 +104,36 @@ impl Parser {
             Tok::Notrace => Ok(Unit::Trace(self.trace_unit(true)?)),
             // a typedef'd type name introduces a `UNAME var_list` declaration
             Tok::Name(n) if self.is_kind(&n, NameKind::Typedef) => Ok(Unit::Decl(self.one_decl()?)),
-            // Deferred unit kinds (need embedded-C capture).
-            Tok::CCode | Tok::CDecl | Tok::CState | Tok::CTrack => {
-                Err("embedded C units are deferred".into())
-            }
+            // Global embedded-C fragments: `c_code { ... }` / `c_decl { ... }`.
+            Tok::CCode(_) | Tok::CDecl(_) => Ok(Unit::CFrag(self.c_frag_unit()?)),
+            // c_state/c_track tracked-state units are deferred (Stage K.5e).
+            Tok::CState | Tok::CTrack => Err("embedded C c_state/c_track are deferred".into()),
             other => Err(format!("expected a top-level unit, found {other:?}")),
         }
+    }
+
+    /// A global embedded-C fragment (`spin.y`'s `ccode`): `c_code { ... }` or
+    /// `c_decl { ... }`. The lexer already captured the raw body ([`CBody`]); here
+    /// we assign the running `c_code<N>` name (C's `prep_inline`, in parse order)
+    /// and record the block's source line/file.
+    fn c_frag_unit(&mut self) -> Result<CFrag, String> {
+        let line = self.peek_line();
+        let file = self.peek_file();
+        let (kind, cb) = match self.bump() {
+            Tok::CCode(cb) => (CFragKind::Code, cb),
+            Tok::CDecl(cb) => (CFragKind::Decl, cb),
+            other => return Err(format!("expected c_code/c_decl, found {other:?}")),
+        };
+        let CBody { body, prec } = cb;
+        let name = self.next_c_code_name();
+        Ok(CFrag {
+            kind,
+            name,
+            body,
+            prec,
+            line,
+            file,
+        })
     }
 
     /// `events : (TRACE | notrace) body` — an event-sequence assertion.

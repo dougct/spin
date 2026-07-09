@@ -73,10 +73,34 @@ fn keywords_and_types() {
     );
     // xr/xs
     assert_eq!(toks("xr xs"), [Tok::Xu(XR), Tok::Xu(XS)]);
-    // c_* family
+    // c_* family: c_code/c_decl/c_expr raw-capture their `{ body }` (the braces
+    // stripped, verbatim inner text); c_state/c_track are bare keywords.
     assert_eq!(
-        toks("c_code c_decl c_expr c_state c_track"),
-        [Tok::CCode, Tok::CDecl, Tok::CExpr, Tok::CState, Tok::CTrack]
+        toks("c_code { x++; } c_decl { int y; } c_expr { now.x } c_state c_track"),
+        [
+            Tok::CCode(CBody {
+                body: " x++; ".into(),
+                prec: None
+            }),
+            Tok::CDecl(CBody {
+                body: " int y; ".into(),
+                prec: None
+            }),
+            Tok::CExpr(CBody {
+                body: " now.x ".into(),
+                prec: None
+            }),
+            Tok::CState,
+            Tok::CTrack
+        ]
+    );
+    // A `c_code [prec] { body }` precondition is captured separately.
+    assert_eq!(
+        toks("c_code [p>0] { r = p; }"),
+        [Tok::CCode(CBody {
+            body: " r = p; ".into(),
+            prec: Some("p>0".into())
+        })]
     );
 }
 

@@ -106,7 +106,7 @@ pub fn emit_tables(
     }
     let check2 = collect_check2(program, &g);
     let badelse = collect_badelse(&g);
-    let meta = ProcMeta::build(program, &g, syms);
+    let meta = ProcMeta::build(program, &g, syms, facts.has_code);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
@@ -169,7 +169,7 @@ pub fn emit_tables(
 
     // pan.c C7 (file order: right after the source-map): the `code_lookup[]` table
     // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc).
-    crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims);
+    crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_frags);
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
     np_demon(b);

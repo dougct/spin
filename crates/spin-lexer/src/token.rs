@@ -31,6 +31,22 @@ pub const MTYPE: i32 = 274;
 pub const XR: i32 = 1;
 pub const XS: i32 = 2;
 
+/// The captured body (and optional `[precondition]`) of an embedded-C block —
+/// `c_code`/`c_decl`/`c_expr`. C's `prep_inline` (`spinlex.c:1183`) raw-scans the
+/// brace-balanced text at parse time; this scanner does the same and attaches it
+/// to the keyword token. Both fields are empty in `pp_mode` (the pretty-printer
+/// re-tokenizes the block body instead of capturing it — see [`crate::Lexer`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CBody {
+    /// Raw C text strictly between the outer `{` and its matching `}` (the braces
+    /// stripped, exactly as C's `cn` — the char after `{` up to but excluding the
+    /// matching `}`).
+    pub body: String,
+    /// The optional `[precondition]` text (without the surrounding `[ ]`), used by
+    /// `c_code`/`c_expr` guard preconditions (`spinlex.c:1156` `precondition`).
+    pub prec: Option<String>,
+}
+
 /// A ProMeLa token. Named variants mirror `spin.y`'s `%token`s; [`Tok::Char`]
 /// carries the single-character operators/punctuation the C lexer returns as
 /// raw char codes (`( ) { } [ ] , : . ~ ^ & | + - * / % @`).
@@ -55,9 +71,12 @@ pub enum Tok {
     Assert,
     Atomic,
     Break,
-    CCode,  // c_code
-    CDecl,  // c_decl
-    CExpr,  // c_expr
+    /// `c_code [prec] { body }` — the body/precondition are raw-captured ([`CBody`]).
+    CCode(CBody),
+    /// `c_decl [prec] { body }`.
+    CDecl(CBody),
+    /// `c_expr [prec] { body }`.
+    CExpr(CBody),
     CState, // c_state
     CTrack, // c_track
     Claim,  // never

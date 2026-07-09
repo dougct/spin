@@ -7,12 +7,52 @@
 
 use std::io::Write;
 
+use spin_ast::{CFrag, CFragKind};
 use spin_flow::{FlowGraph, ProcEntry, ProcKind};
 
 use crate::emit::ntimes;
 use crate::facts::ModelFacts;
 use crate::panh::SPIN_VERSION;
 use crate::templates::{PRE0, PREAMBLE, SEPARATE};
+
+/// `plunk_reverse` (spinlex.c:842): emit one embedded-C fragment verbatim, wrapped
+/// in `/* start of NAME */` … `/* end of NAME */` markers. Leading newline/CR/`\`
+/// chars of the body are skipped (a `\#include` idiom), and any `\#` becomes a real
+/// newline. C prints the fragments in parse order (it recurses the reversed
+/// `seqnames` list); callers pass fragments already in parse order.
+fn plunk_frag(b: &mut Vec<u8>, name: &str, body: &str) {
+    write!(b, "\n/* start of {name} */\n").unwrap();
+    let z = body.trim_start_matches(['\n', '\r', '\\']);
+    b.extend_from_slice(z.replace("\\#", "\n#").as_bytes());
+    write!(b, "\n\n/* end of {name} */\n").unwrap();
+}
+
+/// `gencodetable` (spinlex.c:237): one `code_lookup[]` entry `{ "NAME", "BODY" }`.
+/// The body is escaped for a C string literal (`"`→`\"`, `%`→`%%`, newline→`\n`),
+/// leading newline/CR/`\` skipped, and truncated to 1024 chars with a `...` marker.
+fn gencode_entry(b: &mut Vec<u8>, name: &str, body: &str) {
+    write!(b, "\t{{ \"{name}\", \"").unwrap();
+    let z = body.trim_start_matches(['\n', '\r', '\\']);
+    let mut rest = z.chars();
+    for c in rest.by_ref().take(1024) {
+        match c {
+            '"' => b.extend_from_slice(b"\\\""),
+            // C's `fprintf(fd, "%%")` writes a *single* `%` (it is guarding the
+            // fprintf format, not doubling the char in the output).
+            '%' => b.extend_from_slice(b"%"),
+            '\n' => b.extend_from_slice(b"\\n"),
+            _ => {
+                let mut buf = [0u8; 4];
+                b.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+    // C prints `...` if the body exceeds the 1024-char cap.
+    if rest.next().is_some() {
+        b.extend_from_slice(b"...");
+    }
+    b.extend_from_slice(b"\" },\n");
+}
 
 /// Emit pan.c sections C1-C6 into `b`. `separate` is always 0 for the corpus.
 pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
@@ -23,8 +63,14 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
     b.extend_from_slice(source.as_bytes());
     b.extend_from_slice(b" ***/\n\n");
 
-    // C2 — base macros/includes; plunk_c_decls is empty (no c_code); pan.h include.
+    // C2 — base macros/includes; plunk_c_decls (`c_decl` fragments, so declared C
+    // types are visible in the state vector), then the pan.h include.
     ntimes(b, 0, 1, PRE0);
+    for c in &f.c_frags {
+        if c.kind == CFragKind::Decl {
+            plunk_frag(b, &c.name, &c.body);
+        }
+    }
     b.extend_from_slice(b"#include \"pan.h\"\n");
 
     // C4 — global verifier vars (pangen2.c:474-494, separate != 2 branch).
@@ -47,14 +93,26 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
           #endif\n",
     );
 
-    // C5 — plunk_c_fcts (spinlex.c:876). For the no-c_code corpus this is fixed:
-    // `#undef C_States`, the (guarded) c_update/c_revert defs, empty globinit, the
-    // proc_offset extern, and per-proctype empty locinits. The c_update/c_revert
-    // block is byte-identical across all 78 goldens. The `\n` inside the printf
-    // strings is *generated C source* (literal backslash-n), not a newline.
+    // C5 — plunk_c_fcts (spinlex.c:876). c_add_hidden (hidden c_state decls — none
+    // yet), then the `c_code` fragments verbatim (plunk_reverse CODE_FRAG), then the
+    // C_States define, the (guarded) c_update/c_revert defs, empty globinit, the
+    // proc_offset extern, and per-proctype empty locinits. `has_state` (a
+    // c_state/c_track) selects `#define C_States 1`; otherwise `#undef C_States`.
+    // The c_update/c_revert block is byte-identical across all 78 goldens (no
+    // c_track → empty bodies). The `\n` inside the printf strings is *generated C
+    // source* (literal backslash-n), not a newline.
+    for c in &f.c_frags {
+        if c.kind == CFragKind::Code {
+            plunk_frag(b, &c.name, &c.body);
+        }
+    }
+    if f.has_state {
+        b.extend_from_slice(b"#define C_States\t1\n");
+    } else {
+        b.extend_from_slice(b"#undef C_States\n");
+    }
     b.extend_from_slice(
-        b"#undef C_States\n\
-          #if defined(C_States) && (HAS_TRACK==1)\n\
+        b"#if defined(C_States) && (HAS_TRACK==1)\n\
           void\n\
           c_update(uchar *p_t_r)\n\
           {\n\
@@ -111,13 +169,17 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
 /// `Air[]` is indexed by proctype number `0..=nrRdy` (np_ last). `procname[]`/`Btypes[]`
 /// list the ready procs in declaration order (C's `reverse_names`/`reverse_types`) then
 /// the `:np_:` demon.
-pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32) {
+pub fn code_lookup_and_air(b: &mut Vec<u8>, g: &FlowGraph, nclaims: i32, frags: &[CFrag]) {
     let nr_rdy = g.procs.len() as i32;
 
-    // gencodetable: no-c_code → a single sentinel entry.
-    b.extend_from_slice(
-        b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n\t{ (char *) 0, \"\" }\n};\n",
-    );
+    // gencodetable (spinlex.c:237): a `{ "name", "body" }` entry per c_code/c_decl
+    // fragment (both CODE_FRAG and CODE_DECL), in REVERSE parse order (C walks the
+    // prepend-built `seqnames` list, newest first), then the sentinel.
+    b.extend_from_slice(b"struct {\n\tchar *c; char *t;\n} code_lookup[] = {\n");
+    for c in frags.iter().rev() {
+        gencode_entry(b, &c.name, &c.body);
+    }
+    b.extend_from_slice(b"\t{ (char *) 0, \"\" }\n};\n");
 
     // Air[] (pangen1.c:100-109): `(short) Air{i}` for each proctype 0..nrRdy, np_ last.
     // The C loop counts `ready` but indexes by position `i` (== tn order 0..nrRdy).

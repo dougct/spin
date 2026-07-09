@@ -16,11 +16,13 @@
 //!   here only advance the line counter.
 //! * **`inline` expansion** — parser/inline-state driven (the call-site body
 //!   splice happens in Phase 4).
-//! * **Embedded-C blocks** (`c_code`/`c_decl`/`c_expr`/`c_state`/`c_track`). The
-//!   scanner emits the keyword token ([`Tok::CCode`] etc.); the `{ ... }` body is
-//!   captured **by the parser**, whose grammar action calls `prep_inline`
-//!   (`spin.y:312`, `spinlex.c:1183`) to raw-scan the brace-balanced text at the
-//!   right reduction point. That capture therefore lives in Phase 4, not here.
+//! * **Embedded-C blocks** (`c_code`/`c_decl`/`c_expr`/`c_state`/`c_track`). For
+//!   `c_code`/`c_decl`/`c_expr` the scanner raw-captures the `[prec]? { body }`
+//!   right after the keyword (C's `prep_inline`, `spinlex.c:1183`) and carries it
+//!   on the token ([`Tok::CCode`]`(`[`CBody`]`)` etc.), so the C body never reaches
+//!   the Promela tokenizer. `c_state`/`c_track` are bare keywords (their arguments
+//!   are ordinary string literals). The raw capture is skipped in `pp_mode` (the
+//!   pretty-printer re-tokenizes the body the way C's `reprosrc` does).
 //! * **Preprocessing.** Spin shells out to `cpp` (`gcc -E`) for `#define`/
 //!   `#include`/`#if` (`main.c:606`). [`preprocess`] runs that exact command;
 //!   this scanner then *skips* the residual `#` lines and honours `# <n> "file"`
@@ -251,7 +253,24 @@ impl Lexer {
                 }
             };
             let line = self.line;
-            let tok = self.classify(c)?;
+            let mut tok = self.classify(c)?;
+            // Embedded-C block (`prep_inline`, spinlex.c:1183): raw-capture the
+            // `[prec]? { body }` right after the keyword so the C body never
+            // reaches the Promela tokenizer. Not in `pp_mode` — the pretty-printer
+            // re-tokenizes the block body as the C lexer's `reprosrc` does.
+            if !self.pp_mode {
+                match &tok {
+                    Tok::CCode(_) | Tok::CDecl(_) | Tok::CExpr(_) => {
+                        let cb = self.capture_c_body()?;
+                        tok = match tok {
+                            Tok::CCode(_) => Tok::CCode(cb),
+                            Tok::CDecl(_) => Tok::CDecl(cb),
+                            _ => Tok::CExpr(cb),
+                        };
+                    }
+                    _ => {}
+                }
+            }
             // DEFER_LTL: capture an `ltl {...}` block and re-emit it at EOF.
             if tok == Tok::Ltl && !self.replaying {
                 self.capture_ltl_block();
@@ -411,6 +430,124 @@ impl Lexer {
                     }
                     s.push(c);
                 }
+            }
+        }
+    }
+
+    /// `prep_inline` (spinlex.c:1183): the `c_code`/`c_decl`/`c_expr` keyword has
+    /// just been read; raw-capture its `[precondition]? { body }`. Skips leading
+    /// whitespace/newlines and an optional `[prec]` (bracket-balanced,
+    /// `precondition`, spinlex.c:1156), then reads the brace-balanced body — the
+    /// text strictly between the outer `{` and its matching `}` (C strips the
+    /// trailing `}` for a `CODE_FRAG`, which all three block kinds are during the
+    /// scan). String and char literals are consumed so a `{`/`}`/`[`/`]` inside
+    /// them is text, not structure (spinlex.c:1288-1310).
+    fn capture_c_body(&mut self) -> Result<CBody, String> {
+        let mut prec: Option<String> = None;
+        // Skip whitespace and pick up an optional `[precondition]`, then the `{`.
+        loop {
+            match self.getchar() {
+                None => return Err("bad inline: unterminated embedded C".to_string()),
+                Some('[') => {
+                    prec = Some(self.scan_precondition()?);
+                }
+                Some('{') => break,
+                Some('\n') => self.line += 1,
+                Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
+                Some(c) => return Err(format!("spin: saw char '{c}'\nbad inline")),
+            }
+        }
+        // Read the brace-balanced body (the opening `{` already consumed).
+        let mut nest = 1i32;
+        let mut body = String::new();
+        loop {
+            let c = match self.getchar() {
+                Some(c) => c,
+                None => return Err("inline text not terminated".to_string()),
+            };
+            match c {
+                '\n' => self.line += 1,
+                '{' => nest += 1,
+                '}' => {
+                    nest -= 1;
+                    if nest <= 0 {
+                        return Ok(CBody { body, prec });
+                    }
+                }
+                '"' => {
+                    // A string runs to its unescaped closing `"`.
+                    body.push(c);
+                    loop {
+                        match self.getchar() {
+                            None => return Err("inline text not terminated".to_string()),
+                            Some('\\') => {
+                                body.push('\\');
+                                if let Some(e) = self.getchar() {
+                                    body.push(e);
+                                }
+                            }
+                            Some('"') => {
+                                body.push('"');
+                                break;
+                            }
+                            Some(ch) => {
+                                if ch == '\n' {
+                                    self.line += 1;
+                                }
+                                body.push(ch);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                '\'' => {
+                    // A char literal: body char (and a `\`-escape's char), then the
+                    // closing `'`.
+                    body.push(c);
+                    if let Some(ch) = self.getchar() {
+                        body.push(ch);
+                        if ch == '\\' {
+                            if let Some(e) = self.getchar() {
+                                body.push(e);
+                            }
+                        }
+                    }
+                    if let Some(q) = self.getchar() {
+                        body.push(q);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            body.push(c);
+        }
+    }
+
+    /// `precondition` (spinlex.c:1156): read a `[ ... ]` bracket-balanced clause
+    /// (the opening `[` already consumed), returning the inner text without the
+    /// brackets.
+    fn scan_precondition(&mut self) -> Result<String, String> {
+        let mut nest = 1i32;
+        let mut s = String::new();
+        loop {
+            match self.getchar() {
+                None => return Err("unterminated '[' precondition".to_string()),
+                Some('\n') => {
+                    self.line += 1;
+                    s.push('\n');
+                }
+                Some('[') => {
+                    nest += 1;
+                    s.push('[');
+                }
+                Some(']') => {
+                    nest -= 1;
+                    if nest <= 0 {
+                        return Ok(s);
+                    }
+                    s.push(']');
+                }
+                Some(c) => s.push(c),
             }
         }
     }
@@ -788,9 +925,11 @@ fn keyword(s: &str) -> Option<Tok> {
         "bit" | "bool" => Tok::Type(BIT),
         "break" => Tok::Break,
         "byte" | "pid" => Tok::Type(BYTE),
-        "c_code" => Tok::CCode,
-        "c_decl" => Tok::CDecl,
-        "c_expr" => Tok::CExpr,
+        // The `{ body }` (and optional `[prec]`) is raw-captured by the caller
+        // (`pull`) — the keyword table only reports the class here.
+        "c_code" => Tok::CCode(CBody::default()),
+        "c_decl" => Tok::CDecl(CBody::default()),
+        "c_expr" => Tok::CExpr(CBody::default()),
         "c_state" => Tok::CState,
         "c_track" => Tok::CTrack,
         "D_proctype" => Tok::DProctype,

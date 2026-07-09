@@ -156,7 +156,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
-    let meta = globals::ProcMeta::build(&lowered, &flow, &syms);
+    let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code);
     panh::states(&mut bufs.th, &flow, &syms, &meta);
 
     // pan.c C1-C6 — banner, Pre0, decls, globals, c_code-fct boilerplate,
@@ -188,7 +188,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
         // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
         // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
-        let hidden = globals::hidden_globals(&lowered, &syms);
+        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code);
         panh::state_vector(&mut bufs.th, &syms, &hidden);
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
@@ -201,7 +201,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
         // `hidden` = the auto-hidden (dead) global set, which decides the `now.`
         // prefix in `iniglobals`/`c_globals` (same predicate as putstmnt).
-        let hidden = globals::hidden_globals(&lowered, &syms);
+        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code);
         pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
     }
 

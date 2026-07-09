@@ -946,7 +946,7 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let merger = !facts_has_provided(&prog);
-        let meta = globals::ProcMeta::build(&prog, &g, &syms);
+        let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
         let mf = MergeFacts::analyze(&g, &syms, &meta, merger, true, 0);
         (g, syms, mf)
     }
@@ -1059,7 +1059,7 @@ mod tests {
         let prog = spin_parser::parse_program(&pre).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = globals::ProcMeta::build(&prog, &g, &syms);
+        let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
         let mf = MergeFacts::analyze(&g, &syms, &meta, true, true, 0);
 
         let p = g.procs.iter().find(|p| p.name == ":init:").expect("init");
@@ -1138,7 +1138,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let meta = globals::ProcMeta::build(&prog, &g, &syms);
+        let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
         let mf = MergeFacts::analyze(&g, &syms, &meta, false, true, 0);
         for (eid, _) in g.els.iter().enumerate() {
             assert_eq!(mf.get(eid).merge_start, 0);

@@ -68,7 +68,7 @@ impl Pp {
             // tokens that always begin a fresh line (reprosrc.c:325-330)
             if matches!(
                 c,
-                Tok::CDecl | Tok::CState | Tok::CTrack | Tok::Sep | Tok::Do | Tok::If
+                Tok::CDecl(_) | Tok::CState | Tok::CTrack | Tok::Sep | Tok::Do | Tok::If
             ) || (matches!(c, Tok::Type(_)) && self.in_decl == 0)
             {
                 self.purge();
@@ -83,9 +83,9 @@ impl Pp {
                         | Tok::In
                         | Tok::Atomic
                         | Tok::DStep
-                        | Tok::CCode
-                        | Tok::CDecl
-                        | Tok::CExpr
+                        | Tok::CCode(_)
+                        | Tok::CDecl(_)
+                        | Tok::CExpr(_)
                 )
             {
                 self.purge();
@@ -255,9 +255,9 @@ fn tok_text(t: &Tok) -> String {
         Assert => "assert",
         Atomic => "atomic",
         Break => "break",
-        CCode => "c_code",
-        CDecl => "c_decl",
-        CExpr => "c_expr",
+        CCode(_) => "c_code",
+        CDecl(_) => "c_decl",
+        CExpr(_) => "c_expr",
         CState => "c_state",
         CTrack => "c_track",
         Claim => "never",

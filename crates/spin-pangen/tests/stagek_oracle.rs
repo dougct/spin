@@ -502,3 +502,30 @@ fn badelse_matches_oracle() {
         ],
     );
 }
+
+/// `if_seq` else-move (flow.c:405): an `else` option not already last is moved to the
+/// END of the option list (so it is the fallback). Element numbering stays source-order;
+/// only the branch's option chain order changes. Byte-exact vs the oracle.
+#[test]
+fn else_not_last_matches_oracle() {
+    assert_all(
+        "else_not_last",
+        &[
+            // else first, plain condition after (no channel)
+            (
+                "plain",
+                "byte g;\nactive proctype P() { if :: else :: (g==1) -> skip fi }\n",
+            ),
+            // else in the middle of three options
+            (
+                "middle",
+                "byte g;\nactive proctype P() { if :: (g==1) :: else :: (g==2) fi }\n",
+            ),
+            // else first + a channel guard after (else-move AND bad-else together)
+            (
+                "chan",
+                "chan c = [1] of { byte };\nactive proctype P() { if :: else :: nempty(c) -> skip fi }\n",
+            ),
+        ],
+    );
+}

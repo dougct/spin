@@ -796,7 +796,7 @@ impl Builder {
         // loop-back target takes (C numbers it via `lineno` at `if_seq`). The marker is
         // recorded on each option's first step (`opt_marker`); it differs from the first
         // statement's line only when a comment/blank follows the `::`.
-        let opt_seqs: Vec<SeqId> = opts
+        let mut opt_seqs: Vec<SeqId> = opts
             .iter()
             .enumerate()
             .map(|(i, o)| {
@@ -809,6 +809,22 @@ impl Builder {
                 self.g.add_seq(s)
             })
             .collect();
+
+        // `if_seq` (flow.c:405): an `else` option that is not already last is moved to the
+        // END of the option list, so the verifier/sim reaches it only as the fallback
+        // (else = "no other option executable"). Element numbering + line markers stay
+        // source-order (assigned above); only the branch's option *order* changes.
+        if let Some(pos) = opt_seqs.iter().position(|&s| {
+            self.g
+                .seq(s)
+                .frst
+                .is_some_and(|f| matches!(self.g.el(f).node, ElNode::Stmt(Stmt::Else)))
+        }) {
+            if pos + 1 < opt_seqs.len() {
+                let e = opt_seqs.remove(pos);
+                opt_seqs.push(e);
+            }
+        }
 
         // Guard (the `if`/`do` line), then `.` join target (the next line).
         self.cur_line = line;

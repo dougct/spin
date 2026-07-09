@@ -1078,3 +1078,14 @@ fn large_integer_select_uses_do_loop_rewrite() {
     );
     assert_eq!(out, "      n=11\n1 process created\n");
 }
+
+// `if_seq` else-move (flow.c:405): an `else` declared before other options is still the
+// fallback — with g==1 the (g==1) option is taken, not the earlier `else`.
+#[test]
+fn else_declared_first_is_still_fallback() {
+    let out = run(
+        "t.pml",
+        "byte g = 1;\ninit { if :: else -> printf(\"else\\n\") :: (g==1) -> printf(\"g\\n\") fi }\n",
+    );
+    assert_eq!(out, "      g\n1 process created\n");
+}

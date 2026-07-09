@@ -130,11 +130,13 @@ out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; it
 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
 `ltl {}` (CLOSED, commit a816c8e), §3.8 proctype→proctype remote label ref
 (CLOSED, commit c9b8ea7), §3.7 run with struct args (CLOSED, commit 0dc704a). Each
-byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.12
+byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.9
+(for/select remote bounds) CLASSIFIED SAFE — `select` bound is byte-exact, `for` bound
+bails cleanly; not closed (absurd input; the fix touches shared decompose/flow). §3.12
 (deadvar mtype) probed — the `c!red` send-field case already matches; the divergent
-trigger (all mtype consts truly unread) is narrower than first scoped. NEXT: §3.6
-struct-field channels (large: full per-instance queue machinery), or §3.9 for/select
-bounds (absurd input), then §3.5 embedded C (largest).
+trigger (all mtype consts truly unread) is narrower than first scoped. REMAINING real
+features: §3.6 struct-field channels (large: full per-instance queue machinery), §3.5
+embedded C (largest). §3.10/§3.11 = invalid input (classify).
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -413,21 +415,25 @@ label symbol), scanned via `walk::seq_visit`. `c_splurge` needs no change (LABEL
 - **Note:** a *mutual* remote ref is invalid input (the second-declared proctype's
   name is a forward PNAME → C's parser fatals `saw '@'`) — that is §3.10.
 
-### 3.9 Remote refs in `for`/`select` bounds + bounds decomposition — DOCUMENTED DEFERRAL
+### 3.9 Remote refs in `for`/`select` bounds — DOCUMENTED DEFERRAL (classified SAFE, 2026-07-09)
 
-Two related no-corpus corners surfaced in the p123 review.
-
-- A remote label as a loop **upper bound** fires too late: `build_select` /
-  `build_for_range` build the `init` assignment before scanning the `to` expr,
-  but C parses both bounds first (`Src/spin.y:602-608`,
-  `SELECT ... expr DOTDOT expr`).
-- `remote.rs` decomposes only bodies, not `ForRange::Range(lo,hi)` bounds.
+A remote **label** as a loop bound (`for (i : 1 .. (Q[0]@L))`). Absurd input, no
+corpus. **Classified via synthetic probes (both oracle-accepted, valid input):**
+- **`select (i : 1 .. (Q[0]@L))` — already byte-exact** on all six artifacts:
+  `remote::decompose` handles `Stmt::Select { from, to }`, so the bound's `RemoteLabel`
+  is decomposed and renders correctly.
+- **`for (i : 1 .. (Q[0]@L))` — bails cleanly** (empty pan.t/m/b, no wrong bytes):
+  `remote::decompose` skips `ForRange::Range(lo,hi)`, so the undecomposed `RemoteLabel`
+  in the `hi` bound trips `expr_supported` → the walker bails. SAFE.
+- **Not closed on purpose:** the `for` case needs (1) `ForRange::Range` decomposition
+  and (2) the `fix_dest` timing fix (`build_for_range` builds `init` before scanning
+  `hi`, so a bound whose label sits on a `goto` would split at the wrong Unique — corner
+  from the p123 review). Both touch the SHARED `decompose`/`spin-flow::build` used by the
+  sim; the payoff (a remote label as a loop bound) is not worth the corpus/sim risk while
+  the current behavior is already safe.
 - **C refs:** `Src/spin.y:602-608`, `Src/flow.c:966-1090` (`for_index`/`for_body`).
-- **Rust refs:** `crates/spin-flow/src/build.rs` (`build_select`/`build_for_range`),
-  `crates/spin-pangen/src/remote.rs:19-36` (`decompose` skips `ForRange::Range`).
-- **Status:** deferred — a remote label as a loop bound is absurd input; no
-  corpus. Close by parsing both bounds before body lowering and decomposing
-  `ForRange::Range` bounds.
+- **Rust refs:** `crates/spin-pangen/src/remote.rs` (`decompose` skips `ForRange::Range`;
+  handles `Select`), `crates/spin-flow/src/build.rs` (`build_for_range`).
 
 ### 3.10 Unknown / forward / undefined label — DOCUMENTED DEFERRAL (invalid input)
 

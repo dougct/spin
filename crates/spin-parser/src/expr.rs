@@ -184,6 +184,20 @@ impl Parser {
             // run name(args) [priority]
             Tok::Run => self.run_expr(),
 
+            // `c_expr { ... }` embedded-C expression (body captured by the lexer).
+            Tok::CExpr(_) => {
+                let cb = match self.bump() {
+                    Tok::CExpr(cb) => cb,
+                    _ => unreachable!(),
+                };
+                let name = self.next_c_code_name();
+                Ok(Expr::CExpr {
+                    name,
+                    body: cb.body,
+                    prec: cb.prec,
+                })
+            }
+
             // an mtype value used as a constant (classified via the symbol table)
             Tok::Name(name) if self.is_kind(&name, crate::NameKind::Mtype) => {
                 self.bump();

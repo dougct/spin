@@ -287,7 +287,13 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
         }
         // `Expr::Ltl` only appears in a parsed `ltl {}` echo tree; flow never sees it
         // (claims reach flow as re-parsed `never {}` bodies of ordinary statements).
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress | Expr::Ltl(_) => {}
+        // `Expr::CExpr` is opaque raw C — no remote refs inside.
+        Expr::Const(_)
+        | Expr::Mtype(_)
+        | Expr::Timeout
+        | Expr::Nonprogress
+        | Expr::Ltl(_)
+        | Expr::CExpr { .. } => {}
     }
 }
 

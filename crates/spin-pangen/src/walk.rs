@@ -168,10 +168,12 @@ pub fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
         // counting) sees references inside it, matching C's parse-time accounting
         // (the echo render drops the subtree, but the count does not).
         Expr::Ltl(l) => ltl_visit(l, visit),
+        // A c_expr is opaque raw C — no ProMeLa sub-expressions to visit.
         Expr::Const(_)
         | Expr::Mtype(_)
         | Expr::Timeout
         | Expr::Nonprogress
+        | Expr::CExpr { .. }
         | Expr::RemoteLabelNum { .. } => {}
     }
 }

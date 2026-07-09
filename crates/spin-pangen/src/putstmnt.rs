@@ -671,6 +671,15 @@ impl<'a> PutCtx<'a> {
             Expr::RemoteLabel { .. } | Expr::Ltl(_) => {
                 unreachable!("putstmnt: expr kind not yet supported (walker should bail): {e:?}")
             }
+            // c_expr (pangen2.c:3249): `( <body> )` — the raw C wrapped in one paren
+            // (C's `plunk_expr` renders the body verbatim; `terse && nocast` would
+            // backslash-escape `"`, but a settr echo takes the `{name}` comwork form,
+            // not this executable path).
+            Expr::CExpr { body, .. } => {
+                b.push(b'(');
+                b.extend_from_slice(body.as_bytes());
+                b.push(b')');
+            }
         }
     }
 

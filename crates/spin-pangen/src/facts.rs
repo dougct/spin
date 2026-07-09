@@ -619,11 +619,18 @@ impl ModelFacts {
         }
     }
 
-    /// Push the `c_code` statements (local `CODE_FRAG`s) of one process body.
+    /// Push the local `CODE_FRAG`s of one process body: `c_code` statements
+    /// (`Stmt::CCode`) and `c_expr` expressions (`Expr::CExpr`, wherever they appear
+    /// — guards, rhs, if-options, …).
     fn push_body_c_codes(&mut self, seq: &Sequence) {
         let mut found = Vec::new();
         seq_visit_stmts(seq, &mut |s| {
             if let Stmt::CCode { name, body, .. } = s {
+                found.push(mk_c_code(name, body, false, false));
+            }
+        });
+        seq_visit(seq, &mut |e| {
+            if let Expr::CExpr { name, body, .. } = e {
                 found.push(mk_c_code(name, body, false, false));
             }
         });

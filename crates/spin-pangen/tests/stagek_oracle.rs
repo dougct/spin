@@ -756,3 +756,34 @@ fn c_code_stmt_matches_oracle() {
         ],
     );
 }
+
+/// §3.5 embedded C — `c_expr { ... }` expressions (Stage K.5c). A c_expr is a
+/// `'c'` guard whose executable form is `( body )` (C's `plunk_expr`, pangen2.c:
+/// 3249) wrapped by the guard's `if (!(...))`, its settr echo is `({name})`, and
+/// its settr `g` flag comes from `glob_inline`. It appears in `code_lookup[]` but
+/// is not plunked (a proctype-local CODE_FRAG). Bodies here are side-effect-free
+/// (a body with a call/`;`/`=` triggers C's `no_side_effects` gen.txt warning — a
+/// stdout-diagnostic-only divergence, not compared here).
+#[test]
+fn c_expr_matches_oracle() {
+    assert_all(
+        "c_expr",
+        &[
+            // a c_expr guard referencing global state (settr g = 1)
+            (
+                "guard",
+                "byte g;\nactive proctype P() {\n  c_expr { now.g == 0 };\n  g = 1\n}\n",
+            ),
+            // c_expr as each option guard of an if
+            (
+                "ifopt",
+                "byte g;\nactive proctype P() {\n  if\n  :: c_expr { now.g > 0 } -> g = 1\n  :: c_expr { now.g == 0 } -> g = 2\n  fi\n}\n",
+            ),
+            // a c_expr with no global ref (settr g = 0) inside an atomic
+            (
+                "local",
+                "byte g;\nactive proctype P() {\n  atomic { c_expr { 1 }; g = 1 }\n}\n",
+            ),
+        ],
+    );
+}

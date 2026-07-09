@@ -251,6 +251,12 @@ pub fn comwork_styled(
         // bison token number and does NOT recurse into the operand. Reproduce that
         // leak exactly — e.g. `X(…)` inside `!R & X(…)` renders as `337`.
         Expr::Ltl(l) => b.extend_from_slice(spin_ast::leak_token(l).to_string().as_bytes()),
+        // c_expr settr echo: `{name}` (pangen3.c:512-513, `{%s}`).
+        Expr::CExpr { name, .. } => {
+            b.push(b'{');
+            b.extend_from_slice(name.as_bytes());
+            b.push(b'}');
+        }
     }
 }
 

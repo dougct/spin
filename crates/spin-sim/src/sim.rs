@@ -2034,6 +2034,8 @@ pub(crate) fn render_expr(e: &Expr) -> String {
         // bison token number, exactly as C's `comwork` `default:` does
         // (pangen3.c:530-534) — the operand subtree is dropped, not rendered.
         Expr::Ltl(l) => spin_ast::leak_token(l).to_string(),
+        // c_expr renders as its `{name}` echo (comment, pangen3.c:512).
+        Expr::CExpr { name, .. } => format!("{{{name}}}"),
     }
 }
 

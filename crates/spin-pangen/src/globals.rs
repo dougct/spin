@@ -479,6 +479,8 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
             let xu = meta.chan_xu(syms, ctx, &chan.name);
             glob || (xu & (XR | XS | XX)) != (XR | XS)
         }
+        // C_EXPR (pangen2.c:2316): `glob_inline(body)`.
+        Expr::CExpr { body, .. } => glob_inline(body),
         // CONST/mtype -> 0; the undecomposed remote ref/run-of-value are gated out.
         _ => false,
     }
@@ -642,8 +644,15 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
         // A label-number is a compile-time constant (its seqno): reads nothing.
         Expr::RemoteLabelNum { .. } => {}
         // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree, which this
-        // read-set analysis (over proctype bodies) never processes.
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress | Expr::Ltl(_) => {}
+        // read-set analysis (over proctype bodies) never processes. `Expr::CExpr`'s
+        // raw C is opaque to the deadvar read analysis (and `has_code` disables
+        // deadvar anyway, so this arm is never actually reached for a c_expr model).
+        Expr::Const(_)
+        | Expr::Mtype(_)
+        | Expr::Timeout
+        | Expr::Nonprogress
+        | Expr::Ltl(_)
+        | Expr::CExpr { .. } => {}
     }
 }
 

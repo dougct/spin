@@ -449,6 +449,9 @@ fn expr_supported(e: &Expr) -> bool {
         // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree; a proctype body
         // (what this gate walks) never contains one. Gate it out as a safety net.
         Expr::Ltl(_) => false,
+        // c_expr renders `( body )` (§3.5). A precondition (`c_expr [p] { ... }`,
+        // C's `preruse`) is not yet ported — gate it out to a clean bail.
+        Expr::CExpr { prec, .. } => prec.is_none(),
     }
 }
 

@@ -173,6 +173,15 @@ pub enum Expr {
     /// (`spin_pangen::facts`) — still see references inside it, exactly as C's
     /// parse-time accounting does.
     Ltl(Box<crate::Ltl>),
+
+    /// A `c_expr { ... }` embedded-C expression (`spin.y`'s `cexpr`, C's `C_EXPR`
+    /// node). Used as a guard/condition; renders `( body )` (C's `plunk_expr`,
+    /// pangen2.c:3249). `name` is its `c_code<N>` name; `body`/`prec` the raw C.
+    CExpr {
+        name: String,
+        body: String,
+        prec: Option<String>,
+    },
 }
 
 /// A variable reference: a `name`, an optional `[index]`, and an optional

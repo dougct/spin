@@ -24,6 +24,57 @@ const XR: u8 = 1;
 const XS: u8 = 2;
 const XX: u8 = 4;
 
+/// `setxus`/`setonexu` (sym.c:318-355): OR the XR/XS bit into every channel named by
+/// an `xr`/`xs` statement, anywhere in a body — top-level or nested (`atomic`, `if`/`do`
+/// option, `unless`, `for`, label). C fires this wherever the `xr`/`xs` statement parses,
+/// in any process (proctype/init/never/trace), so scan them all recursively.
+fn scan_xu_seq(
+    syms: &SymbolTable,
+    ctx: &str,
+    seq: &Sequence,
+    chan_xu: &mut HashMap<(Option<String>, String), u8>,
+) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Xu { is_send, chans } => {
+                let bit = if *is_send { XS } else { XR };
+                for c in chans {
+                    if let Some(sym) = syms.lookup(Some(ctx), &c.name) {
+                        *chan_xu
+                            .entry((sym.context.clone(), sym.name.clone()))
+                            .or_insert(0) |= bit;
+                    }
+                }
+            }
+            StepKind::Stmt(s) => scan_xu_stmt(syms, ctx, s, chan_xu),
+            StepKind::Decl(_) => {}
+        }
+    }
+}
+
+fn scan_xu_stmt(
+    syms: &SymbolTable,
+    ctx: &str,
+    s: &Stmt,
+    chan_xu: &mut HashMap<(Option<String>, String), u8>,
+) {
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter().for_each(|o| scan_xu_seq(syms, ctx, o, chan_xu))
+        }
+        Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => {
+            scan_xu_seq(syms, ctx, b, chan_xu)
+        }
+        Stmt::For { body, .. } => scan_xu_seq(syms, ctx, body, chan_xu),
+        Stmt::Unless { body, escape } => {
+            scan_xu_stmt(syms, ctx, body, chan_xu);
+            scan_xu_stmt(syms, ctx, escape, chan_xu);
+        }
+        Stmt::Label { body: Some(b), .. } => scan_xu_stmt(syms, ctx, b, chan_xu),
+        _ => {}
+    }
+}
+
 /// Per-model run/proctype facts: the declaration-order proctype list (so
 /// `fproc(name)` is its index), `Npars` (the max formal-parameter count across
 /// all proctypes — what a `run` pads its argument list to), and the set of
@@ -98,20 +149,14 @@ impl ProcMeta {
         // second pass below, after `has_xu` is fixed.)
         let mut chan_xu: HashMap<(Option<String>, String), u8> = HashMap::new();
         for u in &prog.0 {
-            if let Unit::Proc(p) = u {
-                for step in &p.body.0 {
-                    if let StepKind::Xu { is_send, chans } = &step.kind {
-                        let bit = if *is_send { XS } else { XR };
-                        for c in chans {
-                            if let Some(sym) = syms.lookup(Some(&p.name), &c.name) {
-                                *chan_xu
-                                    .entry((sym.context.clone(), sym.name.clone()))
-                                    .or_insert(0) |= bit;
-                            }
-                        }
-                    }
-                }
-            }
+            let (ctx, body) = match u {
+                Unit::Proc(p) => (p.name.as_str(), &p.body),
+                Unit::Init(i) => (":init:", &i.body),
+                Unit::Never(nv) => (nv.name.as_str(), &nv.body),
+                Unit::Trace(t) => (if t.notrace { ":notrace:" } else { ":trace:" }, &t.body),
+                _ => continue,
+            };
+            scan_xu_seq(syms, ctx, body, &mut chan_xu);
         }
         // `has_xu` (sym.c:352) is set ONLY by `xr`/`xs` — compute it now, before the
         // XX pass below, so a claim-only poll does not spuriously turn it on.

@@ -529,3 +529,32 @@ fn else_not_last_matches_oracle() {
         ],
     );
 }
+
+/// `xr`/`xs` exclusive-channel assertions (`setxus`, sym.c:318): set `has_xu`, so every
+/// send emits the `q_S_check` guard and every recv the `q_R_check` guard (`#if
+/// !defined(XUSAFE) && !defined(NOREDUCE)`, pangen2.c:2596/2751), plus the `setq_claim`
+/// dumpclaims block. The assertion is honored in any process (proctype/init) — not just a
+/// proctype top-level. Byte-exact on all six artifacts.
+#[test]
+fn xr_xs_matches_oracle() {
+    assert_all(
+        "xr_xs",
+        &[
+            // xr on a global, asserted + used inside `init` (not a proctype)
+            (
+                "init",
+                "chan c = [2] of { byte };\ninit { xr c; c!1 }\n",
+            ),
+            // xr receive side
+            (
+                "recv",
+                "chan c = [2] of { byte };\nactive proctype P() { xr c; byte y; c?y }\n",
+            ),
+            // xs sender + xr receiver in two proctypes
+            (
+                "sendrecv",
+                "chan c = [2] of { byte };\nactive proctype S() { xs c; c!1 }\nactive proctype R() { xr c; byte y; c?y }\n",
+            ),
+        ],
+    );
+}

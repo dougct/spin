@@ -126,10 +126,14 @@ Everything remaining in §3 is a no-corpus gap, a documented deferral, or
 out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; item 4
 (classify every remaining §3 gap) is the Stage-K sweep — the main open work.**
 
-**Stage-K sweep progress (2026-07-08):** §3.4 `unless` (CLOSED, commit 0770078 +
-d296249 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var
-in `ltl {}` (CLOSED, commit a816c8e). Each byte-exact vs the frozen oracle via
-`tests/stagek_oracle.rs` synthetic probes. NEXT: §3.6 struct-field channels.
+**Stage-K sweep progress:** §3.4 `unless` (CLOSED, commit 0770078 + d296249
+tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
+`ltl {}` (CLOSED, commit a816c8e), §3.8 proctype→proctype remote label ref
+(CLOSED, commit c9b8ea7). Each byte-exact vs the frozen oracle via
+`tests/stagek_oracle.rs` synthetic probes. §3.12 (deadvar mtype) probed — the
+`c!red` send-field case already matches; the divergent trigger (all mtype consts
+truly unread) is narrower than first scoped. NEXT: §3.6 struct-field channels
+(large: full per-instance queue machinery), or §3.9 for/select bounds.
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -376,22 +380,23 @@ into its scalar leaves at parse time.
 - **Exit criterion:** synthetic `run P(structvar)` vs oracle byte-exact; corpus
   addition + floor raise; until then clean bail.
 
-### 3.8 Proctype-to-proctype remote refs + local-var dump side effect — DOCUMENTED DEFERRAL
+### 3.8 Proctype-to-proctype remote refs + local-var dump side effect — CLOSED (2026-07-09, commit c9b8ea7)
 
-A non-claim proctype referencing another proctype's label `Q@L`. C's `rem_lab`
-marks the label symbol in `Q`'s context, so `c_splurge` later dumps
-`local vars proc N (Q):`; Rust prints `/* none */`.
+**DONE.** A non-claim proctype referencing another proctype's label `Q@L`. C's
+`rem_lab` (main.c:1424) sets the referenced label symbol's `type = LABEL` in the
+REFERRING proctype's context (the label name is looked up in P's scope at parse),
+so `c_splurge_any(P)` counts it and `c_locals` emits the `local vars proc N (P):`
+header — even though `c_var` emits nothing for a LABEL. NB the header is on the
+REFERRER (P), not the target (Q). Ported: `c_splurge_any` now also returns true
+when P's *decomposed* body contains a `RemoteLabelNum` (the analog of rem_lab's
+label symbol), scanned via `walk::seq_visit`. `c_splurge` needs no change (LABEL
+→ empty `c_var`). Byte-exact on all six artifacts; 7 probes in
+`tests/stagek_oracle.rs` `remote_label_ref_matches_oracle`. Corpus 78/78.
 
 - **C refs:** `Src/main.c:1419-1431` (`rem_lab`), `Src/flow.c:726-760`
-  (`fix_dest`), `Src/pangen1.c:743-778` (`c_splurge_any`/`c_splurge`).
-- **Rust refs:** `crates/spin-flow/src/build.rs` (`fix_dest`),
-  `crates/spin-pangen/src/pang.rs:1041-1048,1869-1888` (`c_splurge`/`c_splurge_any`).
-- **Status:** deferred after the p123 review — **no corpus model has a
-  proctype-to-proctype remote ref** (all corpus `@`-refs are in never/ltl claims).
-  The `fix_dest` split, cross-proctype and self-ref, is fully ported and
-  byte-exact; only this local-vars-header side effect is unmodeled.
-- **Exit criterion:** synthetic `Q@L` from a live proctype vs oracle; wire the
-  label-context mark so `c_splurge` sees it.
+  (`fix_dest`, already ported), `Src/pangen1.c:743-778` (`c_splurge_any`/`c_splurge`).
+- **Note:** a *mutual* remote ref is invalid input (the second-declared proctype's
+  name is a forward PNAME → C's parser fatals `saw '@'`) — that is §3.10.
 
 ### 3.9 Remote refs in `for`/`select` bounds + bounds decomposition — DOCUMENTED DEFERRAL
 

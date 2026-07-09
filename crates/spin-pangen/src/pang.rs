@@ -1880,7 +1880,33 @@ fn c_splurge_any(syms: &SymbolTable, prog: &Program, p: &ProcEntry) -> bool {
         .syms
         .iter()
         .any(|s| s.context.as_deref() == Some(&p.name) && TYPES.contains(&s.type_code));
-    has_typed || !proc_labels_labtab_order(prog, p).is_empty()
+    has_typed
+        || !proc_labels_labtab_order(prog, p).is_empty()
+        || proc_makes_remote_label_ref(prog, p)
+}
+
+/// Does proctype `p` make a remote-*label* reference `Q[i]@label` (§3.8)? C's
+/// `rem_lab` (main.c:1424) looks the referenced label name up in the *referring*
+/// proctype's scope and sets that symbol's `type = LABEL`, so it becomes a
+/// context-`p` typed symbol that `c_splurge_any` counts — forcing the `local vars
+/// proc N (p):` header even though `c_var` emits nothing for a LABEL (so `c_splurge`
+/// needs no change). Scanned in the *decomposed* body: `remote::decompose` rewrites
+/// `RemoteLabel` into `EQ(RemotePc, RemoteLabelNum)`, and the `RemoteLabelNum` node
+/// carries the label name — the exact analog of `rem_lab`'s symbol `c`. Claims are
+/// excluded by the `Never` early-return above; traces have no `proc_body_ast` match
+/// (so return false), matching C's `E_TRACE`/`N_TRACE` exclusion.
+fn proc_makes_remote_label_ref(prog: &Program, p: &ProcEntry) -> bool {
+    use spin_ast::Expr;
+    let Some(body) = proc_body_ast(prog, p) else {
+        return false;
+    };
+    let mut found = false;
+    crate::walk::seq_visit(body, &mut |e| {
+        if matches!(e, Expr::RemoteLabelNum { .. }) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// `c_splurge` (pangen1.c:762-778): dump proctype `p`'s locals via `c_var`, in

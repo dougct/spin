@@ -206,6 +206,59 @@ fn dstep_unless_interaction_bails() {
     eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
 }
 
+/// §3.8 proctype-to-proctype remote **label** ref `Q[i]@L` from a *live* proctype
+/// (not a claim). C's `rem_lab` (main.c:1424) sets the referenced label symbol's
+/// `type = LABEL` in the *referring* proctype's context, so `c_splurge_any` counts it
+/// and emits the `local vars proc N (P):` header — even though `c_var` prints nothing
+/// for a LABEL. `remote::decompose` already rewrites the ref to `EQ(RemotePc,
+/// RemoteLabelNum)`; the fix is the `c_splurge_any` scan for `RemoteLabelNum` in the
+/// referrer's body. Byte-exact on all six artifacts. (A *mutual* ref is invalid input
+/// — the second-declared proctype's name is a forward PNAME, so C's parser fatals with
+/// `saw '@'`; that is §3.10, not covered here.)
+#[test]
+fn remote_label_ref_matches_oracle() {
+    assert_all(
+        "remote_label_ref",
+        &[
+            // basic: P references Q's label; Q's label is on an assignment
+            (
+                "basic",
+                "active proctype Q() { byte q; L: q = 1; goto L }\nactive proctype P() { do :: (Q[0]@L) -> break od }\n",
+            ),
+            // referrer ALSO has a local var (header + the var dump)
+            (
+                "withvar",
+                "active proctype Q() { L: skip; goto L }\nactive proctype P() { byte x; do :: (Q[0]@L) -> x = 1; break od }\n",
+            ),
+            // array-instance target `Q[1]@L`
+            (
+                "arr",
+                "active [2] proctype Q() { L: skip; goto L }\nactive proctype P() { do :: (Q[1]@L) -> break od }\n",
+            ),
+            // target label sits on a `goto` (exercises `fix_dest`'s skip insertion)
+            (
+                "goto",
+                "active proctype Q() { M: skip; L: goto M }\nactive proctype P() { do :: (Q[0]@L) -> break od }\n",
+            ),
+            // two distinct labels referenced from one proctype (still one header)
+            (
+                "tworefs",
+                "active proctype Q() { A: skip; B: skip; goto A }\nactive proctype P() { do :: (Q[0]@A) -> break :: (Q[0]@B) -> break od }\n",
+            ),
+            // `init` as the referrer (c_splurge_any excludes only claims/traces)
+            (
+                "init",
+                "active proctype Q() { L: skip; goto L }\ninit { do :: (Q[0]@L) -> break od }\n",
+            ),
+            // ref nested in `atomic` (seq_visit recursion into compound bodies)
+            (
+                "nested",
+                "active proctype Q() { L: skip; goto L }\nactive proctype P() { atomic { do :: (Q[0]@L) -> break od } }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.3 remote variable in an `ltl {}` formula — `P[i]:v`. The parse is seeded with
 /// the model's proctype names so `P` classifies as a PNAME (else the `:` is a ternary
 /// else-branch); comwork's `ltl_mode` renders the echo/claim-text form `P[i]:v`

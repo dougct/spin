@@ -130,15 +130,16 @@ out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; it
 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
 `ltl {}` (CLOSED, commit a816c8e), §3.8 proctype→proctype remote label ref
 (CLOSED, commit c9b8ea7), §3.7 run with struct args (CLOSED, commit 0dc704a). Each
-byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes.
+byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.6
+struct-field channels (CLOSED, commit 42080e4 — generator + simulator, per-instance
+`qmake`/`addqueue`, send/recv on `foo.c`; struct-array-with-chan-field still bails).
 **Classified (no code needed):** §3.9 for/select remote bounds — SAFE (`select` bound
 byte-exact, `for` bound bails cleanly); §3.12 deadvar-mtype — NON-ISSUE (c_globals
 skips only `hidden&1`, so both always dump mtype consts); §3.10/§3.11 — invalid
 input / sim error-only deferrals (§3.8's mutual-ref probe demonstrated §3.10: C fatals
-`saw '@'`, Rust lenient). **ONLY REMAINING real features: §3.6 struct-field channels
-(large — full per-instance queue machinery: qmake per field, genaddqueue, q_cond,
-send/recv on `foo.c`) and §3.5 embedded C (largest — c_code/c_expr/c_decl/c_state/
-c_track).** Both currently bail cleanly (empty tables, never wrong bytes).
+`saw '@'`, Rust lenient). **ONLY REMAINING real feature: §3.5 embedded C (largest —
+c_code/c_expr/c_decl/c_state/c_track).** It currently bails cleanly (empty tables,
+never wrong bytes).
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -360,27 +361,41 @@ The parser rejects embedded-C units and statements outright.
 - **Exit criterion:** synthetic `c_code {}` / `c_expr {}` / `c_state` probes vs
   oracle byte-exact; until then keep the clean `Err` bail (never wrong bytes).
 
-### 3.6 Struct-field channels as channels + queue initializers — NO-CORPUS GAP (gated)
+### 3.6 Struct-field channels as channels + queue initializers — CLOSED (2026-07-09, commit 42080e4)
 
-Distinct from struct-*message* expansion (done, §4): using a struct **field** as
-a channel (`foo.c!x` / `foo.c?y`, per-instance queue), and typedef fields
-initialized as channels (`chan c = [N] of {...}` inside a typedef).
+**DONE.** Using a struct **field** as a channel (`foo.c!x` / `foo.c?y`, per-instance
+queue) and typedef fields initialized as channels (`chan c = [N] of {...}` inside a
+typedef). Ported end to end — generator + simulator.
+
+Generator: `spin_sym::Field` now carries the chan field's `= [N] of {…}` init (C's
+`Symbol.ini`); `facts` registers a `ChanFacts` per *instance* chan field at the correct
+`qmake` qid — globals type-grouped (all top-level chans, THEN struct fields, per
+`doglobal` INIV `Types[]` order, pangen1.c:833), locals in pure declaration order
+(`dolocal` INIV, pangen1.c:568). SYNC/ASYNC/Mpars count each typedef chan field ONCE at
+parse (`count_typedef_chans`, instantiation-independent — verified an uninstantiated
+typedef field still bumps ASYNC/Mpars). NQS, the `Q{qid}` structs, `addqueue`, and every
+`qsend`/`qrecv`/… case fall out of the existing queue machinery. `pang::walk_struct` INIV
+emits `foo.c = addqueue(...)` for an initialized field (uninitialized `chan c;` still
+defaults to 0). `pant` drops the send/recv bail (`getNid`/`name` already descend `foo.c`
+to the leaf field's Nid). **Still gated:** a struct *array* whose element type has a chan
+field bails cleanly (per-element Nids/queues via `ini_struct`'s `for i` unported;
+`has_struct_array`, `struct_field_chan_array_bails`).
+
+Simulator: `RefInfo` exposes the leaf's `user_type` + `chan_init` (resolved through the
+full `a.b.c` path); the field channel's queue is created lazily on first access
+(`ensure_chan` reads the field cell's `chan_init`). Also fixed a latent field-arg width
+bug — a recv arg's width came from the *base* symbol's struct type, so `foo.x` was
+mis-expanded into the whole struct's leaves; now the full varref is resolved.
+
+10 generator probes byte-exact on all six artifacts + 4 Stage-J verdict-equivalent
+(compile+run, -O2) + sim matches `spin -n` on the same shapes (`stagek_oracle::
+struct_field_chan_matches_oracle`, `sim_integration::struct_field_channel_send_recv`).
+Corpus 78/78 (gen + sim); no corpus model uses an initialized struct-field channel.
 
 - **C refs:** `Src/structs.c:303-319` (`ini_struct` per-element `Sval`),
   `Src/structs.c:338-343` (fresh per-instance/per-element Nids via `cpnn`),
   `Src/structs.c:413-431` (`walk2_struct` per-element loop for struct chan fields
   in `q_cond`), `Src/pangen1.c:971-985` (queue make).
-- **Rust refs:** `crates/spin-pangen/src/pant.rs:1391-1403` (bail),
-  `crates/spin-pangen/src/pang.rs:1432-1438`. `getNid(foo.c)` already descends to
-  the leaf field's stored nid (settr `tpe` correct); send/recv ON a struct-field
-  channel bails; an initialized chan field in a typedef (`Field` carries no init)
-  emits `=0` instead of a real queue.
-- **Mechanism:** give each struct variable's chan fields fresh per-instance Nids
-  and real queues (per-element for struct arrays), then wire `foo.c!x`/`foo.c?y`
-  send/recv, and honor the field's queue initializer.
-- **Exit criterion:** synthetic `typedef T{chan c=[2]of{byte}}; T foo; foo.c!1`
-  and struct-array-of-chan-field probes vs oracle byte-exact; until then clean
-  bail (currently emits empty tables, not wrong bytes).
 
 ### 3.7 `run` with struct-typed arguments — CLOSED (2026-07-09, commit 0dc704a)
 
@@ -479,9 +494,10 @@ Recorded so a future regression is recognized, not re-derived:
   marker (`Src/guided.c:79`, runs during `-a`); do not "simplify" it away.
 - **Array-element `xr`/`xs`** and **struct-field chan init in `walk_struct`**:
   documented latent — not reached by corpus; guard if extending channel arrays.
-- **Struct array with a chan field / nested struct-array field**: part of the
-  chan-field deferral (§3.6); currently a clean bail in `has_struct_array`
-  (`crates/spin-pangen/src/pant.rs:95`).
+- **Struct array with a chan field / nested struct-array field**: the ONLY part of
+  §3.6 still deferred (scalar struct-field channels are CLOSED) — each element needs
+  its own per-instance Nid + queue (`ini_struct`'s `for i`, structs.c:313); currently
+  a clean bail in `has_struct_array` (`crates/spin-pangen/src/pant.rs`).
 
 ## 4. Verified Closed (knowledge retained)
 

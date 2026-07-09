@@ -591,3 +591,28 @@ fn dstep_channel_guard_matches_oracle() {
         ],
     );
 }
+
+/// `unless` with a BARE-statement normal body (`x=1 unless (x==2)`): `do_unless`
+/// (flow.c:229) numbers a bare normal body INSIDE the reduction, AFTER the (also-bare)
+/// escape — so the escape gets the lower seqno. A BLOCK normal body is numbered at its
+/// source position (before the escape). §3.4's port only covered block normal bodies.
+/// Byte-exact on all six artifacts across bare/block × bare/block.
+#[test]
+fn unless_bare_body_matches_oracle() {
+    assert_all(
+        "unless_bare",
+        &[
+            // bare normal, bare escape (escape numbered first)
+            ("bare_bare", "init { byte x; x=1 unless (x==2) }\n"),
+            // bare normal, block escape
+            (
+                "bare_block",
+                "init { byte x; x=1 unless { x==2 -> x=3 } }\n",
+            ),
+            // block normal, bare escape (normal numbered first — regression guard)
+            ("block_bare", "init { byte x; { x=1 } unless (x==2) }\n"),
+            // block normal, block escape (the §3.4-covered shape)
+            ("block_block", "init { byte x; { x=1 } unless { x==2 } }\n"),
+        ],
+    );
+}

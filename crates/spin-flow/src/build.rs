@@ -893,8 +893,20 @@ impl Builder {
         // flow.c:233), which is the `unless` step's line on entry — capture it before
         // building the operands advances `cur_line` past the escape.
         let (guard_line, guard_file) = (self.cur_line, self.cur_file.clone());
-        let normal = self.build_operand_seq(body);
-        let esc = self.build_operand_seq(escape);
+        // Numbering order (`do_unless`, flow.c:229): a BLOCK normal body (`{…}`/atomic/
+        // d_step) is numbered at its source position (before the escape); a BARE normal
+        // body is numbered *inside* do_unless, AFTER the (also-then-numbered) escape. So:
+        // block normal → normal then escape; bare normal → escape then normal.
+        let normal_is_block = matches!(body, Stmt::Block(..) | Stmt::Atomic(..) | Stmt::DStep(..));
+        let (normal, esc) = if normal_is_block {
+            let normal = self.build_operand_seq(body);
+            let esc = self.build_operand_seq(escape);
+            (normal, esc)
+        } else {
+            let esc = self.build_operand_seq(escape);
+            let normal = self.build_operand_seq(body);
+            (normal, esc)
+        };
         let (after_line, after_file) = (self.cur_line, self.cur_file.clone());
 
         self.cur_line = guard_line;

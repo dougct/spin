@@ -206,6 +206,74 @@ fn dstep_unless_interaction_bails() {
     eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
 }
 
+/// §3.7 `run Q(structvar)` — a struct-typed run argument. C's Expand_Ok (spin.y:830)
+/// expands the struct ACTUAL into its scalar leaves at parse time (`run Q(foo.a,foo.b)`),
+/// exactly like a send arg; the callee's struct FORMAL stays whole in the P-struct
+/// (`struct T x`) but genaddproc assigns `par%d` per leaf (`->x.a=par0; ->x.b=par1;`,
+/// C's `full_name`, pangen1.c:1180) and `Npars` counts leaves. The per-leaf logval /
+/// c_var come from the already-ported `walk_struct` (struct locals). Byte-exact on all
+/// six artifacts. (A struct with an ARRAY field is invalid input — C fatals "hidden
+/// array in parameter"; the walker keeps its clean bail, §3.10.)
+#[test]
+fn run_struct_arg_matches_oracle() {
+    assert_all(
+        "run_struct_arg",
+        &[
+            // basic: one struct param, two scalar leaves
+            (
+                "basic",
+                "typedef T { byte a; short b };\nproctype Q(T x) { assert(x.a == 1) }\ninit { T foo; foo.a = 1; foo.b = 2; run Q(foo) }\n",
+            ),
+            // nested struct param (recurses to x.sub.p / x.sub.q / x.b)
+            (
+                "nested",
+                "typedef I { byte p; bit q };\ntypedef T { I sub; short b };\nproctype Q(T x) { assert(x.b == 2) }\ninit { T foo; foo.sub.p = 1; foo.b = 2; run Q(foo) }\n",
+            ),
+            // two struct params
+            (
+                "multi",
+                "typedef T { byte a; short b };\nproctype Q(T x; T y) { assert(x.a == y.a) }\ninit { T foo; T bar; run Q(foo, bar) }\n",
+            ),
+            // mixed scalar + struct + chan params
+            (
+                "mixed",
+                "typedef T { byte a; short b };\nproctype Q(byte n; T x; chan c) { assert(x.a == n) }\ninit { T foo; chan k = [1] of {byte}; run Q(3, foo, k) }\n",
+            ),
+            // Npars = max expanded count across proctypes (R:1, Q:3)
+            (
+                "npars",
+                "typedef T { byte a; short b; int c };\nproctype R(byte n) { assert(n == 1) }\nproctype Q(T x) { assert(x.a == 1) }\ninit { T foo; run R(1); run Q(foo) }\n",
+            ),
+            // run in an if-guard (structexp recurses into option sequences)
+            (
+                "guard",
+                "typedef T { byte a; short b };\nproctype Q(T x) { assert(x.a == 1) }\ninit { T foo; foo.a=1; if :: run Q(foo) -> skip :: else -> skip fi }\n",
+            ),
+        ],
+    );
+}
+
+/// §3.7 tail: a `run Q(structvar)` where the struct has an ARRAY field is invalid input —
+/// C fatals `hidden array in parameter` (pangen1.c:1183), emitting no artifacts. The
+/// walker must keep its clean bail (empty `pan.t`), never emit wrong bytes. `pan.t` index
+/// in `ARTIFACTS` is 2.
+#[test]
+fn run_struct_array_field_bails() {
+    let src = "typedef T { byte arr[2]; short b };\nproctype Q(T x) { assert(x.b == 0) }\ninit { T foo; run Q(foo) }\n";
+    match run_both("rs_arrfield", src) {
+        Ok((oracle, rust)) => {
+            assert!(oracle[2].is_empty(), "oracle should fatal (no pan.t)");
+            assert!(
+                rust[2].is_empty(),
+                "array-field struct param must bail to empty pan.t, not wrong bytes"
+            );
+        }
+        Err(e) if e == "no oracle" => eprintln!("stagek run_struct_arrfield: SKIPPED (no oracle)"),
+        Err(e) => panic!("rs_arrfield: {e}"),
+    }
+    eprintln!("stagek run_struct_arrfield: bails cleanly");
+}
+
 /// §3.8 proctype-to-proctype remote **label** ref `Q[i]@L` from a *live* proctype
 /// (not a claim). C's `rem_lab` (main.c:1424) sets the referenced label symbol's
 /// `type = LABEL` in the *referring* proctype's context, so `c_splurge_any` counts it

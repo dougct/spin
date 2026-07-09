@@ -88,6 +88,12 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
             }
             *args = out;
         }
+        // `run Q(structvar)` — C's Expand_Ok (spin.y:830) expands a struct ACTUAL into
+        // its scalar leaves at parse time, exactly like a send arg (the callee's struct
+        // FORMAL is kept whole in the P-struct; genaddproc assigns par%d per leaf). A run
+        // can be a bare guard (`Stmt::Expr(Run)`), a captured pid (`Assign(_, Run)`), or
+        // returned; the actual is a top-level `Expr::Run` in those. (§3.7)
+        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => expand_run_args(e, syms, ctx),
         // Recurse into compound statements (a send/recv can be nested anywhere).
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
             opts.iter_mut().for_each(|o| expand_seq(o, syms, ctx))
@@ -102,6 +108,54 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
             body: Some(inner), ..
         } => expand_stmt(inner, syms, ctx),
         _ => {}
+    }
+}
+
+/// Expand a struct-typed `run` ARGUMENT into its scalar leaf-field list, in place —
+/// C's Expand_Ok run-arg path (spin.y:830, `mk_explicit`). Only a top-level `Expr::Run`
+/// is expanded (a `run` yields a pid used as a guard / captured / returned); an
+/// already-explicit scalar leaf is left alone (like send/recv args). Non-`Run` exprs
+/// are untouched — a struct var elsewhere in an expression is not a channel/run arg.
+fn expand_run_args(e: &mut Expr, syms: &SymbolTable, ctx: Option<&str>) {
+    if let Expr::Run { args, .. } = e {
+        let mut out: Vec<Expr> = Vec::with_capacity(args.len());
+        for a in args.drain(..) {
+            match &a {
+                // A struct run arg expands ONLY when the type is FLAT (all-scalar,
+                // recursively): C's genaddproc fatals on an array in a parameter list
+                // (pangen1.c:1172), so a struct with an array field is invalid input —
+                // leaving it unexpanded keeps the walker's `stmt_has_struct_run_arg` bail.
+                Expr::Var(vr)
+                    if struct_name_of(syms, ctx, vr)
+                        .is_some_and(|sn| flat_expandable(syms, &sn)) =>
+                {
+                    let sn = struct_name_of(syms, ctx, vr).unwrap();
+                    for leaf in leaves(syms, vr, &sn) {
+                        out.push(Expr::Var(leaf));
+                    }
+                }
+                _ => out.push(a),
+            }
+        }
+        *args = out;
+    }
+}
+
+/// A struct type is FLAT-expandable iff every field (recursively) is a scalar non-array.
+/// This is the constraint a struct *parameter* must satisfy — C's genaddproc fatals on
+/// an array in a parameter list (pangen1.c:1172), so a `run` actual (and its matching
+/// formal) may only be leaf-expanded when the struct is flat. Stricter than
+/// [`expandable`], which allows a scalar-array field in a send/recv message.
+fn flat_expandable(syms: &SymbolTable, struct_name: &str) -> bool {
+    match syms.struct_def(struct_name) {
+        Some(sd) => sd.fields.iter().all(|f| {
+            !(f.is_array || f.nel > 1)
+                && match &f.user_type {
+                    Some(ut) => flat_expandable(syms, ut),
+                    None => true,
+                }
+        }),
+        None => false,
     }
 }
 

@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use spin_ast::{
-    Expr, ForRange, Init, Proctype, Program, RecvArg, Sequence, StepKind, Stmt, Unit, VarDecl,
-    VarRef, Vis,
+    Expr, ForRange, Init, Proctype, Program, RecvArg, Sequence, StepKind, Stmt, TypeSpec, Unit,
+    VarDecl, VarRef, Vis,
 };
 use spin_flow::{ElNode, FlowGraph};
 use spin_sym::{SymbolTable, BIT, BYTE, INT, MTYPE, SHORT, UNSIGNED};
@@ -55,11 +55,30 @@ pub(crate) struct ProcMeta {
 impl ProcMeta {
     pub(crate) fn build(prog: &Program, g: &FlowGraph, syms: &SymbolTable) -> Self {
         let names = g.procs.iter().map(|p| p.name.clone()).collect();
+        // Npars = the max EXPANDED formal-parameter count over all proctypes: a struct
+        // param counts its scalar leaves (C's Expand_Ok formal expansion, spin.y:135),
+        // a scalar param counts 1. A struct with an array field (`struct_leaf_names` →
+        // None) is invalid input (C fatals); count it as 1 (the model bails). (§3.7)
         let npars = prog
             .0
             .iter()
             .filter_map(|u| match u {
-                Unit::Proc(p) => Some(p.params.iter().map(|d| d.vars.len()).sum::<usize>() as i32),
+                Unit::Proc(p) => Some(
+                    p.params
+                        .iter()
+                        .flat_map(|d| {
+                            let ut = match &d.typ {
+                                TypeSpec::User(t) => Some(t.clone()),
+                                _ => None,
+                            };
+                            d.vars.iter().map(move |v| {
+                                ut.as_deref()
+                                    .and_then(|t| crate::pang::struct_leaf_names(syms, &v.name, t))
+                                    .map_or(1, |l| l.len() as i32)
+                            })
+                        })
+                        .sum::<i32>(),
+                ),
                 _ => None,
             })
             .max()

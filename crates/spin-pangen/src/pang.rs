@@ -254,16 +254,21 @@ fn put_pinit(
         writeln!(b, "\t\tsrc_claim = src_ln{tn};").unwrap();
     }
 
-    // params: assign each formal from par%d, in declaration order.
+    // params: assign each formal from par%d, in declaration order. A struct formal
+    // expands to its scalar leaves (`->x.a = par0; ->x.b = par1;`) — C's Expand_Ok
+    // formal expansion (spin.y:135) rendered via `full_name` (pangen1.c:1180). (§3.7)
     b.extend_from_slice(b"\t\t/* params: */\n");
-    let params = proc_params(prog, p);
-    for (j, pname) in params.iter().enumerate() {
+    let param_leaves = proc_param_leaves(prog, p, syms);
+    for (j, pname) in param_leaves.iter().enumerate() {
         writeln!(b, "\t\t((P{tn} *)pptr(h))->{pname} = par{j};").unwrap();
     }
 
-    // locals: INIV initialisers, then the VAR_RANGES logval block when k > 0.
+    // locals: INIV initialisers, then the VAR_RANGES logval block when k > 0. The INIV
+    // skip is keyed on the BASE param name (a struct param is skipped whole — its leaves
+    // are assigned above; its per-leaf logval comes from dolocal LOGV via walk_struct).
     b.extend_from_slice(b"\t\t/* locals: */\n");
-    let param_set: HashSet<&str> = params.iter().map(|s| s.as_str()).collect();
+    let param_bases = proc_param_bases(prog, p);
+    let param_set: HashSet<&str> = param_bases.iter().map(|s| s.as_str()).collect();
     dolocal_iniv(b, syms, meta, inits, chans, name, tn, &param_set);
     // C's `k` counts every context-scoped symbol declared while parsing the proc
     // (sym.c `lookup` sets `context`): typed locals/params, plus symbols with no
@@ -1626,7 +1631,9 @@ fn collect_run_targets(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
 
 /// The formal-parameter names of a proctype, in declaration order (empty for
 /// `init`/`never`, which take no parameters).
-fn proc_params(prog: &Program, p: &ProcEntry) -> Vec<String> {
+/// The `(name, struct-type)` of each declared formal parameter, in order. `struct-type`
+/// is `Some(typedef)` for a struct-typed param (`TypeSpec::User`), else `None`.
+fn proc_param_decls(prog: &Program, p: &ProcEntry) -> Vec<(String, Option<String>)> {
     if p.kind != ProcKind::Proctype {
         return Vec::new();
     }
@@ -1636,12 +1643,71 @@ fn proc_params(prog: &Program, p: &ProcEntry) -> Vec<String> {
                 return pt
                     .params
                     .iter()
-                    .flat_map(|d| d.vars.iter().map(|v| v.name.clone()))
+                    .flat_map(|d| {
+                        let ut = match &d.typ {
+                            spin_ast::TypeSpec::User(t) => Some(t.clone()),
+                            _ => None,
+                        };
+                        d.vars.iter().map(move |v| (v.name.clone(), ut.clone()))
+                    })
                     .collect();
             }
         }
     }
     Vec::new()
+}
+
+/// Base parameter names (one per declared var) — the set `dolocal` INIV skips: a struct
+/// param is assigned per-leaf in the `/* params: */` block, never initialised (C's
+/// `hidden&16` skip, pangen1.c:576).
+fn proc_param_bases(prog: &Program, p: &ProcEntry) -> Vec<String> {
+    proc_param_decls(prog, p)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// Expanded parameter leaves for the genaddproc `= par%d` assignment loop — a struct
+/// param expands to its scalar leaf fields (C's Expand_Ok formal expansion, spin.y:135,
+/// rendered by `full_name`, pangen1.c:1180); a scalar param stays itself. A struct with
+/// an array field yields `None` from [`struct_leaf_names`] (C fatals on an array param),
+/// so the model has already bailed at the walker — falling back to the base name is
+/// harmless there. (§3.7)
+fn proc_param_leaves(prog: &Program, p: &ProcEntry, syms: &SymbolTable) -> Vec<String> {
+    proc_param_decls(prog, p)
+        .into_iter()
+        .flat_map(
+            |(name, ut)| match ut.and_then(|t| struct_leaf_names(syms, &name, &t)) {
+                Some(leaves) => leaves,
+                None => vec![name],
+            },
+        )
+        .collect()
+}
+
+/// The dotted scalar leaf-field names of a struct-typed variable `base` of type
+/// `struct_type`, in declaration order (`foo` : `T{byte a; short b}` → `["foo.a",
+/// "foo.b"]`; nested structs recurse). `None` if any field (at any nesting) is an
+/// array — C fatals on an array in a parameter list (pangen1.c:1172), so such a struct
+/// cannot be a `run`/formal argument. Shared by [`proc_param_leaves`] and `Npars`.
+pub(crate) fn struct_leaf_names(
+    syms: &SymbolTable,
+    base: &str,
+    struct_type: &str,
+) -> Option<Vec<String>> {
+    let sd = syms.struct_def(struct_type)?;
+    let mut out = Vec::new();
+    for f in &sd.fields {
+        if f.is_array || f.nel > 1 {
+            return None; // array in parameter list — C fatals
+        }
+        let full = format!("{base}.{}", f.name);
+        match &f.user_type {
+            Some(ut) => out.extend(struct_leaf_names(syms, &full, ut)?),
+            None => out.push(full),
+        }
+    }
+    Some(out)
 }
 
 /// `ini = huntele(P->s->frst, ...)->seqno` (put_pinit): the proctype's start

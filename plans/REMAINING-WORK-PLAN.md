@@ -456,17 +456,16 @@ The simulator evaluates `proc[i]@label` via pid lookup, not C's live-slot-order
 - **Status:** valid refs agree (sim 78/78); only the error/diagnostic case
   differs. No corpus.
 
-### 3.12 `deadvar` auto-hide of unread mtype constants (`c_globals`) — NO-CORPUS LATENT
+### 3.12 `deadvar` auto-hide of unread mtype constants (`c_globals`) — NON-ISSUE (classified 2026-07-09)
 
-C's `deadvar` (`Src/sym.c:679`, `hidden&128`) auto-hides an mtype constant that
-is never *read* (only used as a message field), so `c_globals` omits it. Rust's
-`hidden_globals` models this for scalars but excludes mtype constants.
-
-- **Rust refs:** `crates/spin-pangen/src/pang.rs:1026-1031` (documented),
-  `:1839-1848` (`is_mtype_const`).
-- **Status:** corpus is byte-exact today (p319 closed by source-position mtype
-  registration); a model whose mtype constants are ALL unread would over-emit in
-  `c_globals`. Close by extending the deadvar predicate to mtype consts.
+**Not a real gap.** The earlier note assumed C's `c_globals` omits an unread mtype
+constant via the deadvar bit `hidden&128` (sym.c:679). It does NOT: C's `c_globals`
+loop skips only `hidden&1` (pangen1.c:792), `context`, and `owner` — never `&128`. So
+an mtype constant is dumped by `c_globals` UNCONDITIONALLY, and Rust does the same.
+Verified byte-exact via synthetic probes with an mtype const (a) used only as a send
+field, (b) never used at all, (c) used as an rvalue, (d) compared — all match. The
+`&128` auto-hide only affects the state-vector `doglobal`, which already excludes mtype
+consts (`is_global_typed`). No action needed; `pang::c_wrapper` comment updated.
 
 ### 3.13 Atomic goto-escape / array-element xr/xs — LATENT (mostly closed)
 

@@ -1027,13 +1027,13 @@ fn c_wrapper(
 ) {
     b.extend_from_slice(b"void\nc_globals(void)\n{\t/* int i; */\n");
     b.extend_from_slice(b"\tprintf(\"global vars:\\n\");\n");
-    // Dump every non-hidden global (`c_var`, in declaration order). BOUNDED GAP: C
-    // also auto-hides an *unread* mtype constant (`deadvar`, sym.c:679 — hidden&128
-    // is set only for a genuine read, which a bare send/recv message value is not),
-    // so a model whose mtype constants are used only as message fields omits them
-    // here. `hidden_globals` models this for scalars but excludes mtype constants;
-    // extending the read-analysis to them (without regressing the read-const models
-    // ex_5/pathfinder) is deferred, so an all-unread-mtype model over-emits here.
+    // Dump every non-hidden global (`c_var`, in declaration order). NOTE (§3.12,
+    // classified 2026-07-09): C's `c_globals` skips only `hidden&1` (pangen1.c:792),
+    // NOT the deadvar auto-hide bit `hidden&128` (sym.c:679). So an *unread* mtype
+    // constant is NEVER hidden here — C dumps mtype consts unconditionally, and so do
+    // we. Verified via synthetic probes: an mtype const used only as a send field /
+    // rvalue / never at all is dumped identically by both. (The &128 auto-hide only
+    // affects the state vector's `doglobal`, which already excludes mtype consts.)
     for s in syms.syms.iter().filter(|s| is_global(syms, s, hidden)) {
         c_var(b, syms, "now.", s);
     }

@@ -109,7 +109,7 @@ pub fn comwork_styled(
     match e {
         Expr::Const(n) => b.extend_from_slice(n.to_string().as_bytes()),
         Expr::Mtype(name) => render_mtype_const(b, mtypes, name),
-        Expr::Var(v) => put_varref(b, v, style, mtypes),
+        Expr::Var(v) => put_varref(b, v, style, mtypes, ltl),
         Expr::Bin(op, l, r) => {
             b.push(b'(');
             comwork_styled(b, l, style, mtypes, ltl);
@@ -136,7 +136,7 @@ pub fn comwork_styled(
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes, false);
+                comwork_styled(b, i, style, mtypes, ltl);
                 b.push(b']');
             }
             b.push(b'@');
@@ -150,7 +150,7 @@ pub fn comwork_styled(
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes, false);
+                comwork_styled(b, i, style, mtypes, ltl);
                 b.push(b']');
             }
             b.extend_from_slice(b"._p");
@@ -171,22 +171,28 @@ pub fn comwork_styled(
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
                 b.push(b'[');
-                comwork_styled(b, i, style, mtypes, false);
+                comwork_styled(b, i, style, mtypes, ltl);
                 b.push(b']');
             }
             // ltl_mode: `proc[i]:var` (colon, pangen3.c:500-506) so the claim-text
             // re-parse recovers the RemoteVar; else the terse `proc[i].var` (dot).
             b.push(if ltl { b':' } else { b'.' });
             b.extend_from_slice(var.as_bytes());
-            if let Some(vi) = var_index {
-                b.push(b'[');
-                comwork_styled(b, vi, style, mtypes, false);
-                b.push(b']');
+            // C's ltl_mode echo (pangen3.c:496-506) prints ONLY `proc[pid]:var` — it
+            // never renders the target-variable index. The claim is then built from that
+            // (lossy) echo text, so the index is dropped there too. Only the terse /
+            // executable `putremote` form (ltl=false) renders `var[idx]`.
+            if !ltl {
+                if let Some(vi) = var_index {
+                    b.push(b'[');
+                    comwork_styled(b, vi, style, mtypes, ltl);
+                    b.push(b']');
+                }
             }
         }
         Expr::Len(v) => {
             b.extend_from_slice(b"len(");
-            put_varref(b, v, style, mtypes);
+            put_varref(b, v, style, mtypes, ltl);
             b.push(b')');
         }
         Expr::Probe(kind, v) => {
@@ -196,18 +202,18 @@ pub fn comwork_styled(
                 ProbeKind::Empty => b"empty(",
                 ProbeKind::Nempty => b"nempty(",
             });
-            put_varref(b, v, style, mtypes);
+            put_varref(b, v, style, mtypes, ltl);
             b.push(b')');
         }
         // Channel poll `ch?[args]` / `ch??[args]` (pangen3.c:387-394).
         Expr::Recv { chan, args, random } => {
-            put_varref(b, chan, style, mtypes);
+            put_varref(b, chan, style, mtypes, ltl);
             b.extend_from_slice(if *random { b"??[" } else { b"?[" });
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
                     b.push(b',');
                 }
-                rarg(b, a, style, mtypes);
+                rarg(b, a, style, mtypes, ltl);
             }
             b.push(b']');
         }
@@ -231,7 +237,7 @@ pub fn comwork_styled(
                 if i > 0 {
                     b.push(b',');
                 }
-                comwork_styled(b, a, style, mtypes, false);
+                comwork_styled(b, a, style, mtypes, ltl);
             }
             b.push(b')');
         }
@@ -264,8 +270,14 @@ fn wrap(
 /// `putname` in terse mode (pangen2.c:3331): `name[index].field`, with the bare
 /// name rendered by `style` (plain for the settr/ltl echo, `withprocname` for
 /// logval labels). Exposed for `logval_name`, which styles the whole ref.
-pub(crate) fn put_varref(b: &mut Vec<u8>, v: &VarRef, style: &dyn NameStyle, mtypes: &MtypeTable) {
-    put_varref_pos(b, v, style, false, mtypes);
+pub(crate) fn put_varref(
+    b: &mut Vec<u8>,
+    v: &VarRef,
+    style: &dyn NameStyle,
+    mtypes: &MtypeTable,
+    ltl: bool,
+) {
+    put_varref_pos(b, v, style, false, mtypes, ltl);
 }
 
 /// `put_varref` with the C `pre` position threaded: `field_pos` is set on the
@@ -278,6 +290,7 @@ fn put_varref_pos(
     style: &dyn NameStyle,
     field_pos: bool,
     mtypes: &MtypeTable,
+    ltl: bool,
 ) {
     if field_pos {
         style.put_field(b, &v.name);
@@ -286,24 +299,24 @@ fn put_varref_pos(
     }
     if let Some(i) = &v.index {
         b.push(b'[');
-        comwork_styled(b, i, style, mtypes, false);
+        comwork_styled(b, i, style, mtypes, ltl);
         b.push(b']');
     }
     if let Some(f) = &v.field {
         b.push(b'.');
-        put_varref_pos(b, f, style, true, mtypes);
+        put_varref_pos(b, f, style, true, mtypes, ltl);
     }
 }
 
-fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle, mtypes: &MtypeTable) {
+fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle, mtypes: &MtypeTable, ltl: bool) {
     match a {
-        RecvArg::Var(v) => put_varref(b, v, style, mtypes),
-        RecvArg::Eval(e) => wrap(b, b"eval(", e, style, mtypes, false),
+        RecvArg::Var(v) => put_varref(b, v, style, mtypes, ltl),
+        RecvArg::Eval(e) => wrap(b, b"eval(", e, style, mtypes, ltl),
         // A const-match arg renders its constant *bare* — a number for
         // `Const(Const)`, an mtype const via the global list for `Const(Mtype)`. This
         // reproduces C's `symbolic` (mtype → global-list name) / `comwork(CONST)`
         // (number) split (pangen3.c:381), without the `eval(...)` wrapper `Eval` gets.
-        RecvArg::Const(e) => comwork_styled(b, e, style, mtypes, false),
+        RecvArg::Const(e) => comwork_styled(b, e, style, mtypes, ltl),
     }
 }
 

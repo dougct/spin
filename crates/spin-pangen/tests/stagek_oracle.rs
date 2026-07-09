@@ -274,6 +274,17 @@ fn remote_var_in_ltl_matches_oracle() {
             ("arr", "active [2] proctype P() { byte x; L: x=1; goto L }\nltl r { [] (P[1]:x == 0) }\n"),
             ("implies", "byte g;\nactive proctype P() { byte x; L: x=1; goto L }\nltl m { [] ((P[0]:x == 1) -> (g == 0)) }\n"),
             ("two", "active proctype P() { byte x; L: x=1; goto L }\nactive proctype Q() { byte y; M: y=1; goto M }\nltl t { [] (P[0]:x == Q[0]:y) }\n"),
+            // A remote var nested in the pid INDEX of another remote var. C's global
+            // `ltl_mode` (pangen3.c:497) renders every remote var in the formula with the
+            // `:` form — so the nested `P[0]:i` in the index must ALSO be colon, or its
+            // claim-text re-parse produces the wrong AST.
+            ("nest_pid", "active [3] proctype P() { byte v; byte i; L: v=1; goto L }\nltl np { [] (P[P[0]:i]:v == 0) }\n"),
+            // A remote var as a plain array index (through `put_varref`'s index path).
+            ("nest_arr", "byte arr[3];\nactive proctype P() { byte i; L: i=1; goto L }\nltl na { [] (arr[P[0]:i] == 0) }\n"),
+            // A target-variable index on the remote var (`P[0]:v[j]`). C's ltl_mode echo
+            // (pangen3.c:504-506) prints ONLY `P[0]:v` — it drops the target index — and
+            // the claim is built from that lossy echo, so it is dropped there too.
+            ("nest_vidx", "active proctype P() { byte v[3]; byte i; L: i=1; goto L }\nltl nv { [] (P[0]:v[P[0]:i] == 0) }\n"),
         ],
     );
 }

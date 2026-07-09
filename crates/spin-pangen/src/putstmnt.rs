@@ -1558,6 +1558,9 @@ impl<'a> PutCtx<'a> {
                 ctx: self.ctx,
             },
             &self.syms.mtypes,
+            // Executable/logval path — never the ltl echo, so terse dot form (ltl_mode=0
+            // by pangen time).
+            false,
         );
     }
 

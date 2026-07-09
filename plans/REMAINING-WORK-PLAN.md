@@ -513,6 +513,39 @@ normal global. Invalid: `hidden chan c` (C fatals "cannot hide channels"). Verif
 divergence on `hidden byte g` and `hidden T foo` probes (pan.c/pan.h differ). No corpus
 model declares a `hidden` variable. Clean scope-out until a probe/floor is added.
 
+### 3.15 Nested-block SCALAR decl inline-init — NO-CORPUS GAP (found 2026-07-09)
+
+A SCALAR variable declared inside a nested block (`atomic { byte z; … }`, `d_step { byte
+y; … }`, `{ byte w; … }`) has `init_ok == 0` (spin.y:484 — not at the proctype's top
+level), so C runs its initializer INLINE as a body statement (an extra flow element/state)
+instead of at process startup. Rust's flow builds declarations as no-ops (init at startup),
+so a nested-block scalar decl yields a lower state count (`_nstates`/maxseq diverge). The
+block-scope NAMING (§3.6-review, `disambiguate`) is done — the leaf name `_1_1_z` is
+byte-exact — but the inline-init flow element is unported. A nested-block CHANNEL decl is
+unaffected (chan init stays at startup via `addqueue`; §3.6-review closed those, byte-exact
++ Stage J). Verified diverging on `atomic { byte z; z=1 }` / `d_step { byte y; c?y }`
+probes. No corpus model declares a scalar inside a nested block. C refs: spin.y:484
+(`init_ok`), `Src/flow.c` decl handling. Rust refs: `crates/spin-flow/src/build.rs` (decls
+are no-ops), `crates/spin-pangen/src/pang.rs` (`Symbol.no_init`/put_pinit).
+
+### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
+
+Two small pre-existing gaps surfaced while probing block scoping:
+- **Sibling blocks** (`{ … } { … }` with no separator) — the Rust parser rejects the
+  second `{` (`expected '}'`); C accepts a sequence of blocks. Parser gap.
+- **Deeply-nested empty blocks** (`{ { chan c=…; c!3 } }`) — the block-scope name is
+  byte-exact but the flow mis-links the inner statement to `-end-` (a degenerate `-end-`
+  settr). A nested-block flow-linking gap for 2+ empty enclosing blocks.
+Both invalid/rare; no corpus model hits them.
+
+### 3.17 Sim diagnostics for nested/exotic channel decls — DOCUMENTED DEFERRAL (2026-07-09)
+
+The `spin -n` simulator emits a non-fatal warning `place initialized chan decl of 'c' at
+start of proctype` for an initialized chan declared inside a nested block (`atomic { chan
+c = [N] of {…} }`). The generator (`spin -a`) accepts it and is byte-exact + Stage-J
+verdict-equivalent; only the sim's warning line differs (like §3.11, a sim-diagnostic-only
+divergence). No corpus model declares a nested initialized chan.
+
 ## 4. Verified Closed (knowledge retained)
 
 Features once open, now byte-exact and floor-ratcheted. Kept so a regression is

@@ -14,10 +14,17 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn root() -> String {
     format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
 }
+
+/// Process-wide unique sequence for temp-dir names. `cargo test` runs the tests in one
+/// binary on parallel THREADS (same pid), and probe names (`"basic"`, `"nested"`) are
+/// reused across features, so keying the scratch dir on `pid + name` alone races: two
+/// tests clobber each other's model / oracle output. A per-call counter makes it unique.
+static RUN_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const ARTIFACTS: [&str; 6] = ["pan.c", "pan.h", "pan.t", "pan.m", "pan.b", "pan.p"];
 
@@ -33,7 +40,9 @@ fn run_both(name: &str, src: &str) -> Result<(Artifacts, Artifacts), String> {
     if !Path::new(&oracle).exists() {
         return Err("no oracle".into());
     }
-    let tmp = std::env::temp_dir().join(format!("spinrs-stagek-{}-{name}", std::process::id()));
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp =
+        std::env::temp_dir().join(format!("spinrs-stagek-{}-{seq}-{name}", std::process::id()));
     let odir = tmp.join("oracle");
     std::fs::create_dir_all(&odir).map_err(|e| e.to_string())?;
     let model = tmp.join(format!("{name}.pml"));

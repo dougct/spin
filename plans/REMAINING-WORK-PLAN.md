@@ -130,13 +130,15 @@ out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; it
 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
 `ltl {}` (CLOSED, commit a816c8e), §3.8 proctype→proctype remote label ref
 (CLOSED, commit c9b8ea7), §3.7 run with struct args (CLOSED, commit 0dc704a). Each
-byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.9
-(for/select remote bounds) CLASSIFIED SAFE — `select` bound is byte-exact, `for` bound
-bails cleanly; not closed (absurd input; the fix touches shared decompose/flow). §3.12
-(deadvar mtype) probed — the `c!red` send-field case already matches; the divergent
-trigger (all mtype consts truly unread) is narrower than first scoped. REMAINING real
-features: §3.6 struct-field channels (large: full per-instance queue machinery), §3.5
-embedded C (largest). §3.10/§3.11 = invalid input (classify).
+byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes.
+**Classified (no code needed):** §3.9 for/select remote bounds — SAFE (`select` bound
+byte-exact, `for` bound bails cleanly); §3.12 deadvar-mtype — NON-ISSUE (c_globals
+skips only `hidden&1`, so both always dump mtype consts); §3.10/§3.11 — invalid
+input / sim error-only deferrals (§3.8's mutual-ref probe demonstrated §3.10: C fatals
+`saw '@'`, Rust lenient). **ONLY REMAINING real features: §3.6 struct-field channels
+(large — full per-instance queue machinery: qmake per field, genaddqueue, q_cond,
+send/recv on `foo.c`) and §3.5 embedded C (largest — c_code/c_expr/c_decl/c_state/
+c_track).** Both currently bail cleanly (empty tables, never wrong bytes).
 
 ## 3. The Heart: Exhaustive Gap Inventory
 

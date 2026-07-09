@@ -317,11 +317,13 @@ fn add_decl(out: &mut Vec<Symbol>, context: Option<&str>, d: &Decl) {
 
 /// Collect declarations nested anywhere in a `Sequence` as locals of `context`,
 /// recursing through control-flow statements. C registers a proctype's locals
-/// regardless of block nesting; **block-level shadowing via `bscp`
-/// (`sym.c:84-145`) is a known unsupported subset** — two same-named locals in
-/// disjoint blocks flatten to one context and resolve to the first by declaration
-/// order. No corpus model needs the distinction (B5; pinned by the
-/// `block_scope_is_flattened_documented` test).
+/// regardless of block nesting; block-level shadowing (`disambiguate`/`bscp`,
+/// `sym.c:50-145`) is now handled UPSTREAM in the parser, which renames a
+/// nested-block declaration to its `_seq_..._name` mangled form (and resolves
+/// in-scope references to it) BEFORE this symbol table is built — so by the time we
+/// see them, two same-named locals in disjoint blocks already carry distinct names.
+/// This collector therefore just registers whatever (already-disambiguated) names
+/// the AST carries.
 fn collect_locals(out: &mut Vec<Symbol>, context: &str, seq: &Sequence) {
     for step in &seq.0 {
         match &step.kind {
@@ -736,12 +738,12 @@ mod tests {
     }
 
     #[test]
-    fn block_scope_is_flattened_documented() {
-        // KNOWN LIMITATION (B5): block scopes flatten to one proctype context, so
-        // two same-named locals in disjoint `if` options collapse to the first by
-        // declaration order. C disambiguates via `bscp` (`sym.c:84-145`); we don't
-        // model it (unexercised by the corpus). This pins current behavior so a
-        // future scope engine has a red anchor.
+    fn if_option_locals_share_proctype_scope() {
+        // `if`/`do` options have NO `{}`, so their local decls sit at the proctype's
+        // own scope (no `bscp` prefix) and two same-named option locals collapse to one
+        // context — this matches C (only `{}`/atomic/d_step open a new block scope, which
+        // the parser now disambiguates via `disambiguate`/`bscp`, sym.c:50-145). Pins the
+        // if-option behavior.
         let t = table_for(
             "proctype P() {\n  if\n  :: byte v = 1; v > 0 -> skip\n  :: byte v = 2; v > 0 -> skip\n  fi\n}\ninit { skip }\n",
         );

@@ -616,3 +616,29 @@ fn unless_bare_body_matches_oracle() {
         ],
     );
 }
+
+/// Block-scope variable naming (`disambiguate`, sym.c:50): a variable declared inside a
+/// NESTED block (`{}`/atomic/d_step within a proctype body) is renamed `_seq0_seq1_…_name`
+/// (its `CurScope`), and in-scope references resolve to the mangled name; a top-level
+/// local / global is unchanged. Covered here for CHANNEL declarations (whose queue init
+/// stays at process startup, so no inline-init element is needed). Byte-exact on all six.
+#[test]
+fn block_scope_chan_decl_matches_oracle() {
+    assert_all(
+        "block_scope_chan",
+        &[
+            // chan declared + used inside an atomic block
+            (
+                "atomic",
+                "init { atomic { chan c = [2] of { byte }; c!1 } }\n",
+            ),
+            // chan declared + used inside a plain `{}` block
+            ("block", "init { { chan c = [2] of { byte }; c!7 } }\n"),
+            // chan in an atomic inside a proctype (mangled name in a P-struct)
+            (
+                "proc",
+                "active proctype P() { atomic { chan c = [1] of { byte }; c!9 } }\n",
+            ),
+        ],
+    );
+}

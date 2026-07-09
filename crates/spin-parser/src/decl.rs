@@ -106,7 +106,11 @@ impl Parser {
 
     /// `vardcl : NAME | NAME ':' CONST | NAME '[' const_expr ']'`.
     fn vardcl(&mut self) -> Result<VarDecl, String> {
-        let name = self.name()?;
+        // A declaration in a nested block is renamed `<cur_scope><name>` (`disambiguate`,
+        // sym.c:50); a top-level local / global keeps its name. Records the mapping so
+        // in-scope references resolve (`resolve_scoped`).
+        let raw = self.name()?;
+        let name = self.declare_scoped(raw);
         let mut width = None;
         let mut array = None;
         match self.peek() {

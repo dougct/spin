@@ -115,6 +115,14 @@ struct Parser {
     /// [`Parser::cur_scope`] to name for-in-channel temps.
     scope_seq: Vec<i32>,
     scope_level: usize,
+    /// Block-scope symbol frames for `disambiguate` (sym.c:50): one map per open `{`
+    /// (pushed/popped in [`Parser::bump`]), recording each nested-block declaration's
+    /// original→mangled (`_seq_..._name`) name so later references in the same or an
+    /// inner scope resolve to the mangled name. Only NESTED declarations (at
+    /// `scope_level` above 1) are recorded; top-level proctype locals and globals stay
+    /// unmangled, so a reference to them falls through unchanged. Empty unless a model
+    /// declares a variable inside a `{}`/atomic/d_step block (no corpus model does).
+    scope_frames: Vec<std::collections::HashMap<String, String>>,
 }
 
 impl Parser {
@@ -141,7 +149,37 @@ impl Parser {
             nn_line: 0,
             scope_seq: Vec::new(),
             scope_level: 0,
+            scope_frames: Vec::new(),
         }
+    }
+
+    /// `disambiguate` (sym.c:60-81) at declaration time: a variable declared in a NESTED
+    /// block (scope_level > 1 — inside a `{}`/atomic/d_step within a proctype body, whose
+    /// own top-level is level 1) is renamed `<cur_scope><name>` (`_seq0_seq1_..._name`).
+    /// The original→mangled mapping is recorded in the innermost scope frame so later
+    /// references resolve ([`Parser::resolve_scoped`]). A top-level local (level 1) or a
+    /// global (level 0) is returned unchanged and not recorded.
+    fn declare_scoped(&mut self, name: String) -> String {
+        if self.scope_level <= 1 {
+            return name;
+        }
+        let mangled = format!("{}{name}", self.cur_scope());
+        if let Some(frame) = self.scope_frames.last_mut() {
+            frame.insert(name, mangled.clone());
+        }
+        mangled
+    }
+
+    /// Resolve a reference's base name against the open block-scope frames (innermost
+    /// first): a name declared in an enclosing nested block resolves to its mangled name;
+    /// anything else (global, top-level local, field) is returned unchanged.
+    fn resolve_scoped(&self, name: &str) -> String {
+        for frame in self.scope_frames.iter().rev() {
+            if let Some(m) = frame.get(name) {
+                return m.clone();
+            }
+        }
+        name.to_string()
     }
 
     /// C's `set_cur_scope` (spinlex.c:1319): `_` followed by `scope_seq[i]_` for each
@@ -247,8 +285,12 @@ impl Parser {
                 }
                 self.scope_seq[self.scope_level] += 1;
                 self.scope_level += 1;
+                self.scope_frames.push(std::collections::HashMap::new());
             }
-            Tok::Char('}') => self.scope_level = self.scope_level.saturating_sub(1),
+            Tok::Char('}') => {
+                self.scope_level = self.scope_level.saturating_sub(1);
+                self.scope_frames.pop();
+            }
             _ => {}
         }
         self.last = t.clone();

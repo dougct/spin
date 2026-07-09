@@ -443,8 +443,18 @@ impl Parser {
     }
 
     /// `cmpnd : pfld sfld` — a name, an optional `[index]`, and an optional
-    /// `.field` subreference (recursively another `cmpnd`).
+    /// `.field` subreference. The BASE name is resolved against the open block-scope
+    /// frames (`resolve_scoped`, sym.c:84) so a reference to a nested-block variable
+    /// picks up its mangled name; `.field` names are struct members, never scope-mangled.
     pub(crate) fn cmpnd(&mut self) -> Result<VarRef, String> {
+        let mut vr = self.cmpnd_raw()?;
+        vr.name = self.resolve_scoped(&vr.name);
+        Ok(vr)
+    }
+
+    /// The raw varref parse without block-scope resolution — used for the `.field`
+    /// recursion (a field name is a struct member, not a scoped variable).
+    fn cmpnd_raw(&mut self) -> Result<VarRef, String> {
         let name = match self.bump() {
             Tok::Name(s) => s,
             other => return Err(format!("expected a name, found {other:?}")),
@@ -459,7 +469,7 @@ impl Parser {
         };
         let field = if *self.peek() == Tok::Char('.') {
             self.bump();
-            Some(Box::new(self.cmpnd()?))
+            Some(Box::new(self.cmpnd_raw()?))
         } else {
             None
         };

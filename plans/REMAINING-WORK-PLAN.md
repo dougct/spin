@@ -499,6 +499,20 @@ Recorded so a future regression is recognized, not re-derived:
   its own per-instance Nid + queue (`ini_struct`'s `for i`, structs.c:313); currently
   a clean bail in `has_struct_array` (`crates/spin-pangen/src/pant.rs`).
 
+### 3.14 `hidden` variable emission — NO-CORPUS GAP (found during §3.6 probing, 2026-07-09)
+
+A `hidden` variable (`hidden byte g;` / `hidden T foo;`) diverges — this is a general
+`hidden`-var gap, NOT specific to struct-field channels (surfaced while probing a
+`hidden T foo` with a chan field). C (pangen1.c `dohidden`/`do_var`, pangen2.c:949): a
+`hidden&1` global (a) emits `#define HAS_HIDDEN 1` + the BFS `#error` guard, (b) is NOT
+in the state vector, so its init/access uses the bare name (`foo.c = …`) not `now.foo.c`,
+(c) is skipped by `logval` and (d) dumped differently by `c_globals`. Rust emits
+`HAS_HIDDEN` correctly for the state-vector auto-hide (`dohidden`, §4) but a
+`hidden`-*keyword* global still gets the `now.` prefix / logval / c_globals dump of a
+normal global. Invalid: `hidden chan c` (C fatals "cannot hide channels"). Verified
+divergence on `hidden byte g` and `hidden T foo` probes (pan.c/pan.h differ). No corpus
+model declares a `hidden` variable. Clean scope-out until a probe/floor is added.
+
 ## 4. Verified Closed (knowledge retained)
 
 Features once open, now byte-exact and floor-ratcheted. Kept so a regression is

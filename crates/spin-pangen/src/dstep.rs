@@ -122,10 +122,13 @@ impl<'a> Dstep<'a> {
 
         // Guard prefix — the first element decides how the d_step can block
         // (dstep.c:213-276). The corpus d_step (life) starts with a `'c'` guard.
+        // `boq == -1 && ` / `(boq != -1) || ` are omitted inside a claim (dstep.c:249/257).
+        let boq_and = if ctx.is_claim { "" } else { "boq == -1 && " };
         match &self.g.el(frst).node {
             ElNode::Stmt(spin_ast::Stmt::Expr(e)) => {
                 // case 'c': `if (!(boq == -1 && <cond>)) continue;`
-                tm.extend_from_slice(b"if (!(boq == -1 && ");
+                tm.extend_from_slice(b"if (!(");
+                tm.extend_from_slice(boq_and.as_bytes());
                 ctx.expr(tm, e);
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
@@ -140,8 +143,31 @@ impl<'a> Dstep<'a> {
                 }
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
-            // Other first-statement kinds (recv/send/else/…) land with later models;
-            // life only needs the `'c'` path.
+            ElNode::Stmt(spin_ast::Stmt::Send { chan, .. }) => {
+                // case 's': `if ((boq != -1) || !(!q_full(ch))) continue;` (dstep.c:246).
+                tm.extend_from_slice(b"if (");
+                if !ctx.is_claim {
+                    tm.extend_from_slice(b"(boq != -1) || ");
+                }
+                tm.extend_from_slice(b"!(");
+                ctx.send_guard_test(tm, chan);
+                tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+            }
+            ElNode::Stmt(spin_ast::Stmt::Recv {
+                chan, args, random, ..
+            }) => {
+                // case 'r': `if (!(<recv test>)) continue;` (dstep.c:241). The recv
+                // executability test is the recv-statement TestOnly form (`((q_len(ch))…)`).
+                tm.extend_from_slice(b"if (!(");
+                ctx.recv_guard_test(tm, chan, args, *random);
+                tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+            }
+            ElNode::Stmt(spin_ast::Stmt::Else) => {
+                // case ELSE: `if (boq != -1 || (trpt->o_pm&1)) continue;` (dstep.c:262) +
+                // the `ELSE_IN_GUARD` pan.h define (emitted by panh on this condition).
+                tm.extend_from_slice(b"if (boq != -1 || (trpt->o_pm&1))\n\t\t\tcontinue;");
+            }
+            // Other first-statement kinds land with later models.
             _ => {}
         }
 

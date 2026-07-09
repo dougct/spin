@@ -558,3 +558,36 @@ fn xr_xs_matches_oracle() {
         ],
     );
 }
+
+/// A `d_step` whose first statement is a channel op needs its executability guard
+/// hoisted to the d_step entry (`putcode`, dstep.c:205): send → `if ((boq != -1) ||
+/// !(!q_full(ch))) continue;` (dstep.c:246), recv → `if (!(((q_len(ch))…))) continue;`
+/// (the recv-statement TestOnly form, pangen2.c:2694). Byte-exact on all six artifacts.
+#[test]
+fn dstep_channel_guard_matches_oracle() {
+    assert_all(
+        "dstep_chan",
+        &[
+            // send first
+            (
+                "send",
+                "chan c = [2] of { byte };\ninit { d_step { c!1; c!2 } }\n",
+            ),
+            // send-only d_step in a proctype
+            (
+                "send1",
+                "chan c = [1] of { byte };\nactive proctype P() { d_step { c!1 } }\n",
+            ),
+            // recv first (global store var)
+            (
+                "recv",
+                "chan c = [2] of { byte };\nbyte y;\ninit { c!1; d_step { c?y; y++ } }\n",
+            ),
+            // recv with an eval-match arg
+            (
+                "evalrecv",
+                "chan c = [2] of { byte };\nbyte y;\ninit { c!5; d_step { c?eval(y); y++ } }\n",
+            ),
+        ],
+    );
+}

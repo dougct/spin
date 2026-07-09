@@ -85,6 +85,9 @@ pub(crate) struct PutCtx<'a> {
     /// (`if ((II == -EVENT_TRACE && _tp != 'r') || _qid+1 != … ) continue`,
     /// pangen2.c:2568/2672) and append to `in_s_scope`/`in_r_scope`.
     pub(crate) is_event: bool,
+    /// `pid_is_claim(Pid_nr)` — this proctype is a never/ltl claim. A d_step inside a
+    /// claim omits the `boq` rendezvous gate in its first-statement guard (dstep.c:249/257).
+    pub(crate) is_claim: bool,
     /// The rendered channel refs (`now.q[0]`) of the event monitor's RECVs, in walk
     /// order — the walker appends each as ` || (x_y3_ == <ref>)` to the pan.c
     /// `in_r_scope` macro after the trace proc's transition walk (pangen2.c:2690).
@@ -243,6 +246,7 @@ impl<'a> PutCtx<'a> {
             is_guard: false,
             nextlab: vec![String::from("continue")],
             is_event: false,
+            is_claim: false,
             in_r_clauses: Vec::new(),
         }
     }
@@ -251,6 +255,73 @@ impl<'a> PutCtx<'a> {
     pub(crate) fn with_event(mut self, is_event: bool) -> Self {
         self.is_event = is_event;
         self
+    }
+
+    /// Mark this context as a never/ltl claim (`pid_is_claim`), for the d_step boq gate.
+    pub(crate) fn with_claim(mut self, is_claim: bool) -> Self {
+        self.is_claim = is_claim;
+        self
+    }
+
+    /// The channel-send executability test used by a d_step first-statement guard
+    /// (`putstmnt` under `TestOnly`, pangen2.c:2589): `!q_full(ch)` (or `1` under `-m`
+    /// message-loss, never set by default `spin -a`).
+    pub(crate) fn send_guard_test(&mut self, b: &mut Vec<u8>, chan: &VarRef) {
+        self.name(b, "!q_full(", chan, ")");
+    }
+
+    /// The channel-receive executability test used by a d_step first-statement guard
+    /// (`putstmnt` recv under `TestOnly`, pangen2.c:2694-2748): `((q_len(ch))` + a
+    /// `&& (<const> == qrecv(ch,0,i,0))` clause per const/eval arg (normal recv), or a
+    /// `&& Q_has(ch,…)` clause (random recv), all wrapped `(…)`. A rendezvous (`u_sync`)
+    /// channel adds the `boq`/`q_zero` alternation.
+    pub(crate) fn recv_guard_test(
+        &mut self,
+        b: &mut Vec<u8>,
+        chan: &VarRef,
+        args: &[RecvArg],
+        random: bool,
+    ) {
+        b.extend_from_slice(b"((");
+        if self.u_sync > 0 {
+            self.name(b, "(boq == -1 && ", chan, "");
+        }
+        self.name(b, "q_len(", chan, ")");
+        if self.u_sync > 0 {
+            self.name(b, ") || (boq == ", chan, " && ");
+            self.name(b, "q_zero(", chan, "))");
+        }
+        b.push(b')');
+        if !random {
+            // val==0: `&& (<const/eval> == qrecv(ch, 0, i, 0))` per const/eval arg.
+            for (i, a) in args.iter().enumerate() {
+                let e = match a {
+                    RecvArg::Const(e) | RecvArg::Eval(e) => e,
+                    RecvArg::Var(_) => continue,
+                };
+                b.extend_from_slice(b"\n\t\t&& (");
+                self.expr(b, e);
+                self.name(b, " == qrecv(", chan, "");
+                write!(b, ", 0, {i}, 0))").unwrap();
+            }
+        } else {
+            // random recv: `&& Q_has(ch, <is_const,val> pairs padded to Mpars)`.
+            self.name(b, "\n\t\t&& Q_has(", chan, "");
+            for a in args {
+                match a {
+                    RecvArg::Const(e) | RecvArg::Eval(e) => {
+                        b.extend_from_slice(b", 1, ");
+                        self.expr(b, e);
+                    }
+                    RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
+                }
+            }
+            for _ in (args.len() as i32)..self.mpars {
+                b.extend_from_slice(b", 0, 0");
+            }
+            b.push(b')');
+        }
+        b.push(b')');
     }
 
     /// `Bailout` (pangen2.c:2353): what a blocking statement does when its guard is

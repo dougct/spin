@@ -608,6 +608,17 @@ fn dstep_channel_guard_matches_oracle() {
                 "rv_poll",
                 "chan c = [0] of { byte };\nbyte y;\ninit { d_step { c?<y>; y++ } }\n",
             ),
+            // d_step starting with a guarded `if` — `CollectGuards` ORs the option guards
+            // (`if (!((boq==-1 && g==2) || (boq==-1 /* else */)))`, dstep.c:147)
+            (
+                "if_guard",
+                "byte g;\ninit { g = 1; d_step { if :: g == 2 -> skip :: else -> g = 3 fi } }\n",
+            ),
+            // ...with a channel-recv option in the guarded if (recv guard in CollectGuards)
+            (
+                "if_chan",
+                "chan c = [1] of { byte };\nbyte g;\ninit { c!1; d_step { if :: g == 2 -> skip :: c?g -> skip :: else -> g=3 fi } }\n",
+            ),
         ],
     );
 }

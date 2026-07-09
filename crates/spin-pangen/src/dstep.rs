@@ -27,7 +27,7 @@ use std::collections::HashSet;
 
 use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
 
-use crate::fsm::huntele;
+use crate::fsm::{huntele, huntstart};
 use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::srcmap::SrcMap;
 
@@ -122,13 +122,14 @@ impl<'a> Dstep<'a> {
 
         // Guard prefix — the first element decides how the d_step can block
         // (dstep.c:213-276). The corpus d_step (life) starts with a `'c'` guard.
-        // `boq == -1 && ` / `(boq != -1) || ` are omitted inside a claim (dstep.c:249/257).
-        let boq_and = if ctx.is_claim { "" } else { "boq == -1 && " };
         match &self.g.el(frst).node {
             ElNode::Stmt(spin_ast::Stmt::Expr(e)) => {
-                // case 'c': `if (!(boq == -1 && <cond>)) continue;`
+                // case 'c': `if (!(boq == -1 && <cond>)) continue;` — the `boq == -1 && `
+                // is omitted inside a claim (dstep.c:257).
                 tm.extend_from_slice(b"if (!(");
-                tm.extend_from_slice(boq_and.as_bytes());
+                if !ctx.is_claim {
+                    tm.extend_from_slice(b"boq == -1 && ");
+                }
                 ctx.expr(tm, e);
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
@@ -402,10 +403,86 @@ impl<'a> Dstep<'a> {
         self.jumpto.clear();
     }
 
-    /// `CollectGuards` (dstep.c:147): OR together the option guards of an `if`/`do`
-    /// at the d_step head. Unused by the corpus (life starts with a `'c'`); a stub
-    /// for the IF/DO-headed path that returns "no guards collected".
-    fn collect_guards(&mut self, _tm: &mut Vec<u8>, _ctx: &mut PutCtx, _e: ElId) -> bool {
-        false
+    /// `CollectGuards` (dstep.c:147): OR together the option guards of the `if`/`do` at
+    /// the d_step head into `if (!( g0 || g1 || … ))`. Each option's first element
+    /// (`huntstart`) contributes its executability test: a condition → `(boq == -1 && c)`,
+    /// a recv → `(<recv test>)`, a send → `((boq == -1) && !q_full)`, an `else` →
+    /// `(boq == -1 /* else */)`, a nested `if`/`do` → recurse. The `boq` terms are dropped
+    /// inside a claim (dstep.c:166/186/193). Returns whether any guard was emitted.
+    fn collect_guards(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, e: ElId) -> bool {
+        let mut inh = 0;
+        self.collect_guards_rec(tm, ctx, e, &mut inh);
+        inh > 0
+    }
+
+    fn collect_guards_rec(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, e: ElId, inh: &mut i32) {
+        let ElNode::Branch { options, .. } = &self.g.el(e).node else {
+            return;
+        };
+        for opt in options.clone() {
+            let Some(frst) = self.g.seq(opt).frst else {
+                continue;
+            };
+            let ee = huntstart(self.g, frst);
+            // Clone the node so `ctx`/`self` can be borrowed while emitting.
+            let node = self.g.el(ee).node.clone();
+            // A nested `if`/`do` option folds its own options in (NON_ATOMIC/IF/'.'-DO).
+            if matches!(node, ElNode::Branch { .. }) {
+                self.collect_guards_rec(tm, ctx, ee, inh);
+                continue;
+            }
+            let ElNode::Stmt(s) = &node else { continue };
+            let sep = |inh: &mut i32, tm: &mut Vec<u8>| {
+                if *inh > 0 {
+                    tm.extend_from_slice(b" || ");
+                }
+                *inh += 1;
+            };
+            match s {
+                spin_ast::Stmt::Else => {
+                    sep(inh, tm);
+                    tm.extend_from_slice(if ctx.is_claim {
+                        b"(1 /* else */)"
+                    } else {
+                        b"(boq == -1 /* else */)"
+                    });
+                }
+                spin_ast::Stmt::Recv {
+                    chan,
+                    args,
+                    random,
+                    poll,
+                } => {
+                    sep(inh, tm);
+                    tm.push(b'(');
+                    ctx.recv_guard_test(tm, chan, args, *random, *poll);
+                    tm.push(b')');
+                }
+                spin_ast::Stmt::Send { chan, .. } => {
+                    sep(inh, tm);
+                    tm.push(b'(');
+                    if !ctx.is_claim {
+                        tm.extend_from_slice(b"(boq == -1) && ");
+                    }
+                    ctx.send_guard_test(tm, chan);
+                    tm.push(b')');
+                }
+                // A condition `'c'` guard: `((boq == -1 && <cond>))`. (An assignment or
+                // other action-first option contributes no guard, matching C.)
+                spin_ast::Stmt::Expr(cond) => {
+                    sep(inh, tm);
+                    tm.push(b'(');
+                    if !ctx.is_claim {
+                        tm.extend_from_slice(b"(boq == -1 && ");
+                    }
+                    ctx.expr(tm, cond);
+                    if !ctx.is_claim {
+                        tm.push(b')');
+                    }
+                    tm.push(b')');
+                }
+                _ => {}
+            }
+        }
     }
 }

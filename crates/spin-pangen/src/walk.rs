@@ -49,6 +49,24 @@ fn stmt_visit_stmts(s: &Stmt, visit: &mut impl FnMut(&Stmt)) {
     }
 }
 
+/// `has_chanref` (flow.c:304): does this (guard) statement reference a channel — a
+/// send/recv statement, or a `full`/`nfull`/`empty`/`nempty` probe anywhere in its
+/// expression tree? C excludes the poll `ch?[…]` and `len(ch)` (the `#if 0` cases), so
+/// `Expr::Recv`/`Expr::Len` do NOT count. Used for the "bad else" analysis (an `else`
+/// combined with channel i/o, `if_seq` flow.c:424).
+pub(crate) fn stmt_has_chanref(s: &Stmt) -> bool {
+    if matches!(s, Stmt::Send { .. } | Stmt::Recv { .. }) {
+        return true;
+    }
+    let mut found = false;
+    stmt_visit(s, &mut |e| {
+        if matches!(e, Expr::Probe(..)) {
+            found = true;
+        }
+    });
+    found
+}
+
 fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
     match s {
         Stmt::Assign(v, e) => {

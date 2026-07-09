@@ -105,6 +105,7 @@ pub fn emit_tables(
         return None;
     }
     let check2 = collect_check2(program, &g);
+    let badelse = collect_badelse(&g);
     let meta = ProcMeta::build(program, &g, syms);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
@@ -133,6 +134,7 @@ pub fn emit_tables(
         is_event: false,
         done: std::collections::HashSet::new(),
         check2,
+        badelse,
         iglob_forced: std::collections::HashSet::new(),
         dstep: crate::dstep::Dstep::new(&g),
         srcmap: crate::srcmap::SrcMap::default(),
@@ -302,6 +304,38 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
     check2
 }
 
+/// The `else` elements that are "bad else"es (`if_seq`, flow.c:424): an if/do with an
+/// `else` option AND a non-else option whose guard (its first element) references a
+/// channel (`stmt_has_chanref`). C sets such an else's `n->val = 1`, so `has_global(ELSE)`
+/// (pangen2.c:2286) returns 1 and the else transition is Global-marked. Mirrors
+/// [`crate::facts::ModelFacts`]'s `opts_are_bad_else` count on the flow graph.
+fn collect_badelse(g: &FlowGraph) -> std::collections::HashSet<ElId> {
+    let mut out = std::collections::HashSet::new();
+    for e in &g.els {
+        let ElNode::Branch { options, .. } = &e.node else {
+            continue;
+        };
+        let mut else_el: Option<ElId> = None;
+        let mut ref_chans = false;
+        for &opt in options {
+            let Some(frst) = g.seq(opt).frst else {
+                continue;
+            };
+            match &g.el(frst).node {
+                ElNode::Stmt(Stmt::Else) => else_el = Some(frst),
+                ElNode::Stmt(s) => ref_chans |= crate::walk::stmt_has_chanref(s),
+                _ => {}
+            }
+        }
+        if ref_chans {
+            if let Some(el) = else_el {
+                out.insert(el);
+            }
+        }
+    }
+    out
+}
+
 /// Which element kinds the walker can emit byte-exactly: leaf statements whose every
 /// sub-expression the renderer handles, the `@` end state, the `if`/`do` branch nodes
 /// and their generic control elements (`.` join, `do` break-target, `goto`/`break`).
@@ -454,6 +488,10 @@ struct Walk<'a> {
     /// `proc[i]@label` remote reference. An element at (or resolving into) one of these
     /// states carries the settr `Global_ref` I_GLOB bit (pangen2.c:1890/2029/2062).
     check2: std::collections::HashSet<ElId>,
+    /// "bad else" elements (`if_seq`, flow.c:424): an `else` combined with channel i/o in
+    /// the same if/do. C sets `n->val = 1` so `has_global(ELSE)` returns 1 (pangen2.c:2286)
+    /// — the else transition is Global-marked. Built by [`collect_badelse`].
+    badelse: std::collections::HashSet<ElId>,
     /// Elements with a directly-forced I_GLOB that is NOT propagated to predecessors
     /// (unlike CHECK2). Set by `put_sub` for the first element of an atomic/block whose
     /// wrapper (or huntstart child) is CHECK2 (C's `s->frst->status |= I_GLOB`,
@@ -1055,7 +1093,8 @@ impl Walk<'_> {
         // settr tail (put_el 1938-1956): comment, glob, tpe. `Global_ref` is the
         // `(status&I_GLOB)?1:has_global(e->n)` flag: 1 when the element is at/into a
         // remotely-referenced (CHECK2) state, else `has_global`.
-        let glob = if iglob {
+        let glob = if iglob || self.badelse.contains(&eid) {
+            // A "bad else" is Global-marked (`has_global(ELSE) = n->val`, pangen2.c:2286).
             1
         } else {
             ctx.has_global(&e.node) as i32

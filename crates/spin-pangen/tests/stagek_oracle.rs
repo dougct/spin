@@ -464,3 +464,41 @@ fn struct_field_chan_array_bails() {
     }
     eprintln!("stagek struct_field_chan_array: bails cleanly");
 }
+
+/// "bad else" (`if_seq`, flow.c:424): an if/do with an `else` option AND a non-else
+/// option whose guard references a channel (send/recv/full/…) sets `has_badelse` →
+/// `#define HAS_BADELSE` + `NOREDUCE`, and marks the `else` transition Global
+/// (`has_global(ELSE) = n->val`, pangen2.c:2286). Byte-exact on all six artifacts.
+#[test]
+fn badelse_matches_oracle() {
+    assert_all(
+        "badelse",
+        &[
+            // never claim: channel-status guard + else (the reviewer's case)
+            (
+                "never",
+                "chan c = [1] of { byte };\nactive proctype P() { c!1 }\nnever { do :: nempty(c) -> break :: else od }\n",
+            ),
+            // do-loop with a send guard + else
+            (
+                "send",
+                "chan c = [1] of { byte };\nactive proctype P() { do :: c!1 :: else -> break od }\n",
+            ),
+            // if with a recv guard + else
+            (
+                "recv",
+                "chan c = [1] of { byte };\nactive proctype P() { byte x; if :: c?x :: else fi }\n",
+            ),
+            // if with a full() probe guard + else
+            (
+                "full",
+                "chan c = [1] of { byte };\nactive proctype P() { if :: full(c) -> skip :: else fi }\n",
+            ),
+            // control: else WITHOUT any channel guard is NOT a bad else (no HAS_BADELSE)
+            (
+                "plain",
+                "byte g;\nactive proctype P() { if :: (g==1) -> skip :: else fi }\n",
+            ),
+        ],
+    );
+}

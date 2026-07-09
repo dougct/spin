@@ -549,6 +549,7 @@ impl ModelFacts {
         let mut io = false;
         let (mut sorted, mut random) = (false, false);
         let mut unless = 0i32;
+        let mut badelse = 0i32;
         let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
@@ -614,6 +615,10 @@ impl ModelFacts {
             // the total count as the `escp[HAS_UNLESS]` array size (pangen2.c:395), a
             // safe upper bound on the escapes any one element can carry (nested unless).
             Stmt::Unless { .. } => unless += 1,
+            // A "bad else" (`if_seq`, flow.c:424): an if/do with an `else` option AND a
+            // non-else option whose GUARD references a channel (send/recv/full/…) →
+            // has_badelse++ (drives HAS_BADELSE + NOREDUCE). Counted per if/do.
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) if opts_are_bad_else(opts) => badelse += 1,
             _ => {}
         });
         if run {
@@ -638,10 +643,34 @@ impl ModelFacts {
         self.has_priority += prio;
         self.has_remote += remote;
         self.has_unless += unless;
+        self.has_badelse += badelse;
         if countable {
             self.e_timeouts += etim;
         }
     }
+}
+
+/// A "bad else" if/do (`if_seq`, flow.c:424): it has an `else` option AND some other
+/// option's GUARD (its first statement) references a channel (`stmt_has_chanref`). The
+/// guard is the option's first statement (C: `z->this->frst->n`); a `Decl`-first option
+/// has no guard statement and contributes nothing.
+fn opts_are_bad_else(opts: &[Sequence]) -> bool {
+    fn first_stmt(seq: &Sequence) -> Option<&Stmt> {
+        seq.0.first().and_then(|step| match &step.kind {
+            spin_ast::StepKind::Stmt(s) => Some(s),
+            _ => None,
+        })
+    }
+    let mut has_else = false;
+    let mut ref_chans = false;
+    for opt in opts {
+        match first_stmt(opt) {
+            Some(Stmt::Else) => has_else = true,
+            Some(s) => ref_chans |= crate::walk::stmt_has_chanref(s),
+            None => {}
+        }
+    }
+    has_else && ref_chans
 }
 
 /// Evaluate a constant channel-length expression (cpp has already substituted

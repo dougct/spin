@@ -1089,3 +1089,33 @@ fn else_declared_first_is_still_fallback() {
     );
     assert_eq!(out, "      g\n1 process created\n");
 }
+
+// Sim: a struct-typed channel message (`chan c = [N] of { M }`). Both the whole-struct
+// form (`c!s; c?r`) and the explicit-field form (`c!s.a,s.b; c?r.a,r.b`) round-trip: the
+// send/recv args are flattened by ARG type against the channel's expanded leaf slots
+// (mirroring C's structexp), so a scalar field binds to one slot and a whole struct spans
+// its leaves. (Regression guard: recv_layout/build_message must not size args by the
+// channel FIELD type, which mis-mapped the explicit-field form.)
+#[test]
+fn struct_message_whole_and_fields_roundtrip() {
+    let whole = run(
+        "t.pml",
+        "typedef M { byte a; short b };\nchan c = [2] of { M };\nM s; M r;\ninit { s.a = 7; s.b = 9; c!s; c?r; printf(\"r=%d,%d\\n\", r.a, r.b) }\n",
+    );
+    assert_eq!(whole, "      r=7,9\n1 process created\n");
+    let fields = run(
+        "t.pml",
+        "typedef M { byte a; short b };\nchan c = [2] of { M };\nM s; M r;\ninit { s.a = 7; s.b = 9; c!s.a,s.b; c?r.a,r.b; printf(\"r=%d,%d\\n\", r.a, r.b) }\n",
+    );
+    assert_eq!(fields, "      r=7,9\n1 process created\n");
+}
+
+// Sim: a whole-struct message with a NESTED struct field round-trips through all leaves.
+#[test]
+fn struct_message_nested_roundtrip() {
+    let out = run(
+        "t.pml",
+        "typedef Inner { byte p; short q };\ntypedef M { Inner i; byte z };\nchan c = [2] of { M };\nM s; M r;\ninit { s.i.p=1; s.i.q=2; s.z=3; c!s; c?r; printf(\"%d,%d,%d\\n\", r.i.p, r.i.q, r.z) }\n",
+    );
+    assert_eq!(out, "      1,2,3\n1 process created\n");
+}

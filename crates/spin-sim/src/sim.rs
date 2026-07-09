@@ -584,46 +584,79 @@ impl<'a> Sim<'a> {
     /// a struct variable expands to that struct's scalar leaves (each masked to
     /// its own type); every other argument is evaluated and masked to its field
     /// type. Evaluation order (and thus RNG/side-effect order) is left-to-right.
-    fn build_message(
-        &mut self,
-        pid: usize,
-        fields: &[i32],
-        users: &[Option<String>],
-        args: &[Expr],
-    ) -> Vec<i32> {
-        let mut msg = Vec::new();
-        for (i, e) in args.iter().enumerate() {
-            let code = fields.get(i).copied().unwrap_or(spin_sym::INT);
-            if code == spin_sym::STRUCT {
-                if let (Some(user), Expr::Var(vr)) = (users.get(i).and_then(|u| u.as_deref()), e) {
-                    for leaf in self.struct_leaf_refs(user, vr) {
-                        let info = self.sym.resolve(Some(&self.rt.procs[pid].context), &leaf);
-                        let v = self.getval(pid, &leaf);
-                        let code = info.as_ref().map(|r| r.type_code).unwrap_or(spin_sym::INT);
-                        let nbits = info.as_ref().map(|r| r.nbits).unwrap_or(0);
-                        msg.push(spin_sym::cast_val(code, v, nbits).0);
+    fn build_message(&mut self, pid: usize, q: i32, args: &[Expr]) -> Vec<i32> {
+        // Flatten the args to a scalar VALUE list by ARG type (C's structexp): a
+        // whole-struct arg (`c!s`) expands to its scalar leaves; anything else (a scalar
+        // field `c!s.a`, a const, an expr) is one value. This handles both `c!s` and the
+        // explicit `c!s.a,s.b` form uniformly, matching the channel's expanded slots.
+        let mut vals = Vec::new();
+        for e in args {
+            if let Expr::Var(vr) = e {
+                if let Some(user) = self.struct_type_for_var(pid, vr) {
+                    for leaf in self.struct_leaf_refs(&user, vr) {
+                        vals.push(self.getval(pid, &leaf));
                     }
                     continue;
                 }
             }
-            let v = self.eval(pid, e) as i32;
-            msg.push(spin_sym::cast_val(code, v, 0).0);
+            vals.push(self.eval(pid, e) as i32);
         }
-        msg
+        // Mask each value by its channel SLOT type (`cast_val`) — so a const (`c!300`)
+        // truncates to the slot's width, and a struct-message slot uses the leaf's type.
+        let slots = self.chan_slot_types(q);
+        vals.iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let (code, nbits) = slots.get(i).copied().unwrap_or((spin_sym::INT, 0));
+                spin_sym::cast_val(code, v, nbits).0
+            })
+            .collect()
+    }
+
+    /// The channel's EXPANDED scalar slot types `(type_code, nbits)` — a struct-typed
+    /// message field recurses into its typedef's leaves (`Cnt_flds`), a scalar field is
+    /// one slot. Drives per-slot masking in [`Self::build_message`].
+    fn chan_slot_types(&self, q: i32) -> Vec<(i32, i32)> {
+        let Some(ch) = self.rt.channel(q) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, &code) in ch.fields.iter().enumerate() {
+            if code == spin_sym::STRUCT {
+                if let Some(u) = ch.field_user_types.get(i).and_then(|u| u.as_deref()) {
+                    self.push_struct_leaf_types(u, &mut out);
+                    continue;
+                }
+            }
+            out.push((code, 0));
+        }
+        out
+    }
+
+    fn push_struct_leaf_types(&self, user: &str, out: &mut Vec<(i32, i32)>) {
+        let Some(sd) = self.sym.struct_def(user) else {
+            return;
+        };
+        for f in &sd.fields {
+            if f.type_code == spin_sym::STRUCT {
+                if let Some(u) = &f.user_type {
+                    self.push_struct_leaf_types(u, out);
+                }
+            } else {
+                for _ in 0..self.field_leaf_count(f) {
+                    out.push((f.type_code, f.nbits));
+                }
+            }
+        }
     }
 
     fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
         let q = self.getval(pid, chan);
-        let (full, rendez, fields, users) = match self.rt.channel(q) {
-            Some(c) => (
-                c.is_full(),
-                c.is_rendezvous(),
-                c.fields.clone(),
-                c.field_user_types.clone(),
-            ),
+        let (full, rendez) = match self.rt.channel(q) {
+            Some(c) => (c.is_full(), c.is_rendezvous()),
             None => return Exec::Blocked,
         };
-        let msg = self.build_message(pid, &fields, &users, args);
+        let msg = self.build_message(pid, q, args);
 
         if rendez {
             // Offer the message, then look for a matching receiver; withdraw it
@@ -730,7 +763,7 @@ impl<'a> Sim<'a> {
         };
         let msg = contents[slot].clone();
         // Matched: bind variables and (unless polling) dequeue the slot.
-        let layout = self.recv_layout(q, args);
+        let layout = self.recv_layout(pid, args);
         for (i, a) in args.iter().enumerate() {
             if let RecvArg::Var(vr) = a {
                 let start = layout.get(i).map(|(s, _)| *s).unwrap_or(i);
@@ -796,25 +829,20 @@ impl<'a> Sim<'a> {
         true
     }
 
-    fn recv_layout(&self, q: i32, args: &[RecvArg]) -> Vec<(usize, usize)> {
-        let Some(ch) = self.rt.channel(q) else {
-            return Vec::new();
-        };
+    fn recv_layout(&self, pid: usize, args: &[RecvArg]) -> Vec<(usize, usize)> {
+        // Each arg's slot width is decided by the ARG type, not the channel field type:
+        // a whole-struct arg (`c?r`, r:M) spans M's leaves; a scalar arg — even an
+        // explicit field of a struct-typed message (`c?r.a,r.b` on `[N] of {M}`) — is one
+        // slot. (Using the channel field type mis-sized an explicit-field recv.)
         let mut out = Vec::new();
         let mut off = 0usize;
-        for (i, a) in args.iter().enumerate() {
-            let width = if ch.fields.get(i).copied() == Some(spin_sym::STRUCT) {
-                ch.field_user_types
-                    .get(i)
-                    .and_then(|u| u.as_deref())
-                    .map(|u| self.struct_leaf_count(u))
-                    .unwrap_or(1)
-            } else if let RecvArg::Var(vr) = a {
-                self.struct_type_for_name(vr)
+        for a in args {
+            let width = match a {
+                RecvArg::Var(vr) => self
+                    .struct_type_for_var(pid, vr)
                     .map(|u| self.struct_leaf_count(&u))
-                    .unwrap_or(1)
-            } else {
-                1
+                    .unwrap_or(1),
+                _ => 1,
             };
             out.push((off, width));
             off += width;

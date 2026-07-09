@@ -430,14 +430,20 @@ impl ModelFacts {
             } else if let Some(ci) = &fld.chan_init {
                 let nslots = const_eval(&ci.len).unwrap_or(0) as i32;
                 let (fields, mtp) = self.msg_fields(&ci.msg);
-                self.chans.push(ChanFacts {
-                    nslots,
-                    fields,
-                    mtp,
-                    name: full,
-                    context: context.map(String::from),
-                    is_array: false,
-                });
+                // A chan-ARRAY field (`chan c[N] = …`) is N distinct queues at consecutive
+                // qids (`do_var` INIV loops `nel`, pangen1.c:925), like a top-level
+                // `chan c[N]`. `is_array` marks them so the `Q{qid}` list counts all N.
+                let is_array = fld.is_array || fld.nel > 1;
+                for _ in 0..fld.nel.max(1) {
+                    self.chans.push(ChanFacts {
+                        nslots,
+                        fields: fields.clone(),
+                        mtp: mtp.clone(),
+                        name: full.clone(),
+                        context: context.map(String::from),
+                        is_array,
+                    });
+                }
             }
         }
     }

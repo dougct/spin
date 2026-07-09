@@ -432,6 +432,17 @@ fn struct_field_chan_matches_oracle() {
                 "uninst",
                 "typedef T { chan c = [2] of { byte, int, short } };\nchan g = [1] of { bit };\ninit { g!1 }\n",
             ),
+            // a chan-ARRAY field (`chan c[2]`) = N queues at consecutive qids, per-element
+            // addqueue + per-element logval (the `sp->ini->ntyp == CHAN` array path)
+            (
+                "chanarr",
+                "typedef T { chan c[2] = [1] of { byte } };\nT foo;\ninit { foo.c[0]!1; foo.c[1]!2 }\n",
+            ),
+            // ...with a channel-status op, exercising the `q_cond` per-element done_case
+            (
+                "chanarr_qcond",
+                "typedef T { chan c[2] = [1] of { byte } };\nT foo;\nactive proctype P() { foo.c[0]!1; (nempty(foo.c[0])) -> foo.c[0]?_ }\n",
+            ),
         ],
     );
 }

@@ -1504,6 +1504,17 @@ fn walk_struct_logv(
             if let Some(ut) = &field.user_type {
                 walk_struct_logv(b, syms, &full, ut, pre, sep);
             }
+        } else if field.chan_init.is_some() && (field.nel > 1 || field.is_array) {
+            // A queued chan-ARRAY field logs per element (`sp->ini->ntyp == CHAN`,
+            // pangen1.c:924-930), not via the generic `for l_in` loop that other arrays
+            // use. Emit one scalar `logval("foo.c[i]", now.foo.c[i])` per element.
+            for ix in 0..field.nel {
+                let mut elt = field.clone();
+                elt.nel = 1;
+                elt.is_array = false;
+                let synth = field_symbol(&elt, format!("{full}[{ix}]"), None);
+                do_var_logv(b, syms, &synth, pre, sep);
+            }
         } else {
             let synth = field_symbol(field, full, None);
             do_var_logv(b, syms, &synth, pre, sep);

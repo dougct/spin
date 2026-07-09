@@ -129,11 +129,12 @@ out-of-scope. **Definition-of-Complete (§1) items 1–3 and 5 are satisfied; it
 **Stage-K sweep progress:** §3.4 `unless` (CLOSED, commit 0770078 + d296249
 tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
 `ltl {}` (CLOSED, commit a816c8e), §3.8 proctype→proctype remote label ref
-(CLOSED, commit c9b8ea7). Each byte-exact vs the frozen oracle via
-`tests/stagek_oracle.rs` synthetic probes. §3.12 (deadvar mtype) probed — the
-`c!red` send-field case already matches; the divergent trigger (all mtype consts
-truly unread) is narrower than first scoped. NEXT: §3.6 struct-field channels
-(large: full per-instance queue machinery), or §3.9 for/select bounds.
+(CLOSED, commit c9b8ea7), §3.7 run with struct args (CLOSED, commit 0dc704a). Each
+byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.12
+(deadvar mtype) probed — the `c!red` send-field case already matches; the divergent
+trigger (all mtype consts truly unread) is narrower than first scoped. NEXT: §3.6
+struct-field channels (large: full per-instance queue machinery), or §3.9 for/select
+bounds (absurd input), then §3.5 embedded C (largest).
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -377,20 +378,22 @@ initialized as channels (`chan c = [N] of {...}` inside a typedef).
   and struct-array-of-chan-field probes vs oracle byte-exact; until then clean
   bail (currently emits empty tables, not wrong bytes).
 
-### 3.7 `run` with struct-typed arguments — NO-CORPUS GAP (gated)
+### 3.7 `run` with struct-typed arguments — CLOSED (2026-07-09, commit 0dc704a)
 
-`run P(structvar)` where a formal parameter is a struct — C expands the actual
-into its scalar leaves at parse time.
+**DONE.** `run Q(structvar)` where a formal is a struct. C's Expand_Ok (spin.y:830)
+expands the struct ACTUAL into its scalar leaves at parse time (`run Q(foo.a,foo.b)`),
+like a send arg; the callee's struct FORMAL stays whole in the P-struct (`struct T x`)
+but genaddproc assigns `par%d` per leaf (`->x.a=par0`, C's `full_name` pangen1.c:1180)
+and Npars counts leaves. Per-leaf logval/c_var come from the already-ported
+`walk_struct` (dolocal INIV skips the formal via `hidden&16`, LOGV does not). Ported:
+`structexp::expand_run_args` (gated on `flat_expandable` — all-scalar), `pang`
+`proc_param_bases`/`proc_param_leaves`/`struct_leaf_names`, `globals` Npars leaf count.
+6 probes byte-exact + `run_struct_array_field_bails` (a struct with an array field is
+invalid input — C fatals `hidden array in parameter`, pangen1.c:1183 — walker bails).
+Corpus 78/78.
 
-- **C refs:** `Src/spin.y:830` (`Expand_Ok` run-arg expansion path),
-  `Src/structs.c:576` (`mk_explicit`).
-- **Rust refs:** `crates/spin-pangen/src/pant.rs:1400` (documented unported),
-  `:1451-1502` (`seq_has_struct_chan_arg` / `stmt_has_struct_run_arg` gate the
-  walk to a clean bail).
-- **Mechanism:** run the same `structexp`-style leaf expansion on `run` actuals
-  (and the callee formals) that already exists for send/recv message args.
-- **Exit criterion:** synthetic `run P(structvar)` vs oracle byte-exact; corpus
-  addition + floor raise; until then clean bail.
+- **C refs:** `Src/spin.y:830` (`Expand_Ok`), `Src/pangen1.c:1168-1189` (genaddproc
+  param assignment via `full_name`), `Src/pangen1.c:576` (dolocal INIV `hidden&16` skip).
 
 ### 3.8 Proctype-to-proctype remote refs + local-var dump side effect — CLOSED (2026-07-09, commit c9b8ea7)
 

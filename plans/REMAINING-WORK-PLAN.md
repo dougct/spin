@@ -530,13 +530,18 @@ are no-ops), `crates/spin-pangen/src/pang.rs` (`Symbol.no_init`/put_pinit).
 
 ### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
 
-Two small pre-existing gaps surfaced while probing block scoping:
+Small pre-existing gaps surfaced while probing block scoping / the review:
 - **Sibling blocks** (`{ … } { … }` with no separator) — the Rust parser rejects the
   second `{` (`expected '}'`); C accepts a sequence of blocks. Parser gap.
-- **Deeply-nested empty blocks** (`{ { chan c=…; c!3 } }`) — the block-scope name is
-  byte-exact but the flow mis-links the inner statement to `-end-` (a degenerate `-end-`
-  settr). A nested-block flow-linking gap for 2+ empty enclosing blocks.
-Both invalid/rare; no corpus model hits them.
+- **Deeply-nested empty blocks** (`{ { chan c=…; c!3 } }`, or a `{}` block inside an
+  `atomic`) — the block-scope name is byte-exact but the flow mis-links the inner
+  statement / adds an extra state (a degenerate `-end-` settr). A nested-block
+  flow-linking gap for 2+ empty enclosing blocks.
+- **Labeled-block `unless` normal body** (`L: { x=1 } unless (x==2)`) — C's `do_unless`
+  lifts the label via its `No->ntyp == ':'` special-case (flow.c:246-266), unported;
+  `build_unless`'s `normal_is_block` matches only `Block`/`Atomic`/`DStep`, not a
+  `Label`-wrapped block. Diverged at the parent too (pre-existing).
+All invalid/rare; no corpus model hits them.
 
 ### 3.17 Sim diagnostics for nested/exotic channel decls — DOCUMENTED DEFERRAL (2026-07-09)
 

@@ -281,13 +281,18 @@ impl<'a> PutCtx<'a> {
         chan: &VarRef,
         args: &[RecvArg],
         random: bool,
+        poll: bool,
     ) {
         b.extend_from_slice(b"((");
+        // `(boq == -1 && ` is a bare literal (pangen2.c:2696) — NOT a `putname` (which
+        // would splice the channel ref in). The `q_len(ch)` below supplies the ref.
         if self.u_sync > 0 {
-            self.name(b, "(boq == -1 && ", chan, "");
+            b.extend_from_slice(b"(boq == -1 && ");
         }
         self.name(b, "q_len(", chan, ")");
-        if self.u_sync > 0 {
+        // The `) || (boq == ch && q_zero(ch))` alternation is gated on `now->val <= 1`
+        // (pangen2.c:2700) — a destructive recv, NOT a poll (`?[…]`/`??[…]`, val 2/3).
+        if self.u_sync > 0 && !poll {
             self.name(b, ") || (boq == ", chan, " && ");
             self.name(b, "q_zero(", chan, "))");
         }

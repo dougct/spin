@@ -588,6 +588,26 @@ fn dstep_channel_guard_matches_oracle() {
                 "evalrecv",
                 "chan c = [2] of { byte };\nbyte y;\ninit { c!5; d_step { c?eval(y); y++ } }\n",
             ),
+            // recv first on a RENDEZVOUS ([0]) channel — the u_sync boq/q_zero alternation
+            // (`(boq == -1 && …) || (boq == ch && q_zero(ch))`, pangen2.c:2696-2703)
+            (
+                "rv_recv",
+                "chan c = [0] of { byte };\nbyte y;\ninit { d_step { c?y; y++ } }\n",
+            ),
+            // a rendezvous recv-first d_step with a buffered channel also present (u_sync
+            // is model-wide, so the boq alternation appears; regression guard for the
+            // `now.cq_len` splice bug)
+            (
+                "rv_mixed",
+                "chan c = [2] of { byte };\nchan r = [0] of { byte };\nbyte y;\ninit { c!1; d_step { c?y; y++ } }\n",
+            ),
+            // a rendezvous POLL recv (`c?<y>`, val>=2) first — the q_zero alternation is
+            // omitted (pangen2.c:2700 `val<=1`). NB the oracle itself emits unbalanced
+            // parens here (a SPIN quirk); we reproduce it byte-for-byte.
+            (
+                "rv_poll",
+                "chan c = [0] of { byte };\nbyte y;\ninit { d_step { c?<y>; y++ } }\n",
+            ),
         ],
     );
 }

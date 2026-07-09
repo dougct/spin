@@ -1128,18 +1128,20 @@ fn spit_recvs(b: &mut Vec<u8>, g: &FlowGraph) {
     b.extend_from_slice(b"}\n");
 }
 
-/// Whether an element is a destructive receive (`'r'`) for `Is_Recv` — a plain
-/// `ch?args` (not a poll `'R'`), or a `d_step` whose first element is a receive/if
-/// (C's conservative `spit_recvs` d_step case).
+/// Whether an element is a receive STATEMENT (`'r'`) for `Is_Recv` — a `ch?args`
+/// receive OR the non-destructive poll statement `ch?<args>` (both are ntyp `'r'`; the
+/// `'R'` poll EXPRESSION `ch?[args]` is an `Expr::Recv`, never a statement, so it never
+/// reaches here) — or a `d_step` whose first element is a receive/if (C's conservative
+/// `spit_recvs` d_step case, pangen5.c:775-787).
 fn is_recv_el(g: &FlowGraph, node: &ElNode) -> bool {
     match node {
-        ElNode::Stmt(spin_ast::Stmt::Recv { poll: false, .. }) => true,
+        ElNode::Stmt(spin_ast::Stmt::Recv { .. }) => true,
         ElNode::Seq {
             kind: spin_flow::SeqKind::DStep,
             body,
         } => matches!(
             g.seq(*body).frst.map(|f| &g.el(f).node),
-            Some(ElNode::Stmt(spin_ast::Stmt::Recv { poll: false, .. }))
+            Some(ElNode::Stmt(spin_ast::Stmt::Recv { .. }))
                 | Some(ElNode::Branch {
                     kind: spin_flow::BranchKind::If,
                     ..

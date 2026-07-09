@@ -154,12 +154,15 @@ impl<'a> Dstep<'a> {
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
             ElNode::Stmt(spin_ast::Stmt::Recv {
-                chan, args, random, ..
+                chan,
+                args,
+                random,
+                poll,
             }) => {
                 // case 'r': `if (!(<recv test>)) continue;` (dstep.c:241). The recv
                 // executability test is the recv-statement TestOnly form (`((q_len(ch))…)`).
                 tm.extend_from_slice(b"if (!(");
-                ctx.recv_guard_test(tm, chan, args, *random);
+                ctx.recv_guard_test(tm, chan, args, *random, *poll);
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
             ElNode::Stmt(spin_ast::Stmt::Else) => {

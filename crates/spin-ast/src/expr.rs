@@ -140,11 +140,11 @@ pub enum Expr {
     /// `proc[index].var` (or `proc[index]:var` in `ltl_mode`). A remote reference is
     /// always global (pangen2.c:2320 `case 'p': return 1`).
     ///
-    /// KNOWN GAP (no corpus model): a remote var inside an `ltl {}` formula is not parsed
-    /// — the LTL formula parser is context-free and cannot classify `PNAME`, so `P:x` in
-    /// a formula stays a ternary/parse-miss and the claim is skipped. Closing it needs a
-    /// proctype-seeded LTL parse path (like the mtype seeding in `claims::lower_ltl`) plus
-    /// the `ltl_mode` `:` terse rendering in `comwork`.
+    /// A remote var inside an `ltl {}` formula (`P[i]:x`) is also handled (§3.3, closed):
+    /// the LTL parse is seeded with the model's proctype names so `P` classifies as a
+    /// `PNAME` (else the `:` is a ternary), and `comwork_ltl`'s `ltl_mode` renders the
+    /// echo/claim-text `:` form so the claim re-parse recovers this node. See
+    /// `spin_parser::parse_ltl_seeded` and `comment::comwork_ltl`.
     RemoteVar {
         proc: String,
         index: Option<Box<Expr>>,

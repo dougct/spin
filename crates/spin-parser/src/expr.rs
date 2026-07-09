@@ -288,9 +288,9 @@ impl Parser {
         // Remote variable reference `PNAME[index]:var` (spin.y `rem_var`, main.c:1444).
         // Unlike `@`, the `:` is overloaded with the conditional-expr else-branch, so it
         // is consumed as a remote-var ONLY after a bare *proctype* name — never a plain
-        // varref (which would be a ternary else) or a `.field` LHS. In an `ltl {}` body
-        // (context-free, no symbol table) `P:v` is therefore left as a ternary; no corpus
-        // model uses a remote var inside an LTL formula.
+        // varref (which would be a ternary else) or a `.field` LHS. Inside an `ltl {}`
+        // body the parse is seeded with the model's proctype names (`parse_ltl_seeded`,
+        // §3.3), so `P:v` is recognized there too; a non-proctype `a:b` stays a ternary.
         if *self.peek() == Tok::Char(':')
             && chan.field.is_none()
             && self.is_kind(&chan.name, crate::NameKind::Proctype)

@@ -243,6 +243,9 @@ impl<'a> Sim<'a> {
         if vr.field.is_some() {
             let key = self.dotted_key(pid, vr);
             self.ensure_field_cell(pid, vr);
+            // A struct-field channel's per-instance queue is created on first access
+            // (`ensure_chan` reads the field cell's `chan_init`, §3.6).
+            self.ensure_chan(pid, &key, 0);
             let proc = &self.rt.procs[pid];
             if let Some(cell) = proc.locals.get(&key) {
                 return cell.get(0);
@@ -391,7 +394,10 @@ impl<'a> Sim<'a> {
         let Some(info) = self.sym.resolve(Some(ctx), vr) else {
             return;
         };
-        let cell = crate::Cell::new(info.type_code, info.nbits, 1);
+        let mut cell = crate::Cell::new(info.type_code, info.nbits, 1);
+        // An initialized `chan c = [N] of {…}` field carries its initializer so
+        // `ensure_chan` can lazily `qmake` this instance's queue (§3.6).
+        cell.chan_init = info.chan_init.clone();
         if self.rt.procs[pid].locals.contains_key(&vr.name) {
             self.rt.procs[pid].locals.insert(key, cell);
         } else {
@@ -816,17 +822,24 @@ impl<'a> Sim<'a> {
         out
     }
 
+    /// The typedef name IF the full varref `vr` (including any `.field` path) resolves
+    /// to a whole STRUCT — a bare struct var `foo`, or a nested struct field `foo.inner`.
+    /// A scalar leaf (`foo.x`) returns `None`, so it is bound as one field, not expanded
+    /// into the enclosing struct's leaves (a base-name lookup would wrongly expand it).
     fn struct_type_for_var(&self, pid: usize, vr: &VarRef) -> Option<String> {
-        let ctx = &self.rt.procs[pid].context;
-        self.sym
-            .lookup(Some(ctx), &vr.name)
-            .and_then(|s| s.user_type.clone())
+        let ctx = self.rt.procs[pid].context.clone();
+        self.resolve_struct_type(Some(&ctx), vr)
     }
 
     fn struct_type_for_name(&self, vr: &VarRef) -> Option<String> {
-        self.sym
-            .lookup(None, &vr.name)
-            .and_then(|s| s.user_type.clone())
+        self.resolve_struct_type(None, vr)
+    }
+
+    fn resolve_struct_type(&self, ctx: Option<&str>, vr: &VarRef) -> Option<String> {
+        let info = self.sym.resolve(ctx, vr)?;
+        (info.type_code == spin_sym::STRUCT)
+            .then_some(info.user_type)
+            .flatten()
     }
 
     fn struct_leaf_count(&self, user: &str) -> usize {

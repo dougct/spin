@@ -365,3 +365,91 @@ fn remote_var_in_ltl_matches_oracle() {
         ],
     );
 }
+
+/// §3.6 struct-field channels: a `chan c = [N] of {…}` field inside a `typedef` is a
+/// real per-instance queue (`ini_struct`/`cpnn`, structs.c:342). The port registers a
+/// `ChanFacts` per instance field (`facts::scan_decl_struct_chans`) at the correct
+/// `qmake` qid — globals type-grouped (all top-level chans, THEN struct fields;
+/// `doglobal` INIV `Types[]` order), locals in pure declaration order (`dolocal` INIV) —
+/// so NQS, the `Q{qid}` structs, ASYNC/SYNC (counted once per typedef field, even
+/// uninstantiated), `Mpars`, `addqueue`, and every `qsend`/`qrecv`/… case fall out of the
+/// existing queue machinery; `walk_struct` INIV emits `foo.c = addqueue(...)`; and
+/// `getNid`/`name` descend `foo.c!x`/`foo.c?y` send/recv to the leaf field. Byte-exact on
+/// all six artifacts.
+#[test]
+fn struct_field_chan_matches_oracle() {
+    assert_all(
+        "struct_field_chan",
+        &[
+            // global struct chan field, no send/recv (queue init only)
+            (
+                "init",
+                "typedef T { chan c = [2] of { byte }; byte x };\nT foo;\ninit { foo.x = 1 }\n",
+            ),
+            // global: send AND recv on the field channel
+            (
+                "sendrecv",
+                "typedef T { chan c = [2] of { byte }; byte x };\nT foo;\ninit { foo.c!5; foo.c?foo.x }\n",
+            ),
+            // local (proctype) struct chan field
+            (
+                "local",
+                "typedef T { chan c = [2] of { byte }; byte x };\nproctype P() { T foo; foo.c!5; foo.c?foo.x }\ninit { run P() }\n",
+            ),
+            // nested struct: the chan field is inside an inner struct (`foo.i.c`)
+            (
+                "nested",
+                "typedef Inner { chan c = [1] of { byte } };\ntypedef Outer { Inner i; byte y };\nOuter foo;\ninit { foo.i.c!3; foo.i.c?foo.y }\n",
+            ),
+            // two chan fields with a scalar between (qid ordering within a struct)
+            (
+                "multi",
+                "typedef T { chan a = [2] of { byte }; byte m; chan b = [1] of { short } };\nT foo;\ninit { foo.a!1; foo.b!2; foo.a?foo.m }\n",
+            ),
+            // mtype message field (per-field mtype comment on the queue)
+            (
+                "mtype",
+                "mtype = { RED, GREEN };\ntypedef T { chan c = [2] of { mtype, byte } };\nT foo; mtype col;\ninit { foo.c!RED,7; foo.c?col,foo.c }\n",
+            ),
+            // rendezvous (0-slot) struct chan field (SYNC, is_rv addqueue)
+            (
+                "rv",
+                "typedef T { chan c = [0] of { byte } };\nT foo;\nactive proctype S() { foo.c!9 }\nactive proctype R() { byte y; foo.c?y }\n",
+            ),
+            // a top-level chan AND a struct field chan (global type-grouped qids)
+            (
+                "mixed",
+                "typedef T { chan c = [2] of { byte } };\nchan g = [1] of { byte };\nT foo;\ninit { g!1; foo.c!2; foo.c?foo.c }\n",
+            ),
+            // a struct-TYPED message field inside the field channel
+            (
+                "structmsg",
+                "typedef M { byte a; short b };\ntypedef T { chan c = [2] of { M } };\nT foo; M msg;\ninit { foo.c!msg.a,msg.b; foo.c?msg.a,msg.b }\n",
+            ),
+            // an uninstantiated typedef chan field still bumps ASYNC/Mpars (ch_init at
+            // parse), while only the instantiated `g` gets a queue (NQS 1)
+            (
+                "uninst",
+                "typedef T { chan c = [2] of { byte, int, short } };\nchan g = [1] of { bit };\ninit { g!1 }\n",
+            ),
+        ],
+    );
+}
+
+/// §3.6 tail: a struct *array* whose element type contains a channel field needs a
+/// per-element channel Nid + queue (`ini_struct`'s `for i` loop, structs.c:313). That is
+/// unported; the walker must keep its clean bail (empty `pan.t`), never emit wrong bytes.
+/// `pan.t` index in `ARTIFACTS` is 2.
+#[test]
+fn struct_field_chan_array_bails() {
+    let src = "typedef T { chan c = [2] of { byte } };\nT foo[2];\ninit { foo[0].c!1 }\n";
+    match run_both("sfc_array", src) {
+        Ok((_oracle, rust)) => assert!(
+            rust[2].is_empty(),
+            "struct-array-with-chan-field must bail to empty pan.t, not wrong bytes"
+        ),
+        Err(e) if e == "no oracle" => eprintln!("stagek sfc_array: SKIPPED (no oracle)"),
+        Err(e) => panic!("sfc_array: {e}"),
+    }
+    eprintln!("stagek struct_field_chan_array: bails cleanly");
+}

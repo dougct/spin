@@ -44,6 +44,20 @@ fn buffered_channel_fifo() {
     );
 }
 
+// §3.6: a `chan` field inside a `typedef` is a real per-instance queue. Its queue is
+// created lazily on first access (`ensure_chan` reads the field cell's `chan_init`);
+// `foo.c!x` / `foo.c?foo.x` send/recv through it and the received value round-trips
+// into the sibling scalar field. (Regression guard for the field-arg width fix:
+// `foo.x` must bind as ONE field, not be mis-expanded into the whole struct's leaves.)
+#[test]
+fn struct_field_channel_send_recv() {
+    let out = run(
+        "t.pml",
+        "typedef T { chan c = [3] of { byte }; byte x };\nT foo;\ninit {\n  foo.c!10; foo.c!20;\n  foo.c?foo.x; printf(\"got %d\\n\", foo.x);\n  foo.c?foo.x; printf(\"got %d\\n\", foo.x)\n}\n",
+    );
+    assert_eq!(out, "      got 10\n      got 20\n1 process created\n");
+}
+
 #[test]
 fn mtype_value_printing() {
     let out = run(

@@ -7,7 +7,7 @@
 //! that exercise none of those features) and are filled in by later Phase-8 steps.
 
 use spin_ast::{Expr, Program, Sequence, Stmt, Unit};
-use spin_sym::MTYPE;
+use spin_sym::{MTYPE, STRUCT};
 
 use crate::walk::{seq_visit, seq_visit_stmts};
 
@@ -203,6 +203,19 @@ impl ModelFacts {
                 f.scan_decl_chans(d, None);
             }
         }
+        // Global struct-field channels form a SECOND qid group after all top-level
+        // global chans: `doglobal` INIV (pangen1.c:833) iterates `Types[]` = {…, CHAN
+        // (j=3), …, STRUCT (j=7)}, so every top-level global queue is `qmake`d before
+        // any global struct chan field. (Locals differ — `dolocal` INIV, pangen1.c:568,
+        // is pure declaration order — handled interleaved in `scan_seq_chans`.)
+        for u in &program.0 {
+            if let Unit::Decl(d) = u {
+                f.scan_decl_struct_chans(d, None);
+            }
+        }
+        // SYNC/ASYNC/Mpars for chan fields declared in `typedef` bodies (counted once
+        // at parse, instantiation-independent).
+        f.count_typedef_chans();
 
         // A remote *variable* `P[i]:v` in an `ltl {}` formula also sets has_remvar
         // (rem_var, main.c:1447) — the body scans above miss it (the formula is raw
@@ -297,42 +310,9 @@ impl ModelFacts {
         for v in &d.vars {
             if let Some(spin_ast::Init::Chan(ci)) = &v.init {
                 let nslots = const_eval(&ci.len).unwrap_or(0) as i32;
-                if nslots != 0 {
-                    self.u_async += 1;
-                } else {
-                    self.u_sync += 1;
-                }
-                // Per-field width: a builtin's type code IS its width tag; a user
-                // (struct) message field expands into its scalar leaf type codes — C's
-                // `qmake` runs the message list through `expand`/`Cnt_flds` so the queue
-                // holds one slot per leaf (structs.c:576/531), e.g. `of { m }` for
-                // `m{bool;int;chan}` -> [bit,int,uchar]. `Mpars` (max field count) counts
-                // the EXPANDED leaves.
-                let mut fields: Vec<i32> = Vec::new();
-                // Per-field mtype list name (parallel to `fields`): `Some(list)` for a
-                // typed `mtype:list` field, `None` for a bare `mtype` (→ `_unnamed_`) or
-                // a non-mtype field. Struct message leaves default to `None` (struct-leaf
-                // mtype comments are a deferred edge — rare).
-                let mut mtp: Vec<Option<String>> = Vec::new();
-                for t in &ci.msg {
-                    match t {
-                        spin_ast::TypeSpec::Builtin { code, subtype } => {
-                            fields.push(*code);
-                            mtp.push(if *code == MTYPE {
-                                subtype.clone()
-                            } else {
-                                None
-                            });
-                        }
-                        spin_ast::TypeSpec::User(name) => {
-                            let before = fields.len();
-                            self.struct_leaf_codes(name, &mut fields);
-                            mtp.resize(before, None);
-                            mtp.resize(fields.len(), None);
-                        }
-                    }
-                }
-                self.mpars = self.mpars.max(fields.len() as i32);
+                // `ch_init` (spin.y:497) counts SYNC/ASYNC + Mpars once per *declaration*.
+                self.count_chan_init(ci);
+                let (fields, mtp) = self.msg_fields(&ci.msg);
                 // A channel *array* `chan c[N] = […]` is N distinct queues (`qmake` is
                 // called once per element — pangen1.c:925 / vars.c:149 — each an identical
                 // `Q{qid}` struct). `u_sync`/`u_async` count the single *declaration*
@@ -350,6 +330,114 @@ impl ModelFacts {
                         is_array: arr.is_some(),
                     });
                 }
+            }
+        }
+    }
+
+    /// `ch_init` (spin.y:497) SYNC/ASYNC + `Mpars` accounting for one channel
+    /// initializer. C runs this once at *parse* time — for a top-level `chan c`
+    /// declaration AND for a `chan c` field inside a `typedef` body (§3.6) — so it is
+    /// independent of how many struct instances later materialize the queue.
+    fn count_chan_init(&mut self, ci: &spin_ast::ChanInit) {
+        if const_eval(&ci.len).unwrap_or(0) as i32 != 0 {
+            self.u_async += 1;
+        } else {
+            self.u_sync += 1;
+        }
+        self.mpars = self.mpars.max(self.msg_fields(&ci.msg).0.len() as i32);
+    }
+
+    /// Expand a channel message list into (per-slot type codes, per-slot mtype list).
+    /// A builtin's type code IS its width tag; a user (struct) message field expands
+    /// into its scalar leaf type codes — C's `qmake` runs the list through
+    /// `expand`/`Cnt_flds` so the queue holds one slot per leaf (structs.c:576/531),
+    /// e.g. `of { m }` for `m{bool;int;chan}` -> [bit,int,uchar]. The parallel mtype
+    /// list carries `Some(list)` for a typed `mtype:list` field, `None` otherwise
+    /// (struct message leaves default to `None`).
+    fn msg_fields(&self, msg: &[spin_ast::TypeSpec]) -> (Vec<i32>, Vec<Option<String>>) {
+        let mut fields: Vec<i32> = Vec::new();
+        let mut mtp: Vec<Option<String>> = Vec::new();
+        for t in msg {
+            match t {
+                spin_ast::TypeSpec::Builtin { code, subtype } => {
+                    fields.push(*code);
+                    mtp.push(if *code == MTYPE {
+                        subtype.clone()
+                    } else {
+                        None
+                    });
+                }
+                spin_ast::TypeSpec::User(name) => {
+                    let before = fields.len();
+                    self.struct_leaf_codes(name, &mut fields);
+                    mtp.resize(before, None);
+                    mtp.resize(fields.len(), None);
+                }
+            }
+        }
+        (fields, mtp)
+    }
+
+    /// SYNC/ASYNC + `Mpars` for every `chan` field declared inside a `typedef` body
+    /// (§3.6). C's `ch_init` fires when the typedef is parsed, once per field, whether
+    /// or not the type is ever instantiated (verified: an uninstantiated typedef chan
+    /// field still bumps `ASYNC`/`Mpars`). A nested struct field points at another
+    /// typedef whose own fields are counted separately, so this scans only *direct*
+    /// chan fields of each `StructDef`.
+    fn count_typedef_chans(&mut self) {
+        let inits: Vec<spin_ast::ChanInit> = self
+            .structs
+            .iter()
+            .flat_map(|sd| sd.fields.iter())
+            .filter_map(|fld| fld.chan_init.clone())
+            .collect();
+        for ci in &inits {
+            self.count_chan_init(ci);
+        }
+    }
+
+    /// Register a per-instance queue (`ChanFacts`) for each *initialized* `chan` field
+    /// reachable from struct variables in declaration `d` (§3.6). Each instance is a
+    /// distinct queue (`ini_struct`/`cpnn`, structs.c:342) keyed by its full field path
+    /// (`foo.c`, `foo.inner.c`). Only a scalar (non-array) struct variable is handled;
+    /// a struct *array* with a chan field bails before codegen (`has_struct_array`), so
+    /// counting its queues here would only desync `NQS` from an already-empty pan.t.
+    fn scan_decl_struct_chans(&mut self, d: &spin_ast::Decl, context: Option<&str>) {
+        let spin_ast::TypeSpec::User(tyname) = &d.typ else {
+            return;
+        };
+        for v in &d.vars {
+            if v.array.is_some() {
+                continue; // struct array with chan field -> documented bail
+            }
+            self.push_struct_chan_queues(tyname, &v.name, context);
+        }
+    }
+
+    /// Recurse typedef `tyname`'s fields (at instance path `path`) pushing a queue for
+    /// each initialized chan field, in typedef declaration order — the order C's
+    /// `walk_struct`/`do_init` (structs.c:435) materializes them during INIV emission.
+    fn push_struct_chan_queues(&mut self, tyname: &str, path: &str, context: Option<&str>) {
+        let Some(sd) = self.structs.iter().find(|s| s.name == tyname).cloned() else {
+            return;
+        };
+        for fld in &sd.fields {
+            let full = format!("{path}.{}", fld.name);
+            if fld.type_code == STRUCT {
+                if let Some(ut) = &fld.user_type {
+                    self.push_struct_chan_queues(ut, &full, context);
+                }
+            } else if let Some(ci) = &fld.chan_init {
+                let nslots = const_eval(&ci.len).unwrap_or(0) as i32;
+                let (fields, mtp) = self.msg_fields(&ci.msg);
+                self.chans.push(ChanFacts {
+                    nslots,
+                    fields,
+                    mtp,
+                    name: full,
+                    context: context.map(String::from),
+                    is_array: false,
+                });
             }
         }
     }
@@ -383,7 +471,14 @@ impl ModelFacts {
         use spin_ast::{StepKind, Stmt};
         for step in &seq.0 {
             match &step.kind {
-                StepKind::Decl(d) => self.scan_decl_chans(d, context),
+                StepKind::Decl(d) => {
+                    // Locals: `dolocal` INIV is pure declaration order (pangen1.c:568),
+                    // so a struct var's chan-field queues interleave with plain chan
+                    // decls at their source position. A decl is homogeneous (all-chan or
+                    // all-struct), so exactly one of these produces queues.
+                    self.scan_decl_chans(d, context);
+                    self.scan_decl_struct_chans(d, context);
+                }
                 StepKind::Stmt(s) => match s {
                     Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
                         opts.iter().for_each(|o| self.scan_seq_chans(o, context))

@@ -27,6 +27,12 @@ pub struct Field {
     /// descends a `foo.c` ref to this field's `nid` for the settr `tpe`. Set by
     /// [`crate::build`]'s Nid pass, so `lower_fields` leaves it 0.
     pub nid: i32,
+    /// The `= [len] of {types}` initializer of a *channel* field (C's `Symbol.ini`,
+    /// mirrored per-instance by `cpnn` at `ini_struct` time, structs.c:342). `Some`
+    /// only for an initialized chan field (`chan c = [N] of {…}`); a bare `chan c;`
+    /// field is `None` and defaults to `0` (no queue). Drives the per-instance queue
+    /// (`qmake`/`addqueue`) for a struct-field channel (§3.6).
+    pub chan_init: Option<spin_ast::ChanInit>,
 }
 
 /// A typedef's field layout, in declaration order.
@@ -45,6 +51,13 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
             // Same lowering as top-level symbols, so fields and symbols can't
             // drift (B1 `unsigned` width default + B2 array-bound folding).
             let f = lower_var(&d.typ, v);
+            // A chan field's `= [N] of {…}` init survives (C's `Symbol.ini`); every
+            // other init is layout-irrelevant for a field (C initializes struct
+            // instances from the template, not the field's `= expr`).
+            let chan_init = match (f.type_code, &v.init) {
+                (crate::CHAN, Some(spin_ast::Init::Chan(ci))) => Some(ci.clone()),
+                _ => None,
+            };
             fields.push(Field {
                 name: v.name.clone(),
                 type_code: f.type_code,
@@ -54,6 +67,7 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
                 user_type: f.user_type,
                 mtype_name: f.mtype_name,
                 nid: 0, // assigned by `build`'s source-order Nid pass
+                chan_init,
             });
         }
     }

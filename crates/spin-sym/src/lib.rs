@@ -20,7 +20,7 @@ pub use structs::*;
 pub use types::*;
 
 use spin_ast::{
-    Decl, Expr, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarDecl, VarRef, Vis,
+    ChanInit, Decl, Expr, Program, Sequence, StepKind, Stmt, TypeSpec, Unit, VarDecl, VarRef, Vis,
 };
 
 /// A symbol-table entry — a faithful subset of C's `Symbol` (`spin.h:53`).
@@ -99,6 +99,16 @@ pub struct RefInfo {
     pub type_code: i32,
     pub nbits: i32,
     pub mtype_name: Option<String>,
+    /// For a `STRUCT`-typed leaf (a whole-struct ref like `foo` or a nested struct
+    /// field `foo.inner`), the typedef name — so a caller can count its leaves. `None`
+    /// for a scalar leaf. This is the *leaf's* type after the full `a.b.c` walk, unlike
+    /// `lookup(name).user_type` which only sees the base.
+    pub user_type: Option<String>,
+    /// The `= [N] of {…}` initializer of the leaf, when it is an initialized `chan`
+    /// *field* (`foo.c`). `None` for a plain variable, a bare `chan c;` field, or a
+    /// top-level chan (whose init the sim tracks at cell creation). Lets the simulator
+    /// lazily `qmake` a per-instance struct-field channel (§3.6).
+    pub chan_init: Option<ChanInit>,
 }
 
 /// The type facts of one node in a varref chain — a [`Symbol`] at the base or a
@@ -109,6 +119,7 @@ struct TypeFacts<'a> {
     nbits: i32,
     user_type: Option<&'a str>,
     mtype_name: Option<&'a str>,
+    chan_init: Option<&'a ChanInit>,
 }
 
 impl<'a> From<&'a Symbol> for TypeFacts<'a> {
@@ -118,6 +129,7 @@ impl<'a> From<&'a Symbol> for TypeFacts<'a> {
             nbits: s.nbits,
             user_type: s.user_type.as_deref(),
             mtype_name: s.mtype_name.as_deref(),
+            chan_init: None, // a top-level chan's init is tracked at cell creation
         }
     }
 }
@@ -129,6 +141,7 @@ impl<'a> From<&'a Field> for TypeFacts<'a> {
             nbits: f.nbits,
             user_type: f.user_type.as_deref(),
             mtype_name: f.mtype_name.as_deref(),
+            chan_init: f.chan_init.as_ref(),
         }
     }
 }
@@ -184,6 +197,8 @@ impl SymbolTable {
             type_code: cur.type_code,
             nbits: cur.nbits,
             mtype_name: cur.mtype_name.map(str::to_string),
+            user_type: cur.user_type.map(str::to_string),
+            chan_init: cur.chan_init.cloned(),
         })
     }
 

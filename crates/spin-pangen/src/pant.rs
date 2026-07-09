@@ -1548,29 +1548,21 @@ fn seq_has_struct_chan_arg(
     seq: SeqId,
 ) -> bool {
     let is_struct = |vr: &VarRef| syms.resolve(ctx, vr).is_some_and(|r| r.type_code == STRUCT);
-    // A channel referenced through a struct field (`foo.c`) — `.field` set and the leaf
-    // is a channel. A plain channel or a chan-array element (`arr[i]`) has no `.field`.
-    let field_chan = |vr: &VarRef| {
-        vr.field.is_some() && syms.resolve(ctx, vr).is_some_and(|r| r.type_code == CHAN)
-    };
+    // A send/recv ON a struct-field channel (`foo.c!x`) is now supported (§3.6): the
+    // field's per-instance queue is registered (`facts::scan_decl_struct_chans`) and
+    // `getNid`/`name` descend to the leaf field, so it is NOT a reason to bail.
     let s = g.seq(seq);
     let last = s.last;
     let mut cur = s.frst;
     while let Some(eid) = cur {
         let e = g.el(eid);
         let hit = match &e.node {
-            ElNode::Stmt(Stmt::Send { chan, args, .. }) => {
-                field_chan(chan)
-                    || args
-                        .iter()
-                        .any(|a| matches!(a, Expr::Var(vr) if is_struct(vr)))
-            }
-            ElNode::Stmt(Stmt::Recv { chan, args, .. }) => {
-                field_chan(chan)
-                    || args
-                        .iter()
-                        .any(|a| matches!(a, RecvArg::Var(vr) if is_struct(vr)))
-            }
+            ElNode::Stmt(Stmt::Send { args, .. }) => args
+                .iter()
+                .any(|a| matches!(a, Expr::Var(vr) if is_struct(vr))),
+            ElNode::Stmt(Stmt::Recv { args, .. }) => args
+                .iter()
+                .any(|a| matches!(a, RecvArg::Var(vr) if is_struct(vr))),
             // `run P(structvar)` (a 'c'-guard `Stmt::Expr(Run)` or a run-valued rhs).
             ElNode::Stmt(s) => stmt_has_struct_run_arg(s, &is_struct),
             _ => false,

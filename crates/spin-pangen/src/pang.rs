@@ -1305,7 +1305,8 @@ fn doglobal_logv(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) 
 /// One INIV `do_var` emit (pangen1.c:695-757): `pre s name = <init>;` for a scalar,
 /// or a per-element loop / comma-list for an array. `pref` is the LHS access prefix
 /// (`((Pn*)pptr(h))->` for a local, `now.`/`""` for a global). A queued channel
-/// initializes via `addqueue` (`do_init`); struct initializers are deferred.
+/// initializes via `addqueue` (`do_init`); a STRUCT delegates per-field init to
+/// [`walk_struct_iniv`] (which handles its chan-field queues, §3.6).
 fn do_var_iniv(
     b: &mut Vec<u8>,
     ctx: &mut PutCtx,
@@ -1446,16 +1447,14 @@ fn field_symbol(field: &spin_sym::Field, full: String, context: Option<&str>) ->
 }
 
 /// `walk_struct` INIV (structs.c:435): initialize each field of struct `path` (typedef
-/// `struct_type`), recursing into nested struct fields. A scalar/chan leaf uses
-/// [`do_var_iniv`] with a synthetic field symbol (`init = None → = 0`).
+/// `struct_type`), recursing into nested struct fields.
 ///
-/// ZERO-CORPUS GAP (codex review): a `chan` field with a *queue* initializer inside the
-/// typedef (`chan c = [N] of {…}`) is a real per-instance queue in C — `ini_struct`/`cpnn`
-/// clone it and `do_init` emits `addqueue(...)` — but `spin_sym::Field` does not carry the
-/// field initializer, so we always pass `None` (`= 0`) and omit its `Qn` case. This is part
-/// of the deferred chan-field-as-channel feature (a struct field used as a channel already
-/// bails, `seq_has_struct_chan_arg`); the corpus's struct chan fields are all *uninitialized*
-/// (`chan c;`), which correctly defaults to 0.
+/// A `chan` field with a *queue* initializer (`chan c = [N] of {…}`) is a real per-instance
+/// queue (`ini_struct`/`cpnn` clone it, `do_init` emits `addqueue(...)`, §3.6): its
+/// `chan_init` is threaded to [`do_var_iniv`]'s CHAN branch, which looks the field's qid up
+/// by full path and emits `addqueue(...)`. A bare `chan c;` field carries no init and keeps
+/// the scalar `= 0` default. (Still bails: a struct *array* whose element type has a chan
+/// field — per-element Nids/queues unported, `has_struct_array`, §3.13.)
 fn walk_struct_iniv(
     b: &mut Vec<u8>,
     ctx: &mut PutCtx,

@@ -229,3 +229,58 @@ statement that reaches the default arm — not just `C_CODE`.
 - The §6.B generator therefore leads every `d_step` with a putcode-handled
   statement (assignment / skip / send / recv) so the default-arm path is not hit;
   a probe for `printf`/`assert`-first d_steps belongs in `stagek_oracle.rs`.
+
+---
+
+## 004 — non-active proctype uses header `priority N` instead of the run weight
+
+- **Found:** 2026-07-10, by the §6.B generator fuzzer (24 of ~59 mismatches).
+- **Status:** OPEN (real bug).
+- **Repro dir:** `tools/oracle/findings/004-nonactive-proctype-priority/`.
+- **Severity:** wrong `_priority` init (`/* was: N */`) in `pan.c` for any model
+  where a **non-active** proctype carries a header `priority N` and is `run`.
+
+### Minimal model
+
+```promela
+proctype P() priority 2 { skip }
+init { run P() }
+```
+
+### Symptom
+
+Oracle: `((P0 *)pptr(h))->_priority = priority; /* was: 1 */`
+Rust:   `((P0 *)pptr(h))->_priority = priority; /* was: 2 */`
+
+Only affects **non-active** proctypes with a header priority. `active proctype P()
+priority 2` matches (header honored); a header-less non-active proctype matches
+(both default to 1). Triggers regardless of `run` context (bare, in `atomic`,
+with args, or repeated).
+
+### Root cause (read-only)
+
+The oracle sets `P->priority` on **every** `runnable()` call to that call's
+weight — the last one wins (`Src/sched.c:47` `p->priority = weight`). A header
+`priority N` is applied ONLY to an **active** proctype's auto-start
+(`Src/spin.y:149` `runnable(rl, $9?$9->val:1, 1)`); a non-active proctype's
+`P->priority` therefore comes from its `run` statement's weight (default 1 —
+`run P()` with no `priority` clause), and the header value is dead. genaddproc
+prints `(P->priority<1)?1:P->priority` (`Src/pangen1.c:1148`).
+
+The Rust flow builder stores the header priority unconditionally:
+
+```
+crates/spin-flow/src/build.rs:48
+    priority: if p.priority == 0 { 1 } else { p.priority },   // p.priority = header Opt_priority
+```
+
+so `pang.rs:245` (`/* was: {prio} */`) prints the header value even for a
+non-active proctype. Suggested fix: for a non-active proctype, the emitted
+priority must be the weight of its (last) `run`, defaulting to 1 — not the header
+Opt_priority (which is only meaningful for `active` auto-start).
+
+### Notes
+
+- The §6.B generator therefore attaches a header `priority N` only to **active**
+  proctypes (where it is honored); it still exercises `run P() priority N` for
+  run-weight coverage. A dedicated probe belongs in `stagek_oracle.rs`.

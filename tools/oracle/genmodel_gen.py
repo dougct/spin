@@ -424,9 +424,17 @@ class Gen:
         if kind == "d_step":
             # d_step forbids jumps (break/goto) and misplaced control flow; keep its
             # body to simple straight-line statements (control-flow d_steps are
-            # covered byte-exact by stagek_oracle.rs's dstep probes).
+            # covered byte-exact by stagek_oracle.rs's dstep probes). The FIRST
+            # statement is a putcode-handled kind (assign/skip) so we avoid the
+            # putcode default-arm token gap (plans/HARNESS-FINDINGS.md #003).
             self.lines.append(f"{pad}d_step {{")
-            for _ in range(self.r.randint(1, 3)):
+            if scope["int"]:
+                self.lines.append(
+                    f"{pad}\t{self.r.choice(scope['int'])} = {self.int_expr(scope, 1)};"
+                )
+            else:
+                self.lines.append(f"{pad}\tskip;")
+            for _ in range(self.r.randint(0, 2)):
                 self.simple_stmt(scope, indent + 1)
             self.lines.append(f"{pad}}}")
             return

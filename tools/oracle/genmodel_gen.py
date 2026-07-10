@@ -53,6 +53,11 @@ HIDEABLE_SCALAR = ("byte", "short", "int")
 
 INCLUDE_EMBEDDED_C = os.environ.get("GENFUZZ_EMBEDDED_C", "0") == "1"
 INCLUDE_FORIN_ARRAY = os.environ.get("GENFUZZ_FORIN_ARRAY", "0") == "1"
+# `priority` and `unless` are valid closed features with OPEN divergences on novel
+# models (plans/HARNESS-FINDINGS.md #004 + #005), so they are opt-in like the two
+# above — keeping the default generator a clean zero-diff gate.
+INCLUDE_PRIORITY = os.environ.get("GENFUZZ_PRIORITY", "0") == "1"
+INCLUDE_UNLESS = os.environ.get("GENFUZZ_UNLESS", "0") == "1"
 
 
 class Gen:
@@ -350,7 +355,7 @@ class Gen:
             self.stmt_loop(scope, ctx, indent)
         elif k < 0.9:
             self.stmt_block(scope, ctx, indent)
-        elif k < 0.95 and not in_dstep:
+        elif k < 0.95 and not in_dstep and INCLUDE_UNLESS:
             self.stmt_unless(scope, ctx, indent)
         else:
             L.append(f"{pad}skip;")
@@ -375,17 +380,22 @@ class Gen:
             self.lines.append(f"{pad}skip;")
             return
         ctrl = self.r.choice(scope["ctrl"])
+        # The body sees a scope WITHOUT `ctrl` in its control pool: reusing the same
+        # variable as a nested for/select control var is valid but degenerate and
+        # diverges on src_ln (plans/HARNESS-FINDINGS.md #005).
+        body_scope = dict(scope)
+        body_scope["ctrl"] = [c for c in scope["ctrl"] if c != ctrl]
         if INCLUDE_FORIN_ARRAY and scope["arrays"] and self.r.random() < 0.4:
             arr = self.r.choice(scope["arrays"])           # finding #001 lever
             self.lines.append(f"{pad}for ({ctrl} in {arr}) {{")
-            self.stmt(scope, ctx, indent + 1)
+            self.stmt(body_scope, ctx, indent + 1)
             self.lines.append(f"{pad}}}")
             return
         lo = self.r.randint(0, 2)
         hi = lo + self.r.randint(1, 4)
         if self.r.random() < 0.5:
             self.lines.append(f"{pad}for ({ctrl} : {lo} .. {hi}) {{")
-            self.stmt(scope, ctx, indent + 1)
+            self.stmt(body_scope, ctx, indent + 1)
             self.lines.append(f"{pad}}}")
         else:
             self.lines.append(f"{pad}select({ctrl} : {lo} .. {hi});")
@@ -509,7 +519,11 @@ class Gen:
         if active:
             hdr += f"active [{active}] " if active > 1 else "active "
         hdr += f"proctype {name}({'; '.join(params)})"
-        if self.r.random() < 0.2:
+        # A header `priority N` is only honored for ACTIVE auto-start; on a
+        # non-active proctype the oracle ignores it (uses the run weight) —
+        # plans/HARNESS-FINDINGS.md #004 — so only attach it when active. Gated
+        # opt-in (priority has open divergences on active+run interactions, #005).
+        if INCLUDE_PRIORITY and active and self.r.random() < 0.3:
             hdr += f" priority {self.r.randint(1, 5)}"
         if self.g_int and self.r.random() < 0.15:
             hdr += f" provided ({self.r.choice(self.g_int)} >= 0)"
@@ -571,7 +585,13 @@ class Gen:
         if self.runnable:
             self.emit("\tatomic {")
             for pname, args in self.runnable:
-                self.emit(f"\t\trun {pname}({', '.join(args)});")
+                # an explicit run priority (honored as the process's weight)
+                rp = (
+                    f" priority {self.r.randint(1, 5)}"
+                    if (INCLUDE_PRIORITY and self.r.random() < 0.3)
+                    else ""
+                )
+                self.emit(f"\t\trun {pname}({', '.join(args)}){rp};")
             self.emit("\t}")
         for _ in range(self.r.randint(1, 3)):
             self.stmt(scope, set(), 1)

@@ -1,0 +1,17 @@
+########## pan.m (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.i89OJdy1DS/pan.m	2026-07-10 05:33:31.733643270 -0700
++++ /tmp/tmp.nP2a5E6lCF/pan.m	2026-07-10 05:33:31.839643753 -0700
+@@ -55,6 +55,12 @@
+ 		logval("P:p", ((int)((P0 *)_this)->p));
+ #endif
+ 		;
++		if (TstOnly) return 1; /* TT */
++		/* dead 2: p */  
++#ifdef HAS_CODE
++		if (!readtrail)
++#endif
++			((P0 *)_this)->p = 0;
+ 		_m = 3; goto P999; /* 2 */
+ 	case 6: // STATE 4 - /home/dougct/Spin/.claude/worktrees/agent-afd43c07acbc1b1aa/tools/oracle/findings/002-deadvar-reset-has-code/model.pml:8 - [-end-] (0:0:0 - 1)
+ 		IfNotBlocked
+

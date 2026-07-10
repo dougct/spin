@@ -96,3 +96,80 @@ constant — not the array).
   `for (var in chan)` instead. A regression probe for this exact case lives in
   `crates/spin-pangen/tests/harness_probes.rs` (asserts the *current* divergence
   so it is noticed if it changes).
+
+---
+
+## 002 — dead-variable resets not suppressed when embedded C is present (`has_code`)
+
+- **Found:** 2026-07-10, by the §6.B generator fuzzer (`gen_fuzz.sh`).
+- **Status:** OPEN (real bug; corpus-fit assumption baked into the port).
+- **Repro dir:** `tools/oracle/findings/002-deadvar-reset-has-code/`.
+- **Severity:** wrong bytes in `pan.m` (and `pan.t` `settr` fields / `pan.b` in
+  larger models) for **any** model that mixes embedded C with a dead variable.
+
+### Minimal model (valid; oracle emits a complete verifier)
+
+```promela
+proctype P(byte p) {
+	byte l;
+	c_expr { 1 };   /* sets has_code model-wide */
+	l = 7;
+	p = l           /* p is dead-after-write */
+}
+init { run P(0) }
+```
+
+### Symptom
+
+The Rust `pan.m` emits a dead-variable reset for `p` that the oracle omits:
+
+```
++		if (TstOnly) return 1; /* TT */
++		/* dead 2: p */
++#ifdef HAS_CODE
++		if (!readtrail)
++#endif
++			((P *)_this)->p = 0;
+```
+
+Isolation: **without** the `c_expr` line both sides match (the reset is correct);
+**with** any `c_code`/`c_expr`/`c_state` (i.e. `has_code`) the oracle emits **no**
+dead resets anywhere in the model, but the Rust side still emits them.
+
+### Root cause (read-only analysis; do NOT fix here)
+
+The frozen oracle gates the entire dead-reset loop on `!has_code`:
+
+```
+Src/pangen2.c:1537    if (deadvar && !has_code)
+                      for (u = e->dead; u; u = u->nxt) { ... /* dead */ ... }
+```
+
+`has_code` is set model-wide by any `c_code`/`c_expr`/`c_state`
+(`Src/pangen2.c:58`); when set, SPIN cannot prove a variable is dead (embedded C
+may read it), so it disables the dead-variable dataflow optimization entirely.
+
+The Rust emission site does **not** gate on `has_code`:
+
+```
+crates/spin-pangen/src/pant.rs:1359
+    // deadvar is on, has_code is off for the corpus: emit the dead-var resets.
+    let dead = &self.merge.get(eid).dead;
+    for u in dead { ... /* dead */ ... }
+```
+
+The comment ("has_code is off *for the corpus*") is the exact corpus-fit
+assumption the fuzzer is built to catch: the 78-model corpus has no embedded C,
+so `has_code` is always false there and the missing gate never showed. Suggested
+fix (owning process): skip the dead-reset loop when `facts.has_code`
+(`ProcMeta`/`pant` already thread `has_code`), mirroring `pangen2.c:1537`. The
+`dead` sets computed in `fsm.rs` can stay; only the *emission* must be gated (and
+correspondingly the `settr`/backup accounting that assumes a reset was emitted).
+
+### Notes
+
+- Embedded C on its own (no dead var) is byte-exact — `stagek_oracle.rs`'s
+  embedded-C probes have no dead-after-write locals, which is why they pass.
+- The §6.B generator gates embedded-C generation behind `GENFUZZ_EMBEDDED_C=1`
+  (default OFF) so the default fuzzer stays a clean zero-diff gate; turning it on
+  reproduces this finding (a built-in non-vacuity lever).

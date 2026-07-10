@@ -284,3 +284,55 @@ Opt_priority (which is only meaningful for `active` auto-start).
 - The §6.B generator therefore attaches a header `priority N` only to **active**
   proctypes (where it is honored); it still exercises `run P() priority N` for
   run-weight coverage. A dedicated probe belongs in `stagek_oracle.rs`.
+
+---
+
+## 005 — additional divergence classes surfaced by the generator fuzzer
+
+- **Found:** 2026-07-10, by `gen_fuzz.sh` (embedded-C / for-in-array / priority /
+  unless knobs OFF; findings 001-004 already steered around).
+- **Status:** OPEN. These are **generator-output repros, not hand-minimized**
+  (unlike 001-004) — saved as leads for the owning process.
+- **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
+  `<class>.diff`).
+
+After steering the generator around findings 001-004, ~24% of valid generated
+models still diverge, in several further classes. Each is a genuine
+oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
+
+1. **`atomic` sub-sequence settr type (`atomic_remotevar_settr`).** A live
+   proctype that reads a **remote variable** (`P0[1]:l1` in a `do` guard —
+   distinct from §3.3's remote var in an `ltl {}`) sets `has_remvar` →
+   `merger=0`/`dataflow=0` model-wide, which reshapes atomic handling. The oracle
+   emits `settr(…,0,…,"sub-sequence"…)`; the Rust side emits
+   `settr(…,2,…,"ATOMIC"…)` (wrong type field + label) for the atomic's
+   sub-sequence transitions.
+
+2. **`src_ln` / `reached` tables (`panc_srcln_table`).** Per-state source-line and
+   reached-state tables in `pan.c` differ for some nested control-flow shapes
+   (the state structure — pan.t/m/b — can still match, so only the debug/error-
+   trail tables are affected). Includes the nested for/select degenerate case
+   where the SAME control variable is reused (steered around in the generator).
+
+3. **`unless` "bad hop" merge annotation (`unless_badhop`).** For some
+   `unless`-with-goto/merge shapes the oracle emits a `// bad hop … <unless>
+   looking for N -- merge …` note in the `pan.m` `//STATE` comment that the Rust
+   side omits (the reachability/merge bookkeeping around an unless escape differs).
+
+4. **`goto` / merge / reached counts (`goto_merge`).** Some models differ on a
+   `goto S_NNN_0` target and the trailing `[-end-]` reached count (e.g. `- 7` vs
+   `- 6`) — a control-flow merge/reachability divergence.
+
+5. **`priority` active+run ordering (knob `GENFUZZ_PRIORITY=1`).** Beyond #004,
+   when an **active** proctype is ALSO `run` explicitly, the `addproc` case order
+   / `/* was: */` values can differ (the runnable-list ordering interaction).
+
+### Harness handling
+
+The §6.B generator gates the highest-noise open features behind opt-in knobs
+(`GENFUZZ_EMBEDDED_C`, `GENFUZZ_FORIN_ARRAY`, `GENFUZZ_PRIORITY`,
+`GENFUZZ_UNLESS`, all default OFF). Even with them off the remaining classes
+above keep the default fuzzer from being a green gate, so `gen_fuzz.sh` /
+`GEN_FUZZ_N` is wired as an **opt-in bug-finding lane** (default 0 in
+`run-tests.sh`), not a blocking corpus gate — it becomes a green gate once
+findings 001-005 are fixed in `crates/*/src` by the owning process.

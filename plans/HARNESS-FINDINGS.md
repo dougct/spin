@@ -409,3 +409,22 @@ above keep the default fuzzer from being a green gate, so `gen_fuzz.sh` /
 `GEN_FUZZ_N` is wired as an **opt-in bug-finding lane** (default 0 in
 `run-tests.sh`), not a blocking corpus gate — it becomes a green gate once
 findings 001-005 are fixed in `crates/*/src` by the owning process.
+
+## 006 — simulator diverges from `spin -n2` on `priorities.pml` (seed 2)
+
+- **Found:** 2026-07-10, by the §6.E multi-seed sim gate (`SIM_SEEDS=2 cargo test
+  -p spin-sim --test multi_seed_sim -- --ignored`).
+- **Status:** OPEN (pre-existing; NOT caused by the §3.15 flow change — §3.15 never
+  fires on any corpus model, so every corpus flow graph is byte-identical and the
+  gen corpus stayed 78/78).
+- **Repro:** `SIM_SEEDS=2 cargo test -p spin-sim --test multi_seed_sim -- --ignored
+  --nocapture` → `77/78 match … DIFF: priorities.pml@seed2`.
+- **Symptom:** the Rust simulator's random schedule diverges from `spin -n2 -u200`
+  on `Examples/priorities.pml`. Seed 1 (the `corpus_sim` golden) matches; only a
+  non-1 seed on the priority-scheduling path differs.
+- **Likely area:** priority-weighted process selection / RNG-consumption order in
+  `spin-sim` (`get_priority`/run-weight scheduling) at seeds other than 1. Needs a
+  seed-2 trace diff to pin the first diverging step.
+- **Harness handling:** the §6.E lane is opt-in (`SIM_SEEDS` unset → skip) and WARNs
+  on this open finding (it does not fail the default suite). Fix in `crates/spin-sim`,
+  then flip the lane WARN→bad.

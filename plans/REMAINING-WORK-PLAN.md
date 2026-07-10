@@ -580,38 +580,38 @@ bit-field). Corpus 78/78. Invalid `hidden chan c` (C fatals) stays a deferral.
   (`do_var`/`dohidden` — LOGV skip, bare INIV prefix), `Src/pangen2.c:367-372`
   (`HAS_HIDDEN` define + BFS guard).
 
-### 3.15 Scalar decl inline-init when `initialization_ok == 0` — WRONG-BYTES GAP (mechanism fully mapped 2026-07-10)
+### 3.15 SCALAR decl inline-init when `initialization_ok == 0` — CLOSED (2026-07-10)
 
-**More general than "nested block", and it currently emits WRONG bytes (undercounts
-states), not a clean bail — must be ported or gated to a bail.** C's
-`initialization_ok` (flow.c:20) is a GLOBAL: `open_seq(1)` (the proctype body,
-spin.y:352) sets it true; `open_seq(0)` (atomic/d_step/`{}`/`if`-`do` options,
-spin.y:715/722/732/758) sets it false; and spin.y:572-573 flip it to **false after
-the FIRST statement**. So a scalar decl gets an INLINE assignment element (an extra
-flow state) whenever it is NOT in the leading run of decls at the proctype top level:
-- bare `byte z;` → `add_seq(z = 0)` with `keep_track_off` (spin.y:434-446),
-- `byte z = expr;` → `add_seq(z = expr)` and `sym->ini = 0` (spin.y:474-485),
-- `byte z = {list};` → array assignment (spin.y:447-458).
-A CHANNEL decl at non-top-level does NOT add an element (spin.y:489-491 only warns —
-§3.17); it stays a startup `addqueue`. Verified against the oracle: `atomic { byte z=1 }`
-(+1 state), `atomic { byte z; z=1 }` (bare `z=0` element, then merges with `z=1`), and
-crucially `{ skip; byte z=1; z=z+1 }` — a TOP-LEVEL decl AFTER a statement ALSO gets an
-inline `z=1` (named `z`, not `_1_1_z`). Block-scope NAMING (`disambiguate`) is already
-byte-exact; only the inline-init flow ELEMENT is unported.
+**DONE for scalars.** C's `initialization_ok` (flow.c:20) is a GLOBAL: `open_seq(1)`
+(the proctype/init/never body, spin.y:352) sets it true; `open_seq(0)` (atomic/d_step/
+`{}`/`if`-`do` options, spin.y:715/722/732/758) sets it false; and spin.y:572-573 flip
+it **false after the FIRST statement**. So a scalar decl gets an INLINE assignment
+element (an extra flow state) whenever it is NOT in the leading run of decls at the
+body's top level — inside any nested scope, OR after the first statement (even at the
+proctype top level, then named `z` not `_1_1_z`). Ported in `crates/spin-flow/src/
+build.rs`: an `init_ok` flag on the builder (true at `build_body` start; flipped false
+by the first non-decl step and — via `open_seq(0)` — inside every wrapper/option, since
+each wrapper/option is itself a `Stmt` step that flips it before its nested `build_seq`);
+`build_inline_decl` emits one `Stmt::Assign` per scalar var (bare → `= 0`, spin.y:435;
+`= expr` → `= expr`) using the already-scoped decl name. `xr`/`xs` is a `step` not a
+`Stmnt` (spin.y:367) so it does NOT flip `init_ok`. Line stamping mirrors bison's
+1-token lookahead: the LAST var in a `byte a=1,b=2` list takes the following statement's
+line (`next_line`), earlier vars keep the decl's own line.
 
-**This is a shared-flow change** (`crates/spin-flow/src/build.rs` — `build_seq` is used
-by BOTH the proctype body and nested blocks, so it needs an `init_ok` flag: true at
-`build_body` start, flipped false on the first non-decl step and inside every
-wrapper/option; a decl with `!init_ok` emits an assignment element via the
-already-scoped name; skip chan/struct). The sim shares this flow, so it must be
-re-verified transition-for-transition. Real-world impact is likely non-trivial
-(decls after statements / in options are common) — this is a **high-value port to do
-with the generator fuzzer (§6.B) + the third-party corpus as the safety net**, per
-the milestone rule "build the fuzzer before trusting risky flow changes." Until then
-a proctype containing such a decl emits wrong bytes; if not ported soon it should be
-gated to a clean bail in `pant.rs` (detect a scalar/array decl reachable with
-`init_ok==0`) so no plausible-but-wrong bytes ship. C refs: `Src/spin.y:434-485`,
-`Src/flow.c:20/44-48/158`.
+**Verification:** byte-exact vs `./Src/spin -a` on 10 synthetic probes across all six
+artifacts (`stagek_oracle::nested_scalar_inline_init_matches_oracle`: atomic / plain
+block / init-only / bare / after-stmt / d_step / if-option / do-option / expr-init /
+multi-var); the **simulator matches `spin -n` transition-for-transition** on the same
+shapes; **Stage-J** verdict-equivalent (compile -O2 + run) on a combined nested-decl+
+assert model. Corpus 78/78 (gen + sim) — no corpus model declares a scalar outside the
+leading top-level run.
+
+**Deferred (narrower gaps, no regression — same as before the port):** a non-top-level
+ARRAY decl (C: `= {list}` inlines via spin.y:447 but the `= expr` broadcast only warns,
+spin.y:474; bare array `add_seq(a=0)`) and a STRUCT/typedef decl (`keep_track_off` /
+`check_track==STRUCT`) still produce no inline element. A CHANNEL decl correctly keeps
+its startup `addqueue` (no element, spin.y:489). C refs: `Src/spin.y:434-485`,
+`Src/flow.c:20/44-48/158`, `Src/pangen2.c:103` (`keep_track_off`).
 
 ### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
 

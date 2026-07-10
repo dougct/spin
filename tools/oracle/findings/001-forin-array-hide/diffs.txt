@@ -1,0 +1,86 @@
+########## pan.c (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.7OgGZncwfg/pan.c	2026-07-10 05:19:55.931499011 -0700
++++ /tmp/tmp.YRhZQHu2KB/pan.c	2026-07-10 05:19:56.002926829 -0700
+@@ -12291,10 +12291,16 @@
+ 	{	int l_in; /* 2 */
+ 		for (l_in = 0; l_in < 3; l_in++)
+ 		{
+-			a[l_in] = 0;
++			now.a[l_in] = 0;
+ 		}
+ 	}
+ #ifdef VAR_RANGES
++	{	int l_in; /* 2 */
++		for (l_in = 0; l_in < 3; l_in++)
++		{
++			logval("a[l_in]", now.a[l_in]);
++		}
++	}
+ #endif
+ }
+ 
+@@ -13990,6 +13996,12 @@
+ c_globals(void)
+ {	/* int i; */
+ 	printf("global vars:\n");
++	{	int l_in; /* 1 */
++		for (l_in = 0; l_in < 3; l_in++)
++		{
++			printf("	byte   a[%d]:	%d\n", l_in, now.a[l_in]);
++		}
++	}
+ }
+ void
+ c_locals(int pid, int tp)
+
+########## pan.h (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.7OgGZncwfg/pan.h	2026-07-10 05:19:55.930926501 -0700
++++ /tmp/tmp.YRhZQHu2KB/pan.h	2026-07-10 05:19:56.003926834 -0700
+@@ -369,6 +369,7 @@
+ 		unsigned short _event;
+ 	#endif
+ #endif
++	uchar a[3];
+ #ifdef TRIX
+ 	/* room for 512 proc+chan ptrs, + safety margin */
+ 	char *_ids_[MAXPROC+MAXQ+4];
+@@ -390,7 +391,6 @@
+ #endif
+ 
+ #define HAS_TRACK	0
+-/* hidden variable: */	uchar a[3];
+ #define FORWARD_MOVES	"pan.m"
+ #define BACKWARD_MOVES	"pan.b"
+ #define TRANSITIONS	"pan.t"
+
+########## pan.m (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.7OgGZncwfg/pan.m	2026-07-10 05:19:55.930926501 -0700
++++ /tmp/tmp.YRhZQHu2KB/pan.m	2026-07-10 05:19:56.003926834 -0700
+@@ -39,10 +39,10 @@
+ 	case 5: // STATE 3 - /home/dougct/Spin/.claude/worktrees/agent-afd43c07acbc1b1aa/tools/oracle/findings/001-forin-array-hide/model.pml:5 - [a[x] = x] (0:0:1 - 1)
+ 		IfNotBlocked
+ 		reached[0][3] = 1;
+-		(trpt+1)->bup.oval = ((int)a[ Index(((int)((P0 *)_this)->x), 3) ]);
+-		a[ Index(((P0 *)_this)->x, 3) ] = ((int)((P0 *)_this)->x);
++		(trpt+1)->bup.oval = ((int)now.a[ Index(((int)((P0 *)_this)->x), 3) ]);
++		now.a[ Index(((P0 *)_this)->x, 3) ] = ((int)((P0 *)_this)->x);
+ #ifdef VAR_RANGES
+-		logval("a[P:x]", ((int)a[ Index(((int)((P0 *)_this)->x), 3) ]));
++		logval("a[P:x]", ((int)now.a[ Index(((int)((P0 *)_this)->x), 3) ]));
+ #endif
+ 		;
+ 		_m = 3; goto P999; /* 0 */
+
+########## pan.b (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.7OgGZncwfg/pan.b	2026-07-10 05:19:55.930926501 -0700
++++ /tmp/tmp.YRhZQHu2KB/pan.b	2026-07-10 05:19:56.003926834 -0700
+@@ -14,7 +14,7 @@
+ 		
+ 	case 5: // STATE 3
+ 		;
+-		a[ Index(((P0 *)_this)->x, 3) ] = trpt->bup.oval;
++		now.a[ Index(((P0 *)_this)->x, 3) ] = trpt->bup.oval;
+ 		;
+ 		goto R999;
+ 
+

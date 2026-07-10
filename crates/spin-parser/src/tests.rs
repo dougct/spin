@@ -837,13 +837,15 @@ fn whole_program() {
 }
 
 #[test]
-fn deferred_units_report_errors() {
-    // global c_code/c_decl fragments now parse (Stage K.5a); c_state/c_track are
-    // still deferred (Stage K.5e).
+fn embedded_c_units_parse() {
+    // All embedded-C units now parse (§3.5): c_code/c_decl fragments, and
+    // c_state/c_track tracked-state declarations (2- or 3-string forms).
     assert!(parse_unit("c_code { int x; }").is_ok());
     assert!(parse_unit("c_decl { struct s { int x; }; }").is_ok());
-    assert!(parse_unit("c_state \"int y\" \"Global\"").is_err());
-    // ltl, inline, and trace units now parse
+    assert!(parse_unit("c_state \"int y\" \"Global\"").is_ok());
+    assert!(parse_unit("c_state \"int q\" \"Global\" \"3\"").is_ok());
+    assert!(parse_unit("c_track \"&obj\" \"sizeof(obj)\" \"UnMatched\"").is_ok());
+    // ltl, inline, and trace units also parse
     assert!(parse_unit("ltl { [] p }").is_ok());
     assert!(parse_unit("inline f() { skip }").is_ok());
     assert!(parse_unit("trace { skip }").is_ok());

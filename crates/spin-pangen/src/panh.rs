@@ -341,7 +341,13 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
 /// struct / `NCLAIMS` / the individual claim structs could disagree. No corpus model hits
 /// it (all corpus formulas lower; patterns.pml is single-claim), so it is left until the
 /// lowering is made bug-for-bug faithful with C's malformed-formula handling.
-pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32) {
+pub fn structs(
+    b: &mut Vec<u8>,
+    f: &crate::facts::ModelFacts,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    nclaims: i32,
+) {
     let nr_rdy = g.procs.len() as i32;
     let m1 = nr_rdy + 1; // `_t` width arg: blog(nrRdy+1)
                          // `mstp` (pangen2.c:515): the max `maxel` over all ready procs — the `_p` width arg.
@@ -364,9 +370,9 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32)
             // claims and trace monitors get no self-pointer macro
             ProcKind::Never | ProcKind::ETrace | ProcKind::NTrace => PDefine::None,
         };
-        put_ptype(b, syms, &p.name, tn as i32, def, m1, mstp);
+        put_ptype(b, f, syms, &p.name, tn as i32, def, m1, mstp);
     }
-    put_ptype(b, syms, "np_", nr_rdy, PDefine::None, m1, mstp);
+    put_ptype(b, f, syms, "np_", nr_rdy, PDefine::None, m1, mstp);
 
     if nclaims > 1 {
         // Multi-claim aggregate state struct (pangen1.c:133-175): one `P{nrRdy+1}` that
@@ -420,22 +426,31 @@ pub fn structs(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, nclaims: i32)
 /// is neither explicitly `hidden` (`vis`) nor auto-hidden — the SAME predicate
 /// `putstmnt` uses for the `now.` prefix (`putstmnt.rs`: `vis==Hidden || is_hidden`),
 /// so pan.h and pan.m agree. Auto-hidden globals move to `dohidden` instead.
-pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String>) {
+pub fn state_vector(
+    b: &mut Vec<u8>,
+    f: &crate::facts::ModelFacts,
+    syms: &SymbolTable,
+    hidden: &HashSet<String>,
+) {
     // Head0/Header templates via C's `ntimes(fd_th, 0, 1, …)` (pangen1.c:194-198).
     ntimes(b, 0, 1, HEAD0);
     ntimes(b, 0, 1, HEADER);
-    // `#define StackSize (` + `c_stack_size()` + `)`: no c_tracked vars in the corpus
-    // → `c_stack_size` prints `WS` (spinlex.c:645-658); `c_add_stack` is a no-op with
-    // no c_code (spinlex.c:660-667) (pangen1.c:199-203).
-    b.extend_from_slice(b"#define StackSize\t(WS)\n");
+    // `#define StackSize (` + `c_stack_size()` + `)` (spinlex.c:645) + `c_add_stack`
+    // (spinlex.c:660): `(WS)` with no unmatched c_track; else `( <sizes> )` plus a
+    // `uchar c_stack[StackSize];` member (pangen1.c:199-203).
+    b.extend_from_slice(b"#define StackSize\t(");
+    crate::cstate::stack_size(b, f);
+    b.extend_from_slice(b")\n");
+    crate::cstate::add_stack(b, f);
     ntimes(b, 0, 1, HEADER0);
     ntimes(b, 0, 1, HEAD1);
 
     // doglobal("", PUTV) (pangen1.c:210-211): global variables as `State` members.
     doglobal(b, syms, hidden);
 
-    // c_add_sv (pangen1.c:213): no c_added/c_tracked in the corpus → emits nothing,
-    // returns hastrack = 0.
+    // c_add_sv (pangen1.c:213): the Global c_state members + the tracked `c_state[]`
+    // array (empty on the no-embedded-C corpus).
+    crate::cstate::add_sv(b, f);
 
     // The TRIX / sv[VECTORSZ] area and `} State;` (pangen1.c:215-228).
     b.extend_from_slice(
@@ -463,8 +478,9 @@ pub fn state_vector(b: &mut Vec<u8>, syms: &SymbolTable, hidden: &HashSet<String
           #endif\n\n",
     );
 
-    // HAS_TRACK (pangen1.c:242): hastrack = `c_add_sv()` = 0 (no c_track in corpus).
-    b.extend_from_slice(b"#define HAS_TRACK\t0\n");
+    // HAS_TRACK (pangen1.c:242): the `c_add_sv` return — 1 iff there is a c_track
+    // (or an obsolete tracked c_state); 0 on the no-embedded-C corpus.
+    writeln!(b, "#define HAS_TRACK\t{}", f.has_track as i32).unwrap();
 
     // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK.
     dohidden(b, syms, hidden);
@@ -729,8 +745,10 @@ enum PDefine {
 /// `put_ptype` (pangen1.c:990-1046): one process's `P{tn}` struct — self-pointer macro,
 /// the `_pid`/`_t`/`_p`/`_priority` header fields (widths `blog(m1)`/`blog(m0)`), the
 /// `dolocal` local members, and the `Air{tn}` size macro.
+#[allow(clippy::too_many_arguments)]
 fn put_ptype(
     b: &mut Vec<u8>,
+    f: &crate::facts::ModelFacts,
     syms: &SymbolTable,
     name: &str,
     tn: i32,
@@ -753,8 +771,11 @@ fn put_ptype(
     let nbits0 = 8 + blog(m1) + blog(m0);
     let (k, nbits, lstset) = dolocal(b, syms, name, nbits0);
 
+    // c_add_loc (pangen1.c:1009): the proctype's `Local <name>` c_state members.
+    crate::cstate::add_loc(b, f, name);
+
     writeln!(b, "}} P{tn};").unwrap();
-    air(b, tn, k, nbits, lstset.as_ref());
+    air(b, tn, k, nbits, lstset.as_ref(), f.has_state);
 }
 
 /// `dolocal` PUTV path (pangen1.c:582-614): emit `context`'s locals as struct members,
@@ -910,9 +931,10 @@ fn typ2c(b: &mut Vec<u8>, m: &Member, nbits: &mut i32, lstset: &mut Option<LstSe
 /// of `P{tn}`. With no locals (`k == 0`) or a scalar bit-field tail, it is `sizeof` minus
 /// the header byte count; otherwise it is `sizeof - Offsetof(last) - nel*sizeof(type)`.
 /// `has_state` (c_state vars, which force `Air 0`) is not in the corpus.
-fn air(b: &mut Vec<u8>, tn: i32, k: i32, nbits: i32, lstset: Option<&LstSet>) {
-    if lstset.is_none() && k > 0 {
-        // The last local was a struct (LstSet cleared): C emits a bare `0`.
+fn air(b: &mut Vec<u8>, tn: i32, k: i32, nbits: i32, lstset: Option<&LstSet>, has_state: bool) {
+    if (lstset.is_none() && k > 0) || has_state {
+        // The last local was a struct (LstSet cleared), OR any c_state/c_track is
+        // present (pangen1.c:1012 `has_state`): C emits a bare `0`.
         write!(b, "#define Air{tn}\t0\n\n").unwrap();
         return;
     }
@@ -1084,7 +1106,16 @@ mod tests {
         // nBits = 8+2+3 = 13 -> (13+7)/8 = 2 -> Air (sizeof(P0) - 2). No locals.
         let syms = SymbolTable::new();
         let mut b = Vec::new();
-        put_ptype(&mut b, &syms, ":init:", 0, PDefine::Init, 2, 4);
+        put_ptype(
+            &mut b,
+            &crate::facts::ModelFacts::default(),
+            &syms,
+            ":init:",
+            0,
+            PDefine::Init,
+            2,
+            4,
+        );
         assert_eq!(
             String::from_utf8(b).unwrap(),
             "#define Pinit\t((P0 *)_this)\n\
@@ -1105,7 +1136,16 @@ mod tests {
         // A never claim (PDefine::None) emits no `#define P...` macro, just the struct.
         let syms = SymbolTable::new();
         let mut b = Vec::new();
-        put_ptype(&mut b, &syms, "never_0", 2, PDefine::None, 2, 4);
+        put_ptype(
+            &mut b,
+            &crate::facts::ModelFacts::default(),
+            &syms,
+            "never_0",
+            2,
+            PDefine::None,
+            2,
+            4,
+        );
         let s = String::from_utf8(b).unwrap();
         assert!(s.starts_with("typedef struct P2 { /* never_0 */\n"));
         assert!(!s.contains("#define P"));
@@ -1130,7 +1170,12 @@ mod tests {
         let expected = &golden[s..e];
 
         let mut b = Vec::new();
-        state_vector(&mut b, &SymbolTable::new(), &HashSet::new());
+        state_vector(
+            &mut b,
+            &crate::facts::ModelFacts::default(),
+            &SymbolTable::new(),
+            &HashSet::new(),
+        );
         assert_eq!(
             String::from_utf8_lossy(&b),
             String::from_utf8_lossy(expected)
@@ -1243,7 +1288,12 @@ mod tests {
         syms.syms.push(g("x", 1, false)); // `byte x` declared second
 
         let mut b = Vec::new();
-        state_vector(&mut b, &syms, &HashSet::new());
+        state_vector(
+            &mut b,
+            &crate::facts::ModelFacts::default(),
+            &syms,
+            &HashSet::new(),
+        );
         let s = String::from_utf8(b).unwrap();
         let ai = s.find("uchar arr[3];").expect("array global member");
         let xi = s.find("uchar x;").expect("scalar global member");

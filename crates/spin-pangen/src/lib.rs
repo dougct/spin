@@ -22,6 +22,7 @@
 
 mod claims;
 mod comment;
+mod cstate;
 mod dstep;
 mod emit;
 mod facts;
@@ -161,7 +162,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
 
     // pan.c C1-C6 — banner, Pre0, decls, globals, c_code-fct boilerplate,
     // Preamble/Separate, Index. Runtime engine + gen* sections land in Stage G.
-    panc::head(&mut bufs.tc, &facts, model_path);
+    panc::head(&mut bufs.tc, &facts, model_path, &flow);
 
     // pan.t/pan.m/pan.b — the transition-table walker (Stage E). Emits nothing
     // for models with not-yet-supported statement kinds. Walks the lowered program
@@ -182,14 +183,14 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         );
         // pan.h H6b — the per-proctype `P`-structs (header fields + `dolocal` locals +
         // `Air`) + `putunames` typedef structs + the `Pclaim`/`NCLAIMS` tail.
-        panh::structs(&mut bufs.th, &flow, &syms, facts.nclaims);
+        panh::structs(&mut bufs.th, &facts, &flow, &syms, facts.nclaims);
         // pan.h H8-H9 — the state-vector block: Head0/Header/Header0/Head1 templates,
         // `#define StackSize`, the global `State` members (`doglobal`), the sv[] area,
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
         // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
         // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
         let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code);
-        panh::state_vector(&mut bufs.th, &syms, &hidden);
+        panh::state_vector(&mut bufs.th, &facts, &syms, &hidden);
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
         // move constants, NTRANS, the BFS_PAR/NCORE block, and the end-of-PAN_H guard.

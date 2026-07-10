@@ -77,6 +77,13 @@ pub struct ModelFacts {
     /// Every embedded-C code entry (`c_code`/`c_decl`/`c_expr` — global fragment,
     /// statement, or expression), for `gencodetable`/`plunk_c_fcts`/`plunk_c_decls`.
     pub c_codes: Vec<CCodeEntry>,
+    /// `c_state`/`c_track` declarations (`c_added`/`c_tracked`), in SOURCE order (C
+    /// prepends, so its lists are the reverse — emitters iterate `.rev()`).
+    pub c_states: Vec<spin_ast::CState>,
+    /// `has_track` — the `c_add_sv` return: any `c_track`, or any tracked (non
+    /// Global/Hidden/Local) `c_state`. Drives `#define HAS_TRACK` and the c_state[]
+    /// state-vector array.
+    pub has_track: bool,
 
     // ---- channel facts (spin.y:495-505 `ch_init`) ----
     /// `Mpars` — max message-field count across all channel declarations; drives
@@ -117,6 +124,13 @@ pub struct CCodeEntry {
     pub is_decl: bool,
     /// `!sym->context` — a top-level fragment (plunk-eligible).
     pub global: bool,
+}
+
+/// A `c_state` scope C treats as *not tracked* (kept in the state vector / a proc
+/// struct, not the `c_state[]` tracking array): `Global`, `Hidden`, or `Local …`
+/// (spinlex.c:604-611). Any other scope is the obsolete tracked-`c_state` variant.
+pub(crate) fn is_std_scope(scope: &str) -> bool {
+    scope == "Global" || scope == "Hidden" || scope.starts_with("Local")
 }
 
 /// Build a [`CCodeEntry`], deriving its parse-order `num` from the `c_code<N>` name.
@@ -214,8 +228,9 @@ impl ModelFacts {
                 // `#define C_States`). The `c_code`/`c_decl` fragments and c_code
                 // statements are collected below (`collect_c_codes`), which also
                 // drives `has_code` (the deadvar-disable, sym.c:678).
-                Unit::CState(_) => {
+                Unit::CState(c) => {
                     f.has_state = true;
+                    f.c_states.push(c.clone());
                 }
                 Unit::CFrag(_)
                 | Unit::Decl(_)
@@ -229,6 +244,20 @@ impl ModelFacts {
         // (a c_state/c_track — has_state — counts too, sym.c:659/678).
         f.collect_c_codes(program);
         f.has_code = f.has_state || !f.c_codes.is_empty();
+        // `has_stack` (spinlex.c:418): a `c_track` with an `[Un]Matched`/`StackOnly`
+        // marker uses the unmatched stack. `has_track` (c_add_sv, spinlex.c:602-618):
+        // any `c_track`, or a tracked (non Global/Hidden/Local) `c_state`.
+        f.has_stack = f.c_states.iter().any(|c| {
+            c.track
+                && matches!(
+                    c.ival.as_deref(),
+                    Some("UnMatched" | "unMatched" | "StackOnly")
+                )
+        }) as i32;
+        f.has_track = f
+            .c_states
+            .iter()
+            .any(|c| c.track || !is_std_scope(&c.scope));
         // Channel facts: `[len] of {types}` initialisers, in C's `qmake` qid order
         // (mesg.c:77). C assigns LOCAL channel qids first — during genaddproc/put_pinit,
         // which iterate the `ready` list (REVERSE proctype-declaration order) — then

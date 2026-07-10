@@ -787,3 +787,54 @@ fn c_expr_matches_oracle() {
         ],
     );
 }
+
+/// §3.5 embedded C — `c_state` / `c_track` tracked state (Stage K.5d). A `c_state`
+/// adds a `Global` state-vector member / `Local` P-struct member (with C's leftover
+/// `/* XXX */` debug line) / bare `Hidden` global, optionally initialized in
+/// `globinit`/`locinit` (`jump_etc` extracts the name). A `c_track` copies a memory
+/// region into `now.c_state[]` (Matched) or the unmatched `c_stack[]`
+/// (`UnMatched`/`StackOnly`) via c_update/c_revert/c_stack/c_unstack. All set
+/// `has_state` (→ Air=0, `#define C_States 1`); a c_track sets HAS_TRACK.
+#[test]
+fn c_state_matches_oracle() {
+    assert_all(
+        "c_state",
+        &[
+            // Global c_state, no initializer (state-vector member)
+            (
+                "global",
+                "byte g;\nc_state \"int shared\" \"Global\"\nactive proctype P() {\n  c_code { shared = shared + 1; };\n  g = 1\n}\n",
+            ),
+            // Global c_state with an initializer (globinit `now.q = 17`)
+            (
+                "globalinit",
+                "byte g;\nc_state \"int q\" \"Global\" \"17\"\nactive proctype P() {\n  c_code { q = q + 1; };\n  g = 1\n}\n",
+            ),
+            // Local c_state (P-struct member + the leftover XXX debug comment)
+            (
+                "local",
+                "byte g;\nc_state \"int z\" \"Local P\"\nactive proctype P() {\n  c_code { z = z + 1; };\n  g = 1\n}\n",
+            ),
+            // Hidden c_state with an initializer (bare global, no `now.` prefix)
+            (
+                "hidden",
+                "byte g;\nc_state \"int hv\" \"Hidden\" \"42\"\nactive proctype P() {\n  c_code { hv = hv + 1; };\n  g = 1\n}\n",
+            ),
+            // c_track, default (Matched): c_update/c_revert memcpy, c_state[size]
+            (
+                "track",
+                "byte g;\nc_code { int obj[4]; }\nc_track \"obj\" \"sizeof(obj)\"\nactive proctype P() { g = 1 }\n",
+            ),
+            // c_track UnMatched: c_stack/c_unstack + StackSize + HAS_STACK
+            (
+                "unmatched",
+                "byte g;\nc_code { int obj[4]; }\nc_track \"obj\" \"sizeof(obj)\" \"UnMatched\"\nactive proctype P() { g = 1 }\n",
+            ),
+            // multiple c_state + a c_track together
+            (
+                "combined",
+                "byte g;\nc_state \"int a\" \"Global\"\nc_state \"short b\" \"Global\" \"3\"\nc_code { int reg[8]; }\nc_track \"reg\" \"sizeof(reg)\"\nactive proctype P() {\n  c_code { a = b; };\n  g = 1\n}\n",
+            ),
+        ],
+    );
+}

@@ -106,8 +106,8 @@ impl Parser {
             Tok::Name(n) if self.is_kind(&n, NameKind::Typedef) => Ok(Unit::Decl(self.one_decl()?)),
             // Global embedded-C fragments: `c_code { ... }` / `c_decl { ... }`.
             Tok::CCode(_) | Tok::CDecl(_) => Ok(Unit::CFrag(self.c_frag_unit()?)),
-            // c_state/c_track tracked-state units are deferred (Stage K.5e).
-            Tok::CState | Tok::CTrack => Err("embedded C c_state/c_track are deferred".into()),
+            // `c_state "decl" "scope" ["init"]` / `c_track "obj" "size" ["Matched"...]`.
+            Tok::CState | Tok::CTrack => Ok(Unit::CState(self.c_state_unit()?)),
             other => Err(format!("expected a top-level unit, found {other:?}")),
         }
     }
@@ -134,6 +134,38 @@ impl Parser {
             line,
             file,
         })
+    }
+
+    /// `cstate` (`spin.y:294`): `c_state STRING STRING [STRING]` or `c_track …`.
+    /// The strings are stored verbatim (inner text; the generator re-adds the
+    /// quote positions as spaces, matching C's in-place strip).
+    fn c_state_unit(&mut self) -> Result<spin_ast::CState, String> {
+        let line = self.peek_line();
+        let file = self.peek_file();
+        let track = matches!(self.bump(), Tok::CTrack);
+        let obj = self.string_arg()?;
+        let scope = self.string_arg()?;
+        let ival = if matches!(self.peek(), Tok::Str(_)) {
+            Some(self.string_arg()?)
+        } else {
+            None
+        };
+        Ok(spin_ast::CState {
+            track,
+            obj,
+            scope,
+            ival,
+            line,
+            file,
+        })
+    }
+
+    /// Consume a `STRING` token, returning its inner text.
+    fn string_arg(&mut self) -> Result<String, String> {
+        match self.bump() {
+            Tok::Str(s) => Ok(s),
+            other => Err(format!("expected a string, found {other:?}")),
+        }
     }
 
     /// `events : (TRACE | notrace) body` — an event-sequence assertion.

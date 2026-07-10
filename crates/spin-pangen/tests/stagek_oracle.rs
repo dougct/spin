@@ -940,3 +940,71 @@ fn hidden_var_matches_oracle() {
         ],
     );
 }
+
+/// §3.15 scalar declaration inline-init when `initialization_ok == 0`. A scalar
+/// decl that is NOT in the leading run of decls at the proctype's top level —
+/// inside a nested scope (atomic/d_step/`{}`/if-do option), or after the first
+/// statement — has its initializer emitted INLINE as a body element (an extra flow
+/// state), not at process startup (C's `!initialization_ok` path, spin.y:434-485;
+/// `initialization_ok` is a global flipped false by `open_seq(0)` and after the
+/// first statement, spin.y:572-573). Bare → `z = 0` (spin.y:435), `= expr` →
+/// `z = expr`. The last var in a `byte a=1,b=2` list takes the following
+/// statement's line (bison lookahead); earlier vars keep the decl's line. A chan
+/// decl keeps its startup `addqueue` (no element). Verified byte-exact on all six
+/// artifacts here AND transition-for-transition by the simulator + Stage-J
+/// verdict-equivalence (see the port commit).
+#[test]
+fn nested_scalar_inline_init_matches_oracle() {
+    assert_all(
+        "nested_scalar_inline_init",
+        &[
+            // scalar init inside atomic (same-line decl+use)
+            (
+                "atomic",
+                "active proctype P() {\n  atomic { byte z = 1; z = z + 1 }\n}\n",
+            ),
+            // plain nested block, init referencing an outer var
+            (
+                "block",
+                "active proctype P() {\n  byte top;\n  { byte w = 5; top = w }\n}\n",
+            ),
+            // init-only inside atomic (bare +1 state)
+            ("initonly", "active proctype P() {\n  atomic { byte z = 1 }\n}\n"),
+            // bare decl inside atomic (inline `z = 0`, then merges with `z = 1`)
+            (
+                "bare",
+                "active proctype P() {\n  atomic { byte z; z = 1 }\n}\n",
+            ),
+            // TOP-LEVEL decl AFTER the first statement → inline (named `z`, line = next stmt)
+            (
+                "after_stmt",
+                "active proctype P() {\n  skip;\n  byte z = 1;\n  z = z + 1\n}\n",
+            ),
+            // d_step body
+            (
+                "dstep",
+                "active proctype P() {\n  d_step { byte y = 4; y = y + 1 }\n}\n",
+            ),
+            // decl inside an if option
+            (
+                "if_opt",
+                "active proctype P() {\n  byte top = 0;\n  if\n  :: byte z = 5; top = z\n  :: top = 1\n  fi\n}\n",
+            ),
+            // decl inside a do option
+            (
+                "do_opt",
+                "active proctype P() {\n  byte n;\n  do\n  :: byte t = 2; n = n + t; break\n  :: else -> break\n  od\n}\n",
+            ),
+            // init expression referencing an outer var, inside atomic
+            (
+                "expr_init",
+                "active proctype P() {\n  byte top = 3;\n  atomic { byte z = top + 1; top = z }\n}\n",
+            ),
+            // multi-var decl after a statement (per-var lookahead line)
+            (
+                "multivar",
+                "active proctype P() {\n  skip;\n  byte a = 1, b = 2;\n  a = b\n}\n",
+            ),
+        ],
+    );
+}

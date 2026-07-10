@@ -344,6 +344,16 @@ struct Builder {
     /// `for (x in chan)`; the names are recorded on each `ProcEntry`
     /// (`synth_locals`) so the runtime can register them as INT locals.
     for_temp: i32,
+    /// C's `initialization_ok` (flow.c:20): a scalar/array declaration whose
+    /// initializer runs at process STARTUP (true) vs INLINE as a body element
+    /// (false). Set true at each proctype/init/never/trace body start
+    /// (`open_seq(top)`, flow.c:44) and flipped false by the FIRST non-declaration
+    /// step or by entering any nested scope (`open_seq(0)` for atomic/d_step/`{}`/
+    /// if-do options, and spin.y:572-573 after any statement). So a decl gets an
+    /// inline-init element unless it is in the LEADING run of decls at the body's
+    /// top level. Monotonic true→false per body (C only re-sets it to 1 at the next
+    /// body's `open_seq(top)` / `close_seq`, flow.c:158).
+    init_ok: bool,
 }
 
 impl Builder {
@@ -482,6 +492,7 @@ impl Builder {
         end_file: Option<String>,
     ) -> SeqId {
         self.elcnt = 1; // open_seq(top): reset per-proctype counter
+        self.init_ok = true; // open_seq(top): decls before the first stmt init at startup
         self.labels.clear();
         self.cur_proc = Some(name.to_string());
         let start = self.g.els.len();
@@ -596,15 +607,76 @@ impl Builder {
         seq
     }
 
-    /// Build one step into `seq`. Declarations and `xr`/`xs` produce no element.
+    /// Build one step into `seq`. A declaration produces no element when its init
+    /// runs at startup (`init_ok`), but a SCALAR decl reached with `!init_ok`
+    /// (inside a nested scope, or after the first statement) has its initializer
+    /// emitted INLINE as a body element (C's `!initialization_ok` path,
+    /// spin.y:434-485). `xr`/`xs` never produces an element and — like a decl —
+    /// does not end the startup-init prefix (it is a `step`, not a `Stmnt`,
+    /// spin.y:367); only a real statement flips `init_ok`.
     fn build_step(&mut self, step: &Step, seq: &mut Sequence) {
         self.cur_line = step.line;
         self.cur_file = step.file.clone();
         match &step.kind {
-            StepKind::Decl(_) | StepKind::Xu { .. } => {}
+            StepKind::Decl(d) => {
+                if !self.init_ok {
+                    self.build_inline_decl(d, seq);
+                }
+            }
+            StepKind::Xu { .. } => {}
             StepKind::Stmt(s) => {
+                self.init_ok = false; // spin.y:572-573: a statement ends the init-ok prefix
                 self.build_stmt(s, seq);
             }
+        }
+    }
+
+    /// Emit the inline initializer element(s) for a declaration reached with
+    /// `!init_ok` (C's `add_seq(z = <init>)`, spin.y:434-485). One assignment per
+    /// SCALAR variable: bare → `z = 0` (spin.y:435 defaults `ini` to `CONST 0`),
+    /// `= expr` → `z = expr`. The var name is already the block-scoped
+    /// (`disambiguate`) name, so codegen renders `_n_..._z` and the comment renders
+    /// `z` (via `simplify_name`). A CHAN decl produces no element (spin.y:489 warns
+    /// and keeps the startup `addqueue`); ARRAY and STRUCT/typedef decls at
+    /// non-top-level are a separate, subtler case (spin.y:447 `={list}` vs the
+    /// warn-only `=expr` broadcast; struct `keep_track_off`/`check_track==STRUCT`)
+    /// and are not inlined here — a narrower documented gap, no worse than before.
+    fn build_inline_decl(&mut self, d: &spin_ast::Decl, seq: &mut Sequence) {
+        use spin_ast::{Init, TypeSpec};
+        let code = match &d.typ {
+            TypeSpec::Builtin { code, .. } => *code,
+            TypeSpec::User(_) => return, // struct/typedef: deferred
+        };
+        if code == spin_lexer::CHAN {
+            return; // chan: no inline element (startup addqueue kept)
+        }
+        // C's inline `add_seq(nn(zx, ASGN, zx, $3))` node captures `lineno` at the
+        // ivar's REDUCTION. For the LAST var in the decl, bison's 1-token lookahead
+        // has read into the FOLLOWING statement, so its line is `next_line` (not the
+        // decl's own); earlier vars in a `byte a=1, b=2` list reduce on the `,` and
+        // keep the decl's own line. `cur_line`/`cur_file` were set to the decl's line
+        // by `build_step`.
+        let decl_line = self.cur_line;
+        let decl_file = self.cur_file.clone();
+        let last = d.vars.len().saturating_sub(1);
+        for (i, v) in d.vars.iter().enumerate() {
+            if v.array.is_some() {
+                continue; // array inline-init deferred
+            }
+            let expr = match &v.init {
+                None => Expr::Const(0),
+                Some(Init::Scalar(e)) => (**e).clone(),
+                Some(_) => continue, // array-list / chan init: not a plain scalar
+            };
+            if i == last {
+                self.cur_line = self.next_line;
+                self.cur_file = self.next_file.clone();
+            } else {
+                self.cur_line = decl_line;
+                self.cur_file = decl_file.clone();
+            }
+            let asgn = Stmt::Assign(VarRef::scalar(v.name.clone()), Box::new(expr));
+            self.build_stmt(&asgn, seq);
         }
     }
 

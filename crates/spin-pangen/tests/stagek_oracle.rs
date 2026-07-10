@@ -881,3 +881,62 @@ fn embedded_c_review_fixes_match_oracle() {
         ],
     );
 }
+
+/// §3.14 explicit `hidden` variable. The `hidden` keyword sets `hidden&1`
+/// (sym.c:283 / structs.c:117) — the SAME bit as the dead-scalar auto-hide
+/// (`chanaccess`, sym.c:680) — so a hidden global of ANY type is demoted out of
+/// the state vector: initialized/accessed by its bare name (not `now.`), skipped by
+/// `logval` and by the `c_globals` printf dump, and dumped by `dohidden` as
+/// `/* hidden variable: */`. Each hidden var also bumps `#define HAS_HIDDEN <n>`
+/// (pangen2.c:368). Unlike auto-hide, the explicit keyword is unconditional (any
+/// type, ignores the `has_code` gate). A local `hidden` fatals in C (`cannot hide
+/// non-globals`) — invalid input, not probed here.
+#[test]
+fn hidden_var_matches_oracle() {
+    assert_all(
+        "hidden_var",
+        &[
+            // scalar hidden, write-only (also dead → auto-hide agrees)
+            (
+                "byte",
+                "hidden byte g;\nactive proctype P() {\n  g = 3;\n  printf(\"%d\\n\", g)\n}\n",
+            ),
+            // scalar hidden that IS read in a guard (auto-hide would NOT fire; the
+            // explicit keyword must still render it bare)
+            (
+                "read",
+                "hidden byte g;\nactive proctype P() {\n  g = 3;\n  if\n  :: g == 3 -> skip\n  :: else -> skip\n  fi\n}\n",
+            ),
+            // hidden struct: bare `foo.a` init, no logval, no c_globals dump
+            (
+                "struct",
+                "typedef T { byte a; short b };\nhidden T foo;\nactive proctype P() {\n  foo.a = 1;\n  foo.b = 2\n}\n",
+            ),
+            // two hidden vars (HAS_HIDDEN 2) mixed with a normal global
+            (
+                "multi",
+                "hidden byte g;\nhidden short s = 5;\nbyte normal;\nactive proctype P() {\n  g = 1; s = 2; normal = 3;\n  assert(s == 2)\n}\n",
+            ),
+            // hidden array + hidden int with initializer
+            (
+                "array",
+                "hidden byte a[3];\nhidden int k = 7;\nactive proctype P() {\n  a[0] = 1;\n  if :: k > 0 -> skip :: else fi\n}\n",
+            ),
+            // hidden mtype
+            (
+                "mtype",
+                "mtype = { red, green };\nhidden mtype col = red;\nactive proctype P() { col = green; assert(col == green) }\n",
+            ),
+            // hidden nested struct (struct-within-struct)
+            (
+                "nested",
+                "typedef Inner { byte x; bit y };\ntypedef Outer { Inner in; short z };\nhidden Outer o;\nactive proctype P() { o.in.x = 1; o.z = 2 }\n",
+            ),
+            // hidden unsigned bit-field with initializer
+            (
+                "unsigned",
+                "hidden unsigned u : 5 = 3;\nactive proctype P() { u = 4; assert(u == 4) }\n",
+            ),
+        ],
+    );
+}

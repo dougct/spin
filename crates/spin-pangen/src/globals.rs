@@ -512,9 +512,11 @@ fn is_scalar(type_code: i32) -> bool {
     matches!(type_code, MTYPE | BIT | BYTE | SHORT | INT | UNSIGNED)
 }
 
-/// `chanaccess` auto-hide (sym.c:665-680): the GLOBAL scalar variables that are
-/// never *read*, so SPIN demotes them out of the state vector (rendered bare, no
-/// `now.`). "Read" follows `realread`/`trapwonly` (spin.y): any varref used as a
+/// The GLOBAL `hidden&1` set — variables demoted out of the state vector (rendered
+/// bare, no `now.`; skipped by `logval`/`c_globals`). Two sources: the explicit
+/// `hidden` keyword (`:hide:`, any type, always) and the `chanaccess` auto-hide
+/// (sym.c:665-680) of a scalar that is never *read*. "Read" follows
+/// `realread`/`trapwonly` (spin.y): any varref used as a
 /// value — guards, RHS, conditions, array indices, assert/send/run args, recv store
 /// & eval args, `for`/`select` control vars, and the `provided` clause — but NOT an
 /// assignment/incr/decr *target* base (only its index is read), and NOT a
@@ -527,10 +529,20 @@ pub(crate) fn hidden_globals(
     syms: &SymbolTable,
     has_code: bool,
 ) -> HashSet<String> {
-    // `chanaccess` auto-hides only when `!has_code && deadvar` (sym.c:676-680): any
-    // embedded C keeps every global in the state vector (`now.` prefix everywhere).
+    // `hidden&1` has two independent sources (both checked as `sp->hidden&1`
+    // downstream). (1) The EXPLICIT `hidden` keyword (`:hide:`, sym.c:283 /
+    // structs.c:117) — set for a global of ANY type, unconditionally (embedded C does
+    // NOT un-hide it). (2) AUTO-hide of a dead scalar (`chanaccess`, sym.c:680) — only
+    // `!has_code && deadvar`. Seed the set with the explicit-hidden globals first.
+    let mut set: HashSet<String> = syms
+        .globals()
+        .filter(|s| s.vis == Vis::Hidden)
+        .map(|s| s.name.clone())
+        .collect();
+    // Any embedded C keeps every *non-explicitly-hidden* global in the state vector
+    // (`now.` prefix everywhere), so skip the auto-hide read analysis (sym.c:678).
     if has_code {
-        return HashSet::new();
+        return set;
     }
     let mut reads: HashSet<String> = HashSet::new();
     for u in &prog.0 {
@@ -556,10 +568,12 @@ pub(crate) fn hidden_globals(
             _ => {}
         }
     }
-    syms.globals()
-        .filter(|s| is_scalar(s.type_code) && !reads.contains(&s.name))
-        .map(|s| s.name.clone())
-        .collect()
+    set.extend(
+        syms.globals()
+            .filter(|s| is_scalar(s.type_code) && !reads.contains(&s.name))
+            .map(|s| s.name.clone()),
+    );
+    set
 }
 
 /// Mark `name` (resolved in `ctx`) as read **iff it resolves to a global** — a local

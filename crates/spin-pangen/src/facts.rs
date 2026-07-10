@@ -6,7 +6,7 @@
 //! the rest default to 0/`false` (which is correct for the "simple" corpus models
 //! that exercise none of those features) and are filled in by later Phase-8 steps.
 
-use spin_ast::{Expr, Program, Sequence, Stmt, Unit};
+use spin_ast::{Expr, Program, Sequence, Stmt, Unit, Vis};
 use spin_sym::{MTYPE, STRUCT};
 
 use crate::walk::{seq_visit, seq_visit_stmts};
@@ -232,11 +232,17 @@ impl ModelFacts {
                     f.has_state = true;
                     f.c_states.push(c.clone());
                 }
-                Unit::CFrag(_)
-                | Unit::Decl(_)
-                | Unit::Typedef(_)
-                | Unit::Mtype(_)
-                | Unit::Inline(_) => {}
+                // `has_hidden` (sym.c:284 / structs.c:118): each variable declared
+                // with the explicit `hidden` keyword sets `hidden&1` and bumps this
+                // counter, whose value is emitted as `#define HAS_HIDDEN <n>`
+                // (pangen2.c:368). Auto-hidden dead scalars set the SAME bit
+                // (`chanaccess`, sym.c:680) but do NOT bump this counter.
+                Unit::Decl(d) => {
+                    if d.vis == Vis::Hidden {
+                        f.has_hidden += d.vars.len() as i32;
+                    }
+                }
+                Unit::CFrag(_) | Unit::Typedef(_) | Unit::Mtype(_) | Unit::Inline(_) => {}
             }
         }
         // Embedded-C code entries (global c_code/c_decl fragments + c_code

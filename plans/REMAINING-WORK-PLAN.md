@@ -140,11 +140,26 @@ input / sim error-only deferrals (§3.8's mutual-ref probe demonstrated §3.10: 
 `saw '@'`, Rust lenient). §3.5 embedded C — the largest feature — is now **CLOSED**
 (commits 131e57a/5cad679/33db2ff/b483164, four byte-exact sub-stages: global
 c_code/c_decl fragments, c_code statements, c_expr expressions, c_state/c_track
-tracked state; 20 synthetic probes + a Stage-J compile+run check). **Every §3 gap is
-now closed-with-test or explicitly scoped — Definition-of-Complete item 4 is
-satisfied.** Remaining open items are the no-corpus §3.14–3.17 corners (hidden-var
-emission, nested-block scalar inline-init, sibling/deep blocks, sim nested-chan
-warning), all clean bails.
+tracked state; 20 synthetic probes + a Stage-J compile+run check). §3.14 explicit
+`hidden` variable — **CLOSED** (2026-07-10, commit 75b28ba, 8 probes byte-exact).
+
+**Corpus-scoped completeness vs. true completeness.** DoC item 4 is satisfied *for
+the 78-model corpus + every synthetic Stage-K probe*. It is **not** satisfied for all
+valid input: the new **third-party HSF-SPIN differential corpus** (`tests/thirdparty`,
+commit 5e2fc59 — 35 real-world models diffed against the oracle, ratchet gate
+`THIRDPARTY_GEN=1`) found **8 MISMATCHes + 1 RUST-BAIL** on real models, i.e. shapes
+the 78-model corpus does not cover. These are catalogued as a prioritized bug backlog
+in **`plans/HARNESS-FINDINGS.md`** (bug classes: `merge_in` FSM incoming-count;
+struct arg not expanded in channel poll `?[…]`; large-boolean merge render; `logval`
+field leading-`_` strip; dead-link `#if 0` blocks; `d_step` `fi;;` empty-statement
+panic). None fixed yet.
+
+**Remaining no-corpus corners:** §3.15 scalar decl inline-init when
+`initialization_ok==0` — a general WRONG-BYTES gap (undercounts states), mechanism
+fully mapped (spin.y:434-485), to port with the fuzzer as the net OR gate to a clean
+bail. §3.16 sibling/deep empty blocks + labeled-block-unless (rare/invalid). §3.17 sim
+nested-chan warning (sim-diagnostic-only deferral). The earlier "all clean bails"
+note was inaccurate: §3.14 (now ported) and §3.15 emit(ted) wrong bytes, not bails.
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -540,34 +555,63 @@ Recorded so a future regression is recognized, not re-derived:
   its own per-instance Nid + queue (`ini_struct`'s `for i`, structs.c:313); currently
   a clean bail in `has_struct_array` (`crates/spin-pangen/src/pant.rs`).
 
-### 3.14 `hidden` variable emission — NO-CORPUS GAP (found during §3.6 probing, 2026-07-09)
+### 3.14 explicit `hidden` variable emission — CLOSED (2026-07-10, commit 75b28ba)
 
-A `hidden` variable (`hidden byte g;` / `hidden T foo;`) diverges — this is a general
-`hidden`-var gap, NOT specific to struct-field channels (surfaced while probing a
-`hidden T foo` with a chan field). C (pangen1.c `dohidden`/`do_var`, pangen2.c:949): a
-`hidden&1` global (a) emits `#define HAS_HIDDEN 1` + the BFS `#error` guard, (b) is NOT
-in the state vector, so its init/access uses the bare name (`foo.c = …`) not `now.foo.c`,
-(c) is skipped by `logval` and (d) dumped differently by `c_globals`. Rust emits
-`HAS_HIDDEN` correctly for the state-vector auto-hide (`dohidden`, §4) but a
-`hidden`-*keyword* global still gets the `now.` prefix / logval / c_globals dump of a
-normal global. Invalid: `hidden chan c` (C fatals "cannot hide channels"). Verified
-divergence on `hidden byte g` and `hidden T foo` probes (pan.c/pan.h differ). No corpus
-model declares a `hidden` variable. Clean scope-out until a probe/floor is added.
+**DONE.** Ported the explicit `hidden` keyword (`hidden&1`) end to end. The keyword
+sets the SAME `hidden&1` bit as the dead-scalar auto-hide (`chanaccess`, sym.c:680),
+but for a global of ANY type and unconditionally (it ignores the `has_code` gate,
+unlike auto-hide). Two fixes: (1) `facts.rs` now computes `has_hidden` = count of
+globals declared `hidden` (sym.c:284 / structs.c:118) → `#define HAS_HIDDEN <n>` +
+the BFS `#error` guard (previously the field was never assigned, so the whole block
+was missing); (2) `globals::hidden_globals` now seeds the hidden set with the
+explicit `vis==Hidden` globals (ungated by `has_code`), so the single set feeds the
+bare-name init prefix, the `logval` skip, the `c_globals` skip, and the state-vector
+exclusion uniformly — fixing the struct case (a hidden `T foo` had kept the `now.`
+prefix + logval + c_globals dump). The earlier scalar `hidden byte g` probe only
+"passed" by coincidence (a write-only scalar is dead → auto-hidden regardless of the
+keyword). Byte-exact vs `./Src/spin -a` on 8 synthetic probes
+(`stagek_oracle::hidden_var_matches_oracle`: scalar write-only + genuinely-read,
+struct, two hidden vars → `HAS_HIDDEN 2`, array, mtype, nested struct, unsigned
+bit-field). Corpus 78/78. Invalid `hidden chan c` (C fatals) stays a deferral.
 
-### 3.15 Nested-block SCALAR decl inline-init — NO-CORPUS GAP (found 2026-07-09)
+- **C refs:** `Src/sym.c:281-293` (`:hide:` → `hidden|=1`, `has_hidden++`),
+  `Src/structs.c:115-123` (same for `hidden T foo`), `Src/sym.c:673-680`
+  (`chanaccess` auto-hide sets the same `hidden|=1`), `Src/pangen1.c:840-880`
+  (`do_var`/`dohidden` — LOGV skip, bare INIV prefix), `Src/pangen2.c:367-372`
+  (`HAS_HIDDEN` define + BFS guard).
 
-A SCALAR variable declared inside a nested block (`atomic { byte z; … }`, `d_step { byte
-y; … }`, `{ byte w; … }`) has `init_ok == 0` (spin.y:484 — not at the proctype's top
-level), so C runs its initializer INLINE as a body statement (an extra flow element/state)
-instead of at process startup. Rust's flow builds declarations as no-ops (init at startup),
-so a nested-block scalar decl yields a lower state count (`_nstates`/maxseq diverge). The
-block-scope NAMING (§3.6-review, `disambiguate`) is done — the leaf name `_1_1_z` is
-byte-exact — but the inline-init flow element is unported. A nested-block CHANNEL decl is
-unaffected (chan init stays at startup via `addqueue`; §3.6-review closed those, byte-exact
-+ Stage J). Verified diverging on `atomic { byte z; z=1 }` / `d_step { byte y; c?y }`
-probes. No corpus model declares a scalar inside a nested block. C refs: spin.y:484
-(`init_ok`), `Src/flow.c` decl handling. Rust refs: `crates/spin-flow/src/build.rs` (decls
-are no-ops), `crates/spin-pangen/src/pang.rs` (`Symbol.no_init`/put_pinit).
+### 3.15 Scalar decl inline-init when `initialization_ok == 0` — WRONG-BYTES GAP (mechanism fully mapped 2026-07-10)
+
+**More general than "nested block", and it currently emits WRONG bytes (undercounts
+states), not a clean bail — must be ported or gated to a bail.** C's
+`initialization_ok` (flow.c:20) is a GLOBAL: `open_seq(1)` (the proctype body,
+spin.y:352) sets it true; `open_seq(0)` (atomic/d_step/`{}`/`if`-`do` options,
+spin.y:715/722/732/758) sets it false; and spin.y:572-573 flip it to **false after
+the FIRST statement**. So a scalar decl gets an INLINE assignment element (an extra
+flow state) whenever it is NOT in the leading run of decls at the proctype top level:
+- bare `byte z;` → `add_seq(z = 0)` with `keep_track_off` (spin.y:434-446),
+- `byte z = expr;` → `add_seq(z = expr)` and `sym->ini = 0` (spin.y:474-485),
+- `byte z = {list};` → array assignment (spin.y:447-458).
+A CHANNEL decl at non-top-level does NOT add an element (spin.y:489-491 only warns —
+§3.17); it stays a startup `addqueue`. Verified against the oracle: `atomic { byte z=1 }`
+(+1 state), `atomic { byte z; z=1 }` (bare `z=0` element, then merges with `z=1`), and
+crucially `{ skip; byte z=1; z=z+1 }` — a TOP-LEVEL decl AFTER a statement ALSO gets an
+inline `z=1` (named `z`, not `_1_1_z`). Block-scope NAMING (`disambiguate`) is already
+byte-exact; only the inline-init flow ELEMENT is unported.
+
+**This is a shared-flow change** (`crates/spin-flow/src/build.rs` — `build_seq` is used
+by BOTH the proctype body and nested blocks, so it needs an `init_ok` flag: true at
+`build_body` start, flipped false on the first non-decl step and inside every
+wrapper/option; a decl with `!init_ok` emits an assignment element via the
+already-scoped name; skip chan/struct). The sim shares this flow, so it must be
+re-verified transition-for-transition. Real-world impact is likely non-trivial
+(decls after statements / in options are common) — this is a **high-value port to do
+with the generator fuzzer (§6.B) + the third-party corpus as the safety net**, per
+the milestone rule "build the fuzzer before trusting risky flow changes." Until then
+a proctype containing such a decl emits wrong bytes; if not ported soon it should be
+gated to a clean bail in `pant.rs` (detect a scalar/array decl reachable with
+`init_ok==0`) so no plausible-but-wrong bytes ship. C refs: `Src/spin.y:434-485`,
+`Src/flow.c:20/44-48/158`.
 
 ### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
 

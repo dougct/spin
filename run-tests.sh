@@ -136,6 +136,50 @@ else
     fi
 fi
 
+step "6 differential generator fuzzer (§6.B, opt-in: GEN_FUZZ_N>0)"
+# Generates VALID random Promela over the closed feature set and diffs ALL SEVEN
+# pan.* artifacts vs the live oracle (tools/oracle/gen_fuzz.sh). Default OFF (0):
+# it currently REPORTS open findings (plans/HARNESS-FINDINGS.md #001-#005 — real
+# port bugs on novel valid models that the 78-model corpus never exercised), so it
+# is a bug-finding lane, not yet a blocking gate. Mismatches are surfaced as a
+# WARNING (they do not fail the suite) until those findings are fixed in
+# crates/*/src; then flip WARN->bad to promote it to a hard gate. The opt-in knobs
+# GENFUZZ_{EMBEDDED_C,FORIN_ARRAY,PRIORITY,UNLESS}=1 re-enable each parked feature.
+GEN_FUZZ_N="${GEN_FUZZ_N:-0}"
+if [ "$GEN_FUZZ_N" = 0 ]; then
+    printf '  [SKIP] set GEN_FUZZ_N>0 to fuzz `spin -a` on random valid models\n'
+else
+    gres=$(bash tools/oracle/gen_fuzz.sh "$GEN_FUZZ_N" 1 2 3 2>&1 | grep -E "GEN FUZZ:" | tail -1)
+    gm=$(printf '%s' "$gres" | grep -oE '[0-9]+/[0-9]+' | head -1)
+    if [ -n "$gm" ] && [ "${gm%/*}" = "${gm#*/}" ]; then
+        pass "$gres"
+    else
+        printf '  [WARN] %s (open findings 001-005; see /tmp/spinrs-gen-fuzz + plans/HARNESS-FINDINGS.md)\n' "${gres:-no output}"
+    fi
+fi
+
+step "7 multi-seed simulator differential gate (§6.E, opt-in: SIM_SEEDS)"
+# Beyond the seed-1 corpus_sim golden gate, run the LIVE oracle at extra seeds and
+# diff spin_sim::simulate. Default: seed 1 only (already covered by corpus_sim), so
+# this is a no-op unless SIM_SEEDS lists more (e.g. SIM_SEEDS=1,2,3,4,5,17,99).
+if [ -z "${SIM_SEEDS:-}" ]; then
+    printf '  [SKIP] set SIM_SEEDS=1,2,3,4,5,17,99 to differential-check extra sim seeds\n'
+else
+    if SIM_SEEDS="$SIM_SEEDS" cargo test -p spin-sim --test multi_seed_sim -- --ignored --nocapture \
+        >"$LOG/multiseed.log" 2>&1; then
+        res=$(grep -oE "multi-seed sim: [0-9]+/[0-9]+ match" "$LOG/multiseed.log" | tail -1)
+        m=$(printf '%s' "$res" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$m" ] && [ "${m%/*}" = "${m#*/}" ]; then
+            pass "$res"
+        else
+            bad "multi-seed sim: ${res:-no output} -> $LOG/multiseed.log"
+        fi
+    else
+        bad "multi-seed sim differential -> $LOG/multiseed.log"
+        grep -E "DIFF|multi-seed sim|panicked" "$LOG/multiseed.log" | head
+    fi
+fi
+
 step "summary"
 if [ "$fail" = 0 ]; then
     printf '  ALL CHECKS PASSED\n'

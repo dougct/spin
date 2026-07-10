@@ -1,0 +1,13 @@
+########## pan.c (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.IcVUMFOAx5/pan.c	2026-07-10 05:57:02.929041667 -0700
++++ /tmp/tmp.UL7MQQEpOi/pan.c	2026-07-10 05:57:03.029813260 -0700
+@@ -828,7 +828,7 @@
+ 		((P0 *)pptr(h))->_t = 0;
+ 		((P0 *)pptr(h))->_p = 1;
+ #ifdef HAS_PRIORITY
+-		((P0 *)pptr(h))->_priority = priority; /* was: 1 */
++		((P0 *)pptr(h))->_priority = priority; /* was: 2 */
+ #endif
+ 		reached0[1]=1;
+ 		/* params: */
+

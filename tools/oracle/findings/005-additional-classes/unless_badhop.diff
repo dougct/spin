@@ -1,0 +1,7 @@
+-	case 12: // STATE 11 - /tmp/tmp.ti7OCOUq6v/m3_00019.pml:14 - [(1)
+-		// bad hop /tmp/tmp.ti7OCOUq6v/m3_00019.pml:17 -- at 19, <unless> looking for 16 -- merge 0:0:0 ] (16:0:2 - 1)
++	case 12: // STATE 11 - /tmp/tmp.ti7OCOUq6v/m3_00019.pml:14 - [(1)] (16:0:2 - 1)
+--
+-	case 17: // STATE 14 - /tmp/tmp.ti7OCOUq6v/m3_00019.pml:15 - [p0 = (1+l3)
+-		// bad hop /tmp/tmp.ti7OCOUq6v/m3_00019.pml:17 -- at 19, <unless> looking for 16 -- merge 0:0:0 ] (0:16:2 - 8)
++	case 17: // STATE 14 - /tmp/tmp.ti7OCOUq6v/m3_00019.pml:15 - [p0 = (1+l3)] (0:16:2 - 8)

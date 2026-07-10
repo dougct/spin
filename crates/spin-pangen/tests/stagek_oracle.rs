@@ -838,3 +838,46 @@ fn c_state_matches_oracle() {
         ],
     );
 }
+
+/// §3.5 embedded-C adversarial-review fixes (2026-07-10). Three cases the initial
+/// port mishandled, each now byte-exact vs the oracle:
+///  - B1: a `c_state`/`c_track` initializer containing a `"`/`'`/`\` — C's ival
+///    transform differs from a plain quote-strip (globinit `\`→space+keep-next,
+///    spinlex.c:505-510; locinit only `"`→space, :541-543). A string init is valid
+///    C (the previous `\"hi\"` output was uncompilable).
+///  - M1: a `c_code` as the FIRST statement of a `d_step` (C's `putcode` `default`
+///    arm prints `/* default <C_CODE-token> */`, dstep.c:275).
+///  - M2: a `c_expr` guard with a `[precondition]` (C's `preruse`, spinlex.c:940).
+#[test]
+fn embedded_c_review_fixes_match_oracle() {
+    assert_all(
+        "embedded_c_review",
+        &[
+            // B1: string initializer (Global — globinit `\`-handling)
+            (
+                "ival_str",
+                "c_state \"char *s\" \"Global\" \"\\\"hi\\\"\"\nint x;\nactive proctype A() { x = 1 }\n",
+            ),
+            // B1: string initializer (Local — locinit keeps the `\`)
+            (
+                "ival_local",
+                "c_state \"char *s\" \"Local A\" \"\\\"lo\\\"\"\nint x;\nactive proctype A() { x = 1 }\n",
+            ),
+            // B1: char-literal initializer (Hidden, no `now.` prefix)
+            (
+                "ival_char",
+                "c_state \"char ch\" \"Hidden\" \"'z'\"\nint x;\nactive proctype A() { x = 1 }\n",
+            ),
+            // M1: c_code as a d_step's first statement (`/* default 261 */` guard)
+            (
+                "dstep_first",
+                "int x;\nactive proctype A() {\n  d_step { c_code { x = 1; }; x = 2 }\n}\nc_code { }\n",
+            ),
+            // M2: c_expr guard with a precondition (preruse block)
+            (
+                "prec",
+                "int x;\nactive proctype A() {\n  c_expr [x > 0] { x == 1 };\n  x = 2\n}\n",
+            ),
+        ],
+    );
+}

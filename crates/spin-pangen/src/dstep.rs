@@ -24,12 +24,20 @@
 //! | [`Dstep::collect_guards`] | `CollectGuards` (dstep.c:147) | OR an if/do head's option guards (WIP stub) |
 
 use std::collections::HashSet;
+use std::io::Write;
 
 use spin_flow::{BranchKind, ElId, ElNode, FlowGraph, SeqId};
 
 use crate::fsm::{huntele, huntstart};
 use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::srcmap::SrcMap;
+
+/// The bison token number of `C_CODE` (`Src/y.tab.h`). C's `putcode` `default`
+/// arm (dstep.c:275) prints the raw `ntyp` for a d_step first statement with no
+/// dedicated guard; a `c_code` first statement is the reachable case. Pinned to the
+/// oracle grammar by `c_code_token_matches_oracle_grammar` (skips if y.tab.h is
+/// absent), never a corpus-fit constant.
+const C_CODE_TOKEN: i64 = 261;
 
 // d_step label-emit markers — **byte-exact required output** (the trailing `/* N */`
 // on each `S_NNN_K:` label, not an internal comment). C tags each label with the
@@ -177,6 +185,12 @@ impl<'a> Dstep<'a> {
                 spin_ast::Stmt::Assign(..) | spin_ast::Stmt::Incr(_) | spin_ast::Stmt::Decr(_),
             ) => {
                 tm.extend_from_slice(b"IfNotBlocked");
+            }
+            // default (dstep.c:275): a first statement with no dedicated guard —
+            // C prints `/* default <ntyp> */` (the bison token number). A c_code
+            // first statement is the reachable case; its token is `C_CODE`.
+            ElNode::Stmt(spin_ast::Stmt::CCode { .. }) => {
+                write!(tm, "/* default {C_CODE_TOKEN} */\n\t\t").unwrap();
             }
             // Other first-statement kinds land with later models.
             _ => {}
@@ -491,5 +505,30 @@ impl<'a> Dstep<'a> {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::C_CODE_TOKEN;
+
+    /// `C_CODE_TOKEN` must equal the oracle grammar's bison assignment (`Src/y.tab.h`),
+    /// which C prints in `putcode`'s `default` arm (dstep.c:275). Skips when y.tab.h is
+    /// absent (a fresh checkout that has not built the oracle).
+    #[test]
+    fn c_code_token_matches_oracle_grammar() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Src/y.tab.h");
+        let Ok(src) = std::fs::read_to_string(path) else {
+            eprintln!("skipping: {path} not present (oracle not built)");
+            return;
+        };
+        let want: i64 = src
+            .lines()
+            .find_map(|l| l.strip_prefix("#define C_CODE "))
+            .expect("C_CODE not found in y.tab.h")
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(C_CODE_TOKEN, want);
     }
 }

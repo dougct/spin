@@ -186,6 +186,7 @@ impl Parser {
 
             // `c_expr { ... }` embedded-C expression (body captured by the lexer).
             Tok::CExpr(_) => {
+                let line = self.peek_line();
                 let cb = match self.bump() {
                     Tok::CExpr(cb) => cb,
                     _ => unreachable!(),
@@ -195,6 +196,7 @@ impl Parser {
                     name,
                     body: cb.body,
                     prec: cb.prec,
+                    line,
                 })
             }
 

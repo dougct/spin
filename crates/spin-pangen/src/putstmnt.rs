@@ -855,13 +855,56 @@ impl<'a> PutCtx<'a> {
         }
     }
 
+    /// `preruse` (spinlex.c:940): a `c_expr` guard with a `[precondition]` emits a
+    /// runtime check ahead of the guard — `if (!(prec)) { … uerror("c_expr line N
+    /// precondition false: prec") … }`. Walks the guard expression for every
+    /// `Expr::CExpr` carrying a precondition (C recurses `lft`/`rgt`).
+    fn preruse(&mut self, b: &mut Vec<u8>, e: &Expr) {
+        match e {
+            Expr::CExpr {
+                prec: Some(p),
+                line,
+                ..
+            } => {
+                write!(b, "if (!({p})) {{ if (!readtrail) {{ depth++; ").unwrap();
+                b.extend_from_slice(b"trpt++; trpt->pr = II; trpt->o_t = t; trpt->st = tt; ");
+                write!(
+                    b,
+                    "uerror(\"c_expr line {line} precondition false: {p}\"); continue;"
+                )
+                .unwrap();
+                write!(
+                    b,
+                    " }} else {{ printf(\"pan: precondition false: {p}\\n\"); "
+                )
+                .unwrap();
+                b.extend_from_slice(b"_m = 3; goto P999; } } \n\t\t");
+            }
+            Expr::Bin(_, l, r) => {
+                self.preruse(b, l);
+                self.preruse(b, r);
+            }
+            Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+                self.preruse(b, x)
+            }
+            Expr::Cond(c, t, f) => {
+                self.preruse(b, c);
+                self.preruse(b, t);
+                self.preruse(b, f);
+            }
+            _ => {}
+        }
+    }
+
     /// `putstmnt` — render the statement-level cases the walker reaches. `bup` is the
     /// per-case backup state machine (the ASGN backup advances it).
     pub(crate) fn stmt(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, s: &Stmt) {
         match s {
             // 'c' guard: `if (!(<expr>))\n\t\t\t<Bailout>` (pangen2.c:3111). Bailout is
-            // `continue` normally, a `goto`/`Uerror` inside a d_step.
+            // `continue` normally, a `goto`/`Uerror` inside a d_step. A `c_expr` in the
+            // guard with a precondition emits a `preruse` check first (pangen2.c:3112).
             Stmt::Expr(e) => {
+                self.preruse(b, e);
                 b.extend_from_slice(b"if (!(");
                 self.expr(b, e);
                 b.extend_from_slice(b"))\n\t\t\t");

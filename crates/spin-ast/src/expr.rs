@@ -176,11 +176,14 @@ pub enum Expr {
 
     /// A `c_expr { ... }` embedded-C expression (`spin.y`'s `cexpr`, C's `C_EXPR`
     /// node). Used as a guard/condition; renders `( body )` (C's `plunk_expr`,
-    /// pangen2.c:3249). `name` is its `c_code<N>` name; `body`/`prec` the raw C.
+    /// pangen2.c:3249). `name` is its `c_code<N>` name; `body`/`prec` the raw C;
+    /// `line` the `c_expr` keyword's source line (C's `dln`, for the `preruse`
+    /// precondition-failure `uerror`).
     CExpr {
         name: String,
         body: String,
         prec: Option<String>,
+        line: u32,
     },
 }
 

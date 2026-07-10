@@ -101,7 +101,7 @@ pub fn emit_tables(
     // which the `put_dstep`/`dstep` port does yet. Bail to empty rather than emit wrong
     // bytes (§3.4 deferral). Plain `d_step` and a `d_step` coexisting with an *unrelated*
     // `unless` are unaffected; no corpus model hits this.
-    if dstep_unless_interaction(&g) || dstep_first_c_code(&g) {
+    if dstep_unless_interaction(&g) {
         return None;
     }
     let check2 = collect_check2(program, &g);
@@ -449,9 +449,9 @@ fn expr_supported(e: &Expr) -> bool {
         // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree; a proctype body
         // (what this gate walks) never contains one. Gate it out as a safety net.
         Expr::Ltl(_) => false,
-        // c_expr renders `( body )` (§3.5). A precondition (`c_expr [p] { ... }`,
-        // C's `preruse`) is not yet ported — gate it out to a clean bail.
-        Expr::CExpr { prec, .. } => prec.is_none(),
+        // c_expr renders `( body )`; a precondition (`c_expr [p] { ... }`) emits the
+        // `preruse` check in the guard (§3.5).
+        Expr::CExpr { .. } => true,
     }
 }
 
@@ -1476,23 +1476,6 @@ fn dstep_unless_interaction(g: &FlowGraph) -> bool {
             kind: SeqKind::DStep,
             body,
         } => !e.esc.is_empty() || seq_has_unless(g, *body),
-        _ => false,
-    })
-}
-
-/// Gate a d_step whose FIRST body element is a `c_code` statement: C's `putcode`
-/// guard switch has no ASGN/'c'/IF/… case for it, so it hits the `default` arm that
-/// prints the raw `C_CODE` token number (dstep.c:275-276) — unported. Bail rather
-/// than emit a blank guard. A c_code elsewhere in a d_step body is fine (§3.5).
-fn dstep_first_c_code(g: &FlowGraph) -> bool {
-    g.els.iter().any(|e| match &e.node {
-        ElNode::Seq {
-            kind: SeqKind::DStep,
-            body,
-        } => g
-            .seq(*body)
-            .frst
-            .is_some_and(|f| matches!(g.el(f).node, ElNode::Stmt(Stmt::CCode { .. }))),
         _ => false,
     })
 }

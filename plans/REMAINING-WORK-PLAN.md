@@ -375,11 +375,27 @@ disable) and `has_state` (Air=0) wiring shared by all of them.
   `c_unstack` memcpy routines, `globinit`/`locinit` (via `jump_etc`), `HAS_TRACK`,
   `HAS_STACK`, `StackSize`, and the `has_state`→`Air=0` rule.
 
-Byte-exact vs `./Src/spin -a` on 20 synthetic probes across all six artifacts
-(`stagek_oracle::{c_code_frag,c_code_stmt,c_expr,c_state}_matches_oracle`), plus a
-combined c_decl+c_code+c_expr+c_state+c_track model verified verdict-equivalent by
-Stage J (compiles at -O2, runs, matches counts). Corpus 78/78 (gen + sim) — no
-corpus model uses embedded C, and `has_code` is false for all of them.
+Byte-exact vs `./Src/spin -a` on 25 synthetic probes across all six artifacts
+(`stagek_oracle::{c_code_frag,c_code_stmt,c_expr,c_state,embedded_c_review}_matches_oracle`),
+plus combined models verified verdict-equivalent by Stage J (compile at -O2, run,
+match counts). Corpus 78/78 (gen + sim) — no corpus model uses embedded C, and
+`has_code` is false for all of them.
+
+**Adversarial-review fixes (2026-07-10, a compile-and-run review):**
+- **B1 (was BLOCKING):** a `c_state`/`c_track` initializer with an inner `"`/`'`/`\`
+  produced uncompilable output — C's ival transform differs from a plain
+  quote-strip (globinit: `\`→space+keep-next, spinlex.c:505-510; locinit: only
+  `"`→space, :541-543). Ported as `globinit_ival`/`locinit_ival`; a string init
+  now compiles (Stage J MATCH).
+- **M1:** `c_code` as a `d_step`'s FIRST statement — ported C's `putcode` `default`
+  arm (`/* default <C_CODE-token> */`, dstep.c:275); `C_CODE_TOKEN=261` pinned by a
+  y.tab.h cross-check test. Gate removed.
+- **M2:** `c_expr` guard with a `[precondition]` — ported C's `preruse`
+  (spinlex.c:940); `Expr::CExpr` now carries its line for the `uerror`.
+- **L1/L2 (scoped, stdout-diagnostic-only):** C's "empty inline definition" warning
+  (spinlex.c:1267) and "array initialization error, c_state" non_fatal
+  (spinlex.c:480) go to stdout/gen.txt; the Rust pipeline captures no parse
+  warnings (a general gap, not embedded-C-specific). pan.* stay byte-exact.
 
 - **C refs:** lexer capture `Src/spinlex.c:1183` (`prep_inline`); render
   `Src/pangen3.c:512-514`; codegen `Src/pangen2.c:3249-3276` (C_EXPR/C_CODE),

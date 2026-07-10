@@ -19,9 +19,43 @@ use spin_ast::CState;
 use crate::facts::{is_std_scope, ModelFacts};
 
 /// C's in-place quote strip: the STRING's surrounding `"` become spaces, so the
-/// inner text gains a leading and trailing space (` int shared `).
+/// inner text gains a leading and trailing space (` int shared `). Used for the obj
+/// (`c_add_def`) and scope/size, whose only mangling is the outer quotes.
 fn stripped(inner: &str) -> String {
     format!(" {inner} ")
+}
+
+/// `c_add_globinit`'s initializer transform (spinlex.c:505-510): over the STRING
+/// (outer quotes included), each `"` becomes a space and each `\` becomes a space
+/// that *skips the following char* (kept verbatim). So `"\"hi\""` → `  "hi " ` — a
+/// valid C string init. (A numeric ival like `17` reduces to ` 17 `, same as the
+/// plain strip, which is why the corpus never exposed the difference.)
+fn globinit_ival(inner: &str) -> String {
+    let cs: Vec<char> = format!("\"{inner}\"").chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cs.len() {
+        match cs[i] {
+            '"' => out.push(' '),
+            '\\' => {
+                out.push(' ');
+                i += 1;
+                if let Some(&c) = cs.get(i) {
+                    out.push(c); // the escaped char is kept unprocessed
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `c_add_locinit`'s initializer transform (spinlex.c:541-543): like
+/// [`globinit_ival`] but with NO backslash handling — only `"` → space (a `\` is
+/// kept). C deliberately differs here from globinit.
+fn locinit_ival(inner: &str) -> String {
+    format!("\"{inner}\"").replace('"', " ")
 }
 
 /// The `c_state`/`c_track` entries whose scope is `Global`.
@@ -290,14 +324,14 @@ pub(crate) fn add_globinit(b: &mut Vec<u8>, f: &ModelFacts) {
         .rev()
         .filter(|c| !c.track && c.ival.is_some())
     {
-        let ival = c.ival.as_deref().unwrap();
+        let ival = globinit_ival(c.ival.as_deref().unwrap());
         if c.scope == "Global" {
             if let Some(p) = jump_etc(c) {
-                writeln!(b, "\tnow.{p} = {};", stripped(ival)).unwrap();
+                writeln!(b, "\tnow.{p} = {ival};").unwrap();
             }
         } else if c.scope == "Hidden" {
             if let Some(p) = jump_etc(c) {
-                writeln!(b, "\t{p} = {};", stripped(ival)).unwrap();
+                writeln!(b, "\t{p} = {ival};").unwrap();
             }
         }
     }
@@ -325,8 +359,8 @@ pub(crate) fn add_locinit(b: &mut Vec<u8>, f: &ModelFacts, tpnr: i32, pname: &st
                 b.extend_from_slice(b"\tuchar *_this = pptr(h);\n");
                 frst = false;
             }
-            let ival = c.ival.as_deref().unwrap();
-            writeln!(b, "\t\t((P{tpnr} *)_this)->{p} = {};", stripped(ival)).unwrap();
+            let ival = locinit_ival(c.ival.as_deref().unwrap());
+            writeln!(b, "\t\t((P{tpnr} *)_this)->{p} = {ival};").unwrap();
         }
     }
     b.extend_from_slice(b"}\n");

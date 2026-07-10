@@ -137,9 +137,14 @@ struct-field channels (CLOSED, commit 42080e4 — generator + simulator, per-ins
 byte-exact, `for` bound bails cleanly); §3.12 deadvar-mtype — NON-ISSUE (c_globals
 skips only `hidden&1`, so both always dump mtype consts); §3.10/§3.11 — invalid
 input / sim error-only deferrals (§3.8's mutual-ref probe demonstrated §3.10: C fatals
-`saw '@'`, Rust lenient). **ONLY REMAINING real feature: §3.5 embedded C (largest —
-c_code/c_expr/c_decl/c_state/c_track).** It currently bails cleanly (empty tables,
-never wrong bytes).
+`saw '@'`, Rust lenient). §3.5 embedded C — the largest feature — is now **CLOSED**
+(commits 131e57a/5cad679/33db2ff/b483164, four byte-exact sub-stages: global
+c_code/c_decl fragments, c_code statements, c_expr expressions, c_state/c_track
+tracked state; 20 synthetic probes + a Stage-J compile+run check). **Every §3 gap is
+now closed-with-test or explicitly scoped — Definition-of-Complete item 4 is
+satisfied.** Remaining open items are the no-corpus §3.14–3.17 corners (hidden-var
+emission, nested-block scalar inline-init, sibling/deep blocks, sim nested-chan
+warning), all clean bails.
 
 ## 3. The Heart: Exhaustive Gap Inventory
 
@@ -341,25 +346,45 @@ bailed.
 - **Exit criterion:** synthetic single/nested `unless` (with and without atomic)
   vs oracle — byte-exact pan.t/m/b/c; corpus addition + floor raise.
 
-### 3.5 Embedded C: `c_code` / `c_expr` / `c_state` / `c_decl` / `c_track` — NO-CORPUS GAP
+### 3.5 Embedded C: `c_code` / `c_expr` / `c_state` / `c_decl` / `c_track` — CLOSED (2026-07-10, commits 131e57a/5cad679/33db2ff/b483164)
 
-The parser rejects embedded-C units and statements outright.
+**DONE.** Ported end to end in four byte-exact sub-stages, plus `has_code` (deadvar
+disable) and `has_state` (Air=0) wiring shared by all of them.
 
-- **C refs:** lexer capture `Src/spinlex.c:941-1001`, `Src/spinlex.c:1188-1215`;
-  render `Src/pangen3.c:512-514` (`case C_EXPR: case C_CODE: fprintf(fd,
-  "{%s}", now->sym->name)`); `q` case at `:510`.
-- **Rust refs:** `crates/spin-parser/src/unit.rs:101-103` (`Tok::CCode | CDecl |
-  CState | CTrack` → `Err("embedded C units are deferred")`),
-  `crates/spin-parser/src/lib.rs:296` (`Tok::CCode`),
-  `crates/spin-parser/src/stmt.rs:7` (c_code/c_expr statements deferred);
-  `crates/spin-pangen/src/{panc.rs, pang.rs}` c-dump stubs (`c_globals`/`c_locals`
-  empty when no `c_code`).
-- **Mechanism:** capture the raw C text at lex time (verbatim between braces),
-  store it on a `Symbol`, and emit it via the `{%s}` render + the
-  `c_globals`/`c_locals`/`c_state` state-vector plumbing. Large surface; likely
-  the last no-corpus feature.
-- **Exit criterion:** synthetic `c_code {}` / `c_expr {}` / `c_state` probes vs
-  oracle byte-exact; until then keep the clean `Err` bail (never wrong bytes).
+- **K.5a — global `c_code`/`c_decl` fragments (131e57a).** Lexer raw-captures the
+  `[prec]? { body }` (C's `prep_inline`) onto `Tok::C{Code,Decl,Expr}(CBody)`;
+  parser assigns the shared running `c_code<N>` name (`Parser::c_code_count`).
+  `plunk_c_decls` (before `#include`) / `plunk_c_fcts` (after globals) emit the
+  verbatim blocks; `gencodetable` fills `code_lookup[]` (reverse parse order,
+  C-string escaped). `has_code` (any embedded C) makes `hidden_globals` return
+  empty → a write-only global stays `now.g` (sym.c:678).
+- **K.5b — `c_code` statements (5cad679).** `Stmt::CCode`; settr echo `{name}`,
+  pan.m `plunk_inline` (`{ sv_save(); … }` + `c_update`), pan.b `sv_restor()`;
+  settr `g` flag via `glob_inline`; excluded from merge `eligible` (pangen5.c:135).
+  Also fixed a pre-existing d_step-first-ASGN `IfNotBlocked` gap; a c_code as a
+  d_step's FIRST statement bails cleanly (`dstep_first_c_code`).
+- **K.5c — `c_expr` expressions (33db2ff).** `Expr::CExpr`; renders `( body )`
+  (`plunk_expr`), echo `{name}`, `glob_inline` global flag. A precondition
+  (`c_expr [p] {…}`) bails cleanly. (A side-effecting c_expr body still emits C's
+  `no_side_effects` gen.txt WARNING — a stdout-diagnostic-only divergence, pan.*
+  byte-exact.)
+- **K.5d — `c_state` / `c_track` (b483164).** New `cstate` module ports the whole
+  `c_add_*` family: state-vector Global members, Local P-struct members (incl. the
+  frozen oracle's leftover `/* XXX … */` debug line), Hidden globals, the
+  `c_state[]`/`c_stack[]` tracking arrays, `c_update`/`c_revert`/`c_stack`/
+  `c_unstack` memcpy routines, `globinit`/`locinit` (via `jump_etc`), `HAS_TRACK`,
+  `HAS_STACK`, `StackSize`, and the `has_state`→`Air=0` rule.
+
+Byte-exact vs `./Src/spin -a` on 20 synthetic probes across all six artifacts
+(`stagek_oracle::{c_code_frag,c_code_stmt,c_expr,c_state}_matches_oracle`), plus a
+combined c_decl+c_code+c_expr+c_state+c_track model verified verdict-equivalent by
+Stage J (compiles at -O2, runs, matches counts). Corpus 78/78 (gen + sim) — no
+corpus model uses embedded C, and `has_code` is false for all of them.
+
+- **C refs:** lexer capture `Src/spinlex.c:1183` (`prep_inline`); render
+  `Src/pangen3.c:512-514`; codegen `Src/pangen2.c:3249-3276` (C_EXPR/C_CODE),
+  `pangen4.c:185` (undo); tracked state `Src/spinlex.c:375-896` (`c_state`/
+  `c_track`/`c_add_*`/`jump_etc`); `has_code`/deadvar `Src/sym.c:655-693`.
 
 ### 3.6 Struct-field channels as channels + queue initializers — CLOSED (2026-07-09, commit 42080e4)
 

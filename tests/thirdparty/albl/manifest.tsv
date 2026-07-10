@@ -1,0 +1,40 @@
+# Third-party differential corpus baseline (tests/thirdparty/albl).
+# Columns: model<TAB>defines<TAB>class   (class in MATCH|MISMATCH|RUST-BAIL|ORACLE-REJECT)
+# Differential vs the frozen Spin 6.5.2 oracle; see plans/HARNESS-FINDINGS.md for the
+# real bugs the MISMATCH rows represent. MATCH must never regress; a MISMATCH/RUST-BAIL
+# that flips to MATCH is an improvement (update this baseline in a separate signed-off commit).
+assertion.barlett.prm	-DN=2	MISMATCH
+assertion.garp.prm		MATCH
+assertion.giop.prm	-DN=2 -DM=3	MISMATCH
+assertion.leader2.prm	-DN=2	ORACLE-REJECT
+assertion.leader.prm	-DN=2	ORACLE-REJECT
+assertion.lynch.prm		MATCH
+assertion.mutex.prm		MATCH
+assertion.relay.prm		MATCH
+assertion.X.509.prm		ORACLE-REJECT
+deadlock.basic_call.prm	-DN=2	ORACLE-REJECT
+deadlock.diff_buffers_size.prm	-DN=2 -DM=3	MATCH
+deadlock.garp.prm		MATCH
+deadlock.giop.prm		MISMATCH
+deadlock.marriers.prm		MATCH
+deadlock.optical.prm	-DN=2	MATCH
+deadlock.philosophers.prm	-DN=2	MATCH
+deadlock.plc.prm		MISMATCH
+deadlock.pots.prm		ORACLE-REJECT
+deadlock.snoopy.prm	-DN=2 -DM=3	MATCH
+deadlock.X.21.prm		MATCH
+endstate.leader.prm	-DN=2	ORACLE-REJECT
+ltl.alternating_bit.prm		MATCH
+ltl.elevator.prm	-DN=2	MATCH
+ltl.fmc.prm		MATCH
+ltl.giop.prm		MISMATCH
+ltl.invariant.elevator2.prm	-DN=2	MATCH
+ltl.invariant.elevator.prm	-DN=2	MATCH
+ltl.invariant.pots2.prm		MISMATCH
+ltl.invariant.pots-connect.prm		MISMATCH
+ltl.invariant.pots-error.prm		MISMATCH
+ltl.leader.prm	-DN=2	ORACLE-REJECT
+ltl.philosophers.prm	-DN=2	MATCH
+ltl.pots.pc.prm	-DN=2	ORACLE-REJECT
+ltl.sgc.prm		MATCH
+needham.prm		RUST-BAIL

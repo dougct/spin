@@ -5,3 +5,6 @@ Src/y.output
 
 # Rust workspace build artifacts
 /target
+
+# Regenerated per-run (machine-specific absolute paths); not committed.
+tests/thirdparty/report/

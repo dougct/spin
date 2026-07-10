@@ -1005,6 +1005,12 @@ fn nested_scalar_inline_init_matches_oracle() {
                 "multivar",
                 "active proctype P() {\n  skip;\n  byte a = 1, b = 2;\n  a = b\n}\n",
             ),
+            // bare ARRAY decl → inline `a[0] = 0` (C's bare NAME renders element 0,
+            // spin.y:434-445); merges with the following `a[0] = 1`
+            (
+                "bare_array",
+                "active proctype P() {\n  atomic { byte a[2]; a[0] = 1 }\n}\n",
+            ),
         ],
     );
 }

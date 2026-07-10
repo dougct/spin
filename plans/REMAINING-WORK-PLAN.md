@@ -606,12 +606,21 @@ shapes; **Stage-J** verdict-equivalent (compile -O2 + run) on a combined nested-
 assert model. Corpus 78/78 (gen + sim) — no corpus model declares a scalar outside the
 leading top-level run.
 
-**Deferred (narrower gaps, no regression — same as before the port):** a non-top-level
-ARRAY decl (C: `= {list}` inlines via spin.y:447 but the `= expr` broadcast only warns,
-spin.y:474; bare array `add_seq(a=0)`) and a STRUCT/typedef decl (`keep_track_off` /
-`check_track==STRUCT`) still produce no inline element. A CHANNEL decl correctly keeps
-its startup `addqueue` (no element, spin.y:489). C refs: `Src/spin.y:434-485`,
-`Src/flow.c:20/44-48/158`, `Src/pangen2.c:103` (`keep_track_off`).
+**Also DONE:** a non-top-level BARE ARRAY (`byte a[N];`) now inlines `a[0] = 0` (C's
+bare NAME node renders element 0, spin.y:434-445) — byte-exact + sim-matched
+(`stagek_oracle` probe `bare_array`).
+
+**Still deferred (rarer, distinct mechanisms — documented, no regression):**
+- an array `= expr` BROADCAST (`byte a[N] = 5;`): C warns and keeps the startup
+  broadcast with NO inline element (spin.y:474-479); Rust currently DROPS the startup
+  broadcast for a nested-block array local (a pre-existing `put_pinit`/`do_var_iniv`
+  gap, independent of this flow port — `crates/spin-pangen/src/pang.rs`);
+- an array `= {list}` (`byte a[N] = {c0,c1};`): C inlines a per-element merge chain
+  (spin.y:447) — the `,`-list element codegen is unported;
+- a STRUCT/typedef decl (`T foo;`): C inlines a no-code element (`keep_track_off` →
+  `check_track==STRUCT` break, spin.y:434 + pangen2.c:103).
+A CHANNEL decl correctly keeps its startup `addqueue` (no element, spin.y:489).
+C refs: `Src/spin.y:434-485`, `Src/flow.c:20/44-48/158`, `Src/pangen2.c:103`.
 
 ### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
 

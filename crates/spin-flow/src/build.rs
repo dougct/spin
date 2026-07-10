@@ -636,11 +636,14 @@ impl Builder {
     /// SCALAR variable: bare → `z = 0` (spin.y:435 defaults `ini` to `CONST 0`),
     /// `= expr` → `z = expr`. The var name is already the block-scoped
     /// (`disambiguate`) name, so codegen renders `_n_..._z` and the comment renders
-    /// `z` (via `simplify_name`). A CHAN decl produces no element (spin.y:489 warns
-    /// and keeps the startup `addqueue`); ARRAY and STRUCT/typedef decls at
-    /// non-top-level are a separate, subtler case (spin.y:447 `={list}` vs the
-    /// warn-only `=expr` broadcast; struct `keep_track_off`/`check_track==STRUCT`)
-    /// and are not inlined here — a narrower documented gap, no worse than before.
+    /// `z` (via `simplify_name`). Handled: a bare/`= expr` SCALAR and a BARE ARRAY
+    /// (`byte a[N];` → inline `a[0] = 0`, C's bare NAME node rendering element 0).
+    /// Not inlined (rarer, distinct mechanisms — documented deferrals, no worse than
+    /// before): a CHAN decl (spin.y:489 warns, keeps the startup `addqueue`); an
+    /// array `= expr` broadcast (spin.y:474 warns, keeps the startup broadcast — no
+    /// element); an array `= {list}` (spin.y:447 — a per-element merge chain); a
+    /// STRUCT/typedef decl (`keep_track_off`/`check_track==STRUCT` — a no-code
+    /// element).
     fn build_inline_decl(&mut self, d: &spin_ast::Decl, seq: &mut Sequence) {
         use spin_ast::{Init, TypeSpec};
         let code = match &d.typ {
@@ -660,13 +663,27 @@ impl Builder {
         let decl_file = self.cur_file.clone();
         let last = d.vars.len().saturating_sub(1);
         for (i, v) in d.vars.iter().enumerate() {
-            if v.array.is_some() {
-                continue; // array inline-init deferred
-            }
-            let expr = match &v.init {
-                None => Expr::Const(0),
-                Some(Init::Scalar(e)) => (**e).clone(),
-                Some(_) => continue, // array-list / chan init: not a plain scalar
+            let is_array = v.array.is_some();
+            // Build the inline assignment (varref, rhs) for this var, or skip.
+            let (varref, expr) = match (&v.init, is_array) {
+                // bare scalar → `z = 0`; bare array → `a[0] = 0` (C's bare NAME node
+                // renders element 0, spin.y:434-445).
+                (None, false) => (VarRef::scalar(v.name.clone()), Expr::Const(0)),
+                (None, true) => (
+                    VarRef {
+                        name: v.name.clone(),
+                        index: Some(Box::new(Expr::Const(0))),
+                        field: None,
+                    },
+                    Expr::Const(0),
+                ),
+                // scalar `= expr` → `z = expr`.
+                (Some(Init::Scalar(e)), false) => (VarRef::scalar(v.name.clone()), (**e).clone()),
+                // array `= expr` broadcast: C only WARNS, no inline element — the
+                // startup broadcast is kept (spin.y:474-479). array `= {list}`: a
+                // per-element merge chain (spin.y:447), still deferred.
+                (Some(Init::Scalar(_)), true) => continue,
+                (Some(_), _) => continue,
             };
             if i == last {
                 self.cur_line = self.next_line;
@@ -675,7 +692,7 @@ impl Builder {
                 self.cur_line = decl_line;
                 self.cur_file = decl_file.clone();
             }
-            let asgn = Stmt::Assign(VarRef::scalar(v.name.clone()), Box::new(expr));
+            let asgn = Stmt::Assign(varref, Box::new(expr));
             self.build_stmt(&asgn, seq);
         }
     }

@@ -75,6 +75,16 @@ for seed in $SEEDS; do
       continue
     fi
 
+    # gen.txt is the oracle's stdout: LTL echoes + the multi-claim summary (both
+    # reproduced by the port) INTERLEAVED with C-frontend DIAGNOSTICS (`spin: ...
+    # Error:`, `... warning:`) that the port deliberately does not emit and that the
+    # 78-model corpus never exercises. Strip only those diagnostic lines from BOTH
+    # sides so the SEMANTIC gen.txt is compared; the diagnostics never contain the
+    # `ltl x:` / `the model contains` echo text, so nothing semantic is masked.
+    grep -avE 'warning:|Error:|^spin:' "$od/gen.txt" > "$od/gen.txt.norm" 2>/dev/null || : > "$od/gen.txt.norm"
+    grep -avE 'warning:|Error:|^spin:' "$rd/gen.txt" > "$rd/gen.txt.norm" 2>/dev/null || : > "$rd/gen.txt.norm"
+    cp "$od/gen.txt.norm" "$od/gen.txt"; cp "$rd/gen.txt.norm" "$rd/gen.txt"
+
     # diff all seven artifacts
     diffed=()
     for f in "${ARTIFACTS[@]}"; do

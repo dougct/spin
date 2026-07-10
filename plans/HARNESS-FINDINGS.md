@@ -173,3 +173,59 @@ correspondingly the `settr`/backup accounting that assumes a reset was emitted).
 - The §6.B generator gates embedded-C generation behind `GENFUZZ_EMBEDDED_C=1`
   (default OFF) so the default fuzzer stays a clean zero-diff gate; turning it on
   reproduces this finding (a built-in non-vacuity lever).
+
+---
+
+## 003 — d_step first-statement `/* default <ntyp> */` only emitted for c_code
+
+- **Found:** 2026-07-10, by the §6.B generator fuzzer.
+- **Status:** OPEN (real bug; corpus-fit assumption).
+- **Repro dir:** `tools/oracle/findings/003-dstep-putcode-default-token/`.
+- **Severity:** a missing `pan.m` line for any `d_step` whose FIRST statement is
+  a `printf`/`assert`/... (a type `putcode` handles via its `default` arm).
+
+### Minimal model
+
+```promela
+init {
+	d_step { printf("x\n"); skip }
+}
+```
+
+### Symptom
+
+Oracle `pan.m` emits `/* default 258 */` (258 = PRINT) for the d_step entry; the
+Rust side omits the line entirely. `assert`-first d_steps show the same with
+`/* default 257 */` (ASSERT). d_steps whose first statement is an assignment or
+`skip` (which `putcode` cases explicitly) match on both sides.
+
+### Root cause (read-only)
+
+`Src/dstep.c:275-276` — `putcode`'s catch-all arm:
+
+```c
+default:
+    fprintf(fd, "/* default %d */\n\t\t", s->frst->n->ntyp);
+```
+
+prints the first statement's **actual** bison token for every type it does not
+special-case (PRINT, ASSERT, …). The Rust port hardcodes only the `C_CODE` token:
+
+```
+crates/spin-pangen/src/dstep.rs:189-193
+    // default (dstep.c:275): ... A c_code first statement is the reachable case;
+    // its token is `C_CODE`.
+    write!(tm, "/* default {C_CODE_TOKEN} */\n\t\t").unwrap();
+```
+
+The comment ("A c_code first statement is the reachable case") is again a
+corpus-fit assumption (embedded C was the only default-arm case the Stage-K
+probes exercised). Suggested fix: emit `/* default {n} */` with the first
+statement's real token (map each AST node kind to its bison token), for every
+statement that reaches the default arm — not just `C_CODE`.
+
+### Notes
+
+- The §6.B generator therefore leads every `d_step` with a putcode-handled
+  statement (assignment / skip / send / recv) so the default-arm path is not hit;
+  a probe for `printf`/`assert`-first d_steps belongs in `stagek_oracle.rs`.

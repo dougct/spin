@@ -1,0 +1,12 @@
+########## pan.m (--- oracle / +++ spin-rs) ##########
+--- /tmp/tmp.zyH2Za8fWj/pan.m	2026-07-10 05:49:42.384989028 -0700
++++ /tmp/tmp.JSHjLG8je1/pan.m	2026-07-10 05:49:42.470989412 -0700
+@@ -21,7 +21,6 @@
+ 
+ 		 /* PROC :init: */
+ 	case 3: // STATE 3 - /home/dougct/Spin/.claude/worktrees/agent-afd43c07acbc1b1aa/tools/oracle/findings/003-dstep-putcode-default-token/model.pml:4 - [D_STEP4]
+-		/* default 258 */
+ 		
+ 
+ 		reached[0][3] = 1;
+

@@ -1470,3 +1470,33 @@ fn nested_atomic_tpe_matches_oracle() {
         ],
     );
 }
+
+/// Copy-poll receive statement `ch?<…>` / `ch??<…>` backup case (any_undo / undostmnt,
+/// pangen4.c:208/64-69). C's `any_undo` returns 1 for ANY receive, so a copy-poll gets a
+/// pan.b backup CASE and its settr's 5th arg (the bupcase) = that case number — even when
+/// every field is const/eval and the case BODY is empty (`undostmnt` breaks at
+/// `j == 0 && val >= 2`). Surfaced by the §6.B fuzzer: the port suppressed the case (5th
+/// arg 0, no pan.b case) via a corpus-fit `any_undo` special-case for const polls.
+#[test]
+fn copy_poll_backup_case_matches_oracle() {
+    assert_all(
+        "copy_poll",
+        &[
+            // plain copy-poll, all-const arg: empty pan.b body, but the case exists.
+            (
+                "copy_const",
+                "chan c0 = [2] of { byte };\nactive proctype P() {\n\tc0 ? <11>;\n\tskip\n}\n",
+            ),
+            // random copy-poll, all-const arg: same (val>=2, j==0 -> empty body + case).
+            (
+                "randcopy_const",
+                "chan c0 = [2] of { byte };\nactive proctype P() {\n\tc0 ?? <11>;\n\tskip\n}\n",
+            ),
+            // copy-poll INTO a var (j>0): the early-exit must NOT fire — restore the var.
+            (
+                "copy_var",
+                "chan c0 = [2] of { byte };\nactive proctype P() {\n\tbyte x;\n\tc0 ? <x>;\n\tskip\n}\n",
+            ),
+        ],
+    );
+}

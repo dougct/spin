@@ -1574,6 +1574,14 @@ impl<'a> PutCtx<'a> {
                 if self.is_event {
                     return; // event-trace recv has no undo (pangen4.c:62 break)
                 }
+                // `if (j == 0 && now->val >= 2) break` (pangen4.c:64-69): a copy-poll
+                // `ch?<…>`/`ch??<…>` (`poll`, val>=2) with NO settable arg dequeues
+                // nothing and stores nothing, so its undo body is empty — but the case
+                // still exists (`any_undo` returns 1 for any receive). `j` = the count of
+                // settable (non-const/eval) fields.
+                if *poll && args.iter().filter(|a| !is_const_eval(a)).count() == 0 {
+                    return;
+                }
                 let mo = bup.multi_oval();
                 // `ii` counts backed-up fields; a random recv adds the XX slot
                 // (pangen4.c:78). Restore XX from its backup for a random recv

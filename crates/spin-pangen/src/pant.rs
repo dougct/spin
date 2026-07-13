@@ -2144,16 +2144,6 @@ fn undostmnt(b: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, node: &ElN
 fn any_undo(node: &ElNode) -> bool {
     match node {
         ElNode::Stop => true,
-        // A poll `?<…>` with no settable arg is side-effect-free (pangen4.c:64-69: `if
-        // (j == 0 && now->val >= 2) break`) — no undo, like the poll expression.
-        ElNode::Stmt(Stmt::Recv {
-            args, poll: true, ..
-        }) if args
-            .iter()
-            .all(|a| matches!(a, RecvArg::Const(_) | RecvArg::Eval(_))) =>
-        {
-            false
-        }
         // ASGN/incr/decr restore the old value; send -> `unsend`, recv -> `unrecv`;
         // set_priority -> restore the target's priority from `o_priority`.
         ElNode::Stmt(

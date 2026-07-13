@@ -1156,3 +1156,55 @@ fn for_in_array_hide_matches_oracle() {
         ],
     );
 }
+
+/// Bug F: C's `yylex` inserts an implied SEMI after `else` (or `}`) when the next
+/// token does not abut (spinlex.c:1919/1928), and its `MS` separator collapses a
+/// doubled `;;` (an empty statement). The Rust parser only did NEWLINE-based ASI, so
+/// `else skip`, `} stmt`, and macro-produced `fi; ; if` on one line failed to parse.
+#[test]
+fn implied_semi_matches_oracle() {
+    assert_all(
+        "implied_semi",
+        &[
+            // `else` directly followed by a statement (no arrow) — needham's `else k3(..)`.
+            (
+                "else_stmt",
+                "active proctype P() {\n  byte x;\n  if\n  :: (1) -> skip\n  :: else x = 1\n  fi\n}\n",
+            ),
+            // doubled separator `;;` inside an if option (macro `k(x); k(x)` → `fi; ; if`).
+            (
+                "double_semi",
+                "active proctype P() {\n  byte x;\n  if\n  :: (1) -> x = 1; ; x = 2\n  :: else -> skip\n  fi\n}\n",
+            ),
+            // `}` followed by a statement on the SAME line (brace-abut implied semi).
+            (
+                "brace_stmt",
+                "active proctype P() {\n  byte x;\n  atomic { x = 1 } x = 2\n}\n",
+            ),
+        ],
+    );
+}
+
+/// Bug F (second half, previously masked by the parse panic): two d_steps in the
+/// same do-loop both jump to the shared join. C's `Dested` sets `LastGoto` only for a
+/// NEWLY-recorded target (dstep.c:40-48), so the second d_step (whose join is already
+/// a known exit-label) keeps `LastGoto=0` and still emits its `_m = …; goto P999`
+/// epilogue. The Rust `dested` set it unconditionally, dropping that epilogue.
+#[test]
+fn dstep_shared_join_epilogue_matches_oracle() {
+    assert_all(
+        "dstep_shared_join",
+        &[
+            // two recv-first d_steps sharing the do-loop join (minimal needham shape).
+            (
+                "two_recv",
+                "chan ca = [1] of { mtype };\nchan cb = [1] of { mtype };\nactive proctype P() {\n  mtype x;\n  do\n  :: d_step { ca ? x; x = 0 }\n  :: d_step { cb ? x; x = 0 }\n  od\n}\n",
+            ),
+            // three d_steps sharing the join (exercises the third past the second).
+            (
+                "three",
+                "chan ca = [1] of { mtype };\nactive proctype P() {\n  mtype x;\n  do\n  :: d_step { ca ? x; x = 1 }\n  :: d_step { ca ? x; x = 2 }\n  :: d_step { ca ? x; x = 3 }\n  od\n}\n",
+            ),
+        ],
+    );
+}

@@ -12,10 +12,16 @@ use spin_lexer::Tok;
 
 use crate::Parser;
 
-/// Parse a single statement from source text.
+/// Parse a single statement from source text. A statement never stands alone in
+/// C — it is always a one-step sequence, which allows a trailing `OS` separator —
+/// so skip a trailing implied semi (e.g. the one `yylex` inserts after a bare
+/// `else`, spinlex.c:1919) before requiring end of input.
 pub fn parse_stmt(src: &str) -> Result<Stmt, String> {
     let mut p = Parser::new(src);
     let s = p.stmt()?;
+    while matches!(p.peek(), Tok::Semi | Tok::Arrow) {
+        p.bump();
+    }
     p.finish()?;
     Ok(s)
 }

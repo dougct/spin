@@ -242,12 +242,40 @@ impl Parser {
                     )
                 }
             };
-            if nl
+            // (a) newline-based implied semi (spinlex.c:1504-1530, in `lex`): a
+            // newline after a statement-ender, inside a sequence and outside parens.
+            let insert_nl = nl
                 && self.in_seq > 0
                 && self.par_cnt == 0
                 && follows_token(&prev)
-                && !(prev == Tok::Char('}') && tok.tok == Tok::Unless)
-            {
+                && !(prev == Tok::Char('}') && tok.tok == Tok::Unless);
+            // (b),(c) the two SAME-LINE implied-semi rules in `yylex` (spinlex.c:1919
+            // & 1928): after `else`, or after `}`, insert a SEMI unless the next token
+            // is one that must abut. These fire regardless of a newline. They mirror
+            // C's layering: the newline SEMI is produced first (by `lex`), so `yylex`
+            // sees the follower as SEMI and does not double-insert — hence the
+            // `!insert_nl` guard (when the newline rule fired, the token after `prev`
+            // is the SEMI we are about to push, not `tok`).
+            let insert_else = !insert_nl
+                && prev == Tok::Else
+                && !matches!(tok.tok, Tok::Semi | Tok::Arrow | Tok::Fi);
+            let insert_brace = !insert_nl
+                && prev == Tok::Char('}')
+                && !matches!(
+                    tok.tok,
+                    Tok::Proctype
+                        | Tok::Init
+                        | Tok::Claim
+                        | Tok::Sep
+                        | Tok::Fi
+                        | Tok::Od
+                        | Tok::Char('}')
+                        | Tok::Unless
+                        | Tok::Semi
+                        | Tok::Arrow
+                        | Tok::Eof
+                );
+            if insert_nl || insert_else || insert_brace {
                 let line = tok.line;
                 self.buf.push_back(Token {
                     tok: Tok::Semi,

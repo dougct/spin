@@ -65,13 +65,19 @@ the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdpart
 - **C refs:** the `settr` dead-link path in `Src/pangen2.c`. **Rust:** `pant.rs` settr emission.
 
 ### Bug F (RUST-BAIL) — `panic` on `fi;;` empty statement inside `d_step`
-- **Model:** `needham.prm` (no defines) — Rust `dump_def` panics (exit 101) where
-  the oracle produces full artifacts.
-- **Symptom:** a doubled statement separator (`fi;;` — an empty statement between two
-  nested `if` blocks) inside a `d_step`. The Rust parser/flow does not tolerate the
-  empty statement and panics.
-- **Rust:** empty-statement handling in `spin-parser` / `spin-flow` (a bare `;`
-  between statements should be a no-op step, as in C's grammar).
+- **Status:** FIXED 2026-07-13. `needham.prm` now MATCHes (RUST-BAIL → MATCH).
+  Two distinct fixes were needed (the second was masked by the parse panic):
+  1. **Parser ASI** (`crates/spin-parser/src/lib.rs`): ported C's `yylex` same-line
+     implied-semi rules — insert a SEMI after `else` (unless `;`/`->`/`fi` follows)
+     and after `}` (unless a specific abut-list follows), matching spinlex.c:1919/1928.
+     The doubled `;;` already collapsed via the existing multi-semi separator. This
+     cleared the panic (`else k3(..)` and `k(x); k(x)` → `fi; ; if`).
+  2. **d_step epilogue** (`crates/spin-pangen/src/dstep.rs`): `dested` now sets
+     `LastGoto` only for a NEWLY-recorded goto target (dstep.c:40-48); two d_steps
+     sharing a do-loop join both keep the `_m = …; goto P999` epilogue.
+  Byte-exact on 5 probes (`stagek_oracle.rs::implied_semi_matches_oracle` +
+  `dstep_shared_join_epilogue_matches_oracle`); corpus 78/78 gen + sim.
+- **Model:** `needham.prm` (no defines).
 
 ## Notes
 - Bugs B and D/E cluster by model family (GIOP, POTS), so a single fix each likely

@@ -117,13 +117,19 @@ impl<'a> Dstep<'a> {
         self.tojump.push((n, special));
     }
 
-    /// `Dested` (dstep.c:38): record a `goto S_{n}_0`, and set `LastGoto`.
+    /// `Dested` (dstep.c:36): record a `goto S_{n}_0` target. C sets `LastGoto = 1`
+    /// ONLY for a target it has not already recorded (in `Tojump` or `Jumpto`); when
+    /// `n` is already a known exit-label — e.g. a shared do-loop join that a PRIOR
+    /// d_step already emitted and `Mopup` kept in `Tojump` — it returns early, leaving
+    /// `LastGoto` unchanged (dstep.c:40-44). Setting it unconditionally suppressed the
+    /// second d_step's `_m = …; goto P999` epilogue (both d_steps jump to the same
+    /// join). So set `last_goto` only after actually recording a new target.
     fn dested(&mut self, n: i32) {
-        self.last_goto = true;
         if self.tojump.iter().any(|&(t, _)| t == n) || self.jumpto.contains(&n) {
             return;
         }
         self.jumpto.push(n);
+        self.last_goto = true;
     }
 
     /// `FirstTime` (dstep.c:93): has label `S_{n}_0` not yet been emitted as a body

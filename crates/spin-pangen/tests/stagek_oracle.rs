@@ -1014,3 +1014,43 @@ fn nested_scalar_inline_init_matches_oracle() {
         ],
     );
 }
+
+/// Finding 004: a proctype header `priority N` is honored (via parse-time
+/// `runnable`, spin.y:149) ONLY for an **active** proctype. A non-active proctype
+/// never has `runnable` called at generation time, so its `ProcList->priority`
+/// stays 0 and genaddproc prints `/* was: 1 */` (clamped, pangen1.c:1148), not the
+/// header value. The 78-model corpus never pairs a header priority with a
+/// non-active proctype, so this shape was corpus-unseen.
+#[test]
+fn nonactive_proctype_priority_matches_oracle() {
+    assert_all(
+        "nonactive_priority",
+        &[
+            // NON-active proctype with header priority 2, started via run:
+            // oracle emits `/* was: 1 */` (run weight default), not `/* was: 2 */`.
+            (
+                "nonactive_hdr",
+                "proctype P() priority 2 { skip }\ninit { run P() }\n",
+            ),
+            // ACTIVE proctype with a header priority: honored → `/* was: 3 */`.
+            ("active_hdr", "active proctype P() priority 3 { skip }\n"),
+            // NON-active, no header: default 1 on both sides (control).
+            (
+                "nonactive_nohdr",
+                "proctype P() { skip }\ninit { run P() }\n",
+            ),
+            // run WITH an explicit priority on a non-active proctype: the run
+            // weight is a runtime concept; at gen time the header is still dead,
+            // so genaddproc still prints `/* was: 1 */`.
+            (
+                "run_with_prio",
+                "proctype P() priority 5 { skip }\ninit { run P() priority 4 }\n",
+            ),
+            // active [2] with header priority — multiple auto-start instances.
+            (
+                "active_multi",
+                "active [2] proctype P() priority 2 { skip }\n",
+            ),
+        ],
+    );
+}

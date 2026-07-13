@@ -308,7 +308,11 @@ statement that reaches the default arm — not just `C_CODE`.
 ## 004 — non-active proctype uses header `priority N` instead of the run weight
 
 - **Found:** 2026-07-10, by the §6.B generator fuzzer (24 of ~59 mismatches).
-- **Status:** OPEN (real bug).
+- **Status:** FIXED 2026-07-13 (`crates/spin-flow/src/build.rs` — a non-active
+  proctype's `ProcEntry.priority` is now 1, not the header value; active proctypes
+  keep the header via their parse-time auto-start `runnable`). Byte-exact on 5
+  probes (`stagek_oracle.rs::nonactive_proctype_priority_matches_oracle`); also
+  removes a latent sim divergence for run-started non-active proctypes.
 - **Repro dir:** `tools/oracle/findings/004-nonactive-proctype-priority/`.
 - **Severity:** wrong `_priority` init (`/* was: N */`) in `pan.c` for any model
   where a **non-active** proctype carries a header `priority N` and is `run`.

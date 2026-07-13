@@ -45,7 +45,20 @@ pub fn build(prog: &Program) -> FlowGraph {
                     body,
                     active_start,
                     active,
-                    priority: if p.priority == 0 { 1 } else { p.priority },
+                    // C `mk_rdy` zeroes `ProcList->priority`; only an *active*
+                    // proctype's parse-time auto-start calls `runnable(rl,
+                    // $9?$9->val:1, 1)` (spin.y:149), which sets it to the header
+                    // priority. A non-active proctype never has `runnable` called
+                    // at generation time, so its `ProcList->priority` stays 0 and
+                    // every use site clamps it to 1 (`(P->priority<1)?1:` at
+                    // pangen1.c:1148; run-weight `m->val` clamp at sched.c:233).
+                    // The header `priority N` on a non-active proctype is dead for
+                    // codegen — its `run` statement's weight (default 1) governs.
+                    priority: if active > 0 && p.priority != 0 {
+                        p.priority
+                    } else {
+                        1
+                    },
                     provided: p.provided.as_deref().cloned(),
                     synth_locals: synth_local_names(t0, b.for_temp),
                     labels: b.labels.clone(),

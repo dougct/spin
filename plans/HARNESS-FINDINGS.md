@@ -417,8 +417,9 @@ Opt_priority (which is only meaningful for `active` auto-start).
   unless knobs OFF; findings 001-004 already steered around).
 - **Status:** MOSTLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and #4
   (goto_merge) FIXED via the nested-atomic flow port; #3 (unless_badhop) FIXED via
-  the `nrhops` bad-hop note. Classes #2 (panc_srcln_table) and #5 (priority
-  active+run) remain OPEN.
+  the `nrhops` bad-hop note. Classes #2 (panc_srcln_table — a functionally-correct
+  debug-table line#, documented gap) and #5 (priority active+run, behind the
+  `GENFUZZ_PRIORITY` knob, no standalone repro) remain OPEN.
 - **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
   `<class>.diff`).
 
@@ -436,11 +437,15 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    d_step `putCode`. Byte-exact on 4 probes
    (`stagek_oracle.rs::nested_atomic_matches_oracle`).
 
-2. **`src_ln` / `reached` tables (`panc_srcln_table`).** Per-state source-line and
-   reached-state tables in `pan.c` differ for some nested control-flow shapes
-   (the state structure — pan.t/m/b — can still match, so only the debug/error-
-   trail tables are affected). Includes the nested for/select degenerate case
-   where the SAME control variable is reused (steered around in the generator).
+2. **`src_ln` table (`panc_srcln_table`).** OPEN (documented gap). For a for-loop
+   NESTED inside an if/do whose control var is ALSO reassigned in the body, the
+   oracle stamps the loop-back join's `src_ln` with the for-body close `}` line, not
+   the continuation — ONE wrong entry in the pan.c `src_ln` DEBUG table (used only for
+   error-trail line reporting; pan.t/m/b and the pan.c state structure all match, so
+   the verifier is functionally correct). Forcing the join to the close line fixes the
+   nested case but regresses the top-level corpus for-loops, so C's `lineno` rule at
+   `for_body` is context-dependent; a dedicated line-stamping pass is needed. See the
+   KNOWN GAP note in `build_for_range` (`crates/spin-flow/src/build.rs`).
 
 3. **`unless` "bad hop" merge annotation (`unless_badhop`).** FIXED 2026-07-13.
    `nrhops` now emits the inline `// bad hop … <unless> looking for N -- merge …`

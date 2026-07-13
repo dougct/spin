@@ -1135,6 +1135,16 @@ impl Builder {
         // The `do` head + break-target take the close line (`build_branch` reads
         // `self.cur_line`); the loop-back join takes the natural continuation
         // (`self.next_line`, the statement after the `for`), so leave it unpinned.
+        //
+        // KNOWN GAP (finding 005 #2, panc_srcln_table): for a for-loop NESTED inside
+        // an if/do whose control var is ALSO reassigned in the body, the oracle stamps
+        // the loop-back join's `src_ln` with the for-body close `}` line, not the
+        // continuation — one wrong entry in the pan.c `src_ln` DEBUG table (error-trail
+        // line reporting only; pan.t/m/b/c-structure all match). Forcing the join to
+        // `end_line` fixes the nested case but regresses the top-level corpus for-loops
+        // (`for_select_example`), so the true rule is context-dependent (C's `lineno`
+        // state at `for_body` differs by nesting) and left for a dedicated line-stamping
+        // pass. Functionally correct; verifier semantics unaffected.
         self.cur_line = end_line;
         self.cur_file = end_file.clone();
         self.build_branch(

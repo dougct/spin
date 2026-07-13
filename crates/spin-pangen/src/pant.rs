@@ -127,6 +127,7 @@ pub fn emit_tables(
     let mut walk = Walk {
         g: &g,
         merge: &merge,
+        has_code: facts.has_code,
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
@@ -471,6 +472,11 @@ fn varref_supported(v: &VarRef) -> bool {
 struct Walk<'a> {
     g: &'a FlowGraph,
     merge: &'a MergeFacts,
+    /// `has_code` (pangen2.c:58): any `c_code`/`c_expr`/`c_state`/`c_track` sets it
+    /// model-wide. C gates the entire dead-variable reset loop on `deadvar &&
+    /// !has_code` (pangen2.c:1537): embedded C may read any variable, so SPIN cannot
+    /// prove liveness and disables the dead-var dataflow optimization everywhere.
+    has_code: bool,
     /// `merge_mark`: incremented while emitting a merge chain, read when the
     /// merged-away step's own `case_cache` turns it into a stub (so it must persist
     /// across elements).
@@ -1356,8 +1362,16 @@ impl Walk<'_> {
     fn doforward(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, eid: ElId) {
         let node = &self.g.el(eid).node;
         putstmnt(tm, ctx, bup, node);
-        // deadvar is on, has_code is off for the corpus: emit the dead-var resets.
-        let dead = &self.merge.get(eid).dead;
+        // C: `if (deadvar && !has_code)` (pangen2.c:1537). `deadvar` is on by default;
+        // `has_code` (any embedded C) disables the dead-var optimization model-wide,
+        // because embedded C may read any variable. Skipping the loop adds no bups, so
+        // `dobackward` naturally emits no backup case (its `CnT[YZcnt]==0` early-out) —
+        // the same cascade as C. The `dead` sets in `fsm.rs` stay; only emission gates.
+        let dead: &[_] = if self.has_code {
+            &[]
+        } else {
+            &self.merge.get(eid).dead
+        };
         for u in dead {
             tm.extend_from_slice(b";\n\t\t");
             tm.extend_from_slice(b"if (TstOnly) return 1; /* TT */\n");

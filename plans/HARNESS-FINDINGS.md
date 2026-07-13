@@ -175,7 +175,10 @@ constant — not the array).
 ## 002 — dead-variable resets not suppressed when embedded C is present (`has_code`)
 
 - **Found:** 2026-07-10, by the §6.B generator fuzzer (`gen_fuzz.sh`).
-- **Status:** OPEN (real bug; corpus-fit assumption baked into the port).
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pant.rs` — `Walk.has_code`
+  gates the dead-reset loop, mirroring `deadvar && !has_code`; skipping cascades to
+  pan.b via the bup counter). Byte-exact on 4 probes incl. special-1 backup + a
+  no-code control (`stagek_oracle.rs::deadvar_has_code_gate_matches_oracle`).
 - **Repro dir:** `tools/oracle/findings/002-deadvar-reset-has-code/`.
 - **Severity:** wrong bytes in `pan.m` (and `pan.t` `settr` fields / `pan.b` in
   larger models) for **any** model that mixes embedded C with a dead variable.

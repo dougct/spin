@@ -1054,3 +1054,40 @@ fn nonactive_proctype_priority_matches_oracle() {
         ],
     );
 }
+
+/// Finding 002: any embedded C sets `has_code` model-wide, which suppresses the
+/// ENTIRE dead-variable reset loop (`deadvar && !has_code`, pangen2.c:1537) — SPIN
+/// cannot prove liveness when C may touch any variable. The 78-model corpus has no
+/// embedded C, so `has_code` was always false there and the missing gate never
+/// showed. Skipping the loop also cascades to pan.b (no backup case) via the bup
+/// counter, so all artifacts are exercised.
+#[test]
+fn deadvar_has_code_gate_matches_oracle() {
+    assert_all(
+        "deadvar_has_code",
+        &[
+            // dead-after-write (special 2) + c_expr: oracle emits NO dead reset.
+            (
+                "write_cexpr",
+                "proctype P(byte p) {\n  byte l;\n  c_expr { 1 };\n  l = 7;\n  p = l\n}\ninit { run P(0) }\n",
+            ),
+            // dead-after-read (special 1) + c_code: exercises the backup/dobackward
+            // cascade (pan.b) — still suppressed under has_code.
+            (
+                "read_ccode",
+                "proctype P() {\n  byte l;\n  c_code { ; };\n  l = 7;\n  if :: l > 0 -> skip :: else -> skip fi\n}\ninit { run P() }\n",
+            ),
+            // c_state is another has_code trigger (pangen2.c:58).
+            (
+                "read_cstate",
+                "c_state \"int gc\" \"Global\"\nproctype P() {\n  byte l;\n  l = 7;\n  if :: l > 0 -> skip :: else -> skip fi\n}\ninit { run P() }\n",
+            ),
+            // CONTROL: identical model with NO embedded C — the dead reset MUST still
+            // be emitted (has_code off), proving the gate is not a blanket suppression.
+            (
+                "read_nocode",
+                "proctype P() {\n  byte l;\n  l = 7;\n  if :: l > 0 -> skip :: else -> skip fi\n}\ninit { run P() }\n",
+            ),
+        ],
+    );
+}

@@ -3,7 +3,7 @@
 # Differential vs the frozen Spin 6.5.2 oracle; see plans/HARNESS-FINDINGS.md for the
 # real bugs the MISMATCH rows represent. MATCH must never regress; a MISMATCH/RUST-BAIL
 # that flips to MATCH is an improvement (update this baseline in a separate signed-off commit).
-assertion.barlett.prm	-DN=2	MISMATCH
+assertion.barlett.prm	-DN=2	MATCH
 assertion.garp.prm		MATCH
 assertion.giop.prm	-DN=2 -DM=3	MATCH
 assertion.leader2.prm	-DN=2	ORACLE-REJECT

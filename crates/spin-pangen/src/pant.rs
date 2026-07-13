@@ -1261,7 +1261,14 @@ impl Walk<'_> {
         self.uniq += 1;
         comment_node(&mut b.tm, &e.node, ctx.syms(), ctx.context(), false);
         let nrbups = if in_chain {
-            nrhops(self.g, self.merge, eid, &mut b.tm, ctx.syms(), ctx.context())
+            nrhops(
+                self.g,
+                self.merge,
+                eid,
+                &mut b.tm,
+                ctx.syms(),
+                ctx.context(),
+            )
         } else {
             nr_bup(&e.node, &m.dead)
         };

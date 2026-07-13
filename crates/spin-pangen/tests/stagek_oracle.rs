@@ -1103,10 +1103,7 @@ fn dstep_default_token_matches_oracle() {
         "dstep_default_token",
         &[
             // printf-first: /* default 258 */ (PRINT).
-            (
-                "printf",
-                "init {\n  d_step { printf(\"x\\n\"); skip }\n}\n",
-            ),
+            ("printf", "init {\n  d_step { printf(\"x\\n\"); skip }\n}\n"),
             // assert-first: /* default 257 */ (ASSERT).
             ("assert", "init {\n  d_step { assert(1); skip }\n}\n"),
             // printm-first: /* default 259 */ (PRINTM); needs an mtype value.

@@ -1342,3 +1342,39 @@ fn ternary_in_array_index_matches_oracle() {
         ],
     );
 }
+
+/// Finding 005 (atomic_remotevar_settr): a NESTED `atomic` inside another atomic is
+/// redundant — C's `walk_atomic` converts it to NON_ATOMIC ("sub-sequence", atom 0,
+/// flow.c:1103), and `make_atomic` marks the DEEPEST last step as the atomicity
+/// boundary. The Rust flow kept the inner as ATOMIC (atom 2) and left the deepest
+/// nested last's successor dangling (settr `to = 0`), because `loose_ends` wired
+/// wrappers inner-first. No corpus model nests atomic-in-atomic.
+#[test]
+fn nested_atomic_matches_oracle() {
+    assert_all(
+        "nested_atomic",
+        &[
+            // atomic containing a block containing an atomic, then a break (the
+            // minimized atomic_remotevar_settr shape).
+            (
+                "atomic_block_atomic",
+                "proctype P0() { byte l1; l1 = 1 }\nactive proctype P1(byte p2) {\n  byte l2;\n  do\n  :: (P0[0]:l1 == 5) ->\n    atomic {\n      printf(\"%d\\n\", p2);\n      {\n        atomic { printf(\"%d\\n\", l2) }\n        skip\n      }\n    }\n    break\n  :: else -> break\n  od\n}\ninit { run P0() }\n",
+            ),
+            // directly nested `atomic { atomic { … } }` (no remote var, merger on).
+            (
+                "atomic_in_atomic",
+                "active proctype P() {\n  byte x;\n  atomic {\n    x = 1;\n    atomic { x = 2; x = 3 }\n  }\n}\n",
+            ),
+            // three-deep nesting.
+            (
+                "triple",
+                "active proctype P() {\n  byte x;\n  atomic { atomic { atomic { x = 1 } } }\n}\n",
+            ),
+            // d_step containing a nested atomic (→ NON_ATOMIC inside d_step).
+            (
+                "dstep_atomic",
+                "active proctype P() {\n  byte x;\n  d_step {\n    x = 1;\n    atomic { x = 2 }\n  }\n}\n",
+            ),
+        ],
+    );
+}

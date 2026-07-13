@@ -25,5 +25,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    print!("{}", spin_sim::simulate(&prog, 1, 200, &name));
+    // Seed defaults to 1 (the corpus_sim golden seed); `SIM_SEED=<n>` overrides it
+    // for differential debugging against `spin -n<n> -u200`.
+    let seed: u32 = std::env::var("SIM_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    print!("{}", spin_sim::simulate(&prog, seed, 200, &name));
 }

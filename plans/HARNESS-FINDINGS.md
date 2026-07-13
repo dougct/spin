@@ -415,8 +415,9 @@ Opt_priority (which is only meaningful for `active` auto-start).
 
 - **Found:** 2026-07-10, by `gen_fuzz.sh` (embedded-C / for-in-array / priority /
   unless knobs OFF; findings 001-004 already steered around).
-- **Status:** OPEN. These are **generator-output repros, not hand-minimized**
-  (unlike 001-004) — saved as leads for the owning process.
+- **Status:** PARTIALLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and
+  #4 (goto_merge) FIXED via the nested-atomic flow port (see below); classes #2
+  (panc_srcln_table), #3 (unless_badhop), #5 (priority active+run) remain OPEN.
 - **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
   `<class>.diff`).
 
@@ -424,13 +425,15 @@ After steering the generator around findings 001-004, ~24% of valid generated
 models still diverge, in several further classes. Each is a genuine
 oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
 
-1. **`atomic` sub-sequence settr type (`atomic_remotevar_settr`).** A live
-   proctype that reads a **remote variable** (`P0[1]:l1` in a `do` guard —
-   distinct from §3.3's remote var in an `ltl {}`) sets `has_remvar` →
-   `merger=0`/`dataflow=0` model-wide, which reshapes atomic handling. The oracle
-   emits `settr(…,0,…,"sub-sequence"…)`; the Rust side emits
-   `settr(…,2,…,"ATOMIC"…)` (wrong type field + label) for the atomic's
-   sub-sequence transitions.
+1. **`atomic` sub-sequence settr type (`atomic_remotevar_settr`).** FIXED
+   2026-07-13. Root cause was NOT `has_remvar` per se but a NESTED `atomic` inside
+   another atomic: C's `walk_atomic` converts it to NON_ATOMIC ("sub-sequence",
+   atom 0, flow.c:1103) and `make_atomic` marks the DEEPEST last step as the
+   boundary; the Rust flow kept it ATOMIC and left the deepest nested last's
+   successor dangling. Fixed by porting `walk_atomic`'s conversion + reversing
+   `loose_ends` iteration (outer-first) + recursing a nested NON_ATOMIC in the
+   d_step `putCode`. Byte-exact on 4 probes
+   (`stagek_oracle.rs::nested_atomic_matches_oracle`).
 
 2. **`src_ln` / `reached` tables (`panc_srcln_table`).** Per-state source-line and
    reached-state tables in `pan.c` differ for some nested control-flow shapes
@@ -443,9 +446,11 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    looking for N -- merge …` note in the `pan.m` `//STATE` comment that the Rust
    side omits (the reachability/merge bookkeeping around an unless escape differs).
 
-4. **`goto` / merge / reached counts (`goto_merge`).** Some models differ on a
-   `goto S_NNN_0` target and the trailing `[-end-]` reached count (e.g. `- 7` vs
-   `- 6`) — a control-flow merge/reachability divergence.
+4. **`goto` / merge / reached counts (`goto_merge`).** FIXED 2026-07-13 by the same
+   nested-atomic flow port (the `goto S_015_0` was the dangling deepest-last of a
+   nested block inside an atomic, now wired by the outer-first `loose_ends`). All
+   `pan.*` artifacts MATCH; only the gen.txt parse-warning echo remains (the
+   documented Rust-captures-no-parse-warnings gap, not this bug).
 
 5. **`priority` active+run ordering (knob `GENFUZZ_PRIORITY=1`).** Beyond #004,
    when an **active** proctype is ALSO `run` explicitly, the `addproc` case order

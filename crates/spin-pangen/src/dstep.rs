@@ -401,12 +401,24 @@ impl<'a> Dstep<'a> {
                     isguard = false;
                     self.last_goto = false;
                 }
-                // LATENT (pre-existing, unreachable by the corpus — life's d_step has
-                // no nested blocks): a nested `atomic{}`/`{}`/`d_step{}` or `unless`
-                // inside a d_step. C's `default:` case would putskip an ATOMIC/D_STEP
-                // and `putstmnt` it, and recurse a NON_ATOMIC's sub-sequence; this
-                // catch-all no-ops instead. Revisit if a d_step-with-nested-block model
-                // is added.
+                // A nested sub-sequence inside a d_step: C `putCode` case NON_ATOMIC
+                // (dstep.c:341-345) recurses into `e->n->sl`. `walk_atomic` already
+                // converted any nested `atomic`/`d_step` to `Block` (NON_ATOMIC) inside
+                // a d_step, so only `Block` appears here; recurse into its body with the
+                // wrapper's successor as the sequence exit.
+                ElNode::Seq {
+                    kind: spin_flow::SeqKind::Block,
+                    body,
+                } => {
+                    let (bfrst, bextent) = {
+                        let s = self.g.seq(*body);
+                        (s.frst, s.extent)
+                    };
+                    self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false);
+                }
+                // LATENT: a nested `atomic`/`d_step` wrapper should not survive here
+                // (walk_atomic converts them to Block inside a d_step), and `unless` in
+                // a d_step is a C error. No-op, as before.
                 ElNode::Stop | ElNode::Seq { .. } | ElNode::Unless { .. } => {}
             }
 

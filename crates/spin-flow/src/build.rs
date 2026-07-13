@@ -535,8 +535,16 @@ impl Builder {
     /// continues to the wrapper's successor (C does this lazily in `eval_sub`/
     /// `silent_moves` via `g->nxt = e->nxt`; we precompute it since the graph is
     /// immutable at run time).
+    ///
+    /// Iterate OUTER-FIRST (reverse element order): wrappers are appended after their
+    /// bodies, so an outer wrapper has a higher index than any wrapper nested in it.
+    /// C splices top-down (`put_sub` sets `s->last->nxt = e->nxt` before recursing),
+    /// so a nested wrapper's continuation must be set on the OUTER wrapper before it is
+    /// propagated to the inner body's last. A forward pass set the inner block
+    /// wrapper's body-last while the block wrapper's own `nxt` was still unset, leaving
+    /// the DEEPEST last of `atomic { … { … } }` dangling (settr `to = 0`).
     fn loose_ends(&mut self, start: usize) {
-        for i in start..self.g.els.len() {
+        for i in (start..self.g.els.len()).rev() {
             if let ElNode::Seq { body, .. } = self.g.els[i].node {
                 let cont = self.g.els[i].nxt;
                 if let Some(last) = self.g.seqs[body].last {
@@ -1290,26 +1298,23 @@ impl Builder {
                 el.status |= bits;
             }
         }
-        // `make_atomic`: the last body element ends the atomic chain — clear
-        // ATOM, set L_ATOM (atomicity boundary).
-        //
-        // BOUNDED GAP (codex review): C `walk_atomic` converts a NESTED `atomic`/
-        // `d_step` wrapper inside another atomic to NON_ATOMIC (flow.c:1103), and
-        // `make_atomic` re-descends when `s->last` is itself a wrapper (flow.c:840)
-        // so the true inner last step is the boundary. Here a nested wrapper keeps
-        // its own ATOMIC/NON_ATOMIC kind and only the immediate `last` is repaired,
-        // so `atomic { atomic { … } }` emits the inner as ATOMIC (atom 2) where C
-        // emits "sub-sequence" (atom 0) — a confirmed valid-model `pan.t` byte diff
-        // (flagged by both the patch_atomic and scan_seq codex reviews). No corpus model
-        // nests atomic-in-atomic; a faithful fix (a recursive `make_atomic`/`walk_atomic`
-        // port) touches shared spin-flow so it would need a sim re-verify.
+        let body_id = self.g.add_seq(body_seq);
+        // C `make_atomic`/`walk_atomic` (flow.c:834/1094) for an `atomic`/`d_step`:
+        //  1. `walk_atomic` converts a NESTED `atomic` wrapper (and, inside a d_step,
+        //     a nested `d_step`) to NON_ATOMIC — its atomicity is subsumed — recursing
+        //     through blocks and if/do options.
+        //  2. `make_atomic` marks the DEEPEST last step (descending through
+        //     wrapper-last elements) as the atomicity boundary: clear ATOM, set L_ATOM.
+        // (Previously a documented gap: `atomic { … { atomic { … } } }` emitted the
+        // inner as "ATOMIC"/atom 2 where C emits "sub-sequence"/atom 0.)
         if bits & ATOM != 0 {
-            if let Some(last) = body_seq.last {
+            let in_dstep = bits & D_ATOM != 0;
+            self.walk_atomic_convert(body_id, in_dstep);
+            if let Some(last) = self.deepest_last(body_id) {
                 self.g.els[last].status &= !ATOM;
                 self.g.els[last].status |= L_ATOM;
             }
         }
-        let body_id = self.g.add_seq(body_seq);
         self.cur_line = wrapper_line;
         self.cur_file = wrapper_file;
         let wrapper = self.new_el(ElNode::Seq {
@@ -1318,6 +1323,73 @@ impl Builder {
         });
         self.append(seq, wrapper);
         wrapper
+    }
+
+    /// C `walk_atomic` (flow.c:1094): inside an atomic (or d_step) body, a NESTED
+    /// `atomic` wrapper is redundant, so its kind is converted to `Block`
+    /// (NON_ATOMIC); a nested `d_step` is likewise converted only when already inside
+    /// a d_step (`in_dstep`) — a `d_step` inside a plain `atomic` keeps its kind and is
+    /// NOT descended (C's `break`). The walk recurses through `Block` wrappers and
+    /// if/do options (and `unless` operands), matching C's `f->n->sl` / `f->sub`
+    /// recursion. The flat `ATOM|added` status bits are already set by the caller's
+    /// per-element loop; this pass only rewrites the wrapper KIND.
+    fn walk_atomic_convert(&mut self, seq_id: SeqId, in_dstep: bool) {
+        let mut cur = self.g.seq(seq_id).frst;
+        let last = self.g.seq(seq_id).last;
+        while let Some(eid) = cur {
+            match self.g.els[eid].node.clone() {
+                ElNode::Seq { kind, body } => match kind {
+                    SeqKind::Atomic => {
+                        self.g.els[eid].node = ElNode::Seq {
+                            kind: SeqKind::Block,
+                            body,
+                        };
+                        self.walk_atomic_convert(body, in_dstep);
+                    }
+                    SeqKind::DStep => {
+                        if in_dstep {
+                            self.g.els[eid].node = ElNode::Seq {
+                                kind: SeqKind::Block,
+                                body,
+                            };
+                            self.walk_atomic_convert(body, in_dstep);
+                        }
+                        // d_step inside a plain atomic: kept, not descended (C break).
+                    }
+                    SeqKind::Block => self.walk_atomic_convert(body, in_dstep),
+                },
+                ElNode::Branch { options, .. } => {
+                    for o in options {
+                        self.walk_atomic_convert(o, in_dstep);
+                    }
+                }
+                ElNode::Unless { normal, escape } => {
+                    self.walk_atomic_convert(normal, in_dstep);
+                    self.walk_atomic_convert(escape, in_dstep);
+                }
+                _ => {}
+            }
+            if Some(eid) == last {
+                break;
+            }
+            cur = self.g.els[eid].nxt;
+        }
+    }
+
+    /// C `make_atomic`'s re-descend (flow.c:838-848): the atomicity boundary is the
+    /// DEEPEST last step — follow the last element into a `Block`/(post-conversion)
+    /// wrapper body or an `unless` normal operand until a non-wrapper is reached. A
+    /// branch/leaf/`d_step` last step is the boundary itself (C's `default`).
+    fn deepest_last(&self, seq_id: SeqId) -> Option<ElId> {
+        let last = self.g.seq(seq_id).last?;
+        match &self.g.els[last].node {
+            ElNode::Seq {
+                kind: SeqKind::Atomic | SeqKind::Block,
+                body,
+            } => self.deepest_last(*body).or(Some(last)),
+            ElNode::Unless { normal, .. } => self.deepest_last(*normal).or(Some(last)),
+            _ => Some(last),
+        }
     }
 
     /// Resolve `goto`/`break` targets for elements `start..` against the labels

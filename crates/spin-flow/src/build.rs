@@ -1136,15 +1136,17 @@ impl Builder {
         // `self.cur_line`); the loop-back join takes the natural continuation
         // (`self.next_line`, the statement after the `for`), so leave it unpinned.
         //
-        // KNOWN GAP (finding 005 #2, panc_srcln_table): for a for-loop NESTED inside
-        // an if/do whose control var is ALSO reassigned in the body, the oracle stamps
-        // the loop-back join's `src_ln` with the for-body close `}` line, not the
-        // continuation — one wrong entry in the pan.c `src_ln` DEBUG table (error-trail
-        // line reporting only; pan.t/m/b/c-structure all match). Forcing the join to
-        // `end_line` fixes the nested case but regresses the top-level corpus for-loops
-        // (`for_select_example`), so the true rule is context-dependent (C's `lineno`
-        // state at `for_body` differs by nesting) and left for a dedicated line-stamping
-        // pass. Functionally correct; verifier semantics unaffected.
+        // KNOWN GAP (finding 005 #2, panc_srcln_table): when the for-BODY contains a
+        // nested `do`/`if`, that nested loop's loop-back `.` join takes its `next_line`
+        // — which is the for's INCREMENT (the for-head line) — but the oracle stamps its
+        // `src_ln` with the for-body CLOSE `}` line. One wrong entry in the pan.c
+        // `src_ln` DEBUG table (error-trail line reporting only); pan.t/m/b, the pan.c
+        // state structure, AND the pan.m STATE comments all match, so the verifier is
+        // byte-identical in behaviour (Stage-J verdict-equivalent). A simple body has no
+        // such nested join and is byte-exact. Forcing the join to `end_line` fixes the
+        // nested case but regresses the top-level corpus for-loops (`for_select_example`),
+        // so C's putsrc CALL ORDER during the loop-back walk is the true (walk-order-
+        // dependent) rule; left for a dedicated srcmap-walk port rather than hacked.
         self.cur_line = end_line;
         self.cur_file = end_file.clone();
         self.build_branch(

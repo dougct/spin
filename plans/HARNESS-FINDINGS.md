@@ -437,15 +437,22 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    d_step `putCode`. Byte-exact on 4 probes
    (`stagek_oracle.rs::nested_atomic_matches_oracle`).
 
-2. **`src_ln` table (`panc_srcln_table`).** OPEN (documented gap). For a for-loop
-   NESTED inside an if/do whose control var is ALSO reassigned in the body, the
-   oracle stamps the loop-back join's `src_ln` with the for-body close `}` line, not
-   the continuation — ONE wrong entry in the pan.c `src_ln` DEBUG table (used only for
-   error-trail line reporting; pan.t/m/b and the pan.c state structure all match, so
-   the verifier is functionally correct). Forcing the join to the close line fixes the
-   nested case but regresses the top-level corpus for-loops, so C's `lineno` rule at
-   `for_body` is context-dependent; a dedicated line-stamping pass is needed. See the
-   KNOWN GAP note in `build_for_range` (`crates/spin-flow/src/build.rs`).
+2. **`src_ln` table (`panc_srcln_table`).** OPEN (documented gap; the LAST unfixed
+   finding). Pinned precisely: it is the `src_ln{tn}` entry for a for-loop's DO
+   **loop-back `.(goto)` join**, and it diverges ONLY when the for-BODY contains a
+   nested `do`/`if` (a simple body matches — probe cases `ca`/`fr` are byte-exact; the
+   `cb` case `for(l0:2..6){ do :: … od }` diverges). Minimal repro: `src_ln0[8]`
+   (the join's seqno) is the for-close `}` line in the oracle but the for-header line
+   in the port. `putsrc` is correctly KEEP-FIRST in both (`or_insert`, matching
+   pangen3.c:122 which returns early on a duplicate seqno); the divergence is purely in
+   C's putsrc CALL ORDER during the loop-back walk — which reaching path stamps the
+   join's seqno first. Only the pan.c `src_ln` DEBUG table is affected (error-trail
+   line reporting); pan.t/m/b/h/p, the pan.c state structure, AND the pan.m STATE
+   comments all match, so the compiled verifier is byte-identical in behaviour
+   (Stage-J verdict-equivalent). A structural fix (`next_line = end_line` for the
+   join) fixes `cb` but regresses the top-level corpus for-loops, so the true rule is
+   walk-order-dependent and needs a faithful srcmap-walk port; deferred rather than
+   hacked. See the KNOWN GAP note in `build_for_range` (`crates/spin-flow/src/build.rs`).
 
 3. **`unless` "bad hop" merge annotation (`unless_badhop`).** FIXED 2026-07-13.
    `nrhops` now emits the inline `// bad hop … <unless> looking for N -- merge …`

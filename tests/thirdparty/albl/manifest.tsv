@@ -37,4 +37,4 @@ ltl.leader.prm	-DN=2	ORACLE-REJECT
 ltl.philosophers.prm	-DN=2	MATCH
 ltl.pots.pc.prm	-DN=2	ORACLE-REJECT
 ltl.sgc.prm		MATCH
-needham.prm		RUST-BAIL
+needham.prm		MATCH

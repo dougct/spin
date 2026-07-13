@@ -479,17 +479,21 @@ findings 001-005 are fixed in `crates/*/src` by the owning process.
 
 - **Found:** 2026-07-10, by the §6.E multi-seed sim gate (`SIM_SEEDS=2 cargo test
   -p spin-sim --test multi_seed_sim -- --ignored`).
-- **Status:** OPEN (pre-existing; NOT caused by the §3.15 flow change — §3.15 never
-  fires on any corpus model, so every corpus flow graph is byte-identical and the
-  gen corpus stayed 78/78).
-- **Repro:** `SIM_SEEDS=2 cargo test -p spin-sim --test multi_seed_sim -- --ignored
-  --nocapture` → `77/78 match … DIFF: priorities.pml@seed2`.
-- **Symptom:** the Rust simulator's random schedule diverges from `spin -n2 -u200`
-  on `Examples/priorities.pml`. Seed 1 (the `corpus_sim` golden) matches; only a
-  non-1 seed on the priority-scheduling path differs.
-- **Likely area:** priority-weighted process selection / RNG-consumption order in
-  `spin-sim` (`get_priority`/run-weight scheduling) at seeds other than 1. Needs a
-  seed-2 trace diff to pin the first diverging step.
-- **Harness handling:** the §6.E lane is opt-in (`SIM_SEEDS` unset → skip) and WARNs
-  on this open finding (it does not fail the default suite). Fix in `crates/spin-sim`,
-  then flip the lane WARN→bad.
+- **Status:** FIXED 2026-07-13 (`crates/spin-sim/src/sim.rs`). ROOT CAUSE: under the
+  new priority rules the sim disabled the atomic-stickiness continuation (gated on
+  `!has_priority`) and re-picked after every step, so `init`'s startup `atomic { run
+  A() priority 1; run A() priority 2; … }` was broken after the FIRST `run` — letting
+  the priority-1 child run once before the priority-2 child pre-empted. C keeps the
+  atomic continuation UNCONDITIONAL (sched.c:733) and instead applies a per-step
+  `x_can_run()`/`pc_highest` PRE-CHECK (sched.c:695): a process that is no longer the
+  highest-priority runnable one stops executing mid-atomic and the scheduler re-picks.
+  Ported both: the continuation is no longer `has_priority`-gated, and a `prio_blocked`
+  pre-check (`has_priority && !d_step && !x_can_run`) yields `None` so the None arm
+  re-picks. Fixes priorities.pml at seed 2 AND seed 4; corpus_sim (seed 1) stays 78/78;
+  full 7-seed sweep 541→543/546 (no regressions).
+- **Repro (now MATCH):** `SIM_SEEDS=1,2,3,4,5,17,99 cargo test -p spin-sim --test
+  multi_seed_sim -- --ignored --nocapture`.
+- **REMAINING (separate, pre-existing):** `App.F.pftp.pml@seed3/4` and
+  `p347.pftp.ses5.pml@seed5` still diverge — these models use NO `priority`, so this
+  is a DIFFERENT sim-scheduling divergence (rendezvous/pftp path), not finding 006.
+  Documented as an open §6.E finding; the lane still WARNs.

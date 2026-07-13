@@ -1358,7 +1358,20 @@ impl<'a> Sim<'a> {
             // `oX = X_lst` — a rendezvous could move the running process; in our
             // model the sender keeps running, so `oX == pidx` and `x_switched`
             // is only ever true after a `run` (handled below by `notbeyond`).
-            let result = if self.provided_allows(pidx) {
+            //
+            // `go` (sched.c:694-703): under the new priority rules a process that is
+            // NOT the highest-priority runnable one does not execute — even mid-atomic
+            // — so the scheduler falls through to re-pick. `x_can_run` is `pc_highest`
+            // here (a no-op when `!has_priority`, so non-priority models are
+            // unaffected). This is what stops `init`'s startup `atomic { run…; run… }`
+            // the instant it creates a HIGHER-priority process (the created child then
+            // pre-empts before `init` runs its remaining `run`s).
+            let d_atom = pc
+                .map(|p| self.flow.els[p].status & D_ATOM != 0)
+                .unwrap_or(false);
+            let prio_blocked =
+                self.rt.has_priority && !d_atom && pc.is_some() && !self.x_can_run(pidx);
+            let result = if !prio_blocked && self.provided_allows(pidx) {
                 pc.and_then(|p| self.eval_sub(pidx, p))
             } else {
                 None
@@ -1402,10 +1415,11 @@ impl<'a> Sim<'a> {
                     // the L_ATOM boundary has been crossed (`notbeyond`).
                     let cur_pc = switched_to.and_then(|rx| self.rt.procs[rx].pc).unwrap_or(e);
                     let e_status = self.flow.els[cur_pc].status;
-                    if !self.rt.has_priority
-                        && e_status & (ATOM | L_ATOM) != 0
-                        && (!notbeyond || switched_to.is_some())
-                    {
+                    // Stay on the same process inside an atomic chain until the L_ATOM
+                    // boundary is crossed (`notbeyond`). C does NOT gate this on
+                    // `has_priority` (sched.c:733); the per-step `go`/`x_can_run` check
+                    // above is what breaks a priority process out of its atomic.
+                    if e_status & (ATOM | L_ATOM) != 0 && (!notbeyond || switched_to.is_some()) {
                         if e_status & L_ATOM != 0 {
                             notbeyond = true;
                         }

@@ -588,3 +588,42 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
 - **Trigger scope:** requires a `d_step` (NOT a plain block — a 2-stmt `{…}` option is
   byte-exact) as an option of an `if` INSIDE an `atomic`. The enclosing `for`/`do` is
   incidental. 1 of 135 fuzzer models.
+
+## Source: Phase-1 adversarial review (2026-07-13)
+
+The Phase-1 review confirmed γ/α/β faithful and unbreakable (~35 synthetic models,
+each verified to fail when reverse-applied) and surfaced two PRE-EXISTING adjacent
+byte-divergences (not caused by the γ/α/β commits):
+
+### 011 — d_step with a nested-block first statement
+
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/{dstep,pant}.rs`, commit
+  6338208). A `d_step { {…} }` whose FIRST statement is a nested `{…}` block emitted
+  neither the inner statement's `IfNotBlocked`/guard nor a second `reached[]` block,
+  and wrongly emitted `if (TstOnly) return 1` for the wrapper. C's `putcode` handles a
+  `NON_ATOMIC` first statement by recursing `putcode(inner, justguards=1)` then falling
+  through to a SECOND (outer) reached block, skipping TstOnly (dstep.c:216-219/285).
+  Ported `just_guards` + a `Seq{Block}` guard-switch arm. Probe
+  `dstep_nested_block_matches_oracle` (single/double/multi).
+- **STILL OPEN (distinct, narrower):** `d_step { {…} stmt }` (a nested block FOLLOWED by
+  another statement) emits a redundant `goto S_00N_0;` immediately before the `S_00N_0:`
+  label — a no-op goto-to-next-line, verdict-equivalent. A separate `Dested`/mopup
+  goto-to-immediate-successor suppression corner; not yet ported.
+
+### 012 — remote-ref referrer VAR_RANGES block
+
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pang.rs`, commit b94bbac). A
+  proctype/init referencing a remote label (`proc@label`) with no other k-bumper omitted
+  the empty `#ifdef VAR_RANGES\n#endif` block in its proc-init. C's `rem_lab` interns
+  `_p` in the referrer's context (bumps `dolocal`'s `k`); added `body_refs_remote_label`
+  to the k disjunction. Semantically inert (empty debug block). Probe
+  `remote_ref_referrer_var_ranges_matches_oracle`.
+
+## Phase-1 campaign summary (2026-07-13)
+
+Scaled `gen_fuzz.sh 25 1..6` (knobs OFF): **34 → 22 MISMATCH**. Fixed: γ (007), α
+(008), β (009), 011, 012 — each byte-exact with a synthetic-oracle probe, corpus 78/78
+(gen+sim) + Stage-J 78/78 + third-party 27 MATCH held throughout. Remaining 22 = 21
+known **005 #2 `src_ln`** (→ the `putsrc` walk-order port) + 1 **010 (δ)**
+(d_step-in-atomic merge, verdict-equivalent, documented). No structural non-src_ln
+class remains unfixed except δ.

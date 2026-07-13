@@ -38,6 +38,27 @@ if ! command -v python3 >/dev/null 2>&1; then
     printf '  [WARN] python3 not found -> template source-drift guard is INACTIVE\n'
 fi
 
+# §6.F oracle-version drift guard: every "byte-exact vs the oracle" claim (the corpus
+# goldens, Stage-J, the third-party ratchet, the fuzzers) assumes the frozen Spin 6.5.2
+# (2025-09-18). If an oracle binary on disk is a DIFFERENT build, those comparisons
+# silently regress. Assert the EXACT version string for whichever oracle binaries are
+# present; a wrong version is a hard FAIL, an absent binary is fine (a source-only
+# checkout / worktree just skips the live-oracle lanes).
+step "0 oracle-version drift guard (§6.F)"
+EXPECT_VER="Spin Version 6.5.2 -- 18 September 2025"
+oracle_seen=0
+for ob in Src/spin tools/oracle/spin-oracle; do
+    [ -x "$ob" ] || continue
+    oracle_seen=1
+    got=$("$ob" -V 2>&1 | head -1)
+    if [ "$got" = "$EXPECT_VER" ]; then
+        pass "$ob is '$EXPECT_VER'"
+    else
+        bad "$ob VERSION DRIFT: got '$got', expected '$EXPECT_VER'"
+    fi
+done
+[ "$oracle_seen" = 0 ] && printf '  [SKIP] no oracle binary present (Src/spin / tools/oracle/spin-oracle)\n'
+
 step "1/4 rustfmt --check"
 if cargo fmt --all -- --check >"$LOG/fmt.log" 2>&1; then
     pass "formatting clean"

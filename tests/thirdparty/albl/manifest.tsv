@@ -30,9 +30,9 @@ ltl.fmc.prm		MATCH
 ltl.giop.prm		MISMATCH
 ltl.invariant.elevator2.prm	-DN=2	MATCH
 ltl.invariant.elevator.prm	-DN=2	MATCH
-ltl.invariant.pots2.prm		MISMATCH
-ltl.invariant.pots-connect.prm		MISMATCH
-ltl.invariant.pots-error.prm		MISMATCH
+ltl.invariant.pots2.prm		MATCH
+ltl.invariant.pots-connect.prm		MATCH
+ltl.invariant.pots-error.prm		MATCH
 ltl.leader.prm	-DN=2	ORACLE-REJECT
 ltl.philosophers.prm	-DN=2	MATCH
 ltl.pots.pc.prm	-DN=2	ORACLE-REJECT

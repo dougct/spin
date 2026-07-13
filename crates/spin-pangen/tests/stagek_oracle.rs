@@ -1160,6 +1160,43 @@ fn else_in_guard_matches_oracle() {
     );
 }
 
+/// Finding 013 (c1): inline `#line` compaction. When a large `#if`-elided region
+/// sits INSIDE an inline body, cpp emits a `# <n> "file"` resync marker (not blank
+/// lines). C's `prep_inline` raw-captures the body and STRIPS every such marker
+/// (spinlex.c:1274 `p--; do_directive`), so at re-lex the body's line numbers count
+/// continuously across the elided gap (COMPACTED) — while the main `lineno` (used at
+/// the CALL site, outside the body) keeps resyncing to the true line. The port lexes
+/// the body once, so it applies the same compaction via a `marker_jump` offset scoped
+/// to the inline body. Surfaced by the futexes futex_wake (`#if NUM_THREADS > 2`).
+#[test]
+fn inline_line_compaction_matches_oracle() {
+    // A big elided block forces cpp to a `# <n>` marker rather than blank lines.
+    let big = "\tskip;\n".repeat(20);
+    // Inside an inline body: `x = 1`/`x = 2` must compact (definition-relative),
+    // but the `foo()` CALL keeps its true line.
+    let compact = format!(
+        "inline foo() {{\n#if 0\n{big}#endif\n\tx = 1;\n\tx = 2\n}}\n\
+         active proctype P() {{\n\tbyte x;\n\tfoo()\n}}\n"
+    );
+    // Control: the SAME elided block OUTSIDE any inline — the marker resyncs
+    // normally (no compaction), proving the offset is scoped to inline bodies.
+    let outside =
+        format!("active proctype P() {{\n\tbyte x;\n#if 0\n{big}#endif\n\tx = 1;\n\tx = 2\n}}\n");
+    for (name, src) in [("compact", compact.as_str()), ("outside", outside.as_str())] {
+        match diff_oracle(name, src) {
+            Ok(diffs) => assert!(
+                diffs.is_empty(),
+                "inline_line_compaction/{name}: spin-rs differs from oracle on {diffs:?}"
+            ),
+            Err(e) if e == "no oracle" => {
+                eprintln!("stagek inline_line_compaction: SKIPPED (no oracle)");
+                return;
+            }
+            Err(e) => panic!("inline_line_compaction/{name}: {e}"),
+        }
+    }
+}
+
 /// Finding 001: `for (x in a)` over an ARRAY lowers to `for (x : 0..nel-1)` using
 /// only the compile-time `nel` (flow.c:1040) and never references the array — so the
 /// array is NOT accessed by the loop header and (if unread in the body) is auto-hidden

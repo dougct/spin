@@ -86,6 +86,20 @@ pub struct Lexer {
     deferred: String,
     /// True while replaying the deferred ltl blocks (so they are not re-deferred).
     replaying: bool,
+    /// Brace depth inside an `inline` body (0 = not in one). C's `prep_inline`
+    /// (spinlex.c:1183) raw-captures an inline body and STRIPS every cpp `# <n>
+    /// "file"` line marker from it (spinlex.c:1274 `p--; do_directive`), so when the
+    /// body is re-lexed at a call site the markers are gone and `lineno` counts the
+    /// body's lines continuously — never resyncing across a `#if`-elided region. The
+    /// port lexes each inline body once (structural expansion later), so it must
+    /// likewise NOT resync on a marker while `inline_depth > 0`.
+    inline_depth: u32,
+    /// Set when the `inline` keyword has been seen; the next `{` opens the body.
+    pending_inline: bool,
+    /// The accumulated distance `self.line` has been resynced across `#`-markers
+    /// since the current inline body opened (reset to 0 at each body's `{`). Applied
+    /// by [`Self::cur_line`] to compact a body's token lines, matching C's strip.
+    marker_jump: u32,
 }
 
 impl Lexer {
@@ -102,6 +116,9 @@ impl Lexer {
             pending: std::collections::VecDeque::new(),
             deferred: String::new(),
             replaying: false,
+            inline_depth: 0,
+            pending_inline: false,
+            marker_jump: 0,
         }
     }
 
@@ -173,6 +190,26 @@ impl Lexer {
     /// (notably the `pp_mode` `#` path, which previously skipped the update). `nl`
     /// (a preceding-newline was seen) is threaded through unchanged.
     fn emit(&mut self, tok: Tok, line: u32, nl: bool) -> (Token, bool) {
+        // Track inline-body brace depth so `#`-line markers inside a body are stripped
+        // (not resynced), matching C's `prep_inline` (spinlex.c:1274). `inline` defs
+        // are top-level, so an `inline` keyword never appears inside another body.
+        match &tok {
+            Tok::Inline => self.pending_inline = true,
+            Tok::Char('{') => {
+                if self.pending_inline && self.inline_depth == 0 {
+                    self.inline_depth = 1;
+                    self.pending_inline = false;
+                    // Body opens at the true `{` line (dln); compaction starts fresh.
+                    self.marker_jump = 0;
+                } else if self.inline_depth > 0 {
+                    self.inline_depth += 1;
+                }
+            }
+            Tok::Char('}') if self.inline_depth > 0 => {
+                self.inline_depth -= 1;
+            }
+            _ => {}
+        }
         self.last_tok = tok.clone();
         (
             Token {
@@ -252,7 +289,7 @@ impl Lexer {
                     Some(c) => break c,
                 }
             };
-            let line = self.line;
+            let line = self.cur_line();
             let mut tok = self.classify(c)?;
             // Embedded-C block (`prep_inline`, spinlex.c:1183): raw-capture the
             // `[prec]? { body }` right after the keyword so the C body never
@@ -628,6 +665,14 @@ impl Lexer {
     /// ran) is simply dropped — full macro handling is the cpp integration's job.
     /// Returns whether a newline was crossed (the directive's own line end).
     fn skip_hash_line(&mut self) -> bool {
+        // `self.line` ALWAYS tracks the true (cpp-resynced) source line — like C's
+        // main-lexer `lineno`, which resyncs at every `# <n>` marker (do_directive).
+        // Inside an inline body we ALSO accumulate `marker_jump`: C's `prep_inline`
+        // strips each marker line from the raw-captured body (spinlex.c:1274), so the
+        // body's own line numbers count continuously across a `#if`-elided region.
+        // The token line inside a body is `self.line - marker_jump` (see `cur_line`);
+        // outside a body `marker_jump` is unused, so post-body lines stay true.
+        let before = self.line;
         let mut rest = String::new();
         let mut nl = false;
         while let Some(c) = self.getchar() {
@@ -658,7 +703,22 @@ impl Lexer {
                 }
             }
         }
+        if self.inline_depth > 0 {
+            self.marker_jump += self.line.saturating_sub(before);
+        }
         nl
+    }
+
+    /// The line number a token STARTING now should carry. Outside an inline body it
+    /// is the true source line; inside one it is compacted by `marker_jump` — the
+    /// total distance `self.line` has been resynced across `#`-markers within the
+    /// current body, which C's re-lexed (marker-stripped) body never sees.
+    fn cur_line(&self) -> u32 {
+        if self.inline_depth > 0 {
+            self.line.saturating_sub(self.marker_jump)
+        } else {
+            self.line
+        }
     }
 
     /// Classify a non-whitespace lead char `c` into a token.

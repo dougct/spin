@@ -1438,3 +1438,35 @@ fn remote_ref_merge_boundary_matches_oracle() {
         ],
     );
 }
+
+/// `typ_seq`/`cnt_seq` transition type-pair (`TPE`, pangen2.c:1063). `cnt_seq` recurses
+/// ONLY into `f->sub` (if/do branch options + `unless` operands), NEVER into a nested
+/// atomic/d_step/`{…}` block body (those hang off `f->n->sl`). So a send/recv buried in
+/// a nested block does NOT contribute its `valTpe` (e.g. a recv on chan #1 = `2+DELTA+1`
+/// = 503) to the enclosing atomic's TPE — it stays the default `2`. Surfaced by the §6.B
+/// fuzzer: the port used a `child_seqs` helper that descended into the block, emitting
+/// `503` where the oracle emits `2`. A recv/send DIRECTLY in a branch option IS counted.
+#[test]
+fn nested_atomic_tpe_matches_oracle() {
+    assert_all(
+        "atomic_tpe",
+        &[
+            // recv inside a `{…}` block inside atomic: TPE stays 2 (not 2+DELTA+Nid).
+            (
+                "recv_block",
+                "mtype = { E0, E1 };\nchan c0 = [2] of { mtype, mtype };\nactive proctype P() {\n\tatomic {\n\t\t{\n\t\t\tc0 ?? _, _;\n\t\t}\n\t}\n}\n",
+            ),
+            // send inside a `{…}` block inside atomic: TPE stays 2 (not 2+Nid).
+            (
+                "send_block",
+                "mtype = { E0, E1 };\nchan c0 = [2] of { mtype, mtype };\nactive proctype P() {\n\tatomic {\n\t\t{\n\t\t\tc0 ! E0, E1;\n\t\t}\n\t}\n}\n",
+            ),
+            // recv DIRECTLY in an if-option inside atomic: `f->sub` descent DOES count it
+            // (the fix must not over-correct and drop branch-option types).
+            (
+                "recv_ifbranch",
+                "mtype = { E0, E1 };\nchan c0 = [2] of { mtype, mtype };\nactive proctype P() {\n\tbyte x;\n\tatomic {\n\t\tif\n\t\t:: c0 ? E0, x -> skip\n\t\t:: else -> skip\n\t\tfi\n\t}\n}\n",
+            ),
+        ],
+    );
+}

@@ -1067,7 +1067,14 @@ impl Walk<'_> {
                     seen.push(x);
                 }
             }
-            for sub in child_seqs(&e.node) {
+            // `cnt_seq` recurses ONLY into `f->sub` (pangen2.c:1055) — if/do branch
+            // options and `unless` operands — NEVER into a nested atomic/d_step/block
+            // body (those hang off `f->n->sl`, not `f->sub`). So a recv/send buried in a
+            // nested `{…}`/`atomic` does not contribute its type to the enclosing
+            // sequence's TPE; that inner sequence keeps the outer's passed-in Tt0/Tt1
+            // (pangen2.c:1274 `put_seq(s, Tt0, Tt1)`). `child_seqs` would wrongly descend
+            // into the block and pick up the inner op's type.
+            for sub in sub_seqs(&e.node) {
                 self.cnt_seq(ctx, sub, seen);
             }
             if Some(eid) == last {

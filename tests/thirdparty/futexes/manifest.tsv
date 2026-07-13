@@ -15,7 +15,9 @@
 # gap), 6 ORACLE-REJECT (the #include fragments, which have no proctype/init so the
 # oracle emits no pan.c standalone — they exist only to be #include'd).
 # 2026-07-13 (finding 013 c1+c2): drepper_mutex1 MISMATCH -> MATCH (ELSE_IN_GUARD
-# pan.h define + inline #line compaction). Now 1 MATCH / 5 MISMATCH / 4 RUST-BAIL.
+# pan.h define + inline #line compaction).
+# 2026-07-13 (finding 014): condvar1..4 RUST-BAIL -> MATCH (pre-declare inline names
+# so forward inline refs parse). Now 5 MATCH / 5 MISMATCH / 6 ORACLE-REJECT.
 #
 # --- runnable models ---
 drepper_mutex1.pml	-DNUM_THREADS=2	MATCH
@@ -24,10 +26,10 @@ drepper_mutex3.pml	-DNUM_THREADS=2	MISMATCH
 drepper_mutex3b.pml	-DNUM_THREADS=2	MISMATCH
 gustedt_mutex1.pml	-DNUM_THREADS=2	MISMATCH
 gustedt_mutex2.pml	-DNUM_THREADS=2	MISMATCH
-condvar1.pml	-DNUM_THREADS=2	RUST-BAIL
-condvar2.pml	-DNUM_THREADS=2	RUST-BAIL
-condvar3.pml	-DNUM_THREADS=2	RUST-BAIL
-condvar4.pml	-DNUM_THREADS=2	RUST-BAIL
+condvar1.pml	-DNUM_THREADS=2	MATCH
+condvar2.pml	-DNUM_THREADS=2	MATCH
+condvar3.pml	-DNUM_THREADS=2	MATCH
+condvar4.pml	-DNUM_THREADS=2	MATCH
 # --- #include fragments (not standalone models) ---
 atomics.pml	-DNUM_THREADS=2	ORACLE-REJECT
 condvar_harness.pml	-DNUM_THREADS=2	ORACLE-REJECT

@@ -714,25 +714,68 @@ auto-discovers every `tests/thirdparty/<corpus>/manifest.tsv`). Baseline
 are the `#include` fragments — no proctype/init, so no pan.c standalone). Repro:
 `tools/oracle/thirdparty_diff.sh tests/thirdparty/futexes/<model>.pml -DNUM_THREADS=2`.
 
-### 013 — `#include` line-number tracking + missing `ELSE_IN_GUARD` (MISMATCH)
+### 013 — inline `#line` compaction + missing `ELSE_IN_GUARD` (MISMATCH)
 
-- **Status:** OPEN. Affects all 6 mutex models (`drepper_mutex1/2/3/3b`,
-  `gustedt_mutex1/2`). Two distinct causes bundled:
-  1. **`#line` / `#include` line tracking** (pan.c `src_ln`, pan.m case comments): a
-     statement pulled in from `#include "futex.pml"` is reported at the FLAT
-     preprocessed line (e.g. `futex.pml:116`) instead of the original included-file
-     line (`futex.pml:81`). C's `spin` honours cpp's `# <line> "file"` directives; the
-     Rust `spin_lexer::preprocess` / lexer does not fully map positions back through
-     them. This is the first corpus to use `#include`, so no prior model exercised it.
-  2. **`ELSE_IN_GUARD` pan.h define** (dstep.c:267-269): a `d_step`/`atomic` whose
-     option list contains an `else` guard makes C emit `#ifndef ELSE_IN_GUARD #define
-     ELSE_IN_GUARD #endif`; the port omits it.
-- **Severity:** the `#line` divergence is cosmetic-ish (debug src map + case comments)
-  but pervasive; `ELSE_IN_GUARD` gates a real codegen macro. Not yet fixed.
+- **Status:** c1 + c2 FIXED 2026-07-13 (commits c2b99fa, b4f1f25). The framing in
+  cause 1 below was BACKWARDS — the port's larger line was the true one; C COMPACTS.
+  1. **c1 — inline `#line` compaction** (`crates/spin-lexer/src/lib.rs`). When a large
+     `#if`-elided region sits INSIDE an inline body, cpp emits a `# <n> "file"` resync
+     marker (not blank lines). C's `prep_inline` raw-captures the body and STRIPS every
+     such marker (spinlex.c:1274 `p--; do_directive`), so at re-lex the body's line
+     numbers count CONTINUOUSLY across the elided gap (COMPACTED, `-35` = the elided
+     line count for futex_wake's `#if NUM_THREADS > 2`), while the main `lineno` (call
+     site, outside the body) keeps resyncing to the true line. The port honoured the
+     marker everywhere, so the body's post-elision statements got the true (larger)
+     line. FIX: a `marker_jump` offset scoped to the inline body (a dual counter) —
+     `self.line` stays true; a token inside a body carries `self.line - marker_jump`.
+     Probe `inline_line_compaction_matches_oracle`.
+  2. **c2 — `ELSE_IN_GUARD` pan.h define** (dstep.c:262-270). A `d_step` whose guard is
+     an `else` makes C emit `#ifndef ELSE_IN_GUARD …`. Detected as a pre-pass
+     (`dstep::model_has_else_in_guard`), emitted in `panh::states`. Probe
+     `else_in_guard_matches_oracle`.
+- **Result:** c1 + c2 flip **drepper_mutex1 → MATCH**. `drepper_mutex2` and
+  `gustedt_mutex1/2` still MISMATCH on SEPARATE residual sub-findings (a mutex2 off-by-one
+  `src_ln` that is PRE-EXISTING — the c1 hunk shrank around it but did not touch it; and
+  the gustedt redundant goto-to-next-line, which is finding 011's documented OPEN
+  sub-issue `d_step { {…} stmt }`). `drepper_mutex3/3b` are finding 013c below.
 
-### 014 — condvar models parse-bail (RUST-BAIL)
+### 013c — merged `.(goto)` backup-id on drepper_mutex3/3b (== finding 010 δ)
 
-- **Status:** OPEN. `condvar1/2/3/4` — the Rust parser panics
-  (`expected '}', found Char('(')`) on a construct the condvar harness uses; the oracle
-  emits full artifacts. A clean parser bail/port is needed (also: `dump_def` should
-  return an error, not `unwrap`-panic, so the classification is a graceful RUST-BAIL).
+- **Status:** OPEN, **verdict-equivalent**, UNIFIED with finding 010 (δ). Affects
+  `drepper_mutex3/3b` (the `atomic { if :: old_value==2 :: else -> assert; xchg fi }`,
+  where `xchg` expands to a d_step). The if-convergence `.(goto)` join is emitted GENERIC
+  (`settr(…,1,0,…)`, casenr 1) by the oracle but the port sets `merge` on it
+  (`settr(…,8,8,…)`, a real backup-id), shifting `_T5/_T2/NTRANS` by 1 across pan.h/t/m/b.
+- **Root cause (PINNED via C `MERGELOG` instrumentation, 2026-07-13):** C's FSM_MERGER
+  1st scan makes the `.(goto)` a `merge_single` — `SCAN1 seqno=16 -> merge_single to=42
+  (target not eligible)` — because its target (state 42) is a `DO`, which `eligible()`
+  vetoes (pangen5.c:142). `merge_single` uses `put_el`'s GENERIC case (pangen2.c:1897
+  only checks `merge`/`merge_start`), i.e. the `1,0` placeholder. The PORT instead
+  reaches the `.(goto)` via `build_step` RECURSION from the d_step's inner-last element
+  (`BUILD_STEP st=12 seqno=12 to=16` → `build_step(16)` → merge=42): the port's FSM
+  exposes a d_step's inner elements as chainable states with an edge into the outer
+  convergence join, while C treats the d_step as one atomic transition whose inner
+  element has no such chainable edge — so C never `build_step`s into the join and it
+  stays `merge_single`.
+- **Severity:** **verdict-equivalent** — the generated verifier compiles, runs, and
+  MATCHES the oracle's verdict/state/transition counts (`drepper_mutex3`: 351 states,
+  581 transitions, errors:0 on BOTH). The divergence is a redundant-vs-collapsed merge
+  entry, not a semantic change.
+- **Deferred (NO-HACKS):** the faithful fix is an FSM-construction change so a d_step's
+  inner-last element does not present a chainable edge into the outer convergence join
+  (or the merge analysis treats d_step-inner elements as C's single-transition d_step
+  does). That is shared by every model with a d_step, so it must not regress the
+  byte-exact 78-model corpus; it needs its own careful port + probe rather than a
+  corpus-fit patch. Same class and fix as finding 010 (δ).
+
+### 014 — condvar forward inline refs (RUST-BAIL) — FIXED
+
+- **Status:** FIXED 2026-07-13 (commit 5db7e0e). `condvar1/2/3/4` RUST-BAILed because
+  the Rust parser panicked (`expected '}', found Char('(')`) on a FORWARD inline
+  reference: `cv_wait` calls `mutex_unlock`/`mutex_lock` defined in a LATER
+  `#include "condvar_harness.pml"`. C stores inline BODIES as raw text and re-lexes at
+  CALL sites, by which time every inline exists; the port parses bodies eagerly. FIX:
+  `prescan_inline_names` lexes the source once and pre-declares every `inline <NAME>`
+  before parsing, mirroring C's call-time visibility. With c1+c2 (condvars also
+  `#include futex.pml`) this flips **condvar1..4 → MATCH**. Probe
+  `forward_inline_ref_matches_oracle`.

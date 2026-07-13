@@ -47,8 +47,10 @@ pub enum ElNode {
     Nop,
     /// A `do`-loop break target (C's `BREAK` element, `flow.c:447`): where `break`
     /// statements and the `od` exit land. The oracle renders it `break`. Behaves as
-    /// a skip (flows to `nxt`) — identical to [`ElNode::Nop`] in the simulator; the
-    /// distinct variant only changes the `pan.t` comment and the generic routing.
+    /// a skip (flows to `nxt`) — like [`ElNode::Nop`], EXCEPT inside a rendezvous:
+    /// `eval_sub` recurses through a `.` join (C `case '.'`, run.c:233-235) but a
+    /// `BREAK` reaches the default path and `eval_sync` rejects it with no `Rand()`
+    /// (run.c:301-303), so the simulator's `eval_sub` must NOT collapse the two there.
     Break,
     /// A `goto`/`break`, by label. `target` is filled in by the label-fixup pass.
     Goto { label: String, target: Option<ElId> },

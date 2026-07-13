@@ -531,6 +531,25 @@ findings 001-005 are fixed in `crates/*/src` by the owning process.
   (run-tests.sh step 7 `bad` on mismatch). Faithful port of C's mechanism (NO-HACKS);
   proven with the byte-identical Rand-stream diff, not corpus-fit.
 
+### Phase-2 adversarial review (codex/gpt-5.5, 2026-07-13)
+
+The review CONFIRMED the core `eval_sub` `Break`/`Nop` split is faithful (correct C
+reading, non-rendez behaviour correct, the `self.rvous` move behaviour-neutral, no
+corpus-fit). It raised three ADJACENT latent concerns — that the `Nop | Break` grouping in
+`silent_moves`/`enabled_el` (and a poll-in-rendez recv-path claim) might diverge from C.
+**All three were empirically NON-REPRODUCED** — 7 synthetic oracle probes (poll receive on
+a rendezvous channel ×2, a `.` join with a blocked successor, a `break`-target as a live pc
++ `enabled()`, a rendezvous receiver that `break`s ×3 seeds) were **byte-identical** between
+the port and the frozen oracle. Root reason: the port's `Nop`/`Break` variants are defined
+over the PORT's own flow graph (spin-flow), where `huntele`/`silent_moves` collapse a
+`.`/break-target before it can linger as a between-steps pc in the divergent way; the only
+place a break-target lingers as a live candidate is the rendezvous scan, where the
+`eval_sub` fix (this commit) is exactly what governs. The grouping is a behaviourally
+equivalent simplification for all reachable states (byte-exact 78-model corpus + 546/546
+seven-seed sweep + the probes), so it was NOT changed (correctness-first; no speculative
+edit to shared functions without a reproducing case). Finding 4 (a stale `model.rs` comment
+claiming `Break` is "identical to `Nop` in the simulator") was corrected.
+
 ## Source: §6.B generator-fuzzer CAMPAIGN (2026-07-13)
 
 After findings 001-006, a scaled fuzzer sweep (`gen_fuzz.sh 25 1..6`, knobs OFF)

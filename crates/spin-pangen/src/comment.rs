@@ -8,8 +8,43 @@
 //! (`Cat1`: `(l op r)`); a `proc[idx]@label` remote ref renders as
 //! `(proc[idx]@label)`.
 
+use std::cell::Cell;
+
 use spin_ast::{BinOp, Expr, MtypeTable, ProbeKind, RecvArg, UnOp, VarRef};
 use spin_sym::SymbolTable;
+
+thread_local! {
+    /// Nesting depth inside an array index (`v[<index>]`). C renders an array index
+    /// via `putstmnt` (`putname`'s `cat3("[", n->lft, "]")`, pangen2.c) even when the
+    /// surrounding expression is rendered by `comment`/`comwork` — and `putstmnt`
+    /// spells the ternary conditional `( (c) ? (t) : (f) )` whereas `comwork` spells
+    /// it `( (c) -> (t) : (f) )` (pangen3.c:432). So a ternary appearing INSIDE an
+    /// array index must render with `?`, not `->`. C achieves this by simply using a
+    /// different renderer for the index; we mirror it with a per-thread depth flag
+    /// (like C's global `terse`/`in_settr`/`evalindex` renderer state). The counter is
+    /// balanced by [`IndexGuard`], so a panic mid-render cannot leak the flag.
+    static INDEX_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// RAII guard that raises the array-index render flag ([`INDEX_DEPTH`]) for the
+/// duration of an index subtree and restores it on drop (panic-safe).
+struct IndexGuard;
+impl IndexGuard {
+    fn enter() -> Self {
+        INDEX_DEPTH.with(|c| c.set(c.get() + 1));
+        IndexGuard
+    }
+}
+impl Drop for IndexGuard {
+    fn drop(&mut self) {
+        INDEX_DEPTH.with(|c| c.set(c.get() - 1));
+    }
+}
+
+/// Whether rendering is currently inside an array index (so a ternary uses `?`).
+fn in_index() -> bool {
+    INDEX_DEPTH.with(|c| c.get() > 0)
+}
 
 /// The mtype-list name of a `printm` argument (C `now->lft->sym->mtype_name->name`,
 /// pangen2.c:3207-3209 / pangen3.c:470-472): the declared `mtype:<list>` of a variable
@@ -217,11 +252,13 @@ pub fn comwork_styled(
             }
             b.push(b']');
         }
-        // `( (c) -> (t) : (f) )` (pangen3.c:432-438).
+        // `( (c) -> (t) : (f) )` (pangen3.c:432-438) — but inside an array index the
+        // index is rendered by `putstmnt`, which spells it `( (c) ? (t) : (f) )`
+        // (pangen2.c). Mirror that with the per-thread index flag (Bug C).
         Expr::Cond(c, t, f) => {
             b.extend_from_slice(b"( (");
             comwork_styled(b, c, style, mtypes, ltl);
-            b.extend_from_slice(b") -> (");
+            b.extend_from_slice(if in_index() { b") ? (" } else { b") -> (" });
             comwork_styled(b, t, style, mtypes, ltl);
             b.extend_from_slice(b") : (");
             comwork_styled(b, f, style, mtypes, ltl);
@@ -305,7 +342,11 @@ fn put_varref_pos(
     }
     if let Some(i) = &v.index {
         b.push(b'[');
+        // C renders the index via `putstmnt` (putname's `cat3`), so a ternary in the
+        // index spells `?` not `->` (Bug C). Raise the flag for the whole index subtree.
+        let _idx = IndexGuard::enter();
         comwork_styled(b, i, style, mtypes, ltl);
+        drop(_idx);
         b.push(b']');
     }
     if let Some(f) = &v.field {

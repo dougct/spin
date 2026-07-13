@@ -52,6 +52,15 @@ the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdpart
 - **Rust:** the poll `?[...]`/`??[...]` arg lowering in `structexp` / `putstmnt` recv-poll.
 
 ### Bug C — merge rendering diverges on large boolean expressions
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/comment.rs`). Root cause was
+  NOT merge-chain grouping but the ternary conditional inside an ARRAY INDEX: C
+  renders an index via `putstmnt` (putname's `cat3`), which spells the ternary `?`,
+  while `comwork` spells it `->` (pangen3.c:432). The `postcon = … && px[procnr(i)]`
+  line's `procnr(i)` ternary is an index → `?`. A per-thread `INDEX_DEPTH` flag (like
+  C's global `terse`/`in_settr` renderer state) switches the ternary to `?` inside an
+  index. Byte-exact on 3 probes
+  (`stagek_oracle.rs::ternary_in_array_index_matches_oracle`); `deadlock.plc.prm` now
+  MATCHes.
 - **Model:** `deadlock.plc.prm`, artifacts **pan.t + pan.m**.
 - **Symptom:** a merged transition's `postcon`/`precon` (huge `&&`/`||` trees over
   `i,j,B1,B3,…`) renders differently between oracle and Rust (diff deep inside the

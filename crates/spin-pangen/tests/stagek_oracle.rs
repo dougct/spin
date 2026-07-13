@@ -1313,3 +1313,32 @@ fn start_state_merge_in_matches_oracle() {
         ],
     );
 }
+
+/// Bug C: C renders an array index via `putstmnt` (putname's `cat3`), which spells the
+/// ternary conditional `( (c) ? (t) : (f) )`, whereas the surrounding `comment`/
+/// `comwork` spells it `( (c) -> (t) : (f) )` (pangen3.c:432). So a ternary INSIDE an
+/// array index must use `?`; one outside stays `->`. The Rust comment renderer used
+/// `->` for both.
+#[test]
+fn ternary_in_array_index_matches_oracle() {
+    assert_all(
+        "ternary_index",
+        &[
+            // ternary as an array index → `?`.
+            (
+                "index",
+                "byte a[5];\nactive proctype P() {\n  byte i; byte x;\n  x = a[(i < 3 -> i : (i - 1))]\n}\n",
+            ),
+            // ternary NOT in an index (assignment RHS) → stays `->`.
+            (
+                "plain",
+                "active proctype P() {\n  byte x; byte i;\n  x = (i < 3 -> i : (i - 1))\n}\n",
+            ),
+            // NESTED ternary in an array index → both `?` (the plc shape).
+            (
+                "nested_index",
+                "byte a[20];\nactive proctype P() {\n  byte i; byte x;\n  x = a[( i < 12 -> i : ( (i == 12 || i == 13) -> (i - 1) : (i - 2) ) )]\n}\n",
+            ),
+        ],
+    );
+}

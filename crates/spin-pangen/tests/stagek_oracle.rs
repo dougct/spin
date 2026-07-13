@@ -1378,3 +1378,24 @@ fn nested_atomic_matches_oracle() {
         ],
     );
 }
+
+/// Finding 005 #3 (unless_badhop): when a merge chain hops onto an element that
+/// neither merges nor is a merge_single before reaching its `stopat` target, C's
+/// `nrhops` emits an inline STATE-comment note `// bad hop <file>:<ln> -- at <seqno>,
+/// <<comment>> looking for <stopat> -- merge <m>:<ms>:<msingle>` (pangen2.c:1503).
+/// The Rust `nrhops` computed the count but dropped the note (and `comment_node` did
+/// not render an `unless` element).
+#[test]
+fn merge_bad_hop_note_matches_oracle() {
+    assert_all(
+        "bad_hop",
+        &[
+            // two `{ … } unless { … }` escape clauses whose merge chains hop onto the
+            // unless escape element (the minimized unless_badhop shape).
+            (
+                "two_unless",
+                "chan c0 = [0] of { byte };\nshort g0 = 6;\nactive [2] proctype P0(short p0) {\n  byte l0;\n  byte l3;\n  {\n    select(l3 : 2 .. 6);\n  }\n  unless\n  { ((10 + l0) != 12) -> skip }\n  p0 = (1 + l3);\n  {\n    c0 ?? eval(l0);\n  }\n  unless\n  { nfull(c0) -> skip }\n}\n",
+            ),
+        ],
+    );
+}

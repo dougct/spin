@@ -1245,13 +1245,12 @@ impl Walk<'_> {
         let casenr = self.uniq;
         b.tt.extend_from_slice(format!("\ttrans[{tn}][{}]\t= ", e.seqno).as_bytes());
 
-        // pan.m case header. A merged step's backup count is the chain total (nrhops).
+        // pan.m case header. A merged step's backup count is the chain total (nrhops),
+        // which C computes WHILE writing the comment — so a "bad hop" note lands inline
+        // between the `[<comment>` and the `] (…)` (pangen2.c:1503-1509). Write the
+        // header + comment first, then run `nrhops` (emitting any bad-hop note), then
+        // close with `] (merge_start:merge:nrbups - merge_in)`.
         let in_chain = m.merge != 0 || m.merge_start != 0;
-        let nrbups = if in_chain {
-            nrhops(self.g, self.merge, eid)
-        } else {
-            nr_bup(&e.node, &m.dead)
-        };
         b.tm.extend_from_slice(
             format!(
                 "\tcase {casenr}: // STATE {} - {file}:{} - [",
@@ -1261,6 +1260,11 @@ impl Walk<'_> {
         );
         self.uniq += 1;
         comment_node(&mut b.tm, &e.node, ctx.syms(), ctx.context(), false);
+        let nrbups = if in_chain {
+            nrhops(self.g, self.merge, eid, &mut b.tm, ctx.syms(), ctx.context())
+        } else {
+            nr_bup(&e.node, &m.dead)
+        };
         b.tm.extend_from_slice(
             format!(
                 "] ({}:{}:{nrbups} - {})\n\t\t",
@@ -1312,7 +1316,8 @@ impl Walk<'_> {
                     *self.marks.entry(f).or_insert(0) += 1;
                 }
             }
-            if let Some(badseq) = chain.bad_hop {
+            if let Some(badel) = chain.bad_hop {
+                let badseq = self.g.el(badel).seqno;
                 b.tm.extend_from_slice(
                     format!("/* stop at bad hop {badseq}, {ntarget} */\n\t\t").as_bytes(),
                 );
@@ -1707,15 +1712,16 @@ fn next_el(g: &FlowGraph, eid: ElId, stopat: i32) -> Option<ElId> {
 /// hop" (a step that neither merges nor is a `merge_single` — cannot happen for a
 /// well-formed chain), or when the chain runs out. The three consumers — the
 /// `case_cache` merge loop, [`nrhops`], and [`Walk::lastfirst`] — all drive this
-/// instead of re-rolling the loop. After the walk, `bad_hop` holds the seqno of the
-/// element that triggered a bad-hop stop (if any), so `case_cache` can emit its
-/// `/* stop at bad hop */` diagnostic.
+/// instead of re-rolling the loop. After the walk, `bad_hop` holds the ELEMENT that
+/// triggered a bad-hop stop (if any), so `case_cache` can emit its `/* stop at bad
+/// hop */` diagnostic and [`nrhops`] can emit the `// bad hop … <unless> looking for
+/// N -- merge …` STATE-comment note (pangen2.c:1503-1509).
 struct MergeChain<'a> {
     g: &'a FlowGraph,
     merge: &'a MergeFacts,
     cur: ElId,
     stopat: i32,
-    bad_hop: Option<i32>,
+    bad_hop: Option<ElId>,
     done: bool,
 }
 
@@ -1753,7 +1759,7 @@ impl Iterator for MergeChain<'_> {
         // record its seqno (cannot happen for a well-formed chain; case_cache notes it).
         let fm = self.merge.get(f);
         if fm.merge == 0 && fm.merge_single == 0 {
-            self.bad_hop = Some(self.g.el(f).seqno);
+            self.bad_hop = Some(f);
             self.done = true;
             return None;
         }
@@ -1764,7 +1770,14 @@ impl Iterator for MergeChain<'_> {
 
 /// `nrhops` (pangen2.c:1476): total backups over the merge chain from `e` to its
 /// `merge_start`/`merge` target — the start element plus every merged step.
-fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
+fn nrhops(
+    g: &FlowGraph,
+    merge: &MergeFacts,
+    eid: ElId,
+    tm: &mut Vec<u8>,
+    syms: &SymbolTable,
+    context: Option<&str>,
+) -> i32 {
     let m = merge.get(eid);
     let stopat = if m.merge_start != 0 {
         m.merge_start
@@ -1772,8 +1785,29 @@ fn nrhops(g: &FlowGraph, merge: &MergeFacts, eid: ElId) -> i32 {
         m.merge
     };
     let mut cnt = nr_bup(&g.el(eid).node, &merge.get(eid).dead);
-    for f in MergeChain::new(g, merge, eid, stopat) {
+    let mut chain = MergeChain::new(g, merge, eid, stopat);
+    for f in chain.by_ref() {
         cnt += nr_bup(&g.el(f).node, &merge.get(f).dead);
+    }
+    // A bad hop (the chain reaches an element that neither merges nor is a
+    // merge_single before `stopat`): C emits an inline STATE-comment note
+    // (pangen2.c:1503-1509) — `// bad hop <file>:<ln> -- at <seqno>, <<comment>>
+    // looking for <stopat> -- merge <merge>:<merge_start>:<merge_single>`.
+    if let Some(badel) = chain.bad_hop {
+        let fe = g.el(badel);
+        let fm = merge.get(badel);
+        let file = fe.file.as_deref().unwrap_or("-");
+        tm.extend_from_slice(
+            format!("\n\t\t// bad hop {file}:{} -- at {}, <", fe.line, fe.seqno).as_bytes(),
+        );
+        comment_node(tm, &fe.node, syms, context, false);
+        tm.extend_from_slice(
+            format!(
+                "> looking for {stopat} -- merge {}:{}:{} ",
+                fm.merge, fm.merge_start, fm.merge_single
+            )
+            .as_bytes(),
+        );
     }
     cnt
 }
@@ -2026,6 +2060,9 @@ fn comment_node(
             kind: SeqKind::DStep,
             ..
         } => b.extend_from_slice(b"D_STEP"),
+        // `unless` wrapper (pangen3.c:528) — reached e.g. by the `nrhops` bad-hop note
+        // when the merge chain hops onto an `unless` escape element.
+        ElNode::Unless { .. } => b.extend_from_slice(b"unless"),
         ElNode::Nop => b.extend_from_slice(b".(goto)"),
         ElNode::Break => b.extend_from_slice(b"break"),
         ElNode::Goto { label, .. } => {

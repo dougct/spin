@@ -415,9 +415,10 @@ Opt_priority (which is only meaningful for `active` auto-start).
 
 - **Found:** 2026-07-10, by `gen_fuzz.sh` (embedded-C / for-in-array / priority /
   unless knobs OFF; findings 001-004 already steered around).
-- **Status:** PARTIALLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and
-  #4 (goto_merge) FIXED via the nested-atomic flow port (see below); classes #2
-  (panc_srcln_table), #3 (unless_badhop), #5 (priority active+run) remain OPEN.
+- **Status:** MOSTLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and #4
+  (goto_merge) FIXED via the nested-atomic flow port; #3 (unless_badhop) FIXED via
+  the `nrhops` bad-hop note. Classes #2 (panc_srcln_table) and #5 (priority
+  active+run) remain OPEN.
 - **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
   `<class>.diff`).
 
@@ -441,10 +442,13 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    trail tables are affected). Includes the nested for/select degenerate case
    where the SAME control variable is reused (steered around in the generator).
 
-3. **`unless` "bad hop" merge annotation (`unless_badhop`).** For some
-   `unless`-with-goto/merge shapes the oracle emits a `// bad hop … <unless>
-   looking for N -- merge …` note in the `pan.m` `//STATE` comment that the Rust
-   side omits (the reachability/merge bookkeeping around an unless escape differs).
+3. **`unless` "bad hop" merge annotation (`unless_badhop`).** FIXED 2026-07-13.
+   `nrhops` now emits the inline `// bad hop … <unless> looking for N -- merge …`
+   note (pangen2.c:1503-1509) when the merge chain hops onto an off-chain element;
+   `MergeChain::bad_hop` now carries the ElId (was seqno) so the note can render the
+   element's file/line/comment, and `comment_node` renders an `unless` element as
+   "unless" (pangen3.c:528). Byte-exact on a probe
+   (`stagek_oracle.rs::merge_bad_hop_note_matches_oracle`).
 
 4. **`goto` / merge / reached counts (`goto_merge`).** FIXED 2026-07-13 by the same
    nested-atomic flow port (the `goto S_015_0` was the dangling deepest-last of a

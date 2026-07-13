@@ -1,0 +1,35 @@
+# Third-party differential corpus (tests/thirdparty/futexes).
+# Source: https://github.com/ (dougct) modelcheckingfutexes — Promela models of
+# futex-based synchronisation primitives (Drepper/Gustedt mutexes, condition
+# variables, a shared futex spec). Real-world models that #include a shared
+# `futex.pml`/`atomics.pml`/harness (cpp resolves includes relative to the model dir,
+# so all fragments are co-located here). Run with -DNUM_THREADS=2 (the Makefile base).
+#
+# Columns: model<TAB>defines<TAB>class   (class in MATCH|MISMATCH|RUST-BAIL|ORACLE-REJECT)
+# Differential vs the frozen Spin 6.5.2 oracle; see plans/HARNESS-FINDINGS.md.
+# MATCH must never regress; a MISMATCH/RUST-BAIL that flips to MATCH is an improvement
+# (update this baseline in a separate signed-off commit).
+#
+# Baseline 2026-07-13: 6 MISMATCH (drepper/gustedt mutexes — #include line-number
+# tracking + a missing ELSE_IN_GUARD pan.h define), 4 RUST-BAIL (condvars — a parser
+# gap), 6 ORACLE-REJECT (the #include fragments, which have no proctype/init so the
+# oracle emits no pan.c standalone — they exist only to be #include'd).
+#
+# --- runnable models ---
+drepper_mutex1.pml	-DNUM_THREADS=2	MISMATCH
+drepper_mutex2.pml	-DNUM_THREADS=2	MISMATCH
+drepper_mutex3.pml	-DNUM_THREADS=2	MISMATCH
+drepper_mutex3b.pml	-DNUM_THREADS=2	MISMATCH
+gustedt_mutex1.pml	-DNUM_THREADS=2	MISMATCH
+gustedt_mutex2.pml	-DNUM_THREADS=2	MISMATCH
+condvar1.pml	-DNUM_THREADS=2	RUST-BAIL
+condvar2.pml	-DNUM_THREADS=2	RUST-BAIL
+condvar3.pml	-DNUM_THREADS=2	RUST-BAIL
+condvar4.pml	-DNUM_THREADS=2	RUST-BAIL
+# --- #include fragments (not standalone models) ---
+atomics.pml	-DNUM_THREADS=2	ORACLE-REJECT
+condvar_harness.pml	-DNUM_THREADS=2	ORACLE-REJECT
+drepper_mutex3x_lock.pml	-DNUM_THREADS=2	ORACLE-REJECT
+futex.pml	-DNUM_THREADS=2	ORACLE-REJECT
+lockbit.pml	-DNUM_THREADS=2	ORACLE-REJECT
+mutex_generic.pml	-DNUM_THREADS=2	ORACLE-REJECT

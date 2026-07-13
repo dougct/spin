@@ -627,3 +627,37 @@ Scaled `gen_fuzz.sh 25 1..6` (knobs OFF): **34 → 22 MISMATCH**. Fixed: γ (007
 known **005 #2 `src_ln`** (→ the `putsrc` walk-order port) + 1 **010 (δ)**
 (d_step-in-atomic merge, verdict-equivalent, documented). No structural non-src_ln
 class remains unfixed except δ.
+
+## Source: third-party futexes corpus (`tests/thirdparty/futexes`, added 2026-07-13)
+
+`~/modelcheckingfutexes` — Promela models of futex-based synchronisation primitives
+(Drepper/Gustedt mutexes, condition variables, a shared `futex.pml` spec). Copied to
+`tests/thirdparty/futexes/` (all `#include` fragments co-located so cpp resolves them
+relative to the model dir) and wired into the same ratchet (`thirdparty_gen` now
+auto-discovers every `tests/thirdparty/<corpus>/manifest.tsv`). Baseline
+(`-DNUM_THREADS=2`): **6 MISMATCH, 4 RUST-BAIL, 6 ORACLE-REJECT** (the 6 ORACLE-REJECTs
+are the `#include` fragments — no proctype/init, so no pan.c standalone). Repro:
+`tools/oracle/thirdparty_diff.sh tests/thirdparty/futexes/<model>.pml -DNUM_THREADS=2`.
+
+### 013 — `#include` line-number tracking + missing `ELSE_IN_GUARD` (MISMATCH)
+
+- **Status:** OPEN. Affects all 6 mutex models (`drepper_mutex1/2/3/3b`,
+  `gustedt_mutex1/2`). Two distinct causes bundled:
+  1. **`#line` / `#include` line tracking** (pan.c `src_ln`, pan.m case comments): a
+     statement pulled in from `#include "futex.pml"` is reported at the FLAT
+     preprocessed line (e.g. `futex.pml:116`) instead of the original included-file
+     line (`futex.pml:81`). C's `spin` honours cpp's `# <line> "file"` directives; the
+     Rust `spin_lexer::preprocess` / lexer does not fully map positions back through
+     them. This is the first corpus to use `#include`, so no prior model exercised it.
+  2. **`ELSE_IN_GUARD` pan.h define** (dstep.c:267-269): a `d_step`/`atomic` whose
+     option list contains an `else` guard makes C emit `#ifndef ELSE_IN_GUARD #define
+     ELSE_IN_GUARD #endif`; the port omits it.
+- **Severity:** the `#line` divergence is cosmetic-ish (debug src map + case comments)
+  but pervasive; `ELSE_IN_GUARD` gates a real codegen macro. Not yet fixed.
+
+### 014 — condvar models parse-bail (RUST-BAIL)
+
+- **Status:** OPEN. `condvar1/2/3/4` — the Rust parser panics
+  (`expected '}', found Char('(')`) on a construct the condvar harness uses; the oracle
+  emits full artifacts. A clean parser bail/port is needed (also: `dump_def` should
+  return an error, not `unwrap`-panic, so the classification is a graceful RUST-BAIL).

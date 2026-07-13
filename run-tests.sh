@@ -121,11 +121,12 @@ fi
 
 step "third-party differential corpus (opt-in: THIRDPARTY_GEN=1)"
 if [ "${THIRDPARTY_GEN:-0}" = 0 ]; then
-    printf '  [SKIP] set THIRDPARTY_GEN=1 to diff the 35 HSF-SPIN models vs the oracle\n'
+    printf '  [SKIP] set THIRDPARTY_GEN=1 to diff the third-party corpora vs the oracle\n'
 else
-    # Runs each tests/thirdparty/albl model through `spin -a` on both the oracle and
-    # the Rust port and asserts its classification matches the manifest.tsv baseline
-    # (a MATCH must never regress). See plans/HARNESS-FINDINGS.md for the MISMATCHes.
+    # Runs each model in every tests/thirdparty/<corpus>/ (albl HSF-SPIN + futexes)
+    # through `spin -a` on both the oracle and the Rust port and asserts its
+    # classification matches that corpus's manifest.tsv baseline (a MATCH must never
+    # regress). See plans/HARNESS-FINDINGS.md for the MISMATCHes.
     if THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen -- --nocapture \
         >"$LOG/thirdparty.log" 2>&1; then
         res=$(grep -oE "classification: \{.*\}" "$LOG/thirdparty.log" | tail -1)

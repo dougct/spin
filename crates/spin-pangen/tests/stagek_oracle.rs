@@ -1124,3 +1124,35 @@ fn dstep_default_token_matches_oracle() {
         ],
     );
 }
+
+/// Finding 001: `for (x in a)` over an ARRAY lowers to `for (x : 0..nel-1)` using
+/// only the compile-time `nel` (flow.c:1040) and never references the array — so the
+/// array is NOT accessed by the loop header and (if unread in the body) is auto-hidden
+/// out of the state vector via the scalar-array `chanaccess` rule. The read-collector
+/// wrongly recorded the `In` source as read, blocking the hide. The CHANNEL form
+/// (`for (struct in chan)`) genuinely accesses the source (recv/send) and is unaffected.
+#[test]
+fn for_in_array_hide_matches_oracle() {
+    assert_all(
+        "for_in_array_hide",
+        &[
+            // array iterated, body only WRITES a[x] → `a` dead-unread → auto-hidden.
+            (
+                "hide",
+                "byte a[3];\nactive proctype P() {\n  byte x;\n  for (x in a) {\n    a[x] = x\n  }\n}\n",
+            ),
+            // array genuinely READ in the body → NOT hidden (control: proves the fix
+            // is not a blanket suppression of the `In` source).
+            (
+                "noread",
+                "byte a[3];\nactive proctype P() {\n  byte x; byte y;\n  for (x in a) {\n    y = a[x]\n  }\n}\n",
+            ),
+            // CHANNEL source (struct loop var): the recv/send lowering DOES access the
+            // channel; channels are never scalar-auto-hidden, but this guards the branch.
+            (
+                "chan",
+                "typedef Msg { byte a; byte b };\nchan c = [2] of { Msg };\nMsg m;\nactive proctype P() {\n  for (m in c) {\n    skip\n  }\n}\n",
+            ),
+        ],
+    );
+}

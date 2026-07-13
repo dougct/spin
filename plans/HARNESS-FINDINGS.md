@@ -89,7 +89,10 @@ VALID models; not fixed here.
 ## 001 — `for (x in ARRAY)` fails to auto-hide the iterated global array
 
 - **Found:** 2026-07-10, by the §6.B generator-fuzzer bring-up probes.
-- **Status:** OPEN (real bug; not a documented deferral).
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/globals.rs` — the read
+  collector records the `for (x in src)` source only when `src` is a channel,
+  matching C's two lowerings; an array source is not accessed). Byte-exact on 3
+  probes incl. a read-in-body control (`stagek_oracle.rs::for_in_array_hide`).
 - **Repro dir:** `tools/oracle/findings/001-forin-array-hide/`
   (`model.pml` + `diffs.txt`).
 - **Severity:** produces WRONG bytes (not a clean bail) on 4 of 7 artifacts

@@ -14,7 +14,7 @@ use spin_ast::{
     VarDecl, VarRef, Vis,
 };
 use spin_flow::{ElNode, FlowGraph};
-use spin_sym::{SymbolTable, BIT, BYTE, INT, MTYPE, SHORT, UNSIGNED};
+use spin_sym::{SymbolTable, BIT, BYTE, CHAN, INT, MTYPE, SHORT, UNSIGNED};
 
 // XU exclusive-channel bits (`Src/spin.h:236-238`). A channel named in `xr ch`
 // gets `XR`, `xs ch` gets `XS`; `XX` (set only when a never claim polls the
@@ -757,7 +757,22 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
                     reads_expr(syms, ctx, lo, reads);
                     reads_expr(syms, ctx, hi, reads);
                 }
-                ForRange::In(arr, _) => reads_varref(syms, ctx, arr, reads),
+                // C `for_index`: `for (x in src)` has two lowerings. The CHANNEL
+                // branch (loop var is a struct, `src` a channel) emits recv/send on
+                // `src` (flow.c:1018-1019) → a real access. The ARRAY branch lowers
+                // to `for (x : 0 .. nel-1)` using only the compile-time `nel`
+                // constant (flow.c:1040) and never references the array. So an array
+                // source is NOT read; recording it would wrongly block the
+                // scalar-array `chanaccess` auto-hide (finding 001). Only a channel
+                // source is read (channels are non-scalar, so never auto-hidden).
+                ForRange::In(arr, _) => {
+                    let is_chan = syms
+                        .lookup(ctx, &arr.name)
+                        .is_some_and(|s| s.type_code == CHAN);
+                    if is_chan {
+                        reads_varref(syms, ctx, arr, reads);
+                    }
+                }
             }
             reads_seq(syms, ctx, body, reads);
         }

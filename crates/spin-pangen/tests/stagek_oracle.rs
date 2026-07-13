@@ -1259,3 +1259,31 @@ fn dead_link_option_matches_oracle() {
         ],
     );
 }
+
+/// Bug B: a struct-typed argument in a channel POLL `ch?[args]` / `ch??[args]` must
+/// be leaf-expanded like a recv arg (C bumps Expand_Ok around the poll's rargs). The
+/// Rust struct-expansion pass handled send/recv statements but not the poll
+/// EXPRESSION, so `c?[t, m]` emitted the bare `m` instead of its scalar leaves.
+#[test]
+fn poll_struct_arg_expand_matches_oracle() {
+    assert_all(
+        "poll_struct_expand",
+        &[
+            // poll guard with a nested-struct arg → expands to all scalar leaves.
+            (
+                "nested_struct",
+                "typedef Hdr { byte request_id; byte object_key };\ntypedef Msg { byte kind; Hdr mhdr };\nchan c = [2] of { byte, Msg };\nactive proctype P() {\n  byte t;\n  Msg m;\n  if\n  :: c?[t, m] -> c ? t, m\n  :: else -> skip\n  fi\n}\n",
+            ),
+            // random poll `??[..]` with a struct arg.
+            (
+                "random_poll",
+                "typedef Msg { byte a; byte b };\nchan c = [2] of { Msg };\nactive proctype P() {\n  Msg m;\n  if\n  :: c??[m] -> c ? m\n  :: else -> skip\n  fi\n}\n",
+            ),
+            // poll nested inside a boolean guard (recursion past the top level).
+            (
+                "nested_in_bool",
+                "typedef Msg { byte a; byte b };\nchan c = [2] of { Msg };\nactive proctype P() {\n  Msg m;\n  byte x;\n  if\n  :: (c?[m] && x == 0) -> skip\n  :: else -> skip\n  fi\n}\n",
+            ),
+        ],
+    );
+}

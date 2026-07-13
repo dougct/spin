@@ -92,8 +92,10 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
         // its scalar leaves at parse time, exactly like a send arg (the callee's struct
         // FORMAL is kept whole in the P-struct; genaddproc assigns par%d per leaf). A run
         // can be a bare guard (`Stmt::Expr(Run)`), a captured pid (`Assign(_, Run)`), or
-        // returned; the actual is a top-level `Expr::Run` in those. (§3.7)
-        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => expand_run_args(e, syms, ctx),
+        // returned. The SAME Expand_Ok also fires around a poll `ch?[args]`'s rargs
+        // (spin.y `'R'` rule), so a struct poll arg is leaf-expanded too — both handled
+        // by the recursive [`expand_expr`] (a poll can be nested in any guard). (§3.7)
+        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => expand_expr(e, syms, ctx),
         // Recurse into compound statements (a send/recv can be nested anywhere).
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
             opts.iter_mut().for_each(|o| expand_seq(o, syms, ctx))
@@ -111,33 +113,69 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
     }
 }
 
-/// Expand a struct-typed `run` ARGUMENT into its scalar leaf-field list, in place —
-/// C's Expand_Ok run-arg path (spin.y:830, `mk_explicit`). Only a top-level `Expr::Run`
-/// is expanded (a `run` yields a pid used as a guard / captured / returned); an
-/// already-explicit scalar leaf is left alone (like send/recv args). Non-`Run` exprs
-/// are untouched — a struct var elsewhere in an expression is not a channel/run arg.
-fn expand_run_args(e: &mut Expr, syms: &SymbolTable, ctx: Option<&str>) {
-    if let Expr::Run { args, .. } = e {
-        let mut out: Vec<Expr> = Vec::with_capacity(args.len());
-        for a in args.drain(..) {
-            match &a {
-                // A struct run arg expands ONLY when the type is FLAT (all-scalar,
-                // recursively): C's genaddproc fatals on an array in a parameter list
-                // (pangen1.c:1172), so a struct with an array field is invalid input —
-                // leaving it unexpanded keeps the walker's `stmt_has_struct_run_arg` bail.
-                Expr::Var(vr)
-                    if struct_name_of(syms, ctx, vr)
-                        .is_some_and(|sn| flat_expandable(syms, &sn)) =>
-                {
-                    let sn = struct_name_of(syms, ctx, vr).unwrap();
-                    for leaf in leaves(syms, vr, &sn) {
-                        out.push(Expr::Var(leaf));
+/// Recursively expand struct-typed `run` and poll (`ch?[args]` / `ch??[args]`)
+/// arguments in an expression, in place — C's Expand_Ok `mk_explicit` path, which
+/// fires at parse time around BOTH a run's args (spin.y:830) and a poll's rargs (the
+/// `'R'` rule). A run arg expands only when the struct is FLAT (all-scalar): C's
+/// genaddproc fatals on an array in a parameter list (pangen1.c:1172). A poll arg
+/// expands like a recv arg (the looser [`expandable_arg`], which allows a scalar-array
+/// field). Both recurse — a poll can be nested arbitrarily deep in a guard expression.
+fn expand_expr(e: &mut Expr, syms: &SymbolTable, ctx: Option<&str>) {
+    match e {
+        Expr::Run { args, .. } => {
+            let mut out: Vec<Expr> = Vec::with_capacity(args.len());
+            for mut a in args.drain(..) {
+                match &a {
+                    Expr::Var(vr)
+                        if struct_name_of(syms, ctx, vr)
+                            .is_some_and(|sn| flat_expandable(syms, &sn)) =>
+                    {
+                        let sn = struct_name_of(syms, ctx, vr).unwrap();
+                        for leaf in leaves(syms, vr, &sn) {
+                            out.push(Expr::Var(leaf));
+                        }
+                    }
+                    _ => {
+                        expand_expr(&mut a, syms, ctx);
+                        out.push(a);
                     }
                 }
-                _ => out.push(a),
             }
+            *args = out;
         }
-        *args = out;
+        Expr::Recv { args, .. } => {
+            let mut out: Vec<RecvArg> = Vec::with_capacity(args.len());
+            for mut a in args.drain(..) {
+                match &a {
+                    RecvArg::Var(vr) if expandable_arg(syms, ctx, vr) => {
+                        let sn = struct_name_of(syms, ctx, vr).unwrap();
+                        for leaf in leaves(syms, vr, &sn) {
+                            out.push(RecvArg::Var(leaf));
+                        }
+                    }
+                    _ => {
+                        if let RecvArg::Eval(x) | RecvArg::Const(x) = &mut a {
+                            expand_expr(x, syms, ctx);
+                        }
+                        out.push(a);
+                    }
+                }
+            }
+            *args = out;
+        }
+        Expr::Bin(_, l, r) => {
+            expand_expr(l, syms, ctx);
+            expand_expr(r, syms, ctx);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            expand_expr(x, syms, ctx)
+        }
+        Expr::Cond(c, t, f) => {
+            expand_expr(c, syms, ctx);
+            expand_expr(t, syms, ctx);
+            expand_expr(f, syms, ctx);
+        }
+        _ => {}
     }
 }
 

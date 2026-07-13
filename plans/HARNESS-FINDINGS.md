@@ -29,6 +29,11 @@ the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdpart
   incoming-count construction + `fsm_merger`.
 
 ### Bug B — struct argument not expanded in a channel POLL `?[...]`
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/structexp.rs` — the struct
+  expansion pass now recurses through expressions (`expand_expr`) and leaf-expands a
+  poll `Expr::Recv`'s struct args like a recv, at any nesting depth). Byte-exact on 3
+  probes (`stagek_oracle.rs::poll_struct_arg_expand_matches_oracle`); the giop trio
+  now MATCHes.
 - **Models:** `deadlock.giop.prm`, `ltl.giop.prm`, `assertion.giop.prm`
   (`-DN=2 -DM=3`), artifacts **pan.t + pan.m**.
 - **Symptom:** oracle expands a struct poll arg into its scalar leaves —

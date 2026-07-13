@@ -509,3 +509,82 @@ findings 001-005 are fixed in `crates/*/src` by the owning process.
   `p347.pftp.ses5.pml@seed5` still diverge — these models use NO `priority`, so this
   is a DIFFERENT sim-scheduling divergence (rendezvous/pftp path), not finding 006.
   Documented as an open §6.E finding; the lane still WARNs.
+
+## Source: §6.B generator-fuzzer CAMPAIGN (2026-07-13)
+
+After findings 001-006, a scaled fuzzer sweep (`gen_fuzz.sh 25 1..6`, knobs OFF)
+still showed **34/135 MISMATCH**. Triage found the bulk (~21) were the known
+005 #2 `src_ln` debug-table class (deferred to the `putsrc` walk-order port) plus
+**four NEW structural classes** (γ/α/β/δ below). γ/α/β are FIXED (byte-exact probes
++ corpus 78/78 held); the sweep dropped to 22 MISMATCH, of which 21 are 005 #2
+`src_ln` and 1 is the open δ. Reproduce: `GEN_FUZZ_KEEP=1 bash
+tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
+
+### 007 (γ) — remote-ref (CHECK2) step wrongly merged
+
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/fsm.rs`, commit 011c4b5).
+  A `RLn: skip;` (`(1)` guard) that is the target of a remote `P[i]@RLn` ref was
+  over-merged: the port opened a `merge_start` chain onto the successor, moving the
+  seqno the `@label` comparison resolves to. C's `fix_dest` sets `CHECK2`
+  ("treat as if global", flow.c:768) and `eligible`/`canfill_in` (pangen5.c:133/169)
+  refuse to merge a CHECK2 step; the Rust merge analysis never received the set.
+  Threaded pant's `collect_check2` into `MergeFacts::analyze`. Probe
+  `remote_ref_merge_boundary_matches_oracle`.
+
+### 008 (α) — nested atomic/block leaked its inner op's type into TPE
+
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pant.rs`, commit b332d75).
+  A nested `atomic { { c0 ?? _, _ } }` emitted the recv's `valTpe` (503) as the
+  atomic's transition type-pair; the oracle keeps the default `2`. C's `cnt_seq`
+  (pangen2.c:1055) recurses only into `f->sub` (branch options), NEVER into a nested
+  atomic/d_step/block body. `cnt_seq` used `child_seqs` (descends into `Seq`);
+  switched to `sub_seqs`. Probe `nested_atomic_tpe_matches_oracle`.
+
+### 009 (β) — copy-poll receive statement missing its backup case
+
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/{pant,putstmnt}.rs`, commit
+  44bcb9f). A copy-poll `ch?<…>`/`ch??<…>` with only const/eval fields got no pan.b
+  case (settr 5th arg 0); the oracle emits an empty case (C's `any_undo` returns 1
+  for any receive; the empty body comes from `undostmnt`'s `j==0 && val>=2` break,
+  pangen4.c:68). Moved the condition from `any_undo` (dropped the whole case) to
+  `undostmnt` (empty body, case kept). Probe `copy_poll_backup_case_matches_oracle`.
+
+### 010 (δ) — d_step as an atomic-`if` option over-merges the convergence join — OPEN
+
+- **Status:** OPEN (documented, verdict-equivalent). Precisely pinned. Minimal repro:
+  ```promela
+  chan c1 = [0] of { int };
+  active proctype P() {
+    byte l2; bool l1;
+    do
+    :: (l2 <= 5) ->
+      atomic {
+        if
+        :: (l2 > 1) -> skip;
+        :: nempty(c1) -> d_step { l1 = 1 }
+        :: else -> skip;
+        fi
+      }
+    :: else -> break
+    od
+  }
+  ```
+- **Symptom:** the if-convergence `.(goto)` join is emitted GENERIC (casenr 1) by the
+  oracle but the port sets `merge` on it (non-generic case) → NTRANS off by one,
+  and (with an enclosing `for`) the for-increment `p1++` is wrongly dropped as dead.
+  Affects **pan.t/m/b/h** on a model with a `d_step` option inside an `atomic`'s `if`.
+- **Root cause (pinned, not yet fixed):** the d_step's inner-last element (`l1 = 1`,
+  seqno 5) has an FSM edge to the outer if-convergence join (state 10), and the merge
+  1st scan finds it eligible with an eligible target, so `build_step` recurses through
+  the join and stamps `merge` on it (traced via `DBG_MERGE`). C ends up leaving the
+  join generic (`merge_single`, not `merge`). The exact eligibility/edge difference
+  vs C's `ana_seq`/`build_step` for a d_step-inner element needs C-side instrumentation
+  to nail (both sides build the same `t->last->nxt = e->nxt` edge, so the divergence is
+  in the merge-chain decision, not the raw FSM edges).
+- **Severity:** **verdict-equivalent** — the generated verifier compiles, runs, and
+  matches the oracle's verdict/state/transition/atomic-step counts (Stage-J checked on
+  the minimal repro); the divergence is a redundant-vs-collapsed merge-table entry, not
+  a semantic change. Deferred rather than hacked (NO-HACKS).
+- **Trigger scope:** requires a `d_step` (NOT a plain block — a 2-stmt `{…}` option is
+  byte-exact) as an option of an `if` INSIDE an `atomic`. The enclosing `for`/`do` is
+  incidental. 1 of 135 fuzzer models.

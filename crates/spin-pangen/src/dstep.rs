@@ -32,6 +32,37 @@ use crate::fsm::{huntele, huntstart};
 use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::srcmap::SrcMap;
 
+/// Does the model contain a `d_step` whose first statement — after unwrapping any
+/// nested `{…}` block, exactly as `putcode`'s NON_ATOMIC recursion does
+/// (dstep.c:216, `putcode(inner, justguards=1)`) — is an `else` guard? C's `putcode`
+/// `case ELSE` (dstep.c:262-270) writes `#ifndef ELSE_IN_GUARD / #define
+/// ELSE_IN_GUARD / #endif` to the pan.h header for exactly this shape (an
+/// `else`-guarded `d_step` option, e.g. `if :: d_step{…} :: d_step { else -> … } fi`).
+/// Computed as a pre-pass because the port emits pan.h before the transition walk
+/// that reaches the arm; the trigger predicate is the same the walk uses at the
+/// `ElNode::Stmt(Stmt::Else)` arm of `putcode`.
+pub(crate) fn model_has_else_in_guard(g: &FlowGraph) -> bool {
+    (0..g.els.len()).any(|eid| {
+        matches!(&g.el(eid).node,
+            ElNode::Seq { kind: spin_flow::SeqKind::DStep, body }
+                if dstep_first_is_else(g, *body))
+    })
+}
+
+fn dstep_first_is_else(g: &FlowGraph, body: SeqId) -> bool {
+    let Some(frst) = g.seq(body).frst else {
+        return false;
+    };
+    match &g.el(frst).node {
+        ElNode::Seq {
+            kind: spin_flow::SeqKind::Block,
+            body: inner,
+        } => dstep_first_is_else(g, *inner),
+        ElNode::Stmt(spin_ast::Stmt::Else) => true,
+        _ => false,
+    }
+}
+
 /// The bison token numbers (`Src/y.tab.h`) that C's `putcode` `default` arm
 /// (dstep.c:275) prints for a d_step first statement with no dedicated guard —
 /// `fprintf(fd, "/* default %d */\n\t\t", s->frst->n->ntyp)`. Every statement kind

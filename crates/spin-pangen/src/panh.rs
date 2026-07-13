@@ -242,7 +242,13 @@ fn push_source(b: &mut Vec<u8>, source: &str) {
 /// the declaration index `tn` — matching the Stage-E walker. The np_ pseudo-proctype
 /// is NOT in `ready`, so it gets no `_nstatesN` here (its P-struct is emitted later,
 /// by `genheader`).
-pub fn states(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, meta: &crate::globals::ProcMeta) {
+pub fn states(
+    b: &mut Vec<u8>,
+    g: &FlowGraph,
+    syms: &SymbolTable,
+    meta: &crate::globals::ProcMeta,
+    else_in_guard: bool,
+) {
     // putproc inventory (pangen2.c:996-1007), reverse declaration order.
     for (tn, p) in g.procs.iter().enumerate().rev() {
         let body = p.body;
@@ -272,6 +278,13 @@ pub fn states(b: &mut Vec<u8>, g: &FlowGraph, syms: &SymbolTable, meta: &crate::
             writeln!(b, "#define src_event\tsrc_ln{tn}").unwrap();
             writeln!(b, "#define reached_event\treached{tn}").unwrap();
         }
+    }
+
+    // ELSE_IN_GUARD (dstep.c:262-270): emitted to fd_th during the d_step `putcode`
+    // walk when a d_step's guard is an `else`, which in the file lands right after the
+    // per-proctype state defines and before the extern src_ln decls.
+    if else_in_guard {
+        b.extend_from_slice(b"#ifndef ELSE_IN_GUARD\n\t#define ELSE_IN_GUARD\n#endif\n");
     }
 
     // Post-loop extern source-map decls (pangen2.c:606-612), `ready` order.

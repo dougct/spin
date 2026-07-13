@@ -158,7 +158,12 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
     let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code);
-    panh::states(&mut bufs.th, &flow, &syms, &meta);
+    // `ELSE_IN_GUARD` (dstep.c:262-270): a d_step whose first statement is an `else`
+    // guard makes C emit the pan.h define. Detected as a pre-pass (pan.h precedes the
+    // transition walk that hits the arm) and emitted between the proctype state defines
+    // and the src_ln externs, matching the oracle's fd_th write order.
+    let else_in_guard = dstep::model_has_else_in_guard(&flow);
+    panh::states(&mut bufs.th, &flow, &syms, &meta, else_in_guard);
 
     // pan.c C1-C6 — banner, Pre0, decls, globals, c_code-fct boilerplate,
     // Preamble/Separate, Index. Runtime engine + gen* sections land in Stage G.

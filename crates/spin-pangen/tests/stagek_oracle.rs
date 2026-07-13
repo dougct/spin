@@ -1130,6 +1130,36 @@ fn dstep_default_token_matches_oracle() {
     );
 }
 
+/// Finding 013 (c2): a `d_step` whose guard is an `else` makes C's `putcode`
+/// `case ELSE` (dstep.c:262-270) emit `#ifndef ELSE_IN_GUARD / #define ELSE_IN_GUARD /
+/// #endif` to the pan.h header. The port omitted it (no d_step-else in the 78-model
+/// corpus; surfaced by the futexes drepper/gustedt mutexes). The `else` case + a
+/// no-else control prove the trigger is the d_step guard, not any `else`.
+#[test]
+fn else_in_guard_matches_oracle() {
+    assert_all(
+        "else_in_guard",
+        &[
+            // an `else`-guarded d_step option → ELSE_IN_GUARD defined in pan.h.
+            (
+                "else",
+                "active proctype P() {\n  byte x;\n  if\n  :: d_step { x == 0 -> x = 1 }\n  :: d_step { else -> x = 2 }\n  fi\n}\n",
+            ),
+            // d_step with a non-else guard → NO ELSE_IN_GUARD (control: not every
+            // d_step, and not every `else`, triggers it — only an else-guarded d_step).
+            (
+                "noelse",
+                "active proctype P() {\n  byte x;\n  d_step { x == 0 -> x = 1 }\n}\n",
+            ),
+            // a plain `if :: else` (else NOT inside a d_step) → NO ELSE_IN_GUARD.
+            (
+                "if_else",
+                "active proctype P() {\n  byte x;\n  if\n  :: x == 0 -> x = 1\n  :: else -> x = 2\n  fi\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 001: `for (x in a)` over an ARRAY lowers to `for (x : 0..nel-1)` using
 /// only the compile-time `nel` (flow.c:1040) and never references the array — so the
 /// array is NOT accessed by the loop header and (if unread in the body) is auto-hidden

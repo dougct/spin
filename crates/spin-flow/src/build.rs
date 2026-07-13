@@ -594,11 +594,16 @@ impl Builder {
         for (i, step) in steps.0.iter().enumerate() {
             // The next step's HEAD line is what C's lookahead stamps on join targets
             // (`lineno` at if_seq = the next statement's first token, not its deeper
-            // `nn` state line); for the last step keep the enclosing `next_line`.
+            // `nn` state line); for the last step keep the enclosing `next_line`. A
+            // step may override the line its PREDECESSOR's join sees via `opt_marker`
+            // (like an option's `::` marker) — used by the synthesized for-increment,
+            // which C appends only AFTER the for-body is closed, so the last body
+            // statement's loop-back join takes the for-body CLOSE line, not the
+            // increment's own (for-head) line (finding 005 #2).
             self.next_line = steps
                 .0
                 .get(i + 1)
-                .map(|s| s.head_line)
+                .map(|s| s.opt_marker.unwrap_or(s.head_line))
                 .unwrap_or(saved_next);
             self.next_file = steps
                 .0
@@ -1128,25 +1133,22 @@ impl Builder {
         )));
         let mut opt1 = vec![at_head(guard)];
         opt1.extend(body.0.iter().cloned());
-        opt1.push(at_head(Stmt::Incr(var.clone())));
+        // The increment `var++` is created from the index-var token, so its OWN element
+        // takes the for-HEAD line (`at_head`). But C's `for_body` appends it only AFTER
+        // the for-body sequence is CLOSED (flow.c:1053, after `close_seq`), so the last
+        // body statement was already numbered against the for-body CLOSE `}` line, not
+        // the increment. Model that with `opt_marker = end_line`: the preceding body
+        // statement's loop-back `.` join (finding 005 #2 — the nested `do`/`if` case)
+        // sees the close line, while the increment element itself keeps the head line.
+        let mut incr = at_head(Stmt::Incr(var.clone()));
+        incr.opt_marker = Some(end_line);
+        opt1.push(incr);
         // option 2: else -> break (for-body close line)
         let opt2 = vec![at_close(Stmt::Else), at_close(Stmt::Break)];
 
         // The `do` head + break-target take the close line (`build_branch` reads
-        // `self.cur_line`); the loop-back join takes the natural continuation
+        // `self.cur_line`); the for's OWN loop-back join takes the natural continuation
         // (`self.next_line`, the statement after the `for`), so leave it unpinned.
-        //
-        // KNOWN GAP (finding 005 #2, panc_srcln_table): when the for-BODY contains a
-        // nested `do`/`if`, that nested loop's loop-back `.` join takes its `next_line`
-        // — which is the for's INCREMENT (the for-head line) — but the oracle stamps its
-        // `src_ln` with the for-body CLOSE `}` line. One wrong entry in the pan.c
-        // `src_ln` DEBUG table (error-trail line reporting only); pan.t/m/b, the pan.c
-        // state structure, AND the pan.m STATE comments all match, so the verifier is
-        // byte-identical in behaviour (Stage-J verdict-equivalent). A simple body has no
-        // such nested join and is byte-exact. Forcing the join to `end_line` fixes the
-        // nested case but regresses the top-level corpus for-loops (`for_select_example`),
-        // so C's putsrc CALL ORDER during the loop-back walk is the true (walk-order-
-        // dependent) rule; left for a dedicated srcmap-walk port rather than hacked.
         self.cur_line = end_line;
         self.cur_file = end_file.clone();
         self.build_branch(

@@ -1560,3 +1560,39 @@ fn remote_ref_referrer_var_ranges_matches_oracle() {
         ],
     );
 }
+
+/// `for` loop `src_ln` line stamping when the for-BODY contains a nested `do`/`if`
+/// (finding 005 #2). C's `for_body` (flow.c:1053) appends the `var++` increment only
+/// AFTER the for-body sequence is CLOSED, so the last body statement's loop-back `.`
+/// join is numbered against the for-body CLOSE `}` line, not the increment's (for-head)
+/// line. The port models this with an `opt_marker = end_line` on the synthesized
+/// increment. Was the last open fuzzer class (21 of 22 remaining mismatches were this
+/// one pan.c `src_ln` entry). A simple for-body was already byte-exact.
+#[test]
+fn for_nested_srcln_matches_oracle() {
+    assert_all(
+        "for_srcln",
+        &[
+            // for + nested do: the nested loop-back join takes the for-body close line.
+            (
+                "nested_do",
+                "active proctype P() {\n\tbyte l0; byte x;\n\tfor (l0 : 2 .. 6) {\n\t\tdo\n\t\t:: (x < 9) -> x++\n\t\t:: else -> break\n\t\tod\n\t}\n}\n",
+            ),
+            // for + nested if.
+            (
+                "nested_if",
+                "active proctype P() {\n\tbyte l0; byte x;\n\tfor (l0 : 2 .. 6) {\n\t\tif\n\t\t:: (x < 9) -> x++\n\t\t:: else -> skip\n\t\tfi\n\t}\n}\n",
+            ),
+            // for + a body statement THEN a nested do (nested not the first body stmt).
+            (
+                "stmt_then_do",
+                "active proctype P() {\n\tbyte l0; byte x;\n\tfor (l0 : 2 .. 6) {\n\t\tx = 1;\n\t\tdo :: (x < 9) -> x++ :: else -> break od\n\t}\n}\n",
+            ),
+            // control: a simple for-body (no nested loop) — already byte-exact.
+            (
+                "simple",
+                "active proctype P() {\n\tbyte l0; byte x;\n\tfor (l0 : 2 .. 6) {\n\t\tx = l0\n\t}\n}\n",
+            ),
+        ],
+    );
+}

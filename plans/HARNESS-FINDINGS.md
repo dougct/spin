@@ -415,11 +415,10 @@ Opt_priority (which is only meaningful for `active` auto-start).
 
 - **Found:** 2026-07-10, by `gen_fuzz.sh` (embedded-C / for-in-array / priority /
   unless knobs OFF; findings 001-004 already steered around).
-- **Status:** MOSTLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and #4
-  (goto_merge) FIXED via the nested-atomic flow port; #3 (unless_badhop) FIXED via
-  the `nrhops` bad-hop note; #5 (priority active+run) RESOLVED by the finding-004
-  priority fix (re-verified byte-exact). Only #2 (panc_srcln_table — a
-  functionally-correct debug-table line#) remains OPEN, as a documented KNOWN GAP.
+- **Status:** ALL FIXED (2026-07-13). Classes #1 (atomic_remotevar_settr) and #4
+  (goto_merge) via the nested-atomic flow port; #3 (unless_badhop) via the `nrhops`
+  bad-hop note; #5 (priority active+run) via the finding-004 priority fix; **#2
+  (panc_srcln_table) FIXED in Phase 3** via the for-increment `opt_marker` (see below).
 - **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
   `<class>.diff`).
 
@@ -437,22 +436,24 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    d_step `putCode`. Byte-exact on 4 probes
    (`stagek_oracle.rs::nested_atomic_matches_oracle`).
 
-2. **`src_ln` table (`panc_srcln_table`).** OPEN (documented gap; the LAST unfixed
-   finding). Pinned precisely: it is the `src_ln{tn}` entry for a for-loop's DO
-   **loop-back `.(goto)` join**, and it diverges ONLY when the for-BODY contains a
-   nested `do`/`if` (a simple body matches — probe cases `ca`/`fr` are byte-exact; the
-   `cb` case `for(l0:2..6){ do :: … od }` diverges). Minimal repro: `src_ln0[8]`
-   (the join's seqno) is the for-close `}` line in the oracle but the for-header line
-   in the port. `putsrc` is correctly KEEP-FIRST in both (`or_insert`, matching
-   pangen3.c:122 which returns early on a duplicate seqno); the divergence is purely in
-   C's putsrc CALL ORDER during the loop-back walk — which reaching path stamps the
-   join's seqno first. Only the pan.c `src_ln` DEBUG table is affected (error-trail
-   line reporting); pan.t/m/b/h/p, the pan.c state structure, AND the pan.m STATE
-   comments all match, so the compiled verifier is byte-identical in behaviour
-   (Stage-J verdict-equivalent). A structural fix (`next_line = end_line` for the
-   join) fixes `cb` but regresses the top-level corpus for-loops, so the true rule is
-   walk-order-dependent and needs a faithful srcmap-walk port; deferred rather than
-   hacked. See the KNOWN GAP note in `build_for_range` (`crates/spin-flow/src/build.rs`).
+2. **`src_ln` table (`panc_srcln_table`).** FIXED 2026-07-13 (Phase 3,
+   `crates/spin-flow/src/build.rs`). It was the `src_ln{tn}` entry for a for-loop's DO
+   **loop-back `.(goto)` join**, diverging ONLY when the for-BODY contains a nested
+   `do`/`if`: the nested loop's loop-back join took its `next_line` (the for's
+   INCREMENT = for-head line) but the oracle stamps the for-body CLOSE `}` line.
+   ROOT CAUSE (found by tracing, not the earlier "putsrc walk-order" hypothesis —
+   seqno is unique, so it's the ELEMENT's line, not a keep-first race): C's `for_body`
+   (flow.c:1053) appends the `var++` increment only AFTER the for-body sequence is
+   CLOSED, so the last body statement was numbered against the for-body close line, not
+   the increment. FIX: mark the synthesized increment with `opt_marker = end_line` and
+   have `build_seq` honour `opt_marker` for the within-option next-line lookahead (the
+   same mechanism `build_branch` already uses at option boundaries); the increment
+   element itself keeps the for-head line. The earlier naive `next_line = end_line`
+   regressed `for_select_example` because it also moved the FOR's OWN join; the
+   `opt_marker` fix touches only the nested-body join. **Cleared 21 of the 22 remaining
+   §6.B fuzzer mismatches (sweep 22→1; the 1 is δ).** Probe
+   `for_nested_srcln_matches_oracle` (nested_do/nested_if/stmt_then_do/simple)
+   byte-exact; corpus 78/78 (gen+sim), stagek 41/41.
 
 3. **`unless` "bad hop" merge annotation (`unless_badhop`).** FIXED 2026-07-13.
    `nrhops` now emits the inline `// bad hop … <unless> looking for N -- merge …`
@@ -639,12 +640,13 @@ byte-divergences (not caused by the γ/α/β commits):
 
 ## Phase-1 campaign summary (2026-07-13)
 
-Scaled `gen_fuzz.sh 25 1..6` (knobs OFF): **34 → 22 MISMATCH**. Fixed: γ (007), α
-(008), β (009), 011, 012 — each byte-exact with a synthetic-oracle probe, corpus 78/78
-(gen+sim) + Stage-J 78/78 + third-party 27 MATCH held throughout. Remaining 22 = 21
-known **005 #2 `src_ln`** (→ the `putsrc` walk-order port) + 1 **010 (δ)**
-(d_step-in-atomic merge, verdict-equivalent, documented). No structural non-src_ln
-class remains unfixed except δ.
+Scaled `gen_fuzz.sh 25 1..6` (knobs OFF): **34 → 22 MISMATCH** (Phase 1), then **22 →
+1 MISMATCH** (Phase 3). Fixed: γ (007), α (008), β (009), 011, 012 (Phase 1) + 005 #2
+`src_ln` for-increment `opt_marker` (Phase 3, cleared 21 of the 22) — each byte-exact
+with a synthetic-oracle probe, corpus 78/78 (gen+sim) + Stage-J 78/78 + third-party
+27 MATCH held throughout. **The sweep is now 134/135; the sole remaining MISMATCH is
+010 (δ)** (d_step-in-atomic merge, verdict-equivalent, documented) — a candidate to
+promote the §6.B lane to a hard gate once δ is closed or explicitly scoped.
 
 ## Source: third-party futexes corpus (`tests/thirdparty/futexes`, added 2026-07-13)
 

@@ -5,7 +5,7 @@
 # that flips to MATCH is an improvement (update this baseline in a separate signed-off commit).
 assertion.barlett.prm	-DN=2	MISMATCH
 assertion.garp.prm		MATCH
-assertion.giop.prm	-DN=2 -DM=3	MISMATCH
+assertion.giop.prm	-DN=2 -DM=3	MATCH
 assertion.leader2.prm	-DN=2	ORACLE-REJECT
 assertion.leader.prm	-DN=2	ORACLE-REJECT
 assertion.lynch.prm		MATCH
@@ -15,7 +15,7 @@ assertion.X.509.prm		ORACLE-REJECT
 deadlock.basic_call.prm	-DN=2	ORACLE-REJECT
 deadlock.diff_buffers_size.prm	-DN=2 -DM=3	MATCH
 deadlock.garp.prm		MATCH
-deadlock.giop.prm		MISMATCH
+deadlock.giop.prm		MATCH
 deadlock.marriers.prm		MATCH
 deadlock.optical.prm	-DN=2	MATCH
 deadlock.philosophers.prm	-DN=2	MATCH
@@ -27,7 +27,7 @@ endstate.leader.prm	-DN=2	ORACLE-REJECT
 ltl.alternating_bit.prm		MATCH
 ltl.elevator.prm	-DN=2	MATCH
 ltl.fmc.prm		MATCH
-ltl.giop.prm		MISMATCH
+ltl.giop.prm		MATCH
 ltl.invariant.elevator2.prm	-DN=2	MATCH
 ltl.invariant.elevator.prm	-DN=2	MATCH
 ltl.invariant.pots2.prm		MATCH

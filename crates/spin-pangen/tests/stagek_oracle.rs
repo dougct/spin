@@ -1557,6 +1557,17 @@ fn remote_ref_referrer_var_ranges_matches_oracle() {
                 "noref",
                 "active proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() { skip }\n",
             ),
+            // a remote VARIABLE ref `P:x` ALSO bumps the referrer's k (rem_var interns
+            // the referenced var name; main.c:1444) — same empty block (review Finding 1).
+            (
+                "var",
+                "active proctype P() {\n\tbyte x;\n\tskip\n}\nactive proctype Q() {\n\t(P[0]:x == 0);\n\tskip\n}\n",
+            ),
+            // remote var into an ARRAY element `P:x[1]`.
+            (
+                "var_array",
+                "active proctype P() {\n\tbyte x[2];\n\tskip\n}\nactive proctype Q() {\n\t(P[0]:x[1] == 0);\n\tskip\n}\n",
+            ),
         ],
     );
 }

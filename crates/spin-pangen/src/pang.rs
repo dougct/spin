@@ -281,7 +281,7 @@ fn put_pinit(
     let k = context_sym_count(syms, name) > 0
         || seq_bumps_k(g, p.body)
         || interns_forward_run(prog, name)
-        || body_refs_remote_label(prog, name);
+        || body_refs_remote(prog, name);
     if k {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
         dolocal_logv(b, syms, name, tn);
@@ -1612,15 +1612,17 @@ fn interns_forward_run(prog: &Program, ctx: &str) -> bool {
     false
 }
 
-/// Whether proctype `ctx`'s body references a remote label (`proc@label`). C's
-/// `rem_lab` (main.c:1420), fired when the reference PARSES in the referring proctype,
-/// does `lookup("_p")` — interning `_p` with the referrer's context (`sym.c` `lookup`
-/// sets `context`), a type-0 symbol that bumps `dolocal`'s `k` (so the proc gets the
-/// empty `#ifdef VAR_RANGES` block) but emits nothing in `dolocal_logv`. Same context
-/// symbol that §3.8's `c_splurge` counts for the `local vars proc N` header; here it
-/// gates the VAR_RANGES block. The lowered program carries the ref as
-/// `Expr::RemoteLabelNum` (a bare `RemoteLabel` for a not-yet-decomposed shape).
-fn body_refs_remote_label(prog: &Program, ctx: &str) -> bool {
+/// Whether proctype `ctx`'s body references a remote label (`proc@label`) OR a remote
+/// variable (`proc:var`). Both C paths fire when the reference PARSES in the referring
+/// proctype and intern a type-0 context symbol in the REFERRER's scope (`sym.c` `lookup`
+/// sets `context`) that bumps `dolocal`'s `k` (so the proc gets the empty `#ifdef
+/// VAR_RANGES` block) but emits nothing in `dolocal_logv`. `rem_lab` (main.c:1420)
+/// does `lookup("_p")` — interning `_p`; `rem_var` (main.c:1444, `pfld` NAME lookup,
+/// spin.y:868/871) interns the referenced VARIABLE name (pangen1.c:580).
+/// Same context symbol §3.8's `c_splurge` counts for the `local vars proc N` header;
+/// here it gates the VAR_RANGES block. The lowered program carries the refs as
+/// `Expr::RemoteLabelNum`/`RemoteLabel` (labels) and `Expr::RemoteVar` (variables).
+fn body_refs_remote(prog: &Program, ctx: &str) -> bool {
     let body = prog.0.iter().find_map(|u| match u {
         Unit::Proc(p) if p.name == ctx => Some(&p.body),
         Unit::Init(_) if ctx == ":init:" => match u {
@@ -1636,7 +1638,9 @@ fn body_refs_remote_label(prog: &Program, ctx: &str) -> bool {
     crate::walk::seq_visit(body, &mut |e| {
         if matches!(
             e,
-            spin_ast::Expr::RemoteLabelNum { .. } | spin_ast::Expr::RemoteLabel { .. }
+            spin_ast::Expr::RemoteLabelNum { .. }
+                | spin_ast::Expr::RemoteLabel { .. }
+                | spin_ast::Expr::RemoteVar { .. }
         ) {
             found = true;
         }

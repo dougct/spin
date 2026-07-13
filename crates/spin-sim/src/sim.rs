@@ -691,6 +691,10 @@ impl<'a> Sim<'a> {
         if len == 0 {
             return false;
         }
+        // `Rvous = 1` is set at the very top of C's `complete_rendez` (sched.c:797),
+        // BEFORE the `Rand()%Priority_Sum` start-point draw — every `eval_sub` in the
+        // scan below runs with the rendezvous flag on.
+        self.rvous = true;
         // The scan starts at the run-list head (C `X_lst = run_lst`) and walks
         // forward applying the weighted `Rand()%Priority_Sum` offset.
         let mut j = self.rt.rng.rand_mod(self.rt.priority_sum);
@@ -703,7 +707,6 @@ impl<'a> Sim<'a> {
             j -= prio;
             pos = if pos + 1 < len { pos + 1 } else { 0 };
         }
-        self.rvous = true;
         let live = self.rt.nproc - self.rt.nstop;
         let mut found = false;
         for _ in 0..live {
@@ -1203,10 +1206,28 @@ impl<'a> Sim<'a> {
                 let f = self.flow.seqs[body].frst?;
                 self.eval_sub(pid, f)
             }
-            // `.` join / do break-target: move to the raw successor (one step).
-            ElNode::Nop | ElNode::Break => {
+            // `.` join (C `case '.'`, run.c:233): outside a rendezvous move to the
+            // raw successor in one step; inside one recurse into the successor
+            // (`return eval_sub(e->nxt)`).
+            ElNode::Nop => {
                 if self.rvous {
                     self.flow.els[e].nxt.and_then(|n| self.eval_sub(pid, n))
+                } else {
+                    self.flow.els[e].nxt
+                }
+            }
+            // do break-target (C ntyp `BREAK`, flow.c:447): unlike `.` it has no
+            // `case` in eval_sub, so it reaches the default statement path. Inside a
+            // rendezvous that path offers it to `eval_sync`, which accepts only a
+            // synchronous receive (`'r'`) — a BREAK yields ZE with NO recursion and
+            // NO `Rand()` draw (run.c:301-303 + eval_sync). Outside a rendezvous it
+            // passes through to the raw successor in one step (`eval(BREAK)` is true).
+            // Grouping it with `.` (recursing during rvous) drew a spurious `Rand()`
+            // for a break-target candidate in a rendezvous scan, desyncing the
+            // scheduler's RNG position (pftp seeds 3/4/5).
+            ElNode::Break => {
+                if self.rvous {
+                    None
                 } else {
                     self.flow.els[e].nxt
                 }

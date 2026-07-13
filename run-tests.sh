@@ -184,11 +184,10 @@ step "7 multi-seed simulator differential gate (§6.E, opt-in: SIM_SEEDS)"
 # Beyond the seed-1 corpus_sim golden gate, run the LIVE oracle at extra seeds and
 # diff spin_sim::simulate. Default: seed 1 only (already covered by corpus_sim), so
 # this is a no-op unless SIM_SEEDS lists more (e.g. SIM_SEEDS=1,2,3,4,5,17,99).
-# Like the §6.B fuzzer this is a bug-DISCOVERY lane. Finding #006 (priorities.pml
-# priority-scheduling) is now FIXED; the lane still surfaces a SEPARATE pre-existing
-# divergence on the pftp models (App.F.pftp@seed3/4, p347.pftp.ses5@seed5 — a
-# rendezvous-path issue, NOT priority), so a mismatch stays a WARNING (does not fail
-# the suite) until that is fixed in crates/*/src; then flip WARN->bad to promote it.
+# Beyond discovery this is now a HARD GATE: finding #006 (priorities.pml priority
+# scheduling) and the pftp rendezvous divergence (App.F.pftp@seed3/4,
+# p347.pftp.ses5@seed5 — the break-target-in-rendezvous Rand desync, Phase 2) are
+# both FIXED, so the seed sweep is expected to be 100% and a mismatch FAILS the suite.
 if [ -z "${SIM_SEEDS:-}" ]; then
     printf '  [SKIP] set SIM_SEEDS=1,2,3,4,5,17,99 to differential-check extra sim seeds\n'
 else
@@ -199,7 +198,7 @@ else
     if [ -n "$m" ] && [ "${m%/*}" = "${m#*/}" ]; then
         pass "$res"
     else
-        printf '  [WARN] %s (open pftp sim divergence; see %s)\n' "${res:-no output}" "$LOG/multiseed.log"
+        bad "${res:-no output} (multi-seed sim divergence; see $LOG/multiseed.log)"
         grep -E "DIFF" "$LOG/multiseed.log" | head
     fi
 fi

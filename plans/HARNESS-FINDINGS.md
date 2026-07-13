@@ -509,25 +509,27 @@ findings 001-005 are fixed in `crates/*/src` by the owning process.
 - **REMAINING (separate, pre-existing):** `App.F.pftp.pml@seed3/4` and
   `p347.pftp.ses5.pml@seed5` still diverge — these models use NO `priority`, so this
   is a DIFFERENT sim-scheduling divergence (rendezvous/pftp path), not finding 006.
-  Documented as an open §6.E finding; the lane still WARNs.
-- **PINNED 2026-07-13 (Phase 2, still OPEN — deferred, needs C instrumentation).**
-  Reproduce with the PREPROCESSED model (the `sim` example does NOT run cpp, so a bare
-  `App.F.pftp.pml` has undefined #include'd proctypes — `cpp -P` first). At seed 3 the
-  port fires `timeout` 3× vs the oracle's 2× and the final queue contents differ; both
-  reach 12 procs / depth 200. Aligning the per-step `(pid,state)` sequences (oracle
-  `spin -p` vs port `SPIN_TRACE=1`): the port's sequence equals the oracle's MINUS the
-  rendezvous-receiver co-step trace lines (a tracing artifact — the port doesn't print
-  the receiver) UNTIL a genuine SCHEDULING split deep in the run (~exec line 160), where
-  the oracle switches to a receiver process and the port keeps running the sender, then
-  re-picks in a different order. The rendezvous RNG (`complete_rendez`: one
-  `Rand()%Priority_Sum`, sched.c:800) AND the post-rendezvous `pickproc` timing (main
-  loop `Y = pickproc(X_lst=receiver)`, sched.c:779) MATCH the port on inspection — so
-  this is a subtle ACCUMULATED RNG-position mismatch, not an obvious rule error. A
-  faithful fix needs instrumenting the C interpreter's `Rand()` call sequence (as was
-  decisive for the split-goto sim fix) to find the exact extra/missing/reordered
-  `Rand()`. **Sim-only: the generated VERIFIER is verdict-equivalent (Stage-J 78/78),
-  so model-checking is correct; only the random-sim trace diverges at these seeds.**
-  Not hacked (NO-HACKS).
+- **Phase 2 — FIXED 2026-07-13** (`crates/spin-sim/src/sim.rs`). ROOT CAUSE (found by
+  the codex/gpt-5.5 instrumentation methodology — an instrumented copy of the C sources
+  built OUTSIDE `Src/` logging every `Rand()` call, diffed against a matching port log):
+  the RNG value stream was **byte-identical** for all 2657 oracle calls — NOT an
+  extra/missing/reordered `Rand()`. The divergence was that `eval_sub` drew a **spurious
+  `Rand()` for a do-loop break-target** (`ElNode::Break`) when it appeared as a candidate
+  in a `complete_rendez` scan. C parses `break` as a `GOTO` (spin.y:625) but the break
+  *target* is a distinct `BREAK`-ntyp element (flow.c:447); C's `eval_sub` has a `case
+  '.'` that recurses during a rendezvous (run.c:233-235) but **no** `case BREAK`, so a
+  break-target falls to the default statement path, is offered to `eval_sync` (accepts
+  only a synchronous receive `'r'`), and returns `ZE` — **no recursion, no `Rand()`**
+  (run.c:301-303). The port wrongly grouped `Break` with `Nop` (`.`) and recursed for
+  both, drawing one extra `Rand()` per break-target rendez candidate and desyncing the
+  scheduler's RNG position deep in the pftp run. FIX: split `ElNode::Break` from
+  `ElNode::Nop` in `eval_sub` — `Break` during a rendezvous returns `None` (matching C),
+  outside one passes through to `nxt` unchanged. Also moved `self.rvous = true` to the
+  top of `complete_rendez` (before the start-point `Rand()`), matching C's `Rvous = 1`
+  at sched.c:797. **Verified: `SIM_SEEDS=1,2,3,4,5,17,99` → 546/546 (was 543/546), zero
+  regressions, corpus_sim seed-1 golden held.** The §6.E lane is now a **hard gate**
+  (run-tests.sh step 7 `bad` on mismatch). Faithful port of C's mechanism (NO-HACKS);
+  proven with the byte-identical Rand-stream diff, not corpus-fit.
 
 ## Source: §6.B generator-fuzzer CAMPAIGN (2026-07-13)
 

@@ -509,6 +509,24 @@ findings 001-005 are fixed in `crates/*/src` by the owning process.
   `p347.pftp.ses5.pml@seed5` still diverge — these models use NO `priority`, so this
   is a DIFFERENT sim-scheduling divergence (rendezvous/pftp path), not finding 006.
   Documented as an open §6.E finding; the lane still WARNs.
+- **PINNED 2026-07-13 (Phase 2, still OPEN — deferred, needs C instrumentation).**
+  Reproduce with the PREPROCESSED model (the `sim` example does NOT run cpp, so a bare
+  `App.F.pftp.pml` has undefined #include'd proctypes — `cpp -P` first). At seed 3 the
+  port fires `timeout` 3× vs the oracle's 2× and the final queue contents differ; both
+  reach 12 procs / depth 200. Aligning the per-step `(pid,state)` sequences (oracle
+  `spin -p` vs port `SPIN_TRACE=1`): the port's sequence equals the oracle's MINUS the
+  rendezvous-receiver co-step trace lines (a tracing artifact — the port doesn't print
+  the receiver) UNTIL a genuine SCHEDULING split deep in the run (~exec line 160), where
+  the oracle switches to a receiver process and the port keeps running the sender, then
+  re-picks in a different order. The rendezvous RNG (`complete_rendez`: one
+  `Rand()%Priority_Sum`, sched.c:800) AND the post-rendezvous `pickproc` timing (main
+  loop `Y = pickproc(X_lst=receiver)`, sched.c:779) MATCH the port on inspection — so
+  this is a subtle ACCUMULATED RNG-position mismatch, not an obvious rule error. A
+  faithful fix needs instrumenting the C interpreter's `Rand()` call sequence (as was
+  decisive for the split-goto sim fix) to find the exact extra/missing/reordered
+  `Rand()`. **Sim-only: the generated VERIFIER is verdict-equivalent (Stage-J 78/78),
+  so model-checking is correct; only the random-sim trace diverges at these seeds.**
+  Not hacked (NO-HACKS).
 
 ## Source: §6.B generator-fuzzer CAMPAIGN (2026-07-13)
 

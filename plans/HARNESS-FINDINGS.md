@@ -417,9 +417,9 @@ Opt_priority (which is only meaningful for `active` auto-start).
   unless knobs OFF; findings 001-004 already steered around).
 - **Status:** MOSTLY FIXED 2026-07-13. Classes #1 (atomic_remotevar_settr) and #4
   (goto_merge) FIXED via the nested-atomic flow port; #3 (unless_badhop) FIXED via
-  the `nrhops` bad-hop note. Classes #2 (panc_srcln_table — a functionally-correct
-  debug-table line#, documented gap) and #5 (priority active+run, behind the
-  `GENFUZZ_PRIORITY` knob, no standalone repro) remain OPEN.
+  the `nrhops` bad-hop note; #5 (priority active+run) RESOLVED by the finding-004
+  priority fix (re-verified byte-exact). Only #2 (panc_srcln_table — a
+  functionally-correct debug-table line#) remains OPEN, as a documented KNOWN GAP.
 - **Repro dir:** `tools/oracle/findings/005-additional-classes/` (`<class>.pml` +
   `<class>.diff`).
 
@@ -461,9 +461,14 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    `pan.*` artifacts MATCH; only the gen.txt parse-warning echo remains (the
    documented Rust-captures-no-parse-warnings gap, not this bug).
 
-5. **`priority` active+run ordering (knob `GENFUZZ_PRIORITY=1`).** Beyond #004,
-   when an **active** proctype is ALSO `run` explicitly, the `addproc` case order
-   / `/* was: */` values can differ (the runnable-list ordering interaction).
+5. **`priority` active+run ordering (knob `GENFUZZ_PRIORITY=1`).** RESOLVED
+   2026-07-13 by the finding-004 priority fix. Re-checked directly (an active proctype
+   with a header priority ALSO `run` explicitly, mixed with `active[2]` and a
+   non-active proctype, each with its own run weight): the genaddproc `/* was: */`
+   values and the Addproc case order all MATCH. Probe
+   `stagek_oracle.rs::nonactive_proctype_priority_matches_oracle` (`active_and_run`
+   case). The residual pan.c diffs still seen when the generator runs with priority
+   ON are the OTHER open classes (#2 src_ln / merge on generated models), not #5.
 
 ### Harness handling
 

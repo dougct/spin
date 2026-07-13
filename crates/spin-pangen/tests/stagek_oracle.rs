@@ -1051,6 +1051,14 @@ fn nonactive_proctype_priority_matches_oracle() {
                 "active_multi",
                 "active [2] proctype P() priority 2 { skip }\n",
             ),
+            // Finding 005 #5: an ACTIVE proctype (header priority) ALSO `run`
+            // explicitly, mixed with active[2] and a non-active proctype, each with
+            // its own run weight — the genaddproc `/* was: */` values and the Addproc
+            // case order must all match (the runnable-list ordering interaction).
+            (
+                "active_and_run",
+                "active proctype P() priority 4 { skip }\nactive [2] proctype Q() priority 2 { skip }\nproctype R() priority 5 { skip }\ninit {\n  run P() priority 3;\n  run Q();\n  run R() priority 1\n}\n",
+            ),
         ],
     );
 }

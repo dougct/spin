@@ -1208,3 +1208,54 @@ fn dstep_shared_join_epilogue_matches_oracle() {
         ],
     );
 }
+
+/// Bug D: the LOGV display name strips a leading `_`/digit run from the struct-field
+/// LEAF (`m._id` → display `m.id`), while the C reference keeps `m._id` (pangen1.c
+/// `do_var` LOGV). The Rust synthetic field symbol carries the full dotted path, so
+/// the strip must apply to the last dotted component, not position 0.
+#[test]
+fn logval_struct_field_strip_matches_oracle() {
+    assert_all(
+        "logval_field_strip",
+        &[
+            // struct with underscore-prefixed fields, logged via VAR_RANGES.
+            (
+                "underscore_fields",
+                "typedef Msg { byte _id; byte _body };\nactive proctype P() {\n  Msg m;\n  m._id = 1;\n  m._body = 2\n}\n",
+            ),
+            // nested struct: strip applies at each field leaf, prefix untouched.
+            (
+                "nested",
+                "typedef Inner { byte _x };\ntypedef Outer { Inner _in; byte _y };\nactive proctype P() {\n  Outer o;\n  o._in._x = 1;\n  o._y = 2\n}\n",
+            ),
+        ],
+    );
+}
+
+/// Bug E: an IF/DO option whose `huntstart` start is a constant-false condition
+/// (`'c'` with CONST 0) and has no `unless` escape is a "dead link" — C wraps its
+/// settr in `#if 0 / * dead link: */ … #endif` (pangen2.c:2040-2068), dead code kept
+/// for FSM-structure fidelity. The Rust walker omitted it.
+#[test]
+fn dead_link_option_matches_oracle() {
+    assert_all(
+        "dead_link",
+        &[
+            // if with a constant-false option (`:: (0) -> …`).
+            (
+                "if_false",
+                "active proctype P() {\n  byte x;\n  if\n  :: x == 1 -> x = 2\n  :: (0) -> x = 3\n  :: else -> x = 4\n  fi\n}\n",
+            ),
+            // do-loop with a constant-false option.
+            (
+                "do_false",
+                "active proctype P() {\n  byte x;\n  do\n  :: x < 3 -> x++\n  :: (0) -> x = 9\n  :: else -> break\n  od\n}\n",
+            ),
+            // the dead-link option as the FIRST option (head edge), not last.
+            (
+                "false_first",
+                "active proctype P() {\n  byte x;\n  if\n  :: (0) -> x = 1\n  :: else -> x = 2\n  fi\n}\n",
+            ),
+        ],
+    );
+}

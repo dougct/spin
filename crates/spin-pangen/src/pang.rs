@@ -1423,7 +1423,11 @@ fn do_var_logv(b: &mut Vec<u8>, syms: &SymbolTable, s: &Symbol, pre: &str, sep: 
         return;
     }
     if s.nel == 1 && !s.is_array {
-        let disp = strip_ptr(&s.name);
+        // Display name strips a leading `_`/digit run from the field LEAF only
+        // (C `do_var` LOGV, pangen1.c:900-916); the C reference keeps `sp->name`.
+        // The array branch below uses the unstripped name in both, matching C
+        // (pangen1.c:956-959 uses `sp->name`, not the stripped `ptr`).
+        let disp = strip_ptr_leaf(&s.name);
         writeln!(b, "\t\t{pre}{disp}{sep}{});", s.name).unwrap();
     } else {
         b.extend_from_slice(b"\t{\tint l_in; /* 2 */\n");
@@ -2115,6 +2119,19 @@ fn sputtype(tc: i32) -> &'static str {
 /// digits (`do_var`/`c_var`, pangen1.c).
 fn strip_ptr(name: &str) -> &str {
     name.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit())
+}
+
+/// The LOGV display-name strip applied to a struct-field access path. C's `do_var`
+/// strips `ptr = sp->name`, which in `walk_struct`'s per-field recursion is only the
+/// FIELD LEAF (`_id`), while the accumulated prefix (`UserToSwitch_msg.`, built from
+/// unstripped names) is untouched. The Rust synthetic field symbol carries the FULL
+/// dotted path, so strip only the last dotted component; a non-dotted (top-level)
+/// name is stripped whole, exactly as before.
+fn strip_ptr_leaf(name: &str) -> String {
+    match name.rfind('.') {
+        Some(i) => format!("{}{}", &name[..=i], strip_ptr(&name[i + 1..])),
+        None => strip_ptr(name).to_string(),
+    }
 }
 
 /// The `(proc, label)` pairs referenced by a remote `proc@label` anywhere in the

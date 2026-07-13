@@ -49,6 +49,11 @@ the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdpart
 - **Rust:** merge chain (`fsm.rs`/`pant.rs`) + expr rendering (`putstmnt`/`comment`).
 
 ### Bug D — `logval` field-name leading-`_` not stripped for struct fields
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pang.rs` — `strip_ptr_leaf`
+  strips the leading `_`/digit run from the field LEAF of the LOGV display path only;
+  the reference keeps `sp->name`). Byte-exact on 2 probes
+  (`stagek_oracle.rs::logval_struct_field_strip_matches_oracle`); the pots trio's
+  pan.c now MATCHes.
 - **Models:** `ltl.invariant.pots2.prm`, `ltl.invariant.pots-connect.prm`,
   `ltl.invariant.pots-error.prm`, artifact **pan.c**.
 - **Symptom:** oracle logs `logval("PhoneHandler:UserToSwitch_msg.id", …)`; Rust
@@ -59,6 +64,12 @@ the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdpart
 - **Rust:** `pang.rs` `walk_struct_logv` / `do_var_logv` field-name emission.
 
 ### Bug E — `#if 0 /* dead link: */ #endif` blocks not emitted
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pant.rs` `put_branch` —
+  wraps an option settr in `#if 0 / * dead link: */ … #endif` when the option's
+  `huntstart` start is a constant-false `'c'` guard with no `unless` escape,
+  pangen2.c:2040-2068). Byte-exact on 3 probes
+  (`stagek_oracle.rs::dead_link_option_matches_oracle`); the pots trio's pan.t now
+  MATCHes (with Bug D, all three flip MISMATCH → MATCH).
 - **Models:** the same `ltl.invariant.pots*` trio, artifact **pan.t**.
 - **Symptom:** oracle emits `#if 0\n\t/* dead link: */\n#endif` placeholder blocks
   for dead transitions in the transition table; Rust omits them.

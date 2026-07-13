@@ -676,6 +676,20 @@ impl Walk<'_> {
             self.srcmap.putskip(self.g.el(f).seqno);
             let gel = crate::fsm::huntstart(self.g, f);
             let a = self.g.el(gel).seqno;
+            // Dead link (pangen2.c:2040-2050): an option whose `huntstart` start is a
+            // constant-false condition (`'c'` with CONST 0) and has no `unless` escape
+            // is an always-dead edge. C wraps its settr in `#if 0 / * dead link: */
+            // … #endif` (dead code kept for FSM-structure fidelity). The `verbose&32`
+            // "condition is always false" warning is stdout-only under `-v`, so `spin
+            // -a` (no verbose) emits nothing extra to gen.txt.
+            let deadlink = self.g.el(gel).esc.is_empty()
+                && matches!(
+                    &self.g.el(gel).node,
+                    ElNode::Stmt(Stmt::Expr(x)) if matches!(**x, Expr::Const(0))
+                );
+            if deadlink {
+                b.tt.extend_from_slice(b"#if 0\n\t/* dead link: */\n");
+            }
             // Option edge I_GLOB: 1 when this option's `huntstart` start is a CHECK2
             // (remotely-referenced) state, or the branch is inside a marked atomic.
             let oglob = (ctx.mark() || self.check2.contains(&gel)) as i32;
@@ -689,6 +703,9 @@ impl Walk<'_> {
             comment_node(&mut b.tt, &e.node, ctx.syms(), ctx.context(), true); // same "IF"/"DO" comment
             b.tt.extend_from_slice(format!("\", {oglob}, {tt0}, {tt1});\n").as_bytes());
             self.blurb(&mut b.tt, eid); // pangen2.c:2066
+            if deadlink {
+                b.tt.extend_from_slice(b"#endif\n");
+            }
         }
 
         for &os in options {

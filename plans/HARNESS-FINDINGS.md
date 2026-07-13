@@ -608,6 +608,40 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
   byte-exact) as an option of an `if` INSIDE an `atomic`. The enclosing `for`/`do` is
   incidental. 1 of 135 fuzzer models.
 
+## Source: Phase-3 adversarial review (2026-07-13, opus + codex/gpt-5.5)
+
+Both reviewers independently confirmed the Phase-1/Phase-3 fixes (005 #2 `opt_marker`,
+011, 012-label, harness) are FAITHFUL and could not break the main `opt_marker` fix.
+Two additional findings surfaced (both PRE-EXISTING, not regressions):
+
+### 012b — remote-VARIABLE referrer VAR_RANGES block (completion of 012)
+
+- **Status:** FIXED 2026-07-13 (commit c330d9e). `body_refs_remote` (renamed) now also
+  matches `Expr::RemoteVar`: a proctype/init whose only k-bumper is a remote-VARIABLE
+  ref (`proc:var`) gets the empty `#ifdef VAR_RANGES` block, just like a remote label.
+  C: `rem_var` (main.c:1444) interns the referenced var name in the referrer's scope.
+  Verdict-equivalent (empty debug block). Probe cases `var`/`var_array`.
+
+### 015 — `goto <label-on-a-for-loop>` targeted the for-init (VERDICT-FLIPPING)
+
+- **Status:** FIXED 2026-07-13. **HIGH severity** — a missed-bug (false-negative) class,
+  caught by the opus reviewer. `L: for (v : lo..hi) { … goto L }` resolved `goto L` to
+  the for's `v = lo` INIT in the port, so the loop re-initialised every iteration and
+  never terminated; the oracle resolves it to the do-loop HEAD (guard), so the loop can
+  terminate. Concrete impact: `L: for(i:0..3){ i=7; goto L } assert(false)` — oracle
+  reports the assertion (errors:1), the port explored an infinite loop and reported
+  errors:0 (the bug was MISSED).
+- **Root cause:** C's `for_index` `add_seq`s the `v=lo` init into the CURRENT sequence as
+  a side effect, so the `for` STATEMENT is the DO node and a label/goto on the for targets
+  the loop head. The port's `build_for_range` returned the init element as the for's entry,
+  so `Stmt::Label` attached the label to the init. FIX (`crates/spin-flow/src/build.rs`):
+  return the do-loop head (`build_branch`'s guard) instead of the init; the init is still
+  appended first so fall-through runs it once.
+- **Verified:** byte-exact on all 7 artifacts + verdict-equivalent (compile+run: errors:1
+  both sides) + sim matches (both hit the assertion); corpus 78/78 (gen+sim); probe
+  `goto_for_label_matches_oracle` (inside/after/no_goto). This is a genuine correctness
+  fix to the compiled verifier, not just bytes.
+
 ## Source: Phase-1 adversarial review (2026-07-13)
 
 The Phase-1 review confirmed γ/α/β faithful and unbreakable (~35 synthetic models,

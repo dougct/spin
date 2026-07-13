@@ -1121,9 +1121,12 @@ impl Builder {
         let at_head = |k: Stmt| Step::new_at(head, head_file.clone(), StepKind::Stmt(k));
         let at_close = |k: Stmt| Step::new_at(end_line, end_file.clone(), StepKind::Stmt(k));
 
-        // var = lo (head line)
+        // var = lo (head line). C's `for_index` `add_seq`s this init into the CURRENT
+        // sequence as a side effect (flow.c), so it is a plain preceding element that
+        // fall-through runs once; the `for` STATEMENT itself is the DO node. We therefore
+        // append the init here but do NOT make it the returned entry (see the return).
         let init = Stmt::Assign(var.clone(), Box::new(lo.clone()));
-        let entry = self.build_stmt(&init, seq).unwrap();
+        self.build_stmt(&init, seq);
 
         // option 1: guard `var <= hi` (head), BODY (own lines), `var++` (head)
         let guard = Stmt::Expr(Box::new(Expr::Bin(
@@ -1151,14 +1154,19 @@ impl Builder {
         // (`self.next_line`, the statement after the `for`), so leave it unpinned.
         self.cur_line = end_line;
         self.cur_file = end_file.clone();
+        // Return the DO-loop head (guard), NOT the init: C's `for` statement is the DO
+        // node (the init was `add_seq`'d separately), so a label/goto on the `for`
+        // targets the loop head. Returning the init would make `L: for(v:lo..hi){…goto L}`
+        // re-run `v = lo` on every `goto L` and never terminate — a verdict-flipping
+        // missed bug (review Finding 2). Fall-through is unaffected: the init is already
+        // appended before this do-branch, so it still runs once on entry.
         self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
             end_line,
             end_file,
             seq,
-        );
-        entry
+        )
     }
 
     // Only reached for a NON-struct index var (a for-in with a STRUCT index is lowered to a

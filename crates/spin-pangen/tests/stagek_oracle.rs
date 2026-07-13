@@ -1607,3 +1607,32 @@ fn for_nested_srcln_matches_oracle() {
         ],
     );
 }
+
+/// A label/goto on a `for` loop must target the DO-loop HEAD (guard), not the `var=lo`
+/// init (review Finding 2 — a verdict-flipping missed bug). C's `for` statement is the DO
+/// node (the init is `add_seq`'d separately, flow.c), so `goto L` re-enters at the guard
+/// and the loop can terminate; targeting the init would re-run `var=lo` forever. The port
+/// had returned the init as the for's entry.
+#[test]
+fn goto_for_label_matches_oracle() {
+    assert_all(
+        "goto_for",
+        &[
+            // goto L from INSIDE the loop (the missed-bug case): must terminate.
+            (
+                "inside",
+                "active proctype P() {\n\tbyte i;\nL:\tfor (i : 0 .. 3) {\n\t\ti = 7;\n\t\tgoto L\n\t}\n\tassert(false)\n}\n",
+            ),
+            // goto L from AFTER the loop.
+            (
+                "after",
+                "active proctype P() {\n\tbyte i;\nL:\tfor (i : 0 .. 3) {\n\t\ti = i + 1\n\t}\n\tif :: goto L :: else -> skip fi\n}\n",
+            ),
+            // a labeled for with NO goto — the label still attaches to the loop head.
+            (
+                "no_goto",
+                "active proctype P() {\n\tbyte i;\nL:\tfor (i : 0 .. 3) {\n\t\ti = i + 1\n\t}\n\tskip\n}\n",
+            ),
+        ],
+    );
+}

@@ -80,6 +80,9 @@ pub fn parse_program_with_origin_seeded(
     proctypes: &[String],
 ) -> Result<Program, String> {
     let mut p = Parser::with_origin(src, line, file);
+    for name in prescan_inline_names(src) {
+        p.declare(&name, NameKind::Inline);
+    }
     for m in mtypes {
         p.declare(m, NameKind::Mtype);
     }

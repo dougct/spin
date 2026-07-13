@@ -1160,6 +1160,60 @@ fn forward_inline_ref_matches_oracle() {
     );
 }
 
+/// Finding 013 (c1, file dimension): a cpp marker INSIDE an inline body that changes
+/// FILE (an `#include` within an inline) is stripped by C's `prep_inline` (spinlex.c:
+/// 1274) along with the line markers, so the whole re-lexed body keeps the inline's
+/// opening file — the included statements are attributed to the inline's file, not the
+/// fragment's. The port compacts the LINE and must likewise pin the FILE to the body's
+/// opening file (`cur_file`). Multi-file, so it can't use `assert_all`; it writes both
+/// files to a temp dir and compares all artifacts directly.
+#[test]
+fn inline_include_file_matches_oracle() {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek inline_include_file: SKIPPED (no oracle)");
+        return;
+    }
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("spinrs-incfile-{}-{seq}", std::process::id()));
+    let odir = tmp.join("oracle");
+    std::fs::create_dir_all(&odir).unwrap();
+    // A fragment #include'd INSIDE the inline body — its statements must land in
+    // main.pml (the inline's file), not frag.pml.
+    std::fs::write(tmp.join("frag.pml"), "\ty = 1;\n\ty = 2\n").unwrap();
+    let main = "inline foo() {\n#include \"frag.pml\"\n\tx = 1\n}\nactive proctype P() { byte x; byte y; foo() }\n";
+    let model = tmp.join("main.pml");
+    std::fs::write(&model, main).unwrap();
+    let abs = std::fs::canonicalize(&model).unwrap();
+
+    Command::new(&oracle)
+        .current_dir(&odir)
+        .arg("-a")
+        .arg(&abs)
+        .output()
+        .unwrap();
+    let oracle_arts = ARTIFACTS.map(|n| std::fs::read(odir.join(n)).unwrap_or_default());
+
+    let pre = spin_lexer::preprocess(&abs, &[]).unwrap();
+    let prog = spin_parser::parse_program(&pre).unwrap();
+    let pan = spin_pangen::generate(&prog, &abs.to_string_lossy()).unwrap();
+    let rust_arts = [
+        pan.pan_c, pan.pan_h, pan.pan_t, pan.pan_m, pan.pan_b, pan.pan_p,
+    ];
+    let diffs: Vec<&str> = ARTIFACTS
+        .iter()
+        .zip(oracle_arts.iter().zip(rust_arts.iter()))
+        .filter(|(_, (o, r))| o != r)
+        .map(|(n, _)| *n)
+        .collect();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(
+        diffs.is_empty(),
+        "inline_include_file: spin-rs differs from oracle on {diffs:?}"
+    );
+}
+
 /// Finding 013 (c2): a `d_step` whose guard is an `else` makes C's `putcode`
 /// `case ELSE` (dstep.c:262-270) emit `#ifndef ELSE_IN_GUARD / #define ELSE_IN_GUARD /
 /// #endif` to the pan.h header. The port omitted it (no d_step-else in the 78-model

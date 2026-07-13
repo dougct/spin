@@ -96,10 +96,18 @@ pub struct Lexer {
     inline_depth: u32,
     /// Set when the `inline` keyword has been seen; the next `{` opens the body.
     pending_inline: bool,
-    /// The accumulated distance `self.line` has been resynced across `#`-markers
-    /// since the current inline body opened (reset to 0 at each body's `{`). Applied
-    /// by [`Self::cur_line`] to compact a body's token lines, matching C's strip.
-    marker_jump: u32,
+    /// The accumulated SIGNED distance `self.line` has been resynced across `#`-markers
+    /// since the current inline body opened (reset to 0 at each body's `{`). Positive
+    /// for a forward jump (`#if`-elided region), negative for a backward one (entering
+    /// an `#include`d fragment that restarts at line 1). Applied by [`Self::cur_line`]
+    /// to compact a body's token lines, matching C's marker strip.
+    marker_jump: i64,
+    /// The source file at the current inline body's opening `{` (its `#line …
+    /// "Fname"`, spinlex.c:1239). C strips every marker inside the body, so a
+    /// file-changing marker there (e.g. an `#include` inside an inline) is NOT seen
+    /// at re-lex — the whole body keeps the inline's file. A token inside a body
+    /// carries this, not the resynced `self.file` (see [`Self::cur_file`]).
+    inline_file: Option<String>,
 }
 
 impl Lexer {
@@ -119,6 +127,7 @@ impl Lexer {
             inline_depth: 0,
             pending_inline: false,
             marker_jump: 0,
+            inline_file: None,
         }
     }
 
@@ -190,6 +199,10 @@ impl Lexer {
     /// (notably the `pp_mode` `#` path, which previously skipped the update). `nl`
     /// (a preceding-newline was seen) is threaded through unchanged.
     fn emit(&mut self, tok: Tok, line: u32, nl: bool) -> (Token, bool) {
+        // The token's source location uses the PRE-mutation depth: the opening `{` is
+        // still at the true call-site file/line; the first body token (after the match
+        // sets depth) uses the compacted body location.
+        let file = self.cur_file();
         // Track inline-body brace depth so `#`-line markers inside a body are stripped
         // (not resynced), matching C's `prep_inline` (spinlex.c:1274). `inline` defs
         // are top-level, so an `inline` keyword never appears inside another body.
@@ -199,8 +212,10 @@ impl Lexer {
                 if self.pending_inline && self.inline_depth == 0 {
                     self.inline_depth = 1;
                     self.pending_inline = false;
-                    // Body opens at the true `{` line (dln); compaction starts fresh.
+                    // Body opens at the true `{` line (dln) and file; compaction and the
+                    // fixed body file start fresh.
                     self.marker_jump = 0;
+                    self.inline_file = self.file.clone();
                 } else if self.inline_depth > 0 {
                     self.inline_depth += 1;
                 }
@@ -211,14 +226,7 @@ impl Lexer {
             _ => {}
         }
         self.last_tok = tok.clone();
-        (
-            Token {
-                tok,
-                line,
-                file: self.file.clone(),
-            },
-            nl,
-        )
+        (Token { tok, line, file }, nl)
     }
 
     /// Like [`Self::next_tok`] but also reports whether at least one newline was
@@ -704,7 +712,7 @@ impl Lexer {
             }
         }
         if self.inline_depth > 0 {
-            self.marker_jump += self.line.saturating_sub(before);
+            self.marker_jump += self.line as i64 - before as i64;
         }
         nl
     }
@@ -714,10 +722,34 @@ impl Lexer {
     /// total distance `self.line` has been resynced across `#`-markers within the
     /// current body, which C's re-lexed (marker-stripped) body never sees.
     fn cur_line(&self) -> u32 {
+        if self.inline_depth == 0 {
+            return self.line;
+        }
+        // A body token's line is the inline's opening line (`dln`) plus the content
+        // newlines seen since — marker lines are stripped, exactly as C's re-lexed
+        // body — so it is ALWAYS >= dln >= 1 and never underflows for well-formed cpp
+        // output (C's re-lex `lineno` is likewise never clamped). `marker_jump` is
+        // signed only because entering an `#include`d fragment resyncs backward (to
+        // the fragment's line 1), a negative jump. The assert surfaces a genuine
+        // miscount in tests instead of silently masking it.
+        let compacted = self.line as i64 - self.marker_jump;
+        debug_assert!(
+            compacted >= 1,
+            "inline-body line underflow (line={}, marker_jump={})",
+            self.line,
+            self.marker_jump
+        );
+        compacted as u32
+    }
+
+    /// The source file a token STARTING now should carry. Inside an inline body it is
+    /// the body's opening file (C strips file-changing markers from the captured
+    /// body); outside, the resynced `self.file`.
+    fn cur_file(&self) -> Option<String> {
         if self.inline_depth > 0 {
-            self.line.saturating_sub(self.marker_jump)
+            self.inline_file.clone()
         } else {
-            self.line
+            self.file.clone()
         }
     }
 

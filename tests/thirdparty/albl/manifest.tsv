@@ -19,7 +19,7 @@ deadlock.giop.prm		MATCH
 deadlock.marriers.prm		MATCH
 deadlock.optical.prm	-DN=2	MATCH
 deadlock.philosophers.prm	-DN=2	MATCH
-deadlock.plc.prm		MISMATCH
+deadlock.plc.prm		MATCH
 deadlock.pots.prm		ORACLE-REJECT
 deadlock.snoopy.prm	-DN=2 -DM=3	MATCH
 deadlock.X.21.prm		MATCH

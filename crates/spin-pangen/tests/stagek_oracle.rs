@@ -1531,3 +1531,32 @@ fn dstep_nested_block_matches_oracle() {
         ],
     );
 }
+
+/// A remote-label reference (`proc@label`) interns a context symbol (`_p`) in the
+/// REFERRING proctype (C's `rem_lab`, main.c:1420), which bumps `dolocal`'s `k` so the
+/// referrer gets the (empty) `#ifdef VAR_RANGES` block in its proc-init even with no
+/// typed local. Found by the Phase-1 review: the port omitted the block for a referrer
+/// whose body has no other `k`-bumper (do-loop / printf / user-label / typed local).
+#[test]
+fn remote_ref_referrer_var_ranges_matches_oracle() {
+    assert_all(
+        "remote_var_ranges",
+        &[
+            // referrer proctype with NO other k-bumper: needs the empty VAR_RANGES block.
+            (
+                "bare",
+                "active proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() {\n\t(P@RL);\n\tskip\n}\n",
+            ),
+            // referrer WITH a typed local: block already present — must not double-emit.
+            (
+                "typed",
+                "active proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() {\n\tbyte y;\n\t(P@RL);\n\ty = 1\n}\n",
+            ),
+            // control: NO remote ref — the referrer must NOT get the block.
+            (
+                "noref",
+                "active proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() { skip }\n",
+            ),
+        ],
+    );
+}

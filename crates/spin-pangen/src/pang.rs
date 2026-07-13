@@ -280,7 +280,8 @@ fn put_pinit(
     // typed local still gets the (empty) VAR_RANGES block (pangen1.c:576 `k++`).
     let k = context_sym_count(syms, name) > 0
         || seq_bumps_k(g, p.body)
-        || interns_forward_run(prog, name);
+        || interns_forward_run(prog, name)
+        || body_refs_remote_label(prog, name);
     if k {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
         dolocal_logv(b, syms, name, tn);
@@ -1609,6 +1610,38 @@ fn interns_forward_run(prog: &Program, ctx: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether proctype `ctx`'s body references a remote label (`proc@label`). C's
+/// `rem_lab` (main.c:1420), fired when the reference PARSES in the referring proctype,
+/// does `lookup("_p")` — interning `_p` with the referrer's context (`sym.c` `lookup`
+/// sets `context`), a type-0 symbol that bumps `dolocal`'s `k` (so the proc gets the
+/// empty `#ifdef VAR_RANGES` block) but emits nothing in `dolocal_logv`. Same context
+/// symbol that §3.8's `c_splurge` counts for the `local vars proc N` header; here it
+/// gates the VAR_RANGES block. The lowered program carries the ref as
+/// `Expr::RemoteLabelNum` (a bare `RemoteLabel` for a not-yet-decomposed shape).
+fn body_refs_remote_label(prog: &Program, ctx: &str) -> bool {
+    let body = prog.0.iter().find_map(|u| match u {
+        Unit::Proc(p) if p.name == ctx => Some(&p.body),
+        Unit::Init(_) if ctx == ":init:" => match u {
+            Unit::Init(i) => Some(&i.body),
+            _ => None,
+        },
+        Unit::Never(n) if n.name == ctx => Some(&n.body),
+        Unit::Trace(t) if ctx == ":trace:" || ctx == ":notrace:" => Some(&t.body),
+        _ => None,
+    });
+    let Some(body) = body else { return false };
+    let mut found = false;
+    crate::walk::seq_visit(body, &mut |e| {
+        if matches!(
+            e,
+            spin_ast::Expr::RemoteLabelNum { .. } | spin_ast::Expr::RemoteLabel { .. }
+        ) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Collect `run Q(...)` target names in source order from a sequence (recursing

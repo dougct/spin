@@ -12,9 +12,40 @@ use spin_lexer::{CBody, Tok};
 
 use crate::{NameKind, Parser};
 
+/// Pre-scan the token stream for every `inline <NAME>` definition name. C stores
+/// inline BODIES as raw text and re-lexes them only at CALL sites, by which time
+/// every inline is defined — so an inline may forward-reference another (the futexes
+/// condvars: `cv_wait` calls `mutex_unlock`, defined in a LATER `#include`). The port
+/// parses bodies eagerly, so a call to a not-yet-declared inline mis-parses (`NAME(`
+/// -> "expected '}', found '('"). Pre-declaring all inline names first mirrors C's
+/// call-time visibility. A NAME immediately after the `inline` keyword is a
+/// definition; a `NAME(` inside a body has no preceding `inline`, so it is not caught
+/// here (finding 014).
+fn prescan_inline_names(src: &str) -> Vec<String> {
+    let Ok(toks) = spin_lexer::lex(src) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut after_inline = false;
+    for t in toks {
+        if after_inline {
+            if let Tok::Name(n) = &t.tok {
+                names.push(n.clone());
+            }
+            after_inline = false;
+        } else if t.tok == Tok::Inline {
+            after_inline = true;
+        }
+    }
+    names
+}
+
 /// Parse a whole program (a sequence of units).
 pub fn parse_program(src: &str) -> Result<Program, String> {
     let mut p = Parser::new(src);
+    for name in prescan_inline_names(src) {
+        p.declare(&name, NameKind::Inline);
+    }
     let mut prog = p.program()?;
     p.finish()?;
     // Expand `inline` calls (textual macro substitution in C) before any other

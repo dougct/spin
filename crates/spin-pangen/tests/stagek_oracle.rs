@@ -1130,6 +1130,36 @@ fn dstep_default_token_matches_oracle() {
     );
 }
 
+/// Finding 014: an inline may FORWARD-reference another inline defined later (C
+/// stores bodies as raw text and re-lexes at call sites, by which time all inlines
+/// exist — the futexes condvars call `mutex_unlock`/`mutex_lock` from a later
+/// `#include`). The port parses bodies eagerly, so it now pre-declares every inline
+/// name before parsing (`prescan_inline_names`); without it a forward call mis-parsed
+/// (`NAME(` -> "expected '}', found '('") and the model RUST-BAILed.
+#[test]
+fn forward_inline_ref_matches_oracle() {
+    assert_all(
+        "forward_inline_ref",
+        &[
+            // caller() references callee() defined AFTER it.
+            (
+                "fwd",
+                "inline caller() { callee() }\ninline callee() { skip }\nactive proctype P() { caller() }\n",
+            ),
+            // a chain of forward refs (a->b->c, all defined out of order).
+            (
+                "chain",
+                "inline a() { b() }\ninline c() { skip }\ninline b() { c() }\nactive proctype P() { a() }\n",
+            ),
+            // forward ref with arguments (substitution still applies).
+            (
+                "args",
+                "inline setit(v) { x = v }\ninline useit() { setit(7) }\nactive proctype P() { byte x; useit() }\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 013 (c2): a `d_step` whose guard is an `else` makes C's `putcode`
 /// `case ELSE` (dstep.c:262-270) emit `#ifndef ELSE_IN_GUARD / #define ELSE_IN_GUARD /
 /// #endif` to the pan.h header. The port omitted it (no d_step-else in the 78-model

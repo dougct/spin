@@ -145,6 +145,7 @@ impl<'a> Dstep<'a> {
     /// first element), the `reached[]`/`TstOnly`/`sv_save()` preamble, the recursive
     /// body via [`Self::put_code`], then the exit-label + `Mopup`. Returns `LastGoto`
     /// (the caller emits `_m = …; goto P999` only when it is false).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn putcode(
         &mut self,
         tm: &mut Vec<u8>,
@@ -153,13 +154,42 @@ impl<'a> Dstep<'a> {
         body: SeqId,
         nxt: Option<ElId>,
         seqno: i32,
+        // C's `justguards` (dstep.c:205): a `NON_ATOMIC` first statement recurses into
+        // its block with `justguards = 1`, emitting only the inner first-stmt's guard +
+        // reached preamble (returning before `sv_save()`); the outer call then emits its
+        // OWN reached block (so a `d_step { {…} }` gets two reached blocks) and body.
+        just_guards: bool,
     ) -> bool {
         let frst = self.g.seq(body).frst.expect("d_step body is non-empty");
         let extent = self.g.seq(body).extent;
+        // `s->frst->n->ntyp == NON_ATOMIC` (dstep.c:216/285): a nested `{…}` block (or a
+        // converted nested atomic/d_step) as the FIRST statement.
+        let first_is_non_atomic = matches!(
+            &self.g.el(frst).node,
+            ElNode::Seq {
+                kind: spin_flow::SeqKind::Block,
+                ..
+            }
+        );
 
         // Guard prefix — the first element decides how the d_step can block
         // (dstep.c:213-276). The corpus d_step (life) starts with a `'c'` guard.
         match &self.g.el(frst).node {
+            // case NON_ATOMIC (dstep.c:216-219): recurse into the block's inner sequence
+            // with `justguards = 1` (emits the inner first-stmt's guard + reached + the
+            // `if (TstOnly) return 1` for a non-block inner), then — if THIS call is a
+            // `justguards` recursion itself — return; otherwise fall through so the outer
+            // level emits its own reached block.
+            ElNode::Seq {
+                kind: spin_flow::SeqKind::Block,
+                body: inner,
+            } => {
+                let inner = *inner;
+                self.putcode(tm, ctx, srcmap, inner, None, seqno, true);
+                if just_guards {
+                    return self.last_goto;
+                }
+            }
             ElNode::Stmt(spin_ast::Stmt::Expr(e)) => {
                 // case 'c': `if (!(boq == -1 && <cond>)) continue;` — the `boq == -1 && `
                 // is omitted inside a claim (dstep.c:257).
@@ -226,7 +256,9 @@ impl<'a> Dstep<'a> {
             _ => {}
         }
 
-        // reached[]/TstOnly preamble (dstep.c:280-289).
+        // reached[] preamble (dstep.c:280-282) — emitted after the guard switch for
+        // every kind (a NON_ATOMIC first statement gets this as its SECOND reached block,
+        // the first coming from the `justguards` recursion above).
         let pid = ctx.pid();
         tm.extend_from_slice(
             format!(
@@ -234,7 +266,17 @@ impl<'a> Dstep<'a> {
             )
             .as_bytes(),
         );
-        tm.extend_from_slice(b"\n\t\tif (TstOnly) return 1;\n");
+        // `if (TstOnly) return 1;` — SKIPPED for a NON_ATOMIC first statement
+        // (dstep.c:285: `if (s->frst->n->ntyp != NON_ATOMIC)`), since the recursion
+        // already emitted it for the inner statement.
+        if !first_is_non_atomic {
+            tm.extend_from_slice(b"\n\t\tif (TstOnly) return 1;\n");
+        }
+        // `if (justguards) return 0;` (dstep.c:288): a guards-only recursion stops here,
+        // before `sv_save()` + the body.
+        if just_guards {
+            return self.last_goto;
+        }
         tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
 
         // The recursive body.

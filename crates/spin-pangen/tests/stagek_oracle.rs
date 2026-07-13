@@ -1500,3 +1500,34 @@ fn copy_poll_backup_case_matches_oracle() {
         ],
     );
 }
+
+/// `d_step` whose FIRST statement is a nested `{…}` block (C's `NON_ATOMIC`,
+/// dstep.c:216-219/285). C recurses `putcode(inner, justguards=1)` — emitting the inner
+/// first-stmt's `IfNotBlocked`/guard + reached preamble + `if (TstOnly) return 1` — then
+/// falls through to emit the OUTER reached block (so a `d_step { {…} }` gets TWO reached
+/// blocks) and SKIPS its own `if (TstOnly)` (the first statement is NON_ATOMIC). Found by
+/// the Phase-1 adversarial review: the port emitted neither the inner guard nor the second
+/// reached block.
+#[test]
+fn dstep_nested_block_matches_oracle() {
+    assert_all(
+        "dstep_block",
+        &[
+            // block as the sole d_step statement (the review's minimal repro).
+            (
+                "single",
+                "active proctype P() {\n\tbyte x;\n\td_step { { x = 1 } }\n}\n",
+            ),
+            // doubly-nested block (the inner NON_ATOMIC recurses again, justguards).
+            (
+                "double",
+                "active proctype P() {\n\tbyte x;\n\td_step { { { x = 1 } } }\n}\n",
+            ),
+            // block with two inner statements (the reached preamble uses the block start).
+            (
+                "multi",
+                "active proctype P() {\n\tbyte x;\n\td_step { { x = 1; x = 2 } }\n}\n",
+            ),
+        ],
+    );
+}

@@ -121,8 +121,14 @@ impl MergeFacts {
 
             if merger {
                 fsm_merger(&fsm, g, syms, ctx, all_global, meta, u_sync, &mut per_el);
-                // ana_src: the start state is always reachable (merge_in = 1).
-                if let Some(start) = hunt_start(g, p.body) {
+                // ana_src (pangen5.c:737): the start state is always reachable
+                // (merge_in = 1), OVERRIDING FSM_MERGER's `f->in` count. C resolves
+                // the body's first element with `huntele` (which FOLLOWS gotos), so a
+                // body that opens with `goto S` sets the merge_in of S's real step —
+                // not the goto's. `huntstart` (used elsewhere) does not follow gotos,
+                // which left the resolved step's over-counted `f->in` in place (Bug A).
+                if let Some(f) = g.seq(p.body).frst {
+                    let start = huntele(g, f, g.el(f).status, -1);
                     per_el.get_mut(&start).unwrap().merge_in = 1;
                 }
             }
@@ -134,11 +140,6 @@ impl MergeFacts {
     pub(crate) fn get(&self, eid: ElId) -> &ElFacts {
         &self.per_el[&eid]
     }
-}
-
-/// The first real element of a proctype body (`huntstart` on its first element).
-fn hunt_start(g: &FlowGraph, body: SeqId) -> Option<ElId> {
-    g.seq(body).frst.map(|f| huntstart(g, f))
 }
 
 /// `huntstart` (pangen1.c:1207): skip leading `.` joins (`Nop` with a successor) and

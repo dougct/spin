@@ -1287,3 +1287,29 @@ fn poll_struct_arg_expand_matches_oracle() {
         ],
     );
 }
+
+/// Bug A: after FSM_MERGER, C forces the START state's `merge_in = 1` (pangen5.c:737),
+/// resolving the body's first element with `huntele` (which FOLLOWS gotos). A proctype
+/// that opens with `goto S` therefore sets the merge_in of S's real step, overriding
+/// its over-counted `f->in`. The Rust override used `huntstart` (does not follow
+/// gotos), so the resolved step kept its high incoming count (visible in the pan.m
+/// `//STATE … (m_start:m:nrbups - merge_in)` comment).
+#[test]
+fn start_state_merge_in_matches_oracle() {
+    assert_all(
+        "start_merge_in",
+        &[
+            // body opens with `goto S2`; S2 (a receive) has multiple incoming gotos —
+            // its merge_in must be forced to 1 (barlett shape).
+            (
+                "goto_start_recv",
+                "chan cin = [1] of { byte, bit };\nactive proctype B() {\n  byte mr;\n  bit ar;\n  goto S2;\nS1:\n  mr = 1;\n  goto S2;\nS2:\n  cin?mr,ar;\n  if\n  :: (ar == 1) -> goto S1\n  :: (ar == 0) -> goto S3\n  :: goto S5\n  fi;\nS3:\n  mr = 2;\n  goto S2;\nS5:\n  skip\n}\n",
+            ),
+            // body opens with `goto L` to a plain multiply-entered assignment state.
+            (
+                "goto_start_asgn",
+                "active proctype P() {\n  byte x;\n  goto L;\nA:\n  x = 1;\n  goto L;\nL:\n  x = x + 1;\n  if\n  :: goto A\n  :: goto B\n  fi;\nB:\n  x = 2;\n  goto L\n}\n",
+            ),
+        ],
+    );
+}

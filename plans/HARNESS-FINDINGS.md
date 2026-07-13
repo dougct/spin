@@ -17,6 +17,12 @@ Reproduce any one with `tools/oracle/thirdparty_diff.sh <model> [-DN=.. -DM=..]`
 the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen`.
 
 ### Bug A — `merge_in` (FSM incoming-edge count) wrong on a receive
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/fsm.rs` — the post-merger
+  start-state override now resolves the body's first element with `huntele` (follows
+  gotos), matching pangen5.c:737, so a body that opens with `goto S` forces S's real
+  step's `merge_in = 1` instead of the goto's). Byte-exact on 2 probes
+  (`stagek_oracle.rs::start_state_merge_in_matches_oracle`); `assertion.barlett.prm`
+  now MATCHes.
 - **Model:** `assertion.barlett.prm` (`-DN=2`), artifact **pan.m**.
 - **Symptom:** the STATE comment `(merge_start:merge:nrbups - merge_in)` for
   `in?mr,ar` reads `(0:0:2 - 1)` in the oracle but `(0:0:2 - 5)` in Rust.

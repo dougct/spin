@@ -11,11 +11,12 @@
 //! Scope: `build_fsm`/`ana_seq` is recursive and `DONE`-tracked (like C's
 //! `ana_seq`), so branch option bodies and `do` loop-backs are covered — a branch
 //! state fans out one edge per live option, a leaf takes a single `huntele` edge.
-//! `unless` escapes are modelled but unexercised (gated out of the walker); `has_lab`
-//! / `CHECK2` (labels, remote refs) are not yet tracked — no in-scope model uses
-//! them.
+//! `unless` escapes are modelled but unexercised (gated out of the walker). Labels
+//! (`has_lab`) make a step merge-ineligible (built into the flow element); remote-ref
+//! (`CHECK2`) targets are passed in as a set so `eligible`/`canfill_in` refuse to
+//! merge them (pangen5.c:133/169), matching `fix_dest`'s `l->e->status |= CHECK2`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use spin_ast::{Expr, Stmt};
 use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, L_ATOM};
@@ -94,6 +95,7 @@ impl MergeFacts {
     /// `ana_src(dataflow=1, merger)` (pangen5.c:713): analyse each proctype's FSM.
     /// `meta` supplies `proc_is_safe` for `has_global` of a `run` target (the same
     /// classification `putproc` uses for the settr `g` flag — they must agree).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn analyze(
         g: &FlowGraph,
         syms: &SymbolTable,
@@ -101,6 +103,11 @@ impl MergeFacts {
         merger: bool,
         dataflow: bool,
         u_sync: i32,
+        // `fix_dest`'s `l->e->status |= CHECK2` set (flow.c:768): elements that are the
+        // target of a remote `proc@label` reference. C "treats them as if global" so
+        // `eligible`/`canfill_in` (pangen5.c:133/169) refuse to merge them. Tracked as a
+        // set here (Rust does not carry the status bit on the flow element).
+        check2: &HashSet<ElId>,
     ) -> Self {
         let mut per_el: HashMap<ElId, ElFacts> = HashMap::new();
         // Default facts for every element (so `get` always succeeds).
@@ -120,7 +127,17 @@ impl MergeFacts {
             }
 
             if merger {
-                fsm_merger(&fsm, g, syms, ctx, all_global, meta, u_sync, &mut per_el);
+                fsm_merger(
+                    &fsm,
+                    g,
+                    syms,
+                    ctx,
+                    all_global,
+                    meta,
+                    u_sync,
+                    check2,
+                    &mut per_el,
+                );
                 // ana_src (pangen5.c:737): the start state is always reachable
                 // (merge_in = 1), OVERRIDING FSM_MERGER's `f->in` count. C resolves
                 // the body's first element with `huntele` (which FOLLOWS gotos), so a
@@ -713,6 +730,7 @@ fn fsm_merger(
     all_global: bool,
     meta: &globals::ProcMeta,
     u_sync: i32,
+    check2: &HashSet<ElId>,
     per_el: &mut HashMap<ElId, ElFacts>,
 ) {
     // Deterministic order (the per-element result is order-independent: merge_in /
@@ -735,19 +753,19 @@ fn fsm_merger(
             if is_blocking(lt) {
                 continue; // 'c'/'r'/'s' handled in the 2nd scan
             }
-            if !eligible(fsm, g, syms, ctx, all_global, meta, *from) {
+            if !eligible(fsm, g, syms, ctx, all_global, meta, check2, *from) {
                 continue;
             }
             let g_ok = fsm
                 .get(&t.to)
-                .is_some_and(|_| eligible(fsm, g, syms, ctx, all_global, meta, t.to));
+                .is_some_and(|_| eligible(fsm, g, syms, ctx, all_global, meta, check2, t.to));
             if !g_ok {
                 per_el.get_mut(&step).unwrap().merge_single = t.to;
                 continue;
             }
             let mut stack = Vec::new();
             build_step(
-                fsm, g, syms, ctx, all_global, meta, *from, &mut stack, per_el,
+                fsm, g, syms, ctx, all_global, meta, check2, *from, &mut stack, per_el,
             );
         }
     }
@@ -774,7 +792,7 @@ fn fsm_merger(
             if !opens {
                 continue;
             }
-            if !canfill_in(fsm, g, syms, ctx, all_global, meta, *from) {
+            if !canfill_in(fsm, g, syms, ctx, all_global, meta, check2, *from) {
                 continue;
             }
             let Some(gstate) = fsm.get(&t.to) else {
@@ -810,6 +828,7 @@ fn build_step(
     ctx: Option<&str>,
     all_global: bool,
     meta: &globals::ProcMeta,
+    check2: &HashSet<ElId>,
     st: i32,
     stack: &mut Vec<i32>,
     per_el: &mut HashMap<ElId, ElFacts>,
@@ -825,14 +844,16 @@ fn build_step(
     if per_el[&step].merge != 0 {
         return per_el[&step].merge;
     }
-    if !eligible(fsm, g, syms, ctx, all_global, meta, st) {
+    if !eligible(fsm, g, syms, ctx, all_global, meta, check2, st) {
         return -1;
     }
     if stack.contains(&st) {
         return -1; // cycle (pushbuild)
     }
     stack.push(st);
-    let r = build_step(fsm, g, syms, ctx, all_global, meta, to, stack, per_el);
+    let r = build_step(
+        fsm, g, syms, ctx, all_global, meta, check2, to, stack, per_el,
+    );
     let m = if r == -1 { to } else { r };
     per_el.get_mut(&step).unwrap().merge = m;
     stack.pop();
@@ -848,6 +869,7 @@ fn eligible(
     ctx: Option<&str>,
     all_global: bool,
     meta: &globals::ProcMeta,
+    check2: &HashSet<ElId>,
     st: i32,
 ) -> bool {
     let Some(state) = fsm.get(&st) else {
@@ -859,13 +881,21 @@ fn eligible(
     if state.edges.len() > 1 {
         return false; // has alternatives (v->nxt) — incl. an escaped leaf's edges
     }
-    let el = g.el(edge.step.expect("single-edge state has a real step"));
+    let Some(step_id) = edge.step else {
+        return false; // C's `!lt` — a dead end / escape edge
+    };
+    let el = g.el(step_id);
     if !el.esc.is_empty() {
         return false; // has an escape
     }
+    // `el->status & CHECK2` (pangen5.c:133): a remotely-referenced step (`proc@label`)
+    // is "treated as if global" and is never merge-eligible. Its seqno must survive so
+    // the `@label` comparison resolves to a real state.
+    if check2.contains(&step_id) {
+        return false;
+    }
     // `has_lab(el, 0)` (pangen5.c:139): a user-labelled step is never eligible — e.g.
     // `progress:`/`accept:` on a leaf keeps a preceding guard from merging onto it.
-    // (CHECK2 remote refs are not tracked — no in-scope model uses them.)
     if el.has_lab {
         return false;
     }
@@ -891,6 +921,7 @@ fn canfill_in(
     ctx: Option<&str>,
     all_global: bool,
     meta: &globals::ProcMeta,
+    check2: &HashSet<ElId>,
     st: i32,
 ) -> bool {
     let Some(state) = fsm.get(&st) else {
@@ -899,10 +930,24 @@ fn canfill_in(
     let Some(edge) = state.edges.first() else {
         return false;
     };
-    if state.edges.len() > 1 || !g.el(edge.step.expect("single-edge state")).esc.is_empty() {
+    // C order (pangen5.c:166-170): `!lt || v->nxt || el->esc || CHECK2`. A `None` step
+    // (an `unless` escape edge) is C's `!lt`; a multi-edge state is `v->nxt`. Both bail
+    // before the step is dereferenced.
+    if state.edges.len() > 1 {
         return false;
     }
-    let el = g.el(edge.step.expect("single-edge state has a real step"));
+    let Some(step_id) = edge.step else {
+        return false;
+    };
+    if !g.el(step_id).esc.is_empty() {
+        return false;
+    }
+    // `el->status & CHECK2` (pangen5.c:169): a remotely-referenced step cannot be the
+    // `merge_start` guard of a chain either — its seqno must be preserved.
+    if check2.contains(&step_id) {
+        return false;
+    }
+    let el = g.el(step_id);
     if el.status & (ATOM | L_ATOM) == 0
         && globals::has_global_node(syms, ctx, all_global, meta, &el.node)
     {
@@ -949,7 +994,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let merger = !facts_has_provided(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, merger, true, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, merger, true, 0, &HashSet::new());
         (g, syms, mf)
     }
 
@@ -1062,7 +1107,7 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, true, true, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, true, true, 0, &HashSet::new());
 
         let p = g.procs.iter().find(|p| p.name == ":init:").expect("init");
         let mut seen = std::collections::HashSet::new();
@@ -1141,7 +1186,7 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = globals::ProcMeta::build(&prog, &g, &syms, false);
-        let mf = MergeFacts::analyze(&g, &syms, &meta, false, true, 0);
+        let mf = MergeFacts::analyze(&g, &syms, &meta, false, true, 0, &HashSet::new());
         for (eid, _) in g.els.iter().enumerate() {
             assert_eq!(mf.get(eid).merge_start, 0);
             assert_eq!(mf.get(eid).merge, 0);

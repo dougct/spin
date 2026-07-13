@@ -1404,3 +1404,37 @@ fn merge_bad_hop_note_matches_oracle() {
         ],
     );
 }
+
+/// `fix_dest`'s `CHECK2` merge boundary (flow.c:768, pangen5.c:133/169). A step that is
+/// the target of a remote `proc@label` reference is "treated as if global" and must not
+/// be merged into (or start a chain onto) its successor — otherwise its seqno, which the
+/// `@label` comparison resolves to, would move. Surfaced by the §6.B generator fuzzer:
+/// a `RLn: skip;` (`(1)` guard) referenced by `P[i]@RLn` was over-merged by the port
+/// because `canfill_in`/`eligible` did not consult the `CHECK2` set.
+#[test]
+fn remote_ref_merge_boundary_matches_oracle() {
+    assert_all(
+        "remote_merge",
+        &[
+            // A remotely-referenced labelled `(1)` guard: the oracle keeps it and the
+            // following `x = 1` as two transitions (no `/* m: */`); the port must not
+            // open a `merge_start` chain onto `x = 1` (canfill_in CHECK2).
+            (
+                "guard",
+                "active [2] proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() {\n\tdo :: (P[0]@RL) -> break od\n}\n",
+            ),
+            // Control: the SAME labelled `(1)` with NO remote reference DOES merge on
+            // both sides — the boundary is the reference (CHECK2), not the label.
+            (
+                "control",
+                "active [2] proctype P() {\n\tbyte x;\n\tRL: skip;\n\tx = 1\n}\nactive proctype Q() { skip }\n",
+            ),
+            // A remotely-referenced `goto` is split by fix_dest into a `(1)` skip that
+            // carries the CHECK2 mark; that skip must not become a merge_start either.
+            (
+                "gotosplit",
+                "active [2] proctype P() {\n\tbyte x;\n\tRL: goto DONE;\n\tx = 1;\nDONE: skip\n}\nactive proctype Q() {\n\tdo :: (P[0]@RL) -> break od\n}\n",
+            ),
+        ],
+    );
+}

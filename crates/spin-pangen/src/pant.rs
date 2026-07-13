@@ -110,7 +110,15 @@ pub fn emit_tables(
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
-    let merge = MergeFacts::analyze(&g, syms, &meta, facts.merger, facts.dataflow, facts.u_sync);
+    let merge = MergeFacts::analyze(
+        &g,
+        syms,
+        &meta,
+        facts.merger,
+        facts.dataflow,
+        facts.u_sync,
+        &check2,
+    );
     // `patch_atomic` (pangen2.c:2091, called from put_sub): a `goto`/`break` leaving an
     // atomic chain becomes the atomicity BOUNDARY (L_ATOM). C runs it during codegen,
     // AFTER `ana_src`/the merge analysis (which must see the un-patched status), so it

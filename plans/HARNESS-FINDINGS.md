@@ -255,7 +255,11 @@ correspondingly the `settr`/backup accounting that assumes a reset was emitted).
 ## 003 — d_step first-statement `/* default <ntyp> */` only emitted for c_code
 
 - **Found:** 2026-07-10, by the §6.B generator fuzzer.
-- **Status:** OPEN (real bug; corpus-fit assumption).
+- **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/dstep.rs` —
+  `default_arm_token` maps each default-arm statement kind to its real bison token;
+  tokens pinned to `y.tab.h`). Byte-exact on 5 probes covering
+  printf/assert/printm/c_code/set_priority
+  (`stagek_oracle.rs::dstep_default_token_matches_oracle`).
 - **Repro dir:** `tools/oracle/findings/003-dstep-putcode-default-token/`.
 - **Severity:** a missing `pan.m` line for any `d_step` whose FIRST statement is
   a `printf`/`assert`/... (a type `putcode` handles via its `default` arm).

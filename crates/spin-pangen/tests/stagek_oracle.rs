@@ -1091,3 +1091,36 @@ fn deadvar_has_code_gate_matches_oracle() {
         ],
     );
 }
+
+/// Finding 003: C's `putcode` default arm (dstep.c:275) prints `/* default <ntyp> */`
+/// with the first statement's REAL bison token for EVERY kind reaching it, not just
+/// `c_code`. A d_step whose first statement is printf/assert/printm/set_priority hit
+/// the (previously silent) default arm. The corpus only ever led a d_step with a
+/// putcode-cased statement, so these tokens were never exercised.
+#[test]
+fn dstep_default_token_matches_oracle() {
+    assert_all(
+        "dstep_default_token",
+        &[
+            // printf-first: /* default 258 */ (PRINT).
+            (
+                "printf",
+                "init {\n  d_step { printf(\"x\\n\"); skip }\n}\n",
+            ),
+            // assert-first: /* default 257 */ (ASSERT).
+            ("assert", "init {\n  d_step { assert(1); skip }\n}\n"),
+            // printm-first: /* default 259 */ (PRINTM); needs an mtype value.
+            (
+                "printm",
+                "mtype = { red, green }\ninit {\n  d_step { printm(red); skip }\n}\n",
+            ),
+            // c_code-first: /* default 261 */ (C_CODE) — the originally-handled case.
+            ("ccode", "init {\n  d_step { c_code { ; }; skip }\n}\n"),
+            // set_priority-first: /* default 269 */ (SET_P).
+            (
+                "setp",
+                "init {\n  d_step { set_priority(_pid, 2); skip }\n}\n",
+            ),
+        ],
+    );
+}

@@ -32,12 +32,35 @@ use crate::fsm::{huntele, huntstart};
 use crate::putstmnt::{CaseBackup, PutCtx};
 use crate::srcmap::SrcMap;
 
-/// The bison token number of `C_CODE` (`Src/y.tab.h`). C's `putcode` `default`
-/// arm (dstep.c:275) prints the raw `ntyp` for a d_step first statement with no
-/// dedicated guard; a `c_code` first statement is the reachable case. Pinned to the
-/// oracle grammar by `c_code_token_matches_oracle_grammar` (skips if y.tab.h is
-/// absent), never a corpus-fit constant.
+/// The bison token numbers (`Src/y.tab.h`) that C's `putcode` `default` arm
+/// (dstep.c:275) prints for a d_step first statement with no dedicated guard —
+/// `fprintf(fd, "/* default %d */\n\t\t", s->frst->n->ntyp)`. Every statement kind
+/// that can be a d_step first element and reach that arm needs its real token: not
+/// just `c_code` (the only case the Stage-K probes originally exercised) but also
+/// `printf`, `assert`, `printm`, and `set_priority`. Pinned to the oracle grammar by
+/// `default_arm_tokens_match_oracle_grammar` (skips if y.tab.h is absent), never
+/// corpus-fit constants.
+const ASSERT_TOKEN: i64 = 257;
+const PRINT_TOKEN: i64 = 258;
+const PRINTM_TOKEN: i64 = 259;
 const C_CODE_TOKEN: i64 = 261;
+const SET_P_TOKEN: i64 = 269;
+
+/// The bison `ntyp` C's `putcode` default arm prints for `stmt` (dstep.c:275), or
+/// `None` if `stmt` is not a default-arm kind (the specially-cased kinds — Expr='c',
+/// Send='s', Recv='r', If=IF, Assign/Incr/Decr=ASGN, Else=ELSE — are handled by
+/// their own arms and never reach the default).
+fn default_arm_token(stmt: &spin_ast::Stmt) -> Option<i64> {
+    use spin_ast::Stmt;
+    Some(match stmt {
+        Stmt::Assert(_) => ASSERT_TOKEN,
+        Stmt::Print { .. } => PRINT_TOKEN,
+        Stmt::Printm(_) => PRINTM_TOKEN,
+        Stmt::CCode { .. } => C_CODE_TOKEN,
+        Stmt::SetPriority(..) => SET_P_TOKEN,
+        _ => return None,
+    })
+}
 
 // d_step label-emit markers — **byte-exact required output** (the trailing `/* N */`
 // on each `S_NNN_K:` label, not an internal comment). C tags each label with the
@@ -187,10 +210,11 @@ impl<'a> Dstep<'a> {
                 tm.extend_from_slice(b"IfNotBlocked");
             }
             // default (dstep.c:275): a first statement with no dedicated guard —
-            // C prints `/* default <ntyp> */` (the bison token number). A c_code
-            // first statement is the reachable case; its token is `C_CODE`.
-            ElNode::Stmt(spin_ast::Stmt::CCode { .. }) => {
-                write!(tm, "/* default {C_CODE_TOKEN} */\n\t\t").unwrap();
+            // C prints `/* default <ntyp> */` with the first statement's REAL bison
+            // token, for every kind that reaches this arm (printf, assert, printm,
+            // c_code, set_priority) — not just c_code.
+            ElNode::Stmt(s) if default_arm_token(s).is_some() => {
+                write!(tm, "/* default {} */\n\t\t", default_arm_token(s).unwrap()).unwrap();
             }
             // Other first-statement kinds land with later models.
             _ => {}
@@ -510,25 +534,30 @@ impl<'a> Dstep<'a> {
 
 #[cfg(test)]
 mod token_tests {
-    use super::C_CODE_TOKEN;
+    use super::{ASSERT_TOKEN, C_CODE_TOKEN, PRINTM_TOKEN, PRINT_TOKEN, SET_P_TOKEN};
 
-    /// `C_CODE_TOKEN` must equal the oracle grammar's bison assignment (`Src/y.tab.h`),
-    /// which C prints in `putcode`'s `default` arm (dstep.c:275). Skips when y.tab.h is
-    /// absent (a fresh checkout that has not built the oracle).
+    /// Every default-arm token must equal the oracle grammar's bison assignment
+    /// (`Src/y.tab.h`), which C prints in `putcode`'s `default` arm (dstep.c:275).
+    /// Skips when y.tab.h is absent (a fresh checkout that has not built the oracle).
     #[test]
-    fn c_code_token_matches_oracle_grammar() {
+    fn default_arm_tokens_match_oracle_grammar() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Src/y.tab.h");
         let Ok(src) = std::fs::read_to_string(path) else {
             eprintln!("skipping: {path} not present (oracle not built)");
             return;
         };
-        let want: i64 = src
-            .lines()
-            .find_map(|l| l.strip_prefix("#define C_CODE "))
-            .expect("C_CODE not found in y.tab.h")
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(C_CODE_TOKEN, want);
+        let tok = |name: &str| -> i64 {
+            src.lines()
+                .find_map(|l| l.strip_prefix(&format!("#define {name} ")))
+                .unwrap_or_else(|| panic!("{name} not found in y.tab.h"))
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(ASSERT_TOKEN, tok("ASSERT"));
+        assert_eq!(PRINT_TOKEN, tok("PRINT"));
+        assert_eq!(PRINTM_TOKEN, tok("PRINTM"));
+        assert_eq!(C_CODE_TOKEN, tok("C_CODE"));
+        assert_eq!(SET_P_TOKEN, tok("SET_P"));
     }
 }

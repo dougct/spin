@@ -448,7 +448,17 @@ class Gen:
             # statement is a putcode-handled kind (assign/skip) so we avoid the
             # putcode default-arm token gap (plans/HARNESS-FINDINGS.md #003).
             self.lines.append(f"{pad}d_step {{")
-            if scope["int"]:
+            # M2 (finding 011) coverage: sometimes the d_step's FIRST element is a nested
+            # block, optionally followed by a trailing statement — the `d_step { {…} stmt }`
+            # goto-to-tail shape (commit bc8465b). A block is a putcode-handled first
+            # element (M2/016 fixed), so this stays byte-exact. Otherwise the first element
+            # is an assign/skip (a putcode-handled kind, avoiding the #003 default-arm gap).
+            if self.r.random() < 0.25:
+                self.lines.append(f"{pad}\t{{")
+                for _ in range(self.r.randint(1, 2)):
+                    self.simple_stmt(scope, indent + 2)
+                self.lines.append(f"{pad}\t}}")
+            elif scope["int"]:
                 self.lines.append(
                     f"{pad}\t{self.r.choice(scope['int'])} = {self.int_expr(scope, 1)};"
                 )

@@ -1782,6 +1782,47 @@ fn dstep_block_then_stmt_matches_oracle() {
     );
 }
 
+/// Finding 015: a `d_step` whose FIRST statement is a bare `do` loop. C's `putcode`
+/// guard switch has a `case '.'` (dstep.c:227-235): when the d_step's first element is
+/// the loop-back `.` join and its successor is a `DO`, C emits the loop-entry
+/// executability guard `if (!(<OR of option guards>)) continue;` (via `CollectGuards`
+/// on the DO branch), exactly as the IF-first case does. The port's guard-prefix match
+/// had no `Nop`→`Branch{Do}` arm, so a do-headed d_step fell through to the catch-all
+/// and emitted an EMPTY guard — a blocking do-headed d_step was then treated as
+/// always-enabled (verdict-affecting). Pre-existing (independent of finding 011),
+/// surfaced by the finding-011 adversarial review. `for`/`select` as the first d_step
+/// statement do NOT trip this: their synthesized `var = lo` init precedes the do-loop,
+/// so `frst` is an `Assign` (the ASGN arm), verified MATCH below.
+#[test]
+fn dstep_do_first_guard_matches_oracle() {
+    assert_all(
+        "dstep_do_first",
+        &[
+            // the review's minimal repro: bare do-first, followed by a statement.
+            (
+                "do_then_stmt",
+                "byte x;\nactive proctype P() { d_step { do :: x < 5 -> x = x+1 :: else -> break od; x = 99 } }\n",
+            ),
+            // do as the SOLE d_step statement (no tail).
+            (
+                "do_only",
+                "byte x;\nactive proctype P() { d_step { do :: x < 5 -> x++ :: else -> break od } }\n",
+            ),
+            // multiple option guards ORed at loop entry.
+            (
+                "do_multi_guard",
+                "byte x;\nactive proctype P() { d_step { do :: x < 5 -> x++ :: x > 10 -> x-- :: else -> break od; x = 1 } }\n",
+            ),
+            // control: a `for` as the first d_step statement — the synthesized `x = 1`
+            // init makes `frst` an ASGN, NOT a `.`→DO, so the do-first arm must NOT fire.
+            (
+                "for_first_control",
+                "active proctype P() { byte i; d_step { for (i : 1 .. 3) { skip } } }\n",
+            ),
+        ],
+    );
+}
+
 /// A remote-label reference (`proc@label`) interns a context symbol (`_p`) in the
 /// REFERRING proctype (C's `rem_lab`, main.c:1420), which bumps `dolocal`'s `k` so the
 /// referrer gets the (empty) `#ifdef VAR_RANGES` block in its proc-init even with no

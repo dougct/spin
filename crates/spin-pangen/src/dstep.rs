@@ -242,6 +242,30 @@ impl<'a> Dstep<'a> {
                 }
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
             }
+            // case '.' (dstep.c:227-235): a `d_step` whose first element is a `.` join
+            // whose successor is a `DO` loop — i.e. the d_step starts with a bare `do`.
+            // C emits the loop's entry executability guard (the OR of its option guards)
+            // just like the IF case, but collected off the DO branch AFTER the join
+            // (`CollectGuards(fd, s->frst->nxt, 0)`). Without this the port emitted an
+            // EMPTY guard, so a blocking do-headed d_step was treated as always-enabled
+            // (verdict-affecting). A `.` NOT followed by a `DO` emits nothing (C's
+            // `case '.'` with a non-DO next), so it falls to the catch-all below.
+            ElNode::Nop
+                if matches!(
+                    self.g.el(frst).nxt.map(|n| &self.g.el(n).node),
+                    Some(ElNode::Branch {
+                        kind: BranchKind::Do,
+                        ..
+                    })
+                ) =>
+            {
+                let do_branch = self.g.el(frst).nxt.expect("matched Some above");
+                tm.extend_from_slice(b"if (!(");
+                if !self.collect_guards(tm, ctx, do_branch) {
+                    tm.extend_from_slice(b"1");
+                }
+                tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+            }
             ElNode::Stmt(spin_ast::Stmt::Send { chan, .. }) => {
                 // case 's': `if ((boq != -1) || !(!q_full(ch))) continue;` (dstep.c:246).
                 tm.extend_from_slice(b"if (");

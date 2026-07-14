@@ -737,6 +737,30 @@ byte-divergences (not caused by the γ/α/β commits):
   nested_block_then_stmt, block_then_if). Flips futexes drepper_mutex3, drepper_mutex3b,
   gustedt_mutex1 → MATCH and clears gustedt_mutex2's pan.m (see below).
 
+### 016 — d_step whose first statement is a bare `do` loop (empty guard)
+
+- **Status:** FIXED 2026-07-14 (`crates/spin-pangen/src/dstep.rs`, commit <this>). A
+  `d_step { do … od; … }` (a bare `do` as the FIRST statement) emitted an EMPTY guard
+  prefix, so the blocking do-headed d_step was generated as always-enabled
+  (verdict-affecting). C's `putcode` guard switch has a `case '.'` (dstep.c:227-235):
+  when the first element is the loop-back `.` join and its successor is a `DO`, C emits
+  the loop-entry executability guard `if (!(<CollectGuards on the DO branch>)) continue;`
+  — exactly the IF-first case, but collected off `s->frst->nxt` (the DO after the join).
+  The port's guard-prefix `match` handled `Branch{If}` but had no `Nop`→`Branch{Do}`
+  arm, falling to the `_ => {}` catch-all. FIX: added the `Nop` arm guarded on
+  `nxt == Branch{Do}`, calling `collect_guards` on the DO branch. A `.` NOT followed by
+  a `DO` still emits nothing (matches C). `for`/`select` as the first d_step statement do
+  NOT trip this (their synthesized `var = lo` init precedes the do-loop, so `frst` is an
+  ASGN). **Pre-existing, independent of finding 011** — found by BOTH finding-011
+  adversarial reviewers (confirmed `current == parent` for the do-first shape). Latent
+  (no corpus model uses it). Probe `dstep_do_first_guard_matches_oracle`
+  (`dstep_do_first`: do_then_stmt, do_only, do_multi_guard, for_first_control).
+- **Note (deferred, low severity):** reviewer 2 flagged that the port's `/* ';' */`
+  fall-through check sits AFTER the match arm (runs for branch elements too) vs C's
+  inside `if (!e->sub)` (leaf only); neither reviewer could construct a divergence — left
+  as-is with this note. Also latent: `L: d_step {…} unless {…}` (C `close_seq` nottop=7)
+  currently bails to empty output, so it is not yet a live `extent` gap.
+
 ### 012 — remote-ref referrer VAR_RANGES block
 
 - **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pang.rs`, commit b94bbac). A

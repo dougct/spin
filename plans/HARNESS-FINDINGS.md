@@ -607,19 +607,25 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
   ATOM wrongly set the port's `huntele` stopped at the convergence, which was then
   eligible and got `build_step`-merged. FIX: fold the status-OR into a single-pass
   `walk_atomic` so the non-descent applies to the status bits too.
-- **RESIDUAL — STILL OPEN (distinct sub-cause, verdict-equivalent):** the full
-  `drepper_mutex3`/`3b` models still MISMATCH. Post-fix the sole root divergence is
-  `settr(15,0,42,`**`1,0`** vs **`8,8`**`,".(goto)")` — the port merges the if-convergence
-  where the oracle keeps it generic — with everything else a cascading +1 casenr shift.
-  This is a DIFFERENT mechanism from the ATOM-bit one above: here the convergence
-  element is **ntyp `IF`** in C (vetoed by `eligible` at pangen5.c:136), whereas the port
-  treats it as mergeable. It resists minimal reduction — repro2..5 (minimal / empty-first-
-  option / fuller lock() shape / struct-field d_step) all MATCH because THEIR convergence
-  is `.`-typed (eligible → `merge_single` on both sides). The IF-typing only appears in
-  the fuller `mutex_generic` loop context, so closing it needs a reduction WITH that
-  context and an investigation of when SPIN types an if-convergence `IF` vs `.` and how
-  the port should mirror the `eligible` IF-veto for it. Verdict-equivalent (drepper_mutex3
-  compiles/runs: 351 states, 581 transitions, errors:0 on both). No futexes manifest change.
+- **CORRECTION 2026-07-14:** an earlier revision of this note claimed the residual on
+  `drepper_mutex3`/`3b` was still the `.(goto)` element-15 merge. That was a
+  **stale-binary artifact** — `tools/oracle/thirdparty_diff.sh` reuses
+  `target/debug/examples/dump_def` and only rebuilds it if MISSING, so ad-hoc script
+  runs were comparing against a `dump_def` built BEFORE commit 3146b8c. With a freshly
+  built `dump_def`, the `.(goto)` element-15 merge (pan.h/t/b) **is fixed** on
+  drepper_mutex3/3b — they now differ **only on pan.m** (verified via the fresh cargo
+  path). **FOOTGUN:** always `cargo build -p spin-pangen --example dump_def` (or use the
+  `thirdparty_gen` cargo test, which rebuilds) before trusting `thirdparty_diff.sh`.
+- **REAL RESIDUAL — the pan.m goto-in-`d_step` divergence (finding 011 family):** all
+  five runnable futexes models now differ on **pan.m** (drepper_mutex2/gustedt_mutex2
+  also on pan.c = finding 005 #2 src_ln). The pan.m diff (drepper_mutex3) is two
+  goto-to-next-line issues inside `unlock()`'s `d_step { fetch_dec(...); printf }`:
+  (1) the port DROPS a `goto S_056_0;` the oracle keeps before the `S_056_0:` label;
+  (2) a `/* ';' */` comment difference on `goto S_088_0;`. This is the SAME class as
+  finding 011's still-open `d_step { {…} stmt }` sub-issue and as gustedt_mutex1/2's
+  pan.m — i.e. **M1's drepper_mutex3/3b closer and M2's gustedt closer have converged
+  on finding 011.** Verdict-equivalent (drepper_mutex3: 351 states, 581 transitions,
+  errors:0 on both). No futexes manifest change until finding 011 lands.
 
 The original minimal repro (now fixed) and its pinning:
 

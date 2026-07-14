@@ -471,6 +471,23 @@ error-trail line table only → verdict-equivalent, but wrong bytes.
 
 ## M4 — Promote the §6.B generator fuzzer to a HARD GATE
 
+> **STATUS: COMPLETE (2026-07-14).** (1) Clean-sweep `gen_fuzz.sh 25 1..6` (default
+> knobs) = **135/135** (was 134/135; M1 closed the last). (2) Knobs-ON campaign
+> (`GENFUZZ_{EMBEDDED_C,FORIN_ARRAY,PRIORITY,UNLESS}=1`, 40×8 seeds) surfaced two classes:
+> **finding 018** (unless escape-clause I_GLOB via walk-time `mark` — 6 pan.t-only diffs;
+> FIXED by a persistent `mark_seq` set, commit 5fba06b, probe `unless_escape_iglob`,
+> 4 shapes both directions) and the **d_step×unless documented bail** (11 diffs; the
+> generator failed to steer around it — commit 5fde48e threads a `no_dstep` ctx flag,
+> restoring the docstring invariant per M5.4). After both: **299/299, 0 MISMATCH**.
+> (3) Generator extended to emit the M2 `d_step { {block} stmt }` shape (commit 40247b2;
+> M1 d_step-in-atomic-if already appears 71× per 320 models, M3 line-stamping covered by
+> stagek probes). (4) **WARN→bad**: `run-tests.sh` step 6 is now a hard gate (default-ON
+> smoke count, knobs-ON, skips cleanly without the oracle; commit e41358d) — a deliberate
+> perturbation (reintroducing finding 018) is caught (10 MISMATCH → FAIL). (5) Stage J ×
+> fuzzer on 12 NOVEL knobs-ON models: **12/12 verdict-equivalent**. Full suite green
+> (corpus 78/78×7 + Stage J 78/78 + LTL 1498/1498 + third-party 37 MATCH/0 MISMATCH +
+> multi-seed sim 546/546 + gen-fuzz hard gate 40/40). **DoC item 4 (§6.B hard gate) met.**
+
 **Objective**: With 010δ closed (the last of findings 001–010), the default-knob
 fuzzer sweep should be 100% clean; make it a blocking gate and run a scaled
 adversarial campaign with all knobs ON to surface any remaining hidden class.
@@ -674,11 +691,11 @@ deferred follow-ups.
 
 ## One-line milestone tracker (check off as you go)
 
-- [ ] **M0** baseline green + housekeeping
-- [ ] **M1** d_step-in-atomic merge (010δ/013c) → drepper_mutex3/3b MATCH
-- [ ] **M2** d_step `{…} stmt` redundant goto (011-sub) → gustedt_mutex1/2 MATCH
-- [ ] **M3** drepper_mutex2 src_ln (005#2 res.) → futexes 0 MISMATCH
-- [ ] **M4** §6.B fuzzer promoted to hard gate + campaign clean
+- [x] **M0** baseline green + housekeeping
+- [x] **M1** d_step-in-atomic merge (010δ/013c) → drepper_mutex3/3b MATCH
+- [x] **M2** d_step `{…} stmt` redundant goto (011-sub) → gustedt_mutex1/2 MATCH
+- [x] **M3** drepper_mutex2 src_ln (005#2 res.) → futexes 0 MISMATCH
+- [x] **M4** §6.B fuzzer promoted to hard gate + campaign clean (finding 018 fixed; d_step×unless steered; knobs-ON 299/299)
 - [ ] **M5** no-corpus §3 corners closed/scoped (3.15/3.13/3.16/3.10)
 - [ ] **M6** sim completeness (enabled/pc_value, warnings, seed sweep)
 - [ ] **M7** harness finish (metamorphic, corpus adds, Stage-J variants) — optional

@@ -859,9 +859,12 @@ Scaled `gen_fuzz.sh 25 1..6` (knobs OFF): **34 → 22 MISMATCH** (Phase 1), then
 1 MISMATCH** (Phase 3). Fixed: γ (007), α (008), β (009), 011, 012 (Phase 1) + 005 #2
 `src_ln` for-increment `opt_marker` (Phase 3, cleared 21 of the 22) — each byte-exact
 with a synthetic-oracle probe, corpus 78/78 (gen+sim) + Stage-J 78/78 + third-party
-27 MATCH held throughout. **The sweep is now 134/135; the sole remaining MISMATCH is
-010 (δ)** (d_step-in-atomic merge, verdict-equivalent, documented) — a candidate to
-promote the §6.B lane to a hard gate once δ is closed or explicitly scoped.
+27 MATCH held throughout. The Phase-1/3 sweep reached 134/135 (sole remaining = 010δ).
+**UPDATE (M4, 2026-07-14):** 010δ closed (M1) → default-knobs sweep = **135/135**; the
+knobs-ON campaign (all `GENFUZZ_*` on) then surfaced + closed finding 018 (unless-escape
+I_GLOB) and steered the generator around the d_step×unless documented bail → **299/299,
+0 MISMATCH** over 8 seeds. The §6.B lane is now a **HARD GATE** in `run-tests.sh` step 6
+(WARN→bad), knobs-ON by default; a deliberate perturbation is caught.
 
 ## Source: third-party futexes corpus (`tests/thirdparty/futexes`, added 2026-07-13)
 

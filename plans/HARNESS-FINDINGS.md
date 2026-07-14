@@ -589,9 +589,41 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
   pangen4.c:68). Moved the condition from `any_undo` (dropped the whole case) to
   `undostmnt` (empty body, case kept). Probe `copy_poll_backup_case_matches_oracle`.
 
-### 010 (δ) — d_step as an atomic-`if` option over-merges the convergence join — OPEN
+### 010 (δ) — d_step as an atomic-`if` option over-merges the convergence join — MINIMAL REPRO FIXED; a residual sub-cause remains
 
-- **Status:** OPEN (documented, verdict-equivalent). Precisely pinned. Minimal repro:
+- **UPDATE 2026-07-14 (commit 3146b8c):** the documented minimal repro below (and the
+  shapes around it) are now **FIXED** — 4 byte-exact probes
+  (`stagek_oracle::dstep_atomic_if_merge_matches_oracle`), corpus 78/78, sim 7-seed
+  546/546. ROOT CAUSE (pinned by instrumenting BOTH the C oracle and the port and
+  diffing the merge-decision streams + `huntele` status bits — NOT the earlier
+  "same edge, merge-chain decision" hypothesis, which was correct that the edge is
+  shared but did not identify the driver): the port's flat `els[start..]` status-OR in
+  `build_wrapper` set the outer `ATOM` bit on a nested `d_step`'s inner steps. C's
+  `walk_atomic` does NOT (`case D_STEP: if (added) goto mknonat; break;`,
+  flow.c:1108-1111 — a d_step inside a plain atomic is not descended), so its inner
+  steps keep `D_ATOM|L_ATOM` (no ATOM). Because `huntele` stops only on `o & ATOM`
+  (pangen1.c:1266), a d_step-inner step (no ATOM) collapses the if-convergence past the
+  atomic boundary to the loop head, so C leaves that `.(goto)` a `merge_single`. With
+  ATOM wrongly set the port's `huntele` stopped at the convergence, which was then
+  eligible and got `build_step`-merged. FIX: fold the status-OR into a single-pass
+  `walk_atomic` so the non-descent applies to the status bits too.
+- **RESIDUAL — STILL OPEN (distinct sub-cause, verdict-equivalent):** the full
+  `drepper_mutex3`/`3b` models still MISMATCH. Post-fix the sole root divergence is
+  `settr(15,0,42,`**`1,0`** vs **`8,8`**`,".(goto)")` — the port merges the if-convergence
+  where the oracle keeps it generic — with everything else a cascading +1 casenr shift.
+  This is a DIFFERENT mechanism from the ATOM-bit one above: here the convergence
+  element is **ntyp `IF`** in C (vetoed by `eligible` at pangen5.c:136), whereas the port
+  treats it as mergeable. It resists minimal reduction — repro2..5 (minimal / empty-first-
+  option / fuller lock() shape / struct-field d_step) all MATCH because THEIR convergence
+  is `.`-typed (eligible → `merge_single` on both sides). The IF-typing only appears in
+  the fuller `mutex_generic` loop context, so closing it needs a reduction WITH that
+  context and an investigation of when SPIN types an if-convergence `IF` vs `.` and how
+  the port should mirror the `eligible` IF-veto for it. Verdict-equivalent (drepper_mutex3
+  compiles/runs: 351 states, 581 transitions, errors:0 on both). No futexes manifest change.
+
+The original minimal repro (now fixed) and its pinning:
+
+- **Status:** minimal repro FIXED (see UPDATE above); residual open. Original pinning:
   ```promela
   chan c1 = [0] of { int };
   active proctype P() {

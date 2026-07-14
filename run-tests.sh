@@ -158,25 +158,30 @@ else
     fi
 fi
 
-step "6 differential generator fuzzer (§6.B, opt-in: GEN_FUZZ_N>0)"
-# Generates VALID random Promela over the closed feature set and diffs ALL SEVEN
-# pan.* artifacts vs the live oracle (tools/oracle/gen_fuzz.sh). Default OFF (0):
-# it currently REPORTS open findings (plans/HARNESS-FINDINGS.md #001-#005 — real
-# port bugs on novel valid models that the 78-model corpus never exercised), so it
-# is a bug-finding lane, not yet a blocking gate. Mismatches are surfaced as a
-# WARNING (they do not fail the suite) until those findings are fixed in
-# crates/*/src; then flip WARN->bad to promote it to a hard gate. The opt-in knobs
-# GENFUZZ_{EMBEDDED_C,FORIN_ARRAY,PRIORITY,UNLESS}=1 re-enable each parked feature.
-GEN_FUZZ_N="${GEN_FUZZ_N:-0}"
+step "6 differential generator fuzzer (§6.B HARD GATE)"
+# Generates VALID random Promela over the FULL closed feature set — all GENFUZZ_* knobs
+# ON (findings 001-005, 007-011, 016, 018 all fixed; d_step x unless is steered around as
+# a documented §3.4 bail) — and diffs ALL SEVEN pan.* artifacts vs the live oracle
+# (tools/oracle/gen_fuzz.sh). A mismatch is a REAL port bug on a novel valid model the
+# 78-model corpus never exercises, so it FAILS the suite (M4: WARN->bad). Default is a
+# fast knobs-ON smoke count (~6s); the canonical scaled campaign is GEN_FUZZ_N=25 over
+# seeds 1..6 (run it directly). Skips cleanly (never fails) when the oracle / python3 /
+# dump build is absent — a source-only checkout just cannot run the live-oracle lane.
+GEN_FUZZ_N="${GEN_FUZZ_N:-15}"
 if [ "$GEN_FUZZ_N" = 0 ]; then
-    printf '  [SKIP] set GEN_FUZZ_N>0 to fuzz `spin -a` on random valid models\n'
+    printf '  [SKIP] GEN_FUZZ_N=0\n'
 else
-    gres=$(bash tools/oracle/gen_fuzz.sh "$GEN_FUZZ_N" 1 2 3 2>&1 | grep -E "GEN FUZZ:" | tail -1)
-    gm=$(printf '%s' "$gres" | grep -oE '[0-9]+/[0-9]+' | head -1)
-    if [ -n "$gm" ] && [ "${gm%/*}" = "${gm#*/}" ]; then
-        pass "$gres"
+    gres=$(GENFUZZ_EMBEDDED_C=1 GENFUZZ_FORIN_ARRAY=1 GENFUZZ_PRIORITY=1 GENFUZZ_UNLESS=1 \
+        bash tools/oracle/gen_fuzz.sh "$GEN_FUZZ_N" 1 2 3 2>&1 | grep -E "GEN FUZZ:" | tail -1)
+    if printf '%s' "$gres" | grep -q "SKIP"; then
+        printf '  [SKIP] %s\n' "$gres"
     else
-        printf '  [WARN] %s (open findings 001-005; see /tmp/spinrs-gen-fuzz + plans/HARNESS-FINDINGS.md)\n' "${gres:-no output}"
+        gm=$(printf '%s' "$gres" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$gm" ] && [ "${gm%/*}" = "${gm#*/}" ]; then
+            pass "$gres"
+        else
+            bad "gen fuzzer mismatch: ${gres:-no output} (see /tmp/spinrs-gen-fuzz + plans/HARNESS-FINDINGS.md)"
+        fi
     fi
 fi
 

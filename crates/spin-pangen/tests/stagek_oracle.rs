@@ -1234,7 +1234,11 @@ fn inline_option_boundary_file_matches_oracle() {
     let tmp = std::env::temp_dir().join(format!("spinrs-optbound-{}-{seq}", std::process::id()));
     let odir = tmp.join("oracle");
     std::fs::create_dir_all(&odir).unwrap();
-    std::fs::write(tmp.join("inc.pml"), "inline foo(a) { d_step { a = 1; a = 2 } }\n").unwrap();
+    std::fs::write(
+        tmp.join("inc.pml"),
+        "inline foo(a) { d_step { a = 1; a = 2 } }\n",
+    )
+    .unwrap();
     // Option 1 ends with a nested `if` (its `.` join looks ahead to option 2's first
     // step); option 2's first step is the included inline call. The join must stay in
     // main.pml (caller), not inc.pml (inline def).

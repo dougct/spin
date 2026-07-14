@@ -110,14 +110,18 @@ impl Parser {
             ));
         }
         let st = self.stmt()?;
-        // A bare-expression guard (`c`), `assert`, and `printf` take their line from the
-        // `nn` first-arg, not the statement head — C's `nn(ZN, t, expr, ZN)`
-        // (spin.y:685/712) uses the expr's origin, and `nn($3=STRING, PRINT, …)`
-        // (spin.y:682) uses the format string's line (`Parser::nn_line`, set per C's nn
-        // rule by the expression parser / `print_stmt`). An assignment/send/recv keeps
-        // its head (LHS/channel) line, which is `line`. Only differs for a statement
-        // whose `nn` arg sits on a different source line than the leading keyword.
-        let nn_headed = matches!(st, Stmt::Expr(_) | Stmt::Assert(_) | Stmt::Print { .. });
+        // A bare-expression guard (`c`), `assert`, `printf`, and `printm` take their line
+        // from the `nn` first-arg, not the statement head — C's `nn(ZN, t, expr, ZN)`
+        // (spin.y:685/712) uses the expr's origin, `nn($3=STRING, PRINT, …)` (spin.y:682)
+        // the format string's line, and `nn(ZN, PRINTM, $3, ZN)` (spin.y:683-684) the
+        // arg (varref/CONST) line (`Parser::nn_line`, set per C's nn rule by the
+        // expression parser / `print_stmt`). An assignment/send/recv keeps its head
+        // (LHS/channel) line (C's `nn($1, …, $1, …)`). Differs only for a statement whose
+        // `nn` arg sits on a different source line than the leading keyword.
+        let nn_headed = matches!(
+            st,
+            Stmt::Expr(_) | Stmt::Assert(_) | Stmt::Print { .. } | Stmt::Printm(_)
+        );
         let stmt_line = if nn_headed { self.nn_line } else { line };
         let kind = if *self.peek() == Tok::Unless {
             self.bump();

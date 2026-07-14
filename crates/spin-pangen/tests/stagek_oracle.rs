@@ -1281,13 +1281,14 @@ fn inline_line_compaction_matches_oracle() {
     }
 }
 
-/// Finding 005 #2 (print): C's `nn($3, PRINT, $5, ZN)` (spin.y:682) takes the print
-/// node's line from its first arg `$3` = the format STRING (`nn`'s `s && s->fn` branch,
-/// main.c:1344), so a `printf` whose `(` and string literal sit on different source
-/// lines is stamped at the STRING's line, not the `printf` keyword's. The port stamped
-/// the statement head (keyword) line — off by one on a multi-line printf (drepper_mutex2
-/// pan.c src table + pan.m STATE comment). Fixed by publishing the string's line via
-/// `nn_line` and treating `Print` as nn-headed.
+/// Finding 005 #2 (print/printm): C's `nn` takes a node's line from its first non-null
+/// arg token (main.c:1344). `nn($3=STRING, PRINT, $5, ZN)` (spin.y:682) stamps a printf
+/// at the format STRING's line, and `nn(ZN, PRINTM, $3, ZN)` (spin.y:683-684) stamps a
+/// printm at its arg (varref/CONST) line — NOT the `printf`/`printm` keyword's. They
+/// differ when the `(` and the arg sit on different source lines. The port stamped the
+/// statement head (keyword) line — off by one on a multi-line printf (drepper_mutex2
+/// pan.c src table + pan.m STATE comment) / printm. Fixed by publishing the arg's line
+/// via `nn_line` and treating `Print`/`Printm` as nn-headed.
 #[test]
 fn print_multiline_line_matches_oracle() {
     assert_all(
@@ -1303,6 +1304,16 @@ fn print_multiline_line_matches_oracle() {
             (
                 "single_line",
                 "byte g;\nactive proctype P() {\n  printf(\"val %d\\n\", g)\n}\n",
+            ),
+            // multi-line printm with an mtype-const arg → the const's line.
+            (
+                "printm_const_next_line",
+                "mtype = { A, B };\nactive proctype P() {\n  printm(\n    A)\n}\n",
+            ),
+            // multi-line printm with a variable arg → the varref's line.
+            (
+                "printm_var_next_line",
+                "mtype = { A, B };\nactive proctype P() {\n  byte m = 1;\n  printm(\n    m)\n}\n",
             ),
         ],
     );

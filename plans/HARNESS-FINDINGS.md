@@ -739,7 +739,7 @@ byte-divergences (not caused by the γ/α/β commits):
 
 ### 016 — d_step whose first statement is a bare `do` loop (empty guard)
 
-- **Status:** FIXED 2026-07-14 (`crates/spin-pangen/src/dstep.rs`, commit <this>). A
+- **Status:** FIXED 2026-07-14 (`crates/spin-pangen/src/dstep.rs`, commit 6aff851). A
   `d_step { do … od; … }` (a bare `do` as the FIRST statement) emitted an EMPTY guard
   prefix, so the blocking do-headed d_step was generated as always-enabled
   (verdict-affecting). C's `putcode` guard switch has a `case '.'` (dstep.c:227-235):

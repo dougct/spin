@@ -1729,6 +1729,59 @@ fn dstep_nested_block_matches_oracle() {
     );
 }
 
+/// Finding 011: a `d_step` whose body is a nested `{…}` block FOLLOWED by another
+/// in-d_step statement. C's `close_seq` (flow.c:222) freezes `extent = last` for
+/// EVERY sequence; the d_step emitter's `putCode` recursion stops at a block body's
+/// `extent` and emits `goto S_<successor>_0;` before continuing to the successor's
+/// label (dstep.c:344/416-421). The port left wrapper-body `extent` at `None` (it set
+/// it only for proctype bodies, branch options, and unless operands), so the `e ==
+/// last` check never fired and the port DROPPED that `goto` — the `S_<succ>_0:` label
+/// still appeared but the jump to it was gone (verdict-equivalent, wrong bytes).
+/// This is the residual that flipped drepper_mutex3/3b + gustedt_mutex1 (and cleared
+/// gustedt_mutex2's pan.m) to MATCH once `build_wrapper` set `extent = last`.
+///
+/// `dstep_nested_block` (above) does NOT cover this: there the block is the SOLE/last
+/// d_step element, so the successor is OUTSIDE the d_step (no `D_ATOM`) and the exit
+/// `goto` came from the "left the d_step" branch — never touching `extent`. The
+/// distinguishing shape is a block with an in-d_step (`D_ATOM`) statement AFTER it.
+#[test]
+fn dstep_block_then_stmt_matches_oracle() {
+    assert_all(
+        "dstep_block_tail",
+        &[
+            // finding 011 minimal repro: `{ block } stmt` — the dropped `goto S_stmt_0`.
+            (
+                "block_then_stmt",
+                "byte g;\nactive proctype P() { d_step { { g = 1; g = 2 } printf(\"x%d\\n\", g) } }\n",
+            ),
+            // two blocks then a statement: each block body's `extent` boundary emits its
+            // own `goto` to the next in-d_step element.
+            (
+                "two_blocks_then_stmt",
+                "byte g;\nactive proctype P() { d_step { { g = 1 } { g = 2 } printf(\"b%d\\n\", g) } }\n",
+            ),
+            // a leading statement, then a block, then a statement (block is neither first
+            // nor last of the d_step body).
+            (
+                "stmt_block_stmt",
+                "byte g;\nactive proctype P() { d_step { g = 9; { g = 1; g = 2 } printf(\"c%d\\n\", g) } }\n",
+            ),
+            // doubly-nested block then a statement (the inner NON_ATOMIC recursion also
+            // needs its `extent` to bridge to the outer block's successor).
+            (
+                "nested_block_then_stmt",
+                "byte g;\nactive proctype P() { d_step { { { g = 1; g = 2 } } printf(\"d%d\\n\", g) } }\n",
+            ),
+            // block then a branch: the `extent` boundary bridges into an if (the branch
+            // is the block's successor, reached via the kept `goto`).
+            (
+                "block_then_if",
+                "byte g;\nactive proctype P() { d_step { { g = 1 } if :: g == 1 -> g = 2 :: else -> g = 3 fi } }\n",
+            ),
+        ],
+    );
+}
+
 /// A remote-label reference (`proc@label`) interns a context symbol (`_p`) in the
 /// REFERRING proctype (C's `rem_lab`, main.c:1420), which bumps `dolocal`'s `k` so the
 /// referrer gets the (empty) `#ifdef VAR_RANGES` block in its proc-init even with no

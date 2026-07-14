@@ -1313,7 +1313,17 @@ impl Builder {
     ) -> ElId {
         let wrapper_line = self.cur_line;
         let wrapper_file = self.cur_file.clone();
-        let body_seq = self.build_seq_with_next(body, end_line, end_file);
+        let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
+        // C `close_seq` (flow.c:222) freezes `extent = last` for EVERY sequence,
+        // wrapper bodies included; the port only did so for proctype bodies, branch
+        // options, and unless operands. The d_step emitter reads a wrapper body's
+        // `extent` as the `putCode`/`put_code` recursion boundary — the element after
+        // which it emits `goto <successor>` (dstep.c:293/344, port dstep.rs:314/490).
+        // Left `None`, that `e == last` check never fires, so a `d_step { {block} stmt }`
+        // dropped the `goto S_<stmt>_0;` C keeps before the successor's label
+        // (finding 011). `extent` is read only by the d_step emitter and the unless
+        // path — never by the sim or merge analysis — so this is codegen-only.
+        body_seq.extent = body_seq.last;
         let body_id = self.g.add_seq(body_seq);
         // C `make_atomic`/`walk_atomic` (flow.c:834/1094) for an `atomic`/`d_step`:
         //  1. `walk_atomic` ORs `(ATOM|added)` into each body element AND converts a

@@ -18,13 +18,18 @@
 # pan.h define + inline #line compaction).
 # 2026-07-13 (finding 014): condvar1..4 RUST-BAIL -> MATCH (pre-declare inline names
 # so forward inline refs parse). Now 5 MATCH / 5 MISMATCH / 6 ORACLE-REJECT.
+# 2026-07-14 (finding 011): drepper_mutex3, drepper_mutex3b, gustedt_mutex1 MISMATCH
+# -> MATCH (freeze wrapper-body extent so the d_step emitter keeps the goto-to-tail
+# it had been dropping; also cleared gustedt_mutex2's pan.m). Now 8 MATCH / 2 MISMATCH
+# / 6 ORACLE-REJECT. The 2 residual MISMATCH (drepper_mutex2 pan.c+pan.m, gustedt_mutex2
+# pan.c) are ALL #include line-number tracking (finding 005 #2) — the M3 target.
 #
 # --- runnable models ---
 drepper_mutex1.pml	-DNUM_THREADS=2	MATCH
 drepper_mutex2.pml	-DNUM_THREADS=2	MISMATCH
-drepper_mutex3.pml	-DNUM_THREADS=2	MISMATCH
-drepper_mutex3b.pml	-DNUM_THREADS=2	MISMATCH
-gustedt_mutex1.pml	-DNUM_THREADS=2	MISMATCH
+drepper_mutex3.pml	-DNUM_THREADS=2	MATCH
+drepper_mutex3b.pml	-DNUM_THREADS=2	MATCH
+gustedt_mutex1.pml	-DNUM_THREADS=2	MATCH
 gustedt_mutex2.pml	-DNUM_THREADS=2	MISMATCH
 condvar1.pml	-DNUM_THREADS=2	MATCH
 condvar2.pml	-DNUM_THREADS=2	MATCH

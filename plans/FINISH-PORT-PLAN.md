@@ -1,0 +1,640 @@
+# Plan: Finish the Faithful C→Rust SPIN `spin -a` + Simulator Port
+
+**Goal**: Reach true completion of the SPIN 6.5.2 C→Rust port — the generator and
+simulator are byte-/verdict-faithful to the frozen C oracle not only on the
+78-model corpus (already met) but on **all valid Promela input**, with every
+remaining gap either closed-with-test or explicitly, defensibly scoped out.
+
+**Architecture**: `crates/spin-*` (lexer, parser, ast, sym, flow, fsm, pangen,
+sim, ltl, pp, cli). The oracle is `Src/` (Spin 6.5.2, 18 Sep 2025) — **frozen,
+NEVER modified**. Truth is derived by running `./Src/spin -a` / `-n` on
+hand-written or fuzzed probes and diffing all seven artifacts
+(`pan.{c,h,t,m,b,p}` + `gen.txt`) or the simulator trace.
+
+**Tech Stack**: Rust (workspace, `cargo`), C oracle, bash oracle harness under
+`tools/oracle/`, Python fuzzers (`genmodel*.py`, `genltl_mixed.py`).
+
+---
+
+## Plan review record
+
+Adversarially reviewed by two independent reviewers (both returned NEEDS_REVISION;
+both converged on the same Critical #1). Revisions below are applied.
+
+- **codex / gpt-5.5** (`/tmp/finishplan-codex-review.md`): C1 — M1 root cause
+  overclaims the C mechanism (`ana_seq` at `pangen5.c:846/850` DOES build the edge);
+  C2 — plan omitted the `d_step`×`unless` clean-bail deferral. Verified the
+  futexes→milestone mapping, floors, and out-of-scope exclusions are correct.
+- **Opus-4.8, max reasoning** (subagent): confirmed C1 and pinned the *real* likely
+  site — `huntele` (`pangen1.c:1266` atomicity-boundary guard), and showed candidate-2
+  ("mark d_step-inner ineligible") is ALSO unfaithful (C's `eligible` at
+  `pangen5.c:152-158` doesn't special-case them). Suggestions: keep M1 in `spin-pangen`
+  (sim-safe; require the multi-seed sim sweep if `spin-flow` is touched); add a
+  decision-stream mechanism proof to M1's exit; fix a stale albl doc header.
+
+**Applied:** M1 root-cause rewritten (both candidates removed; re-rooted on
+`huntele`/edge-derivation, decision-stream proof + sim-safety added to exit); M5.4
+added for `d_step`×`unless`; M2 given a "trace C first" caveat; `build_step` ref
+corrected to `fsm.rs`; M8.2 folds the stale albl header fix.
+
+---
+
+## 0. Current State (verified 2026-07-13, this session)
+
+Re-ran the gates to establish ground truth (not trusting stale docs):
+
+```text
+gen corpus pan.{c,h,t,m,b,p}: 78/78 match   (all FLOOR_* = 78)
+gen corpus gen.txt:           78/78 match   (FLOOR_GEN_TXT = 78)
+thirdparty corpora (albl+futexes, 51 runnable):
+                              32 MATCH / 5 MISMATCH / 14 ORACLE-REJECT
+```
+
+**DONE (Definition-of-Complete items 1, 2, 3, 5 — corpus-scoped):**
+
+- **Generator**: byte-exact 78/78 on all seven artifacts; every ratchet floor at 78.
+- **Simulator**: 78/78 (seed 1); 7-seed sweep 546/546 (`SIM_SEEDS=1,2,3,4,5,17,99`),
+  now a hard gate (the pftp/rendezvous break-target `Rand()` desync is fixed).
+- **Stage J** (verdict-equivalence): 78/78 — every `pan.c` compiles (`-O2→-O1→-O0`
+  ladder, `-DMEMLIM`) and its verification verdict/state/transition/atomic-step
+  counts match the oracle; 29 corpus models detect real errors end-to-end;
+  non-vacuity tripwire passes.
+- **Stage-K no-corpus sweep** (most of it): §3.2 random `??` recv, §3.3 remote var
+  in `ltl{}`, §3.4 `unless`, §3.5 embedded C (`c_code`/`c_expr`/`c_state`/`c_track`),
+  §3.6 struct-field channels, §3.7 `run` struct args, §3.8 proctype→proctype remote
+  refs, §3.14 explicit `hidden`, §3.15 scalar + bare-array inline-init — each
+  byte-exact on synthetic `stagek_oracle.rs` probes.
+- **Harness (§6)**: Stage J (§6.A), generator fuzzer (§6.B, opt-in), metamorphic
+  seeds, multi-seed sim hard gate (§6.E), oracle-version drift guard (§6.F),
+  `gen-all` diff (§6.G).
+- **Third-party HSF-SPIN (albl)**: 27 MATCH / 0 MISMATCH / 8 ORACLE-REJECT — bug
+  classes A–F + findings 001–004, 005(#1,#3,#4,#5), 006, 007–009, 011, 012, 012b,
+  015 all fixed.
+- **Third-party futexes**: 5 MATCH / 5 MISMATCH / 6 ORACLE-REJECT — 013c1/c2
+  (drepper_mutex1) + 014 (condvar1..4) fixed.
+
+**OPEN (Definition-of-Complete item 4 — "classify EVERY gap" — the remaining work):**
+
+The 78-corpus is complete; these are shapes the corpus does not cover, found by the
+third-party corpora and the §6.B fuzzer. All are on VALID input.
+
+| # | Gap | Where it bites | Kind | Milestone |
+|---|-----|----------------|------|-----------|
+| **010δ / 013c** | `d_step` as an `atomic`-`if` option over-merges the convergence `.(goto)` join | drepper_mutex3/3b; the 1 remaining §6.B fuzzer mismatch (134/135) | wrong bytes, **verdict-equivalent** | **M1** |
+| **011-sub** | `d_step { {…} stmt }` emits a redundant `goto S_00N_0` to the next line | gustedt_mutex1/2 | wrong bytes, **verdict-equivalent** | **M2** |
+| **005 #2 residual** | `drepper_mutex2` `src_ln` off-by-one (a distinct pre-existing debug-table divergence, untouched by the `opt_marker` fix) | drepper_mutex2 | wrong bytes (pan.c debug table only), **verdict-equivalent** | **M3** |
+| §3.15 rem. | array `= expr` broadcast (put_pinit drop); array `= {list}` per-element merge; struct-bare `T foo;` no-code element | no corpus | wrong bytes | **M5** |
+| §3.16 | sibling `{}{}` blocks (parser rejects 2nd `{`); deeply-nested empty blocks flow mis-link; labeled-block-`unless` | no corpus (rare/invalid) | parser/flow gap | **M5** |
+| §3.13 | struct-ARRAY with a chan field; array-element `xr`/`xs` | no corpus | clean bail (latent) | **M5** |
+| §3.4 tail | `d_step` × `unless` (d_step is an unless normal body, or contains one) — `put_sub`/`putcode` unless handling unported | no corpus (valid, oracle-accepted) | **clean bail today** (`dstep_unless_interaction_bails`) — port or explicitly scope | **M5** |
+| §3.17 | sim warning for a nested initialized chan decl | no corpus | sim-diagnostic only | **M6** |
+| §3.11 | sim `proc[i]@label` wrong-proctype runtime diagnostic | error case | sim-diagnostic only | **M6** |
+| FOUND_DIVERGENCES2 | `enabled(pid)` / `pc_value(pid)` used OUTSIDE a never claim return 0 in sim (oracle warns + returns live value) | sim | wrong sim value | **M6** |
+| §3.10 | unknown / forward / undefined label: Rust lenient, oracle fatals | invalid input | optional-fatal | **M5** |
+
+**Out of scope by design (do NOT chase — need a CLI/API flag that does not exist):**
+`separate`/`-S1`/`-S2` compilation; `-m` msg-loss, `-r` rendezvous-opt, `-o*`
+optimizer toggles; guided-trail `-t` replay. Verifier compile variants
+`-DSAFETY`/`-DBFS`/`-DBITSTATE` are a valuable Stage-J follow-up but do not gate
+completion (M7, optional).
+
+---
+
+## 1. Definition of Done (the finish line)
+
+1. **Byte-exact generator** on all 78 corpus models — HELD (regression gate).
+2. **Green suite**: `./run-tests.sh` green; `VERIFY_PAN=1` Stage J 78/78;
+   `SIM_SEEDS=1,2,3,4,5,17,99` 546/546.
+3. **Third-party corpora fully classified**: `THIRDPARTY_GEN=1` shows **0 MISMATCH,
+   0 RUST-BAIL** across `albl` + `futexes` — every runnable model is MATCH or a
+   justified ORACLE-REJECT (genuinely-invalid vanilla-Spin input).
+4. **§6.B generator fuzzer is a HARD GATE**: a scaled campaign
+   (`GEN_FUZZ_N≥25`, seeds 1..6, all knobs ON) is 100% clean; `run-tests.sh`
+   step 6 flips `WARN`→`bad`.
+5. **Every §3 no-corpus gap closed-with-test or explicitly scoped** with a written
+   reason (DoC item 4, for *all valid input*, not just the corpus).
+6. **Discipline intact**: no `Src/` changes; every fix has a faithful C-mechanism
+   port (NO HACKS) + a synthetic-oracle probe; floor/manifest ratchets ship in
+   commits separate from logic; DCO sign-off on all commits.
+
+---
+
+## 2. Standing Rules (override defaults — obey exactly)
+
+1. **Four pillars, in order: Correctness, Simplicity, Elegance, NO HACKS.** Port
+   C's *mechanism*, not its output on today's corpus. A corpus-fit constant, magic
+   number, or model-name special-case is a HACK — even to satisfy a review comment.
+   Every fix must generalize; prove it with `./Src/spin -a` on a synthetic probe
+   and/or the fuzzer, never "the 78 still pass."
+2. **NEVER modify `Src/`.** It is the frozen oracle.
+3. **Run the C oracle with an ABSOLUTE model path** in a mktemp scratch dir
+   (`/tmp/cmp.sh <abs-model>` is the canonical byte-comparison probe; it litters
+   `pan.*` in cwd otherwise, and a relative path silently produces garbage).
+4. **After every milestone: extra-thorough adversarial review** — opus pass, then
+   `codex`/`gpt-5.5` (background it: `nohup codex exec --dangerously-disable-linux-sandbox
+   "<prompt>" > /tmp/<name>-review.md 2>&1 &`, poll, then plan + execute the fixes,
+   re-review if needed).
+5. **`./run-tests.sh` after every milestone** (not just per-crate `cargo test`).
+6. **Ratchet floors / manifest baselines only go UP, in a commit SEPARATE from the
+   logic change** (`corpus_gen.rs` `FLOOR_*`, `tests/thirdparty/*/manifest.tsv`).
+7. **DCO sign-off** on every commit (`git commit --signoff`).
+8. **Verify status against code, not the plan tables** — they go stale; several
+   features were already implemented when a table said otherwise.
+9. **Proceed autonomously** through steps within a milestone; stop and report at
+   milestone boundaries (executing-plans batch checkpoints).
+10. `arc lint` is Meta-monorepo only — this repo uses `cargo fmt` + `cargo clippy`
+    via `./run-tests.sh`.
+
+### Canonical commands
+
+```bash
+./run-tests.sh                                    # full suite (per milestone)
+VERIFY_PAN=1 ./run-tests.sh                       # + Stage J 78/78
+SIM_SEEDS=1,2,3,4,5,17,99 ./run-tests.sh          # + 7-seed sim sweep
+THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen -- --nocapture
+GEN_FUZZ_KEEP=1 bash tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6   # §6.B campaign
+cargo test -p spin-pangen --test corpus_gen -- --nocapture     # 78/78 gate
+cargo test -p spin-pangen --test stagek_oracle -- --nocapture  # synthetic probes
+/tmp/cmp.sh <abs-model>                           # byte-diff a single model
+cargo run -q -p spin-pangen --example dump -- <abs-model> <outdir>
+tools/oracle/thirdparty_diff.sh <model> [-DN=.. -DM=..]        # one third-party model
+```
+
+---
+
+## Milestone dependency table
+
+| Group | Milestone | Depends on | Can parallelize with |
+|-------|-----------|-----------|----------------------|
+| A | **M0** Baseline + housekeeping | — | — |
+| B | **M1** d_step-in-atomic merge (010δ/013c) | M0 | M3 |
+| B | **M3** drepper_mutex2 src_ln (005#2 res.) | M0 | M1 |
+| C | **M2** d_step `{…} stmt` redundant goto (011-sub) | M0 | M1, M3 (touches same files — serialize edits) |
+| D | **M4** Promote §6.B fuzzer to hard gate | M1, M2, M3 | M5 |
+| D | **M5** No-corpus §3 corners | M0 | M4 |
+| E | **M6** Simulator completeness | M0 | M4, M5 |
+| F | **M7** Harness hardening finish (opt.) | M4 | M6 |
+| G | **M8** Completion sweep + archive | all | — |
+
+M1 is the highest-leverage item: it is simultaneously the last §6.B fuzzer
+mismatch AND the root cause of drepper_mutex3/3b, and it unblocks the M4 hard-gate.
+It is also the highest-risk (a shared FSM-construction change touching every d_step
+model) — do it first, carefully, corpus-guarded.
+
+---
+
+## M0 — Baseline verification + housekeeping
+
+**Objective**: Prove the tree is green from a clean state and remove scratch cruft
+so later diffs are clean.
+
+### M0.1 Confirm green baseline
+- `./run-tests.sh` → ALL CHECKS PASSED.
+- `VERIFY_PAN=1 cargo test -p spin-pangen --test compile_verifier -- --ignored --nocapture`
+  → `verifier corpus default: 78/78 match`.
+- `SIM_SEEDS=1,2,3,4,5,17,99 cargo test -p spin-sim --test multi_seed_sim -- --ignored --nocapture`
+  → `546/546`.
+- `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen` → baseline held
+  (32/5/14). *(Verified this session.)*
+
+### M0.2 Housekeeping (separate signed-off commit)
+- Remove the stray empty `condvar1/` directory in the repo root (leftover cpp
+  scratch from the futexes session — confirm empty with `find condvar1 -type f`
+  first).
+- Confirm `.gitignore` covers oracle scratch (`pan.*`, `_spin_nvr.tmp`).
+- **Do not** delete `FOUND_DIVERGENCES*.md` yet — M6 consumes them; delete/fold in M8.
+- Leave the historical `PHASE*_PLAN.md` / `plans/spin-rust-migration-phase8*.md`
+  in place (archived in M8).
+
+**Exit**: clean `git status`; suite green; scratch dir gone.
+
+---
+
+## M1 — `d_step` inner-element merge into the outer convergence join (010δ / 013c)
+
+**This is the crux gap.** It is the sole remaining §6.B fuzzer mismatch (134/135)
+and the root cause of drepper_mutex3/3b. **Verdict-equivalent** today (compiles,
+runs, matches counts) but wrong bytes across pan.t/m/b/h — so it must be fixed
+faithfully, not hacked, and must NOT regress the byte-exact 78-corpus.
+
+### Minimal repro (from HARNESS-FINDINGS.md finding 010)
+```promela
+chan c1 = [0] of { int };
+active proctype P() {
+  byte l2; bool l1;
+  do
+  :: (l2 <= 5) ->
+    atomic {
+      if
+      :: (l2 > 1) -> skip;
+      :: nempty(c1) -> d_step { l1 = 1 }
+      :: else -> skip;
+      fi
+    }
+  :: else -> break
+  od
+}
+```
+
+### Root cause (CORRECTED after adversarial review — read this carefully)
+
+> **Both reviewers (codex + Opus-4.8) flagged that the earlier "C has no chainable
+> edge into the join / d_step is one opaque node" framing (inherited verbatim from
+> HARNESS-FINDINGS 013c) is CONTRADICTED by the C source.** `ana_seq`
+> (`Src/pangen5.c:840-850`) handles `ATOMIC`/`D_STEP`/`NON_ATOMIC` *identically* for
+> FSM construction: it sets `t->last->nxt = e->nxt` (`:846` — wires the inner-last to
+> the d_step's OWN successor, i.e. the outer join) and then `ana_seq(t)` (`:850`)
+> recurses **into** the body, so the d_step's inner elements ARE FSM states in C and
+> the inner-last DOES carry an edge to the join. The Rust `Seq` handling
+> (`crates/spin-pangen/src/fsm.rs:306,321`) is analogous. **The raw FSM edge is
+> present on BOTH sides.** This matches finding 010's own more-careful note
+> (`HARNESS-FINDINGS.md:623`: "both sides build the same `t->last->nxt = e->nxt`
+> edge, so the divergence is in the merge-chain decision, not the raw FSM edges").
+
+The divergence is **purely in the merge-chain DECISION**, not the FSM edges:
+- C's `FSM_MERGER` 1st scan makes the if-convergence `.(goto)` join a **`merge_single`**
+  (`Src/pangen5.c:284-289`) because its target is a `DO`, which `eligible()` vetoes
+  (`:142` DO, `:144` D_STEP). A `merge_single`-only element renders via `put_el`'s
+  GENERIC case (`Src/pangen2.c:1897` — the gate checks ONLY `merge`/`merge_start`) →
+  the `settr(…,1,0,…)` placeholder (casenr 1).
+- The Rust port reaches the same `.(goto)` via `build_step` **recursion from the
+  d_step's inner-last element** and stamps `merge` (a real backup-id, `settr(…,8,8,…)`)
+  → NTRANS off by one; with an enclosing `for` the increment is wrongly dropped dead.
+
+### Where the merge decision diverges — hypothesis to CONFIRM, not assume
+- Do **not** "remove the FSM edge" (contradicts `:846/:850`) and do **not** "mark
+  d_step-inner elements ineligible": C's `eligible` (`Src/pangen5.c:152-158`) does NOT
+  special-case d_step-inner elements — an atomic/d_step inner element *skips* the
+  `has_global` veto (`!(el->status & (2|4))` is false inside an atomic), so it IS
+  eligible. Marking it ineligible would diverge from C's own `eligible`. Both old
+  candidate approaches were unfaithful; they are removed.
+- The mechanism that keeps the join a `merge_single` in C most likely lives in
+  **`huntele`** (`Src/pangen1.c:1229-1275`): its `.`/`GOTO` collapsing (`:1248-1253`)
+  interacting with the atomicity-boundary guard `if ((o & ATOM) && !(g->status & ATOM))
+  return e;` (`:1266`). When the merge chain follows an edge *derived from* the
+  inner-last (which carries `o & ATOM`) toward the non-atomic `DO` head, C's `huntele`
+  returns early at the atomicity boundary, so the chain never reaches/absorbs the join.
+  This is an **edge-target / `huntele` faithfulness** question. It is a hypothesis —
+  **confirm it by the instrumented C-vs-port decision-stream diff (Step 1) before
+  writing any code.**
+
+### C refs
+- `Src/pangen5.c:840-850` (`ana_seq` ATOMIC/D_STEP/NON_ATOMIC: `t->last->nxt = e->nxt`
+  at :846, `ana_seq(t)` recurse at :850 — the shared raw edge),
+- `Src/pangen5.c:130-170` (`eligible`/`canfill_in`; `:142` DO veto, `:144` D_STEP veto;
+  `:152-158` the `has_global` veto that an atomic-inner element SKIPS),
+- `Src/pangen5.c:284-289` (`FSM_MERGER` 1st scan → `merge_single` when the target's
+  first edge is not eligible),
+- `Src/pangen1.c:1229-1275` (`huntele`: `.`/`GOTO` collapse :1248-1253, atomicity
+  boundary guard :1266 — the LIKELY divergence site),
+- `Src/pangen2.c:1689-1690,1820` (`merge_mark`), `:1897` (`put_el` generic gate =
+  `if (e->merge_start || e->merge) goto non_generic;`), `:2091` (`patch_atomic`),
+- `Src/flow.c:1103` (`walk_atomic` NON_ATOMIC conversion — already ported, finding 005#1).
+
+### Rust refs
+- `crates/spin-pangen/src/fsm.rs` — `MergeFacts::analyze`, **`build_step` (the merge
+  recursion lives HERE, not in pant.rs)**, the port's `huntele`-equivalent / edge-target
+  derivation, `DBG_MERGE` trace. This is the primary edit site; it is **pangen-only and
+  sim-safe** (the sim walks `spin-flow`'s `FlowGraph`, a different graph — confirmed by
+  Opus review).
+- `crates/spin-pangen/src/pant.rs` — `put_el`/`put_branch` (consumes the merge decision).
+- `crates/spin-pangen/src/dstep.rs` — d_step body walk (emission side).
+- **Avoid `crates/spin-flow/src/build.rs` (`build_wrapper`, ~:747) unless unavoidable** —
+  that FlowGraph is SHARED with the simulator; a change there needs the full multi-seed
+  sim sweep in the exit (see below).
+
+### Faithful mechanism to port
+Reproduce C's merge-chain decision so the port ALSO leaves the join `merge_single`
+(generic, casenr 1) rather than stamping `merge`. Per the hypothesis above this is
+most likely in the port's `huntele`/edge-target derivation (respect the atomicity
+boundary when the chain is derived from an atomic inner-last) — NOT the FSM edge set,
+NOT d_step-inner ineligibility. **Pin the exact site by the decision-stream diff first.**
+
+### Steps
+1. **Reproduce + instrument.** Save the minimal repro; `/tmp/cmp.sh` it to confirm the
+   pan.t/m/b/h diff. Build an out-of-`Src` instrumented oracle copy (the 013c/`MERGELOG`
+   methodology) logging every `SCAN1`/`merge_single`/`eligible`/`huntele` decision on
+   this model; produce the port's `DBG_MERGE` log; **diff the two decision streams to
+   pin the EXACT divergent decision** (which element, which target, `merge_single` vs
+   `merge`, and *why* — eligibility vs `huntele` collapse-target at the atomicity
+   boundary). *(Systematic-debugging Phase 1: no fix until root cause is confirmed.)*
+2. **Form a single hypothesis** from the diff (expected: a `huntele`/edge-target
+   atomicity-boundary difference). Write it down. Do NOT assume either removed candidate.
+3. **Implement the smallest faithful change** in `fsm.rs` (keep it in spin-pangen).
+4. **Corpus guard FIRST**: `cargo test -p spin-pangen --test corpus_gen` must stay 78/78
+   (every d_step corpus model is the blast radius). Regress → hypothesis wrong → step 1.
+5. **Probe**: add `stagek_oracle.rs::dstep_atomic_if_merge_matches_oracle` (repro +
+   variants: d_step-option with/without enclosing `for`, nested in `do`, multiple d_step
+   options, plain-block option control which is already byte-exact). Byte-exact on all 7.
+6. **Decision-stream proof**: assert the post-fix port `DBG_MERGE` stream MATCHES the
+   instrumented C stream on the repro — proves the join is `merge_single` for the RIGHT
+   reason, not a coincidental byte match. *(Both reviewers required a mechanism proof,
+   not bytes-only.)*
+7. **Stage J** the repro (compile+run; counts already equal — confirm still equal).
+
+### Exit
+- Repro + variants byte-exact **AND** the `DBG_MERGE` decision stream matches
+  instrumented C (mechanism proof, not bytes-only).
+- corpus 78/78; sim 78/78; **if any `spin-flow` change was needed, also
+  `SIM_SEEDS=1,2,3,4,5,17,99` = 546/546** (the shared FlowGraph); Stage J holds.
+- `drepper_mutex3.pml` / `drepper_mutex3b.pml` flip MISMATCH→MATCH
+  (`tools/oracle/thirdparty_diff.sh drepper_mutex3.pml -DNUM_THREADS=2`).
+- Adversarial review confirms faithful (the fix matches C's own `eligible`/`huntele`;
+  it does NOT special-case d_step or remove an edge).
+- **Separate commit** raises the futexes manifest baseline for the two rows.
+
+---
+
+## M2 — `d_step { {…} stmt }` redundant goto-to-next-line (finding 011 OPEN sub-issue)
+
+**Objective**: A `d_step` whose first statement is a nested block FOLLOWED by
+another statement emits a redundant `goto S_00N_0;` immediately before the
+`S_00N_0:` label (a no-op goto to the immediate successor). Verdict-equivalent;
+closes gustedt_mutex1/2.
+
+### Root cause (from HARNESS-FINDINGS finding 011)
+Finding 011's main case (`d_step { {…} }`) is fixed. The narrower open case
+`d_step { {…} stmt }` needs C's `Dested`/mopup goto-to-immediate-successor
+suppression: C does not emit a goto when its target is the very next label.
+
+### C refs
+- `Src/dstep.c:40-48` (`dested`/`LastGoto`), `:216-219,:285` (`putcode`
+  nested-block + second reached block), and the **multiple** goto-emission sites
+  around `Dested`/`LastGoto` (`:326`, `:417`) — the mopup/`Dested` goto suppression.
+
+### Rust refs
+- `crates/spin-pangen/src/dstep.rs` (`dested`, `LastGoto`, the epilogue goto),
+- `crates/spin-pangen/src/pant.rs` (label emission / `just_guards` arm added for 011).
+
+> **Reviewer caveat (codex):** the mechanism is likely **subtler than "suppress a
+> goto to the immediate successor"** — `dstep.c` has several goto-emission sites
+> gated by `Dested`/`LastGoto` (`:326`, `:417`), so the suppression is stateful, not
+> a single local check. TRACE the C emission on the exact repro before implementing;
+> do not port a simplified rule.
+
+### Steps
+1. Minimal repro: `init { d_step { { skip } skip } }` (+ the gustedt shape). `/tmp/cmp.sh`.
+2. **Trace C first** (systematic-debugging Phase 1): instrument `dstep.c`'s
+   `Dested`/`LastGoto` state to see exactly which site emits (or suppresses) the goto
+   on this repro, and diff against where the port emits `goto S_00N_0`. Only then form
+   the hypothesis — the rule may be stateful (mopup), not "target is the next label".
+3. Port the suppression faithfully (only when the goto target is the immediate
+   textual successor — do not over-suppress real gotos).
+4. Corpus 78/78 guard (every d_step model).
+5. Probe `stagek_oracle.rs::dstep_nested_block_then_stmt_matches_oracle`
+   (single/double nested, block-then-stmt, block-then-two-stmts).
+6. gustedt_mutex1/2: `thirdparty_diff.sh gustedt_mutex1.pml -DNUM_THREADS=2` → MATCH.
+
+### Exit
+- Repro + variants byte-exact; corpus 78/78; Stage J holds.
+- gustedt_mutex1/2 flip MISMATCH→MATCH; **separate** manifest-baseline commit.
+- Adversarial review; run-tests green.
+
+---
+
+## M3 — `drepper_mutex2` `src_ln` off-by-one (finding 005 #2 residual)
+
+**Objective**: A distinct pre-existing `src_ln` debug-table divergence on
+drepper_mutex2, NOT the for-increment `opt_marker` class already fixed. pan.c
+error-trail line table only → verdict-equivalent, but wrong bytes.
+
+### Steps
+1. `tools/oracle/thirdparty_diff.sh drepper_mutex2.pml -DNUM_THREADS=2`; isolate the
+   exact `src_ln{tn}` entry that diverges and the statement shape around it (the
+   013c note says "the c1 hunk shrank around it but did not touch it" — so it is an
+   independent line-stamping case).
+2. Reduce to a minimal synthetic model that reproduces the single `src_ln` off-by-one
+   (bisect the futex model down; `/tmp/cmp.sh`).
+3. Root-cause the line-stamp against C's `putsrc`/element-line assignment
+   (`Src/pangen3.c:122` keep-first; `Src/flow.c` element line assignment) — as with
+   005 #2, it is likely a C **call-order / line-lookahead** subtlety, not a keep-first
+   race. Port faithfully in `crates/spin-flow/src/build.rs` (the line-stamp source),
+   NOT a pan.c post-patch.
+4. Corpus 78/78 guard (the src-map touches every model's pan.c debug table).
+5. Probe `stagek_oracle.rs::<name>_srcln_matches_oracle` for the minimal shape.
+6. drepper_mutex2 → MATCH.
+
+### Exit
+- Minimal repro byte-exact on pan.c (and all others unchanged); corpus 78/78.
+- `drepper_mutex2` flips MISMATCH→MATCH → **futexes now 0 MISMATCH**; separate
+  manifest-baseline commit. Adversarial review; run-tests green.
+
+**After M1+M2+M3: `THIRDPARTY_GEN=1` = 0 MISMATCH, 0 RUST-BAIL across both corpora
+(DoC item 3 met).**
+
+---
+
+## M4 — Promote the §6.B generator fuzzer to a HARD GATE
+
+**Objective**: With 010δ closed (the last of findings 001–010), the default-knob
+fuzzer sweep should be 100% clean; make it a blocking gate and run a scaled
+adversarial campaign with all knobs ON to surface any remaining hidden class.
+
+### Steps
+1. **Clean-sweep check**: `GEN_FUZZ_KEEP=1 bash tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`
+   with default knobs → expect 135/135 (was 134/135). Triage any residual.
+2. **Knobs-ON campaign**: run with `GENFUZZ_EMBEDDED_C=1 GENFUZZ_FORIN_ARRAY=1
+   GENFUZZ_PRIORITY=1 GENFUZZ_UNLESS=1` (all closed features) at higher `N`/more
+   seeds. Every mismatch is a new finding → append to `HARNESS-FINDINGS.md`,
+   root-cause (systematic-debugging), fix faithfully with a probe, corpus-guard,
+   loop until zero. *(Findings 001–004 were surfaced exactly this way.)*
+3. **Extend the generator** to emit each M1/M2/M3/M5 closed shape (adversarial mode
+   per closed gap, §6.B coverage note + §6.D) so no closed feature can silently
+   regress: d_step-in-atomic-if, d_step `{…} stmt`, array inline-init variants, etc.
+4. **Flip WARN→bad**: in `run-tests.sh` step 6, make a fuzzer mismatch fail the
+   suite; set a sane default (`GEN_FUZZ_N` smoke count) or keep opt-in-but-hard.
+5. **Stage J × fuzzer on NOVEL models** (`tools/oracle/diff_gen_compile.sh`): for a
+   sample of fuzzer models, compile+run both verifiers and compare verdict/counts —
+   the non-tautological safety net the byte-exact corpus can't provide.
+
+### Exit
+- Scaled campaign (knobs ON) 100% clean over multiple seeds; `run-tests.sh` step 6
+  is a hard gate; a deliberate perturbation is caught. Adversarial review; green.
+
+---
+
+## M5 — Close (or explicitly scope) the no-corpus §3 corners
+
+Each entry: port faithfully with a synthetic-oracle probe, OR keep a documented
+clean bail with a written reason. This satisfies DoC item 4 for all valid input.
+
+### M5.1 §3.15 remaining array/struct inline-init (`initialization_ok == 0`)
+Scalars + bare arrays are done. Remaining (each a distinct C mechanism,
+`Src/spin.y:434-485`):
+- **array `= expr` broadcast** (`byte a[N] = 5;` in a nested scope): C keeps the
+  startup broadcast with NO inline element (`spin.y:474-479`). Rust currently DROPS
+  the startup broadcast for a nested-block array local — a pre-existing
+  `put_pinit`/`do_var_iniv` gap in `crates/spin-pangen/src/pang.rs`. Port the
+  broadcast retention.
+- **array `= {list}`** (`byte a[N] = {c0,c1};`): C inlines a per-element merge chain
+  (`spin.y:447`, `,`-list codegen). Port the list-element inline chain.
+- **struct-bare `T foo;`** in a nested scope: C inlines a no-code element
+  (`keep_track_off` → `check_track==STRUCT` break, `spin.y:434` + `pangen2.c:103`).
+  Port the no-code element.
+- Probes in `stagek_oracle.rs`: `array_broadcast_init`, `array_list_init`,
+  `struct_bare_inline`. Byte-exact + sim-matched + corpus 78/78.
+
+### M5.2 §3.13 struct-ARRAY with a chan field
+- Currently a clean bail (`has_struct_array` in `pant.rs`). Port the per-element
+  Nid+queue (`Src/structs.c:313` `ini_struct`'s `for i`, `:338-343` `cpnn`) OR
+  keep the bail and document the exact reason + the invalid sub-cases. Decide by
+  cost: if the per-element loop is a modest extension of the existing scalar
+  struct-field-channel port, close it with a probe; else document the bail.
+
+### M5.3 §3.16 block-flow corners
+- **Sibling `{ } { }` blocks**: teach the parser to accept a sequence of blocks
+  (`crates/spin-parser`), matching C. Probe `sibling_blocks`.
+- **Deeply-nested empty blocks** (`{ { chan c=…; c!3 } }`): fix the flow mis-link /
+  extra degenerate `-end-` settr for 2+ empty enclosing blocks
+  (`crates/spin-flow/src/build.rs`). Probe `deep_nested_block`.
+- **Labeled-block `unless`** (`L: { x=1 } unless (…)`): port C's `do_unless`
+  `No->ntyp == ':'` label-lift (`Src/flow.c:246-266`); `build_unless`'s
+  `normal_is_block` must accept a `Label`-wrapped block. Probe `labeled_block_unless`.
+- Any that are genuinely invalid vanilla-Spin input: document as ORACLE-REJECT-class
+  with the exact oracle error, not a silent skip.
+
+### M5.4 §3.4 tail — `d_step` × `unless` (valid input, currently a clean bail)
+*(Added after review — codex Critical #2.)* A `d_step` that INTERACTS with an
+`unless` (is the normal body of one, or contains one) is valid, oracle-accepted
+input but is currently gated to an **empty clean bail**
+(`crates/spin-pangen/tests/stagek_oracle.rs::dstep_unless_interaction_bails`,
+commit d296249) because C's `put_sub` `put_escp` + `putcode` unless handling is
+unported (`REMAINING-WORK-PLAN.md` §3.4). This must be resolved, not left silent:
+- **Port** the `put_sub`/`putcode` unless path faithfully (`Src/pangen2.c:1165-1183`
+  `put_escp`, `:1964-2037` nested-unless), with a `stagek_oracle` probe covering both
+  shapes (d_step as an unless normal body; unless nested in a d_step); OR
+- **Explicitly scope** it as a documented clean bail with a written reason — AND, in
+  that case, ensure M4's `GENFUZZ_UNLESS=1` generator CANNOT emit the bailed shape
+  (else the M4 hard gate would trip on a known bail). Prefer porting; the bail is only
+  acceptable if the fuzzer is provably steered around it.
+
+### M5.5 §3.10 unknown/forward/undefined label (invalid input)
+- Optionally make Rust fatal to match the oracle (`Src/flow.c:726-760,:741`
+  `unknown label`; `crates/spin-flow/src/build.rs:399`, `globals.rs`
+  `find_lab`-equivalent returns 0). Low priority; does not block completion — but
+  aligning the error surface removes a "Rust accepts what C rejects" corner.
+  Decide: implement the fatal, or document as an accepted lenience.
+
+### Exit (M5)
+- Each corner either byte-exact with a probe (+ corpus 78/78 + sim) or documented
+  as a justified clean bail / ORACLE-REJECT with the C error. The `d_step`×`unless`
+  bail is ported OR scoped-with-fuzzer-steering (no silent bail survives).
+  `REMAINING-WORK-PLAN.md` §3.4-tail/3.13/3.15/3.16/3.10 updated to CLOSED/SCOPED.
+  Adversarial review; green.
+
+---
+
+## M6 — Simulator completeness
+
+**Objective**: Close the remaining sim-only divergences so the simulator is faithful
+on all valid input, and reconfirm the multi-seed sweep.
+
+### M6.1 `enabled(pid)` / `pc_value(pid)` outside a never claim (FOUND_DIVERGENCES2)
+- Repro (`FOUND_DIVERGENCES2.md`): oracle warns `using enabled()/pc_value() outside
+  never claim` and returns the LIVE value (`en=1`, `pc=2`); Rust returns 0.
+- C refs: `Src/sched.c` (`enabled`/`pc_value` builtins). Rust:
+  `crates/spin-sim/src/sim.rs`.
+- Port the live-value evaluation (and the stderr warning, if the sim mirrors
+  oracle warnings) so the returned value matches. Probe via `spin -n` differential.
+
+### M6.2 §3.17 nested initialized chan decl warning + §3.11 remote-label diagnostic
+- Both are sim-diagnostic-only (the generator + valid refs already match). Decide:
+  port the warning text (`place initialized chan decl of 'c' at start of proctype`;
+  `remotelab` wrong-proctype diagnostic, `Src/sched.c:1169`) for full fidelity, or
+  document as an accepted diagnostic-only divergence with the exact oracle text.
+
+### M6.3 Reconfirm + widen the sim gate
+- `SIM_SEEDS=1,2,3,4,5,17,99` → 546/546 (regression). Consider adding a few more
+  seeds / larger `-u` depth as a one-off campaign to flush any residual RNG-desync
+  class (the pftp break-target class is fixed; confirm no siblings).
+- Fold resolved entries out of `FOUND_DIVERGENCES.md` / `FOUND_DIVERGENCES2.md`.
+
+### Exit (M6)
+- enabled()/pc_value() match; remaining sim divergences closed or documented;
+  multi-seed sweep green. Adversarial review; run-tests green.
+
+---
+
+## M7 — Harness hardening finish (optional / follow-up)
+
+Not required for DoC, but completes the safety net and the scoped-out Stage-J
+variants. Small, independent commits.
+
+### M7.1 §6.C metamorphic tests
+- Rename vars/proctypes preserving source order; reorder independent globals;
+  whitespace/comments/macros around LTL; duplicate a claim set with renamed names —
+  each diffed against the oracle. Focused Rust integration tests generating tiny
+  temp models. Catches ordering / name-resolution regressions a fixed corpus misses.
+
+### M7.2 §6.D adversarial corpus additions
+- Promote the strongest synthetic probes (from M1/M2/M5) into
+  `tests/corpus/MANIFEST.txt` with oracle goldens, then raise the floor in a
+  **separate** commit — only after each feature is faithful.
+
+### M7.3 Stage-J compile variants (scoped-out-by-default, do last)
+- `-DSAFETY` / `-DBFS` / `-DBITSTATE` in `diff_gen_compile.sh` (`mode` already
+  scaffolded). Valuable but explicitly not gating; mark clearly as follow-up.
+
+### Exit (M7): whichever items are done are green + reviewed; the rest documented as
+deferred follow-ups.
+
+---
+
+## M8 — Completion sweep + archive
+
+### M8.1 Definition-of-Done audit (§1)
+- All floors 78; `./run-tests.sh` + `VERIFY_PAN=1` + `SIM_SEEDS=…` green;
+  `THIRDPARTY_GEN=1` 0 MISMATCH / 0 RUST-BAIL; §6.B hard gate clean; every §3 gap
+  CLOSED or SCOPED with a written reason. Tick each item explicitly.
+
+### M8.2 Docs + memory
+- Update `plans/REMAINING-WORK-PLAN.md` and `HARNESS-FINDINGS.md` to reflect
+  every closed item (0 open findings, or the explicit residual scoped list).
+- **Fix the stale albl baseline header** (Opus review S3): `HARNESS-FINDINGS.md:12-13`
+  still reads "18 MATCH, 8 MISMATCH, 1 RUST-BAIL" while bugs A–F are all FIXED and
+  `tests/thirdparty/albl/manifest.tsv` is 27 MATCH / 0 MISMATCH / 8 ORACLE-REJECT.
+  Update the header to match the manifest.
+- Append a final `SESSION` block to the rolling memory
+  (`.../memory/spin-8e13-remote-refs-design.md`) and refresh its frontmatter counts
+  + `MEMORY.md` index line.
+- Archive superseded plan files: move `plans/spin-rust-migration-phase8*.md`,
+  `PHASE*_PLAN.md`, `PHASE*_REVIEW.md` into `plans/archive/` (keep for history).
+- Fold/retire `FOUND_DIVERGENCES*.md` once their entries are closed.
+
+### M8.3 Final adversarial review of the whole diff
+- One last opus → codex/gpt-5.5 pass over the cumulative M1–M6 changes; confirm no
+  regressions, no hacks. Then declare the port complete.
+
+### Exit: DoC §1 fully satisfied; docs + memory current; final review clean.
+
+---
+
+## Risks & mitigations
+
+- **M1 blast radius** (shared FSM/merge code touches every d_step model). Mitigate:
+  corpus-guard as the FIRST post-change check; instrument-then-hypothesize
+  (systematic-debugging) before editing; if 3+ fixes fail, question whether the
+  port's d_step FSM representation itself needs rework (Phase 4.5) and discuss
+  before a 4th attempt.
+- **Verdict-equivalent temptation** (010δ/011-sub/005#2 are "only bytes"). The
+  NO-HACKS pillar + DoC item 4 require faithful closure, not acceptance — but if a
+  faithful fix proves to need a large shared-FSM redesign with real corpus risk, that
+  is a genuine STOP-and-discuss point (surface the trade-off; do not hack).
+- **Fuzzer hard-gate flakiness**: large-output models under parallel load can give
+  transient false RUST-BAILs (documented footgun) — use the cargo ratchet test as the
+  reliable signal, generate manifests via individual runs.
+- **Oracle drift**: the §6.F guard asserts Spin 6.5.2 — keep it in `run-tests.sh`.
+
+---
+
+## One-line milestone tracker (check off as you go)
+
+- [ ] **M0** baseline green + housekeeping
+- [ ] **M1** d_step-in-atomic merge (010δ/013c) → drepper_mutex3/3b MATCH
+- [ ] **M2** d_step `{…} stmt` redundant goto (011-sub) → gustedt_mutex1/2 MATCH
+- [ ] **M3** drepper_mutex2 src_ln (005#2 res.) → futexes 0 MISMATCH
+- [ ] **M4** §6.B fuzzer promoted to hard gate + campaign clean
+- [ ] **M5** no-corpus §3 corners closed/scoped (3.15/3.13/3.16/3.10)
+- [ ] **M6** sim completeness (enabled/pc_value, warnings, seed sweep)
+- [ ] **M7** harness finish (metamorphic, corpus adds, Stage-J variants) — optional
+- [ ] **M8** DoC audit + docs/memory + archive + final review

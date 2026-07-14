@@ -8,3 +8,14 @@ Src/y.output
 
 # Regenerated per-run (machine-specific absolute paths); not committed.
 tests/thirdparty/report/
+
+# Oracle scratch littered into the repo ROOT only (root-anchored so it can never
+# match the tracked per-model goldens in tests/golden/<model>/pan.*). The oracle is
+# meant to run in mktemp scratch dirs; this is a backstop for accidental root runs.
+/pan.c
+/pan.h
+/pan.t
+/pan.m
+/pan.b
+/pan.p
+/_spin_nvr.tmp

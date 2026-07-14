@@ -215,6 +215,48 @@ fn dstep_unless_interaction_bails() {
     eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
 }
 
+/// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`
+/// `Global_ref` (I_GLOB) bit from C's persistent `mark_seq` (pangen2.c:2121), NOT the
+/// walk-time atomic `mark`. `mark_seq` recurses into atomic/d_step bodies and `f->sub`
+/// (branch/unless operands) but NEVER `f->esc`, so an escape whose `unless` sits at top
+/// level keeps I_GLOB 0 even when its NORMAL body is a global-referencing atomic, while
+/// an `unless` nested INSIDE a marked atomic inherits I_GLOB 1 via `f->sub`. The port
+/// formerly leaked the enclosing atomic's walk `mark` into the escape's `put_seq` walk
+/// (glob 1 vs the oracle's 0), and — the mirror bug — a marked atomic-body element swept
+/// into the escape's walk via nxt-chain sharing wrongly LOST its mark once the leak was
+/// naively reset. Both are covered here (byte-exact on all six artifacts, both directions).
+#[test]
+fn unless_escape_iglob_matches_oracle() {
+    assert_all(
+        "unless_escape_iglob",
+        &[
+            // escape guard references only a LOCAL — glob 0 (the primary finding). The
+            // normal body is a global-referencing atomic, whose `mark` used to leak.
+            (
+                "atomic_local_esc",
+                "short g0;\nactive proctype P(){ short l1; { atomic { g0=1; g0=2 } } unless { (l1>=11) -> skip } skip }\n",
+            ),
+            // escape guard references a GLOBAL — glob 1 via `has_global` (fallback intact).
+            (
+                "atomic_global_esc",
+                "short g0;\nactive proctype P(){ { atomic { g0=1; g0=2 } } unless { (g0>=11) -> skip } skip }\n",
+            ),
+            // `unless` nested INSIDE a marked atomic — the escape guard (local!) inherits
+            // I_GLOB via `mark_seq`'s `f->sub` recursion, so glob 1 (opposite direction).
+            (
+                "unless_in_marked_atomic",
+                "short g0;\nactive proctype P(){ short l1; atomic { { skip } unless { (l1>=11) -> skip }; g0=1 } }\n",
+            ),
+            // nested atomic + do-loop reconvergence carrying escapes (the drepper/gustedt
+            // shape reduced): the swept `(1)`/`.(goto)` join keeps glob 1 from the set.
+            (
+                "nested_atomic_do",
+                "short g0; chan c=[1] of {byte};\nactive proctype P(){ short l1; { atomic { atomic { do :: c?_ -> break :: else -> break od; g0=1 } } } unless { (l1>=11) -> skip } skip }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.7 `run Q(structvar)` — a struct-typed run argument. C's Expand_Ok (spin.y:830)
 /// expands the struct ACTUAL into its scalar leaves at parse time (`run Q(foo.a,foo.b)`),
 /// exactly like a send arg; the callee's struct FORMAL stays whole in the P-struct

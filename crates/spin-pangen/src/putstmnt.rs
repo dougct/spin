@@ -400,18 +400,20 @@ impl<'a> PutCtx<'a> {
         std::mem::replace(&mut self.mark, v)
     }
 
-    /// The current `I_GLOB` mark — true inside a `mark_seq`-marked atomic. Branch/seq
-    /// heads have no `has_global` of their own, so they read this directly as the
-    /// `settr` `g` flag (C: `(status&I_GLOB)?1:0`, pangen2.c:2031/2065/1249).
-    pub(crate) fn mark(&self) -> bool {
-        self.mark
-    }
-
     /// `(e->status&I_GLOB)?1:has_global(e->n)` for a **leaf** — the `settr` `g` flag
     /// (pangen2.c:1938). `I_GLOB` is the atomic `mark`; `has_global` honours `AllGlobal`
     /// (the `provided` clause). Branch/seq heads use [`Self::mark`] only.
     pub(crate) fn has_global(&self, node: &ElNode) -> bool {
         self.mark || globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)
+    }
+
+    /// `has_global(e->n)` WITHOUT the atomic `mark` — C's `has_global` (pangen2.c:2267)
+    /// is a pure node predicate (no walk-time mark). The leaf `settr` `g` flag reads the
+    /// persistent `mark_seq` bit ([`Walk::iglob`]) separately, so the fallback here must
+    /// NOT re-add `mark` (which is emission-order-dependent and leaks into `unless`
+    /// escape walks). `AllGlobal` (a `provided` clause) is still honoured.
+    pub(crate) fn has_global_nomark(&self, node: &ElNode) -> bool {
+        globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)
     }
 
     /// `putstmnt` — render an expression as executable C (`pangen2.c:2398`).

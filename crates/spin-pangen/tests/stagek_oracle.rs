@@ -1535,6 +1535,52 @@ fn nested_atomic_matches_oracle() {
     );
 }
 
+/// Finding 010δ / 013c — a `d_step` that is an option of an `if` INSIDE an
+/// `atomic`. C's `walk_atomic` (flow.c:1108-1111, `case D_STEP: if (added) goto
+/// mknonat; break;`) does NOT descend a nested `d_step` inside a *plain* atomic, so
+/// the d_step's inner steps keep the `D_ATOM|L_ATOM` from their own `make_atomic`
+/// and never acquire the outer `ATOM` bit. `huntele` stops only on `o & ATOM`
+/// (pangen1.c:1266), so a d_step-inner step (no ATOM) collapses the if-convergence
+/// `.(goto)` past the atomic boundary to the loop head — keeping that join a
+/// `merge_single` (generic casenr 1). The old flat status-OR set `ATOM` on the
+/// d_step-inner step, so `huntele` stopped at the convergence and the port
+/// over-merged it (a real backup id, NTRANS off by one). Verdict-equivalent but
+/// wrong bytes; this closes the finding's documented minimal repro and the shapes
+/// around it. (The full drepper_mutex3/3b models carry a *separate*, still-open
+/// residual if-convergence merge divergence — see plans/HARNESS-FINDINGS.md.)
+#[test]
+fn dstep_atomic_if_merge_matches_oracle() {
+    assert_all(
+        "dstep_atomic_if_merge",
+        &[
+            // finding 010δ documented minimal repro: a d_step option of an if inside
+            // an atomic, whose convergence returns to the enclosing do-loop head.
+            (
+                "minimal",
+                "active proctype P() {\n  byte l2; bool l1;\n  do\n  :: (l2 <= 5) ->\n    atomic {\n      if\n      :: (l2 > 1) -> skip\n      :: (l2 < 3) -> d_step { l1 = 1 }\n      fi\n    }\n  :: else -> break\n  od\n}\n",
+            ),
+            // drepper_mutex3 lock() shape: an EMPTY first option + an `assert` before
+            // the d_step (`xchg`), the convergence returning to a following do-loop.
+            (
+                "empty_first_option",
+                "byte word; byte old_value;\nactive proctype P() {\n  atomic {\n    if\n    :: old_value == 2\n    :: else -> assert(old_value == 1);\n       d_step { old_value = word; word = 2 }\n    fi\n  }\n  do\n  :: old_value == 0 -> break\n  :: else -> skip\n  od\n}\n",
+            ),
+            // fuller lock() shape: the atomic{if} inside an outer if-option, preceded
+            // by another atomic, with a struct-field d_step.
+            (
+                "outer_if_context",
+                "typedef Futex { byte word };\nFutex futex;\nbyte old_value;\nactive proctype P() {\n  if\n  :: atomic { old_value != 0 -> skip }\n     atomic {\n       if\n       :: old_value == 2\n       :: else -> assert(old_value == 1);\n          d_step { old_value = futex.word; futex.word = 2 }\n       fi\n     }\n     do\n     :: old_value == 0 -> break\n     :: else -> skip\n     od\n  :: atomic { else -> skip }\n  fi\n}\n",
+            ),
+            // control: a plain `{…}` block option (NOT a d_step) was already byte-exact
+            // and must stay so — the fix must not perturb the non-d_step path.
+            (
+                "block_option_control",
+                "active proctype P() {\n  byte l1;\n  do\n  :: (l1 < 5) ->\n    atomic {\n      if\n      :: (l1 > 1) -> skip\n      :: else -> { l1 = 1 }\n      fi\n    }\n  :: else -> break\n  od\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 005 #3 (unless_badhop): when a merge chain hops onto an element that
 /// neither merges nor is a merge_single before reaching its `stopat` target, C's
 /// `nrhops` emits an inline STATE-comment note `// bad hop <file>:<ln> -- at <seqno>,

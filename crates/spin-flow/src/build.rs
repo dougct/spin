@@ -1311,27 +1311,30 @@ impl Builder {
         bits: u32,
         seq: &mut Sequence,
     ) -> ElId {
-        let start = self.g.els.len();
         let wrapper_line = self.cur_line;
         let wrapper_file = self.cur_file.clone();
         let body_seq = self.build_seq_with_next(body, end_line, end_file);
-        if bits != 0 {
-            for el in self.g.els.iter_mut().skip(start) {
-                el.status |= bits;
-            }
-        }
         let body_id = self.g.add_seq(body_seq);
         // C `make_atomic`/`walk_atomic` (flow.c:834/1094) for an `atomic`/`d_step`:
-        //  1. `walk_atomic` converts a NESTED `atomic` wrapper (and, inside a d_step,
-        //     a nested `d_step`) to NON_ATOMIC — its atomicity is subsumed — recursing
-        //     through blocks and if/do options.
+        //  1. `walk_atomic` ORs `(ATOM|added)` into each body element AND converts a
+        //     NESTED `atomic` wrapper (and, when already inside a d_step, a nested
+        //     `d_step`) to NON_ATOMIC — recursing through blocks and if/do options.
+        //     CRUCIALLY a nested `d_step` inside a *plain* atomic (added==0) is NOT
+        //     descended (C's `case D_STEP: if (added) goto mknonat; break;`,
+        //     flow.c:1108-1111): its inner elements keep the `D_ATOM|L_ATOM` their own
+        //     `make_atomic` gave them and never acquire the outer `ATOM` bit. Because
+        //     `huntele` stops only on `o & ATOM` (pangen1.c:1266), a d_step-inner step
+        //     (no ATOM) collapses the if-convergence past the boundary to the loop head,
+        //     keeping that `.(goto)` join a `merge_single` — the finding-010δ/013c fix.
+        //     The status-OR and the kind conversion therefore MUST share ONE recursion
+        //     so both honour that non-descent (the old flat `els[start..]` OR set ATOM
+        //     on the d_step-inner elements, so the port stopped `huntele` early and
+        //     over-merged the join).
         //  2. `make_atomic` marks the DEEPEST last step (descending through
         //     wrapper-last elements) as the atomicity boundary: clear ATOM, set L_ATOM.
-        // (Previously a documented gap: `atomic { … { atomic { … } } }` emitted the
-        // inner as "ATOMIC"/atom 2 where C emits "sub-sequence"/atom 0.)
         if bits & ATOM != 0 {
             let in_dstep = bits & D_ATOM != 0;
-            self.walk_atomic_convert(body_id, in_dstep);
+            self.walk_atomic(body_id, bits, in_dstep);
             if let Some(last) = self.deepest_last(body_id) {
                 self.g.els[last].status &= !ATOM;
                 self.g.els[last].status |= L_ATOM;
@@ -1347,18 +1350,24 @@ impl Builder {
         wrapper
     }
 
-    /// C `walk_atomic` (flow.c:1094): inside an atomic (or d_step) body, a NESTED
-    /// `atomic` wrapper is redundant, so its kind is converted to `Block`
-    /// (NON_ATOMIC); a nested `d_step` is likewise converted only when already inside
-    /// a d_step (`in_dstep`) — a `d_step` inside a plain `atomic` keeps its kind and is
-    /// NOT descended (C's `break`). The walk recurses through `Block` wrappers and
-    /// if/do options (and `unless` operands), matching C's `f->n->sl` / `f->sub`
-    /// recursion. The flat `ATOM|added` status bits are already set by the caller's
-    /// per-element loop; this pass only rewrites the wrapper KIND.
-    fn walk_atomic_convert(&mut self, seq_id: SeqId, in_dstep: bool) {
+    /// C `walk_atomic` (flow.c:1094): a faithful single-pass port that, for each
+    /// element of the sequence, ORs `bits` (`ATOM|added`) into its status AND rewrites
+    /// nested wrapper KINDs. A nested `atomic` (or a nested `d_step` when already inside
+    /// a d_step, `in_dstep`) is converted to `Block` (NON_ATOMIC) and descended
+    /// (`mknonat`); a `d_step` inside a plain `atomic` keeps its kind and is **not
+    /// descended** (C's `case D_STEP: … break;`, flow.c:1108-1111) — so its inner
+    /// elements never acquire the outer `ATOM` bit (they keep the `D_ATOM|L_ATOM` from
+    /// their own `make_atomic`). The walk recurses through `Block` wrappers and if/do
+    /// options (and `unless` operands), matching C's `f->n->sl` / `f->sub` recursion.
+    /// Setting status and converting kinds in ONE recursion is what makes the
+    /// non-descent apply to the status bits too (finding 010δ/013c).
+    fn walk_atomic(&mut self, seq_id: SeqId, bits: u32, in_dstep: bool) {
         let mut cur = self.g.seq(seq_id).frst;
         let last = self.g.seq(seq_id).last;
         while let Some(eid) = cur {
+            // C: `f->status |= (ATOM|added)` (flow.c:1101) — set on THIS element (the
+            // wrapper included) before deciding whether to descend into its body.
+            self.g.els[eid].status |= bits;
             match self.g.els[eid].node.clone() {
                 ElNode::Seq { kind, body } => match kind {
                     SeqKind::Atomic => {
@@ -1366,7 +1375,7 @@ impl Builder {
                             kind: SeqKind::Block,
                             body,
                         };
-                        self.walk_atomic_convert(body, in_dstep);
+                        self.walk_atomic(body, bits, in_dstep);
                     }
                     SeqKind::DStep => {
                         if in_dstep {
@@ -1374,20 +1383,21 @@ impl Builder {
                                 kind: SeqKind::Block,
                                 body,
                             };
-                            self.walk_atomic_convert(body, in_dstep);
+                            self.walk_atomic(body, bits, in_dstep);
                         }
-                        // d_step inside a plain atomic: kept, not descended (C break).
+                        // d_step inside a plain atomic: wrapper keeps ATOM, body NOT
+                        // descended (C break) — inner elements keep D_ATOM|L_ATOM only.
                     }
-                    SeqKind::Block => self.walk_atomic_convert(body, in_dstep),
+                    SeqKind::Block => self.walk_atomic(body, bits, in_dstep),
                 },
                 ElNode::Branch { options, .. } => {
                     for o in options {
-                        self.walk_atomic_convert(o, in_dstep);
+                        self.walk_atomic(o, bits, in_dstep);
                     }
                 }
                 ElNode::Unless { normal, escape } => {
-                    self.walk_atomic_convert(normal, in_dstep);
-                    self.walk_atomic_convert(escape, in_dstep);
+                    self.walk_atomic(normal, bits, in_dstep);
+                    self.walk_atomic(escape, bits, in_dstep);
                 }
                 _ => {}
             }

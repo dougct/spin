@@ -1371,6 +1371,19 @@ fn print_multiline_line_matches_oracle() {
                 "printm_var_next_line",
                 "mtype = { A, B };\nactive proctype P() {\n  byte m = 1;\n  printm(\n    m)\n}\n",
             ),
+            // multi-line set_priority → the VALUE (second) arg's line. C's
+            // `nn(ZN, SET_P, $3=two_args, ZN)` where `two_args = nn(ZN, ',', pid, val)`
+            // takes `rl` = val's line (spin.y:680/951).
+            (
+                "setpriority_val_next_line",
+                "active proctype P() {\n  byte q = 2;\n  set_priority(_pid,\n    q);\n  skip\n}\n",
+            ),
+            // set_priority with the keyword/`(` split (both args on the next line) →
+            // still the value arg's line, not the keyword's.
+            (
+                "setpriority_paren_split",
+                "active proctype P() {\n  byte q = 2;\n  set_priority(\n    _pid, q);\n  skip\n}\n",
+            ),
         ],
     );
 }

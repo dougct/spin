@@ -925,10 +925,15 @@ impl Builder {
             .iter()
             .enumerate()
             .map(|(i, o)| {
+                // `head_file` (not `file`), paired with the head/marker LINE: for an
+                // expanded inline-call wrapper the state file is the inline def but the
+                // head file is the call site, and this option-boundary lookahead is C's
+                // pre-`pickup_inline` `Fname` — the caller's file. (Mirror of the
+                // `build_seq` join lookahead; finding 005 #2.)
                 let (nl, nf) = opts
                     .get(i + 1)
                     .and_then(|next| next.0.first())
-                    .map(|s| (s.opt_marker.unwrap_or(s.head_line), s.file.clone()))
+                    .map(|s| (s.opt_marker.unwrap_or(s.head_line), s.head_file.clone()))
                     .unwrap_or((end_line, end_file.clone()));
                 let s = self.build_seq_with_next(o, nl, nf);
                 self.g.add_seq(s)

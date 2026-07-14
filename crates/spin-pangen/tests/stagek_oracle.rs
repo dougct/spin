@@ -1214,6 +1214,62 @@ fn inline_include_file_matches_oracle() {
     );
 }
 
+/// Finding 005 #2 (cross-option inline call site): the option-to-option join lookahead
+/// in `build_branch` must read a step's `head_file` (call site), not `file` (inline
+/// def). When an if/do option that ENDS in a nested if/do is followed by an option whose
+/// FIRST step is an inline call from an `#include`d file, that trailing nested join is C's
+/// pre-`pickup_inline` `Fname` = the CALLER's file, while the inline body keeps the def
+/// file. Reading `file` split the caller's `src_file0` range and mis-attributed the join
+/// to the inline definition file (pan.c only; line was already correct via `head_line`).
+/// Cross-file, so like `inline_include_file` it writes both files and compares directly.
+#[test]
+fn inline_option_boundary_file_matches_oracle() {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek inline_option_boundary_file: SKIPPED (no oracle)");
+        return;
+    }
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("spinrs-optbound-{}-{seq}", std::process::id()));
+    let odir = tmp.join("oracle");
+    std::fs::create_dir_all(&odir).unwrap();
+    std::fs::write(tmp.join("inc.pml"), "inline foo(a) { d_step { a = 1; a = 2 } }\n").unwrap();
+    // Option 1 ends with a nested `if` (its `.` join looks ahead to option 2's first
+    // step); option 2's first step is the included inline call. The join must stay in
+    // main.pml (caller), not inc.pml (inline def).
+    let main = "#include \"inc.pml\"\nbyte g;\nactive proctype P() {\n  if\n  :: g == 0 ->\n       if :: g == 1 -> skip :: else -> skip fi\n  :: foo(g)\n  fi\n}\n";
+    let model = tmp.join("main.pml");
+    std::fs::write(&model, main).unwrap();
+    let abs = std::fs::canonicalize(&model).unwrap();
+
+    Command::new(&oracle)
+        .current_dir(&odir)
+        .arg("-a")
+        .arg(&abs)
+        .output()
+        .unwrap();
+    let oracle_arts = ARTIFACTS.map(|n| std::fs::read(odir.join(n)).unwrap_or_default());
+
+    let pre = spin_lexer::preprocess(&abs, &[]).unwrap();
+    let prog = spin_parser::parse_program(&pre).unwrap();
+    let pan = spin_pangen::generate(&prog, &abs.to_string_lossy()).unwrap();
+    let rust_arts = [
+        pan.pan_c, pan.pan_h, pan.pan_t, pan.pan_m, pan.pan_b, pan.pan_p,
+    ];
+    let diffs: Vec<&str> = ARTIFACTS
+        .iter()
+        .zip(oracle_arts.iter().zip(rust_arts.iter()))
+        .filter(|(_, (o, r))| o != r)
+        .map(|(n, _)| *n)
+        .collect();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(
+        diffs.is_empty(),
+        "inline_option_boundary_file: spin-rs differs from oracle on {diffs:?}"
+    );
+}
+
 /// Finding 013 (c2): a `d_step` whose guard is an `else` makes C's `putcode`
 /// `case ELSE` (dstep.c:262-270) emit `#ifndef ELSE_IN_GUARD / #define ELSE_IN_GUARD /
 /// #endif` to the pan.h header. The port omitted it (no d_step-else in the 78-model

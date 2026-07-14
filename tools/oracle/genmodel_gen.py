@@ -430,7 +430,17 @@ class Gen:
 
     def stmt_block(self, scope, ctx, indent):
         pad = "\t" * indent
-        kind = self.r.choice(["atomic", "d_step", "block"])
+        kinds = ["atomic", "d_step", "block"]
+        # A `d_step` INTERACTING with an `unless` (as its normal body, or nesting one) is a
+        # documented clean-bail deferral (§3.4 / plan M5.4): the port emits an empty pan.t
+        # rather than wrong bytes, so a knobs-ON diff there is a KNOWN bail, not a bug.
+        # `stmt_unless` threads "no_dstep" through the normal body's ctx so we never emit
+        # that shape here — keeping the generator's "a diff is always a real bug" invariant
+        # (the d_step body itself uses `simple_stmt`, so the mirror — unless inside d_step —
+        # cannot arise). Remove this steer once M5.4 ports the `put_escp`/`putcode` path.
+        if "no_dstep" in ctx:
+            kinds = ["atomic", "block"]
+        kind = self.r.choice(kinds)
         if kind == "d_step":
             # d_step forbids jumps (break/goto) and misplaced control flow; keep its
             # body to simple straight-line statements (control-flow d_steps are
@@ -456,7 +466,9 @@ class Gen:
     def stmt_unless(self, scope, ctx, indent):
         pad = "\t" * indent
         self.lines.append(f"{pad}{{")
-        self.stmt(scope, ctx, indent + 1)
+        # The normal body must not contain a `d_step` — d_step × unless is a documented
+        # clean-bail deferral (§3.4 / M5.4); steer around it (see stmt_block).
+        self.stmt(scope, ctx | {"no_dstep"}, indent + 1)
         self.lines.append(f"{pad}}}")
         self.lines.append(f"{pad}unless")
         self.lines.append(f"{pad}{{ {self.cond(scope)} -> skip }}")

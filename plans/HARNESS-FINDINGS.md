@@ -812,6 +812,38 @@ byte-divergences (not caused by the γ/α/β commits):
   actual). Deferred to a dead-var slot (M5 no-corpus corners) — a separate mechanism
   from the finding-005 #2 line-stamping M3 closed.
 
+### 018 — `unless` escape-clause I_GLOB via walk-time `mark` instead of persistent `mark_seq`
+
+- **Status:** FIXED 2026-07-14 (`crates/spin-pangen/src/{pant,putstmnt}.rs`, commit
+  5fba06b). Surfaced by the M4 knobs-ON §6.B campaign (`GENFUZZ_UNLESS=1`): the sole
+  pan.t-only MISMATCH class (6 of 17), independent of the d_step×unless bail.
+- **Symptom:** an `unless` escape clause whose NORMAL body is a global-referencing
+  `atomic` emitted its escape leaves' `settr` `Global_ref` (I_GLOB) as 1 where the oracle
+  emits 0 — e.g. an escape guard reading only a LOCAL (`{ (l1>=11) -> skip }`), and the
+  collapsed `(1)` / `.(goto)` join. Minimal repro:
+  `short g0; active proctype P(){ short l1; { atomic { g0=1; g0=2 } } unless { (l1>=11) -> skip } skip }`.
+- **Root cause:** the port modelled C's `I_GLOB` as a walk-time boolean (`PutCtx::mark`,
+  set true while emitting a global-referencing atomic body). `put_escp` walks the escape
+  via `put_seq` *during* the enclosing atomic-body walk, so the escape leaves inherited the
+  still-set `mark`. A naive reset (set `mark` false in `put_escp`) then FLIPPED the mirror
+  case (drepper/gustedt shapes): a genuine marked atomic-body element (`(1)`/`.(goto)` do-loop
+  join) swept into the escape's `put_seq` walk via nxt-chain sharing lost its mark → glob 0
+  where the oracle has 1. The walk-time flag is fundamentally emission-order-dependent.
+- **C mechanism:** `I_GLOB` is a PERSISTENT status bit set by `mark_seq` (pangen2.c:2121),
+  called from `put_sub` (pangen2.c:1199-1202) for every ATOMIC/D_STEP body that `scan_seq`s
+  true. `mark_seq` recurses into nested atomic/d_step/non-atomic bodies and `f->sub` (branch
+  options / `unless` operands) but NEVER `f->esc`. So an escape whose `unless` sits at top
+  level keeps I_GLOB 0 (never reached by `mark_seq`), while an `unless` nested inside a marked
+  atomic inherits I_GLOB 1 via `f->sub` — matching the oracle in BOTH directions.
+- **Fix:** precompute the `mark_seq` set per proctype (`Walk::mark_iglob`/`mark_seq_into`,
+  driven exactly as `put_sub`, mark-free `scan_seq` = C's node-only `has_global`) and read it
+  (`Walk::iglob`) for the settr `g` flag at every I_GLOB site (leaf, branch head/option,
+  atomic head) instead of `ctx.mark()`. `scan_seq`/`set_mark` are untouched (they still drive
+  the mark-down comment + `scan` boolean). Corpus 78/78 on all 7 artifacts; probe
+  `unless_escape_iglob_matches_oracle` (4 shapes, both directions). Knobs-ON campaign
+  (40×8): 17 → 11 MISMATCH (the remaining 11 = the d_step×unless bail, steered in the
+  generator, commit 5fde48e); after steering, 299/299, 0 MISMATCH.
+
 ### 012 — remote-ref referrer VAR_RANGES block
 
 - **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pang.rs`, commit b94bbac). A

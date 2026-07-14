@@ -212,6 +212,15 @@ so later diffs are clean.
 
 ## M1 — `d_step` inner-element merge into the outer convergence join (010δ / 013c)
 
+> **STATUS: COMPLETE (2026-07-14).** Split into two faithful fixes:
+> (a) **010δ / pan.h/t/b** — `walk_atomic` status-bit fix so a nested `d_step`'s inner
+> elements don't acquire the outer `ATOM` bit (commit 3146b8c); (b) **011 / pan.m** —
+> `build_wrapper` freezes wrapper-body `extent = last` so the d_step emitter keeps its
+> goto-to-tail (commit bc8465b, see M2). Together they flip drepper_mutex3/3b → MATCH
+> (013c CLOSED). Gates: corpus 78/78 (7 artifacts) + Stage J 78/78 + LTL fuzz
+> 2498/2498 + multi-seed sim 546/546. Manifest ratcheted (commit e3f43bf). The
+> §6.B-fuzzer promotion to a hard gate remains M4.
+
 **This is the crux gap.** It is the sole remaining §6.B fuzzer mismatch (134/135)
 and the root cause of drepper_mutex3/3b. **Verdict-equivalent** today (compiles,
 runs, matches counts) but wrong bytes across pan.t/m/b/h — so it must be fixed
@@ -345,17 +354,30 @@ NOT d_step-inner ineligibility. **Pin the exact site by the decision-stream diff
 
 ---
 
-## M2 — `d_step { {…} stmt }` redundant goto-to-next-line (finding 011 OPEN sub-issue)
+## M2 — `d_step { {…} stmt }` goto-to-tail (finding 011 sub-issue) — COMPLETE
 
-**Objective**: A `d_step` whose first statement is a nested block FOLLOWED by
-another statement emits a redundant `goto S_00N_0;` immediately before the
-`S_00N_0:` label (a no-op goto to the immediate successor). Verdict-equivalent;
-closes gustedt_mutex1/2.
+> **STATUS: COMPLETE (2026-07-14, commit bc8465b).** The original hypothesis below
+> was BACKWARDS: the port was not emitting a *redundant* goto — it was **DROPPING** the
+> `goto S_00N_0;` that C **keeps** before the successor's label. Tracing the exact repro
+> (`d_step { { g=1; g=2 } printf }`) on both sides showed the port's `put_code` never
+> hit its `e == last` boundary because the wrapper body's `extent` was `None` (C's
+> `close_seq`, flow.c:222, freezes `extent = last` for EVERY sequence; the port did so
+> for proctype bodies, branch options, and unless operands but not wrapper bodies). One
+> line in `build_wrapper` (`body_seq.extent = body_seq.last`) closes it. Flips
+> drepper_mutex3/3b + gustedt_mutex1 → MATCH and clears gustedt_mutex2's pan.m (its
+> pan.c src_ln = finding 005 #2 = M3 remains). Probe `dstep_block_then_stmt_matches_oracle`
+> (`dstep_block_tail`, 5 shapes). The codex caveat below was right that the mechanism
+> was subtler than "suppress a goto" — it was the opposite of a suppression entirely.
+
+**Objective (as originally framed — see STATUS above for the actual resolution)**: A
+`d_step` whose first statement is a nested block FOLLOWED by another statement was
+believed to emit a *redundant* `goto S_00N_0;`; in fact the port DROPPED a goto C keeps.
+Verdict-equivalent; closes gustedt_mutex1/2.
 
 ### Root cause (from HARNESS-FINDINGS finding 011)
-Finding 011's main case (`d_step { {…} }`) is fixed. The narrower open case
-`d_step { {…} stmt }` needs C's `Dested`/mopup goto-to-immediate-successor
-suppression: C does not emit a goto when its target is the very next label.
+Finding 011's main case (`d_step { {…} }`) is fixed. The narrower case
+`d_step { {…} stmt }` was the wrapper-body `extent` gap (see STATUS above), NOT a
+`Dested`/mopup goto-suppression rule as originally hypothesised.
 
 ### C refs
 - `Src/dstep.c:40-48` (`dested`/`LastGoto`), `:216-219,:285` (`putcode`

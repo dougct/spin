@@ -616,16 +616,18 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
   drepper_mutex3/3b — they now differ **only on pan.m** (verified via the fresh cargo
   path). **FOOTGUN:** always `cargo build -p spin-pangen --example dump_def` (or use the
   `thirdparty_gen` cargo test, which rebuilds) before trusting `thirdparty_diff.sh`.
-- **REAL RESIDUAL — the pan.m goto-in-`d_step` divergence (finding 011 family):** all
-  five runnable futexes models now differ on **pan.m** (drepper_mutex2/gustedt_mutex2
-  also on pan.c = finding 005 #2 src_ln). The pan.m diff (drepper_mutex3) is two
-  goto-to-next-line issues inside `unlock()`'s `d_step { fetch_dec(...); printf }`:
-  (1) the port DROPS a `goto S_056_0;` the oracle keeps before the `S_056_0:` label;
-  (2) a `/* ';' */` comment difference on `goto S_088_0;`. This is the SAME class as
-  finding 011's still-open `d_step { {…} stmt }` sub-issue and as gustedt_mutex1/2's
-  pan.m — i.e. **M1's drepper_mutex3/3b closer and M2's gustedt closer have converged
-  on finding 011.** Verdict-equivalent (drepper_mutex3: 351 states, 581 transitions,
-  errors:0 on both). No futexes manifest change until finding 011 lands.
+- **REAL RESIDUAL — RESOLVED 2026-07-14 (finding 011 family):** the pan.m
+  goto-in-`d_step` divergence was diagnosed to the wrapper-body `extent` gap (see
+  finding 011). Root cause: the port left `extent = None` on `atomic`/`d_step`/`{…}`
+  wrapper bodies (C's `close_seq` freezes `extent = last` for every sequence), so the
+  d_step emitter's `e == last` boundary never fired and it DROPPED the `goto <succ>;`
+  before the successor label inside `unlock()`'s `d_step { fetch_dec(...); printf }`
+  (drepper_mutex3's `goto S_056_0;`) — the SAME class as gustedt_mutex1/2's pan.m.
+  M1's drepper_mutex3/3b closer and M2's gustedt closer had converged on finding 011;
+  the single `build_wrapper` extent fix (commit bc8465b) closes both. **drepper_mutex3,
+  drepper_mutex3b, gustedt_mutex1 → MATCH; gustedt_mutex2's pan.m cleared** (only its
+  pan.c src_ln remains = finding 005 #2). Verdict-equivalent throughout (drepper_mutex3:
+  351 states, 581 transitions, errors:0 on both). Manifest ratcheted in commit e3f43bf.
 
 The original minimal repro (now fixed) and its pinning:
 
@@ -717,10 +719,23 @@ byte-divergences (not caused by the γ/α/β commits):
   through to a SECOND (outer) reached block, skipping TstOnly (dstep.c:216-219/285).
   Ported `just_guards` + a `Seq{Block}` guard-switch arm. Probe
   `dstep_nested_block_matches_oracle` (single/double/multi).
-- **STILL OPEN (distinct, narrower):** `d_step { {…} stmt }` (a nested block FOLLOWED by
-  another statement) emits a redundant `goto S_00N_0;` immediately before the `S_00N_0:`
-  label — a no-op goto-to-next-line, verdict-equivalent. A separate `Dested`/mopup
-  goto-to-immediate-successor suppression corner; not yet ported.
+- **Sub-issue FIXED 2026-07-14** (`crates/spin-flow/src/build.rs`, commit bc8465b). The
+  narrower shape `d_step { {…} stmt }` (a nested block FOLLOWED by another in-d_step
+  statement) DROPPED the `goto S_00N_0;` C emits before the `S_00N_0:` label — the
+  earlier framing ("redundant no-op goto") was BACKWARDS: C keeps it and the port was
+  the one dropping it. Root cause: C's `close_seq` (flow.c:222) freezes `extent = last`
+  for EVERY sequence, but the port set `extent` only for proctype bodies, branch
+  options, and unless operands — never for `atomic`/`d_step`/`{…}` wrapper bodies built
+  in `build_wrapper`. The d_step emitter reads a wrapper body's `extent` as the
+  `put_code` recursion boundary (the `e == last` element after which it emits
+  `goto <successor>`, dstep.c:344/416-421). Left `None`, that check never fired, so the
+  recursion fell straight through to the successor (marking it done2, no goto). FIX:
+  `build_wrapper` sets `body_seq.extent = body_seq.last`. `extent` is read only by the
+  d_step emitter and the unless escape-attach path (workspace-wide), never by the sim or
+  merge analysis — codegen-only. Probe `dstep_block_then_stmt_matches_oracle`
+  (`dstep_block_tail`: block_then_stmt, two_blocks_then_stmt, stmt_block_stmt,
+  nested_block_then_stmt, block_then_if). Flips futexes drepper_mutex3, drepper_mutex3b,
+  gustedt_mutex1 → MATCH and clears gustedt_mutex2's pan.m (see below).
 
 ### 012 — remote-ref referrer VAR_RANGES block
 
@@ -774,12 +789,21 @@ are the `#include` fragments — no proctype/init, so no pan.c standalone). Repr
 - **Result:** c1 + c2 flip **drepper_mutex1 → MATCH**. `drepper_mutex2` and
   `gustedt_mutex1/2` still MISMATCH on SEPARATE residual sub-findings (a mutex2 off-by-one
   `src_ln` that is PRE-EXISTING — the c1 hunk shrank around it but did not touch it; and
-  the gustedt redundant goto-to-next-line, which is finding 011's documented OPEN
-  sub-issue `d_step { {…} stmt }`). `drepper_mutex3/3b` are finding 013c below.
+  the gustedt goto-to-next-line, which was finding 011's `d_step { {…} stmt }` sub-issue).
+  UPDATE 2026-07-14: finding 011's extent fix (commit bc8465b) flips **gustedt_mutex1 →
+  MATCH** and clears **gustedt_mutex2's pan.m** (its pan.c src_ln = finding 005 #2
+  remains); `drepper_mutex3/3b` (finding 013c below) are now **MATCH**.
 
 ### 013c — merged `.(goto)` backup-id on drepper_mutex3/3b (== finding 010 δ)
 
-- **Status:** OPEN, **verdict-equivalent**, UNIFIED with finding 010 (δ). Affects
+- **Status:** CLOSED 2026-07-14 — `drepper_mutex3/3b` are now byte-exact on all 7
+  artifacts (MATCH). This was a COMPOUND divergence: the pan.h/t/b `.(goto)` backup-id
+  shift was finding 010 (δ), fixed by the `walk_atomic` status-bit fix (commit 3146b8c);
+  the residual pan.m goto-to-tail was finding 011, fixed by the wrapper-body `extent`
+  fix (commit bc8465b). The historical root-cause note below (a hypothesised FSM
+  build_step-recursion change) was NOT the actual fix — kept for the record. Manifest
+  ratcheted in commit e3f43bf.
+- **Historical (pre-fix) analysis, verdict-equivalent throughout.** Affected
   `drepper_mutex3/3b` (the `atomic { if :: old_value==2 :: else -> assert; xchg fi }`,
   where `xchg` expands to a d_step). The if-convergence `.(goto)` join is emitted GENERIC
   (`settr(…,1,0,…)`, casenr 1) by the oracle but the port sets `merge` on it

@@ -605,10 +605,14 @@ impl Builder {
                 .get(i + 1)
                 .map(|s| s.opt_marker.unwrap_or(s.head_line))
                 .unwrap_or(saved_next);
+            // `head_file` (not `file`): the file C's `lineno`/`Fname` hold at the join
+            // lookahead. They differ only for an expanded inline-call wrapper, whose
+            // state file is the inline def but whose head file is the call site — so a
+            // join before an inline call is attributed to the caller (finding 005 #2).
             self.next_file = steps
                 .0
                 .get(i + 1)
-                .and_then(|s| s.file.clone())
+                .and_then(|s| s.head_file.clone())
                 .or_else(|| saved_next_file.clone());
             self.build_step(step, &mut seq);
         }

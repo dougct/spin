@@ -110,13 +110,15 @@ impl Parser {
             ));
         }
         let st = self.stmt()?;
-        // A bare-expression guard (`c`) and `assert` take their line from the
-        // expression — C's `nn(ZN, t, expr, ZN)` (spin.y:685/712) uses the expr's `nn`
-        // origin line (`Parser::nn_line`, set per C's nn rule by the expression parser).
-        // An assignment/send/recv keeps its head (LHS/channel) line, which is `line`.
-        // Only differs for a multi-line expression.
-        let expr_headed = matches!(st, Stmt::Expr(_) | Stmt::Assert(_));
-        let stmt_line = if expr_headed { self.nn_line } else { line };
+        // A bare-expression guard (`c`), `assert`, and `printf` take their line from the
+        // `nn` first-arg, not the statement head — C's `nn(ZN, t, expr, ZN)`
+        // (spin.y:685/712) uses the expr's origin, and `nn($3=STRING, PRINT, …)`
+        // (spin.y:682) uses the format string's line (`Parser::nn_line`, set per C's nn
+        // rule by the expression parser / `print_stmt`). An assignment/send/recv keeps
+        // its head (LHS/channel) line, which is `line`. Only differs for a statement
+        // whose `nn` arg sits on a different source line than the leading keyword.
+        let nn_headed = matches!(st, Stmt::Expr(_) | Stmt::Assert(_) | Stmt::Print { .. });
+        let stmt_line = if nn_headed { self.nn_line } else { line };
         let kind = if *self.peek() == Tok::Unless {
             self.bump();
             let escape = self.stmt()?;
@@ -421,6 +423,13 @@ impl Parser {
     fn print_stmt(&mut self) -> Result<Stmt, String> {
         self.bump(); // printf
         self.expect_char('(')?;
+        // C's `nn($3, PRINT, $5, ZN)` (spin.y:682) takes the node's line from its first
+        // arg `$3` = the STRING token (`nn`'s `s && s->fn` branch, main.c:1344). So a
+        // print's line is the FORMAT STRING's line, not the `printf` keyword's — they
+        // differ for a printf whose `(` and string sit on different source lines. Capture
+        // it here and publish via `nn_line` AFTER the args are parsed (the arg `expr()`
+        // calls overwrite `nn_line`, so setting it last is what makes it stick).
+        let str_line = self.peek_line();
         let fmt = match self.bump() {
             Tok::Str(s) => s,
             other => return Err(format!("expected a format string, found {other:?}")),
@@ -431,6 +440,7 @@ impl Parser {
             args.push(self.expr(0)?);
         }
         self.expect_char(')')?;
+        self.nn_line = str_line;
         Ok(Stmt::Print { fmt, args })
     }
 

@@ -136,15 +136,19 @@ pub struct Step {
     /// `if`/`do` join target (`nn(ZN,'.',ZN,ZN)`, flow.c:394) — is the next
     /// statement's HEAD line, so the flow builder reads this for join lookahead.
     pub head_line: u32,
-    /// Source file of the step's first (HEAD) token after cpp `# line` mapping.
-    /// Only a single file is tracked, so it serves as both the state file (paired
-    /// with `line`) and the head file (paired with `head_line`). C's `nn` sets a
-    /// node's `->ln`/`->fn` together, so the state's line+file always come from one
-    /// token; the two would diverge only if a single expr/assert's tokens straddled
-    /// a cpp `#line`/file boundary — impossible for any input SPIN's preprocessor
-    /// produces, and byte-exact across the corpus, so a separate `nn`/head file is
-    /// deliberately not tracked.
+    /// Source file of the step's STATE token (paired with `line`) after cpp `#line`
+    /// mapping. For an ordinary statement this equals [`Self::head_file`]; they diverge
+    /// only for an EXPANDED inline call, whose block-wrapper element lives at the inline
+    /// DEFINITION file/line (its `line`/`file`) while a *preceding* if/do join must see
+    /// the CALL SITE (its `head_line`/`head_file`) — C splices the `{` at the def but
+    /// the join's lookahead runs at the call site before `pickup_inline`.
     pub file: Option<String>,
+    /// Source file of the step's HEAD (first-token) position — the file C's `lineno`/
+    /// `Fname` hold after the *previous* construct, which it stamps on that construct's
+    /// if/do join target (paired with [`Self::head_line`]). Equals `file` for every
+    /// step except an expanded inline-call wrapper (see `file`). The flow builder reads
+    /// this (not `file`) for join-target lookahead.
+    pub head_file: Option<String>,
     pub kind: StepKind,
     /// For the FIRST step of an `if`/`do` option only: the option's `::` (SEP) marker
     /// line. C's `lineno` after that option (used to number a trailing nested `if`/`do`'s
@@ -177,6 +181,7 @@ impl Step {
             line,
             head_line: line,
             file: None,
+            head_file: None,
             kind,
             opt_marker: None,
         }
@@ -185,6 +190,7 @@ impl Step {
         Step {
             line,
             head_line: line,
+            head_file: file.clone(),
             file,
             kind,
             opt_marker: None,

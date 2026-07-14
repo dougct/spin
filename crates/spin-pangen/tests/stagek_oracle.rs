@@ -1281,6 +1281,62 @@ fn inline_line_compaction_matches_oracle() {
     }
 }
 
+/// Finding 005 #2 (print): C's `nn($3, PRINT, $5, ZN)` (spin.y:682) takes the print
+/// node's line from its first arg `$3` = the format STRING (`nn`'s `s && s->fn` branch,
+/// main.c:1344), so a `printf` whose `(` and string literal sit on different source
+/// lines is stamped at the STRING's line, not the `printf` keyword's. The port stamped
+/// the statement head (keyword) line — off by one on a multi-line printf (drepper_mutex2
+/// pan.c src table + pan.m STATE comment). Fixed by publishing the string's line via
+/// `nn_line` and treating `Print` as nn-headed.
+#[test]
+fn print_multiline_line_matches_oracle() {
+    assert_all(
+        "print_multiline",
+        &[
+            // `(` on the keyword line, STRING on the next line → the print's line is the
+            // string's line (the drepper_mutex2 shape).
+            (
+                "str_next_line",
+                "byte g;\nactive proctype P() {\n  printf(\n    \"val %d\\n\",\n    g)\n}\n",
+            ),
+            // control: a single-line printf — head line == string line, unchanged.
+            (
+                "single_line",
+                "byte g;\nactive proctype P() {\n  printf(\"val %d\\n\", g)\n}\n",
+            ),
+        ],
+    );
+}
+
+/// Finding 005 #2 (inline call site): C's `pickup_inline` splices an inline's opening
+/// `{` at the DEFINITION line (`prep_inline` `#line dln`), but the if/do join that
+/// PRECEDES the call is stamped by C's lookahead BEFORE `pickup_inline` switches
+/// `lineno`/`Fname` — so that join takes the CALL-SITE line/file while the block-wrapper
+/// element takes the def. The port expanded the call into a block whose `head_line`/
+/// `head_file` (what the preceding join reads) were the def, so the join was mis-stamped
+/// to the inline definition (gustedt_mutex2 pan.c src table). Fixed by giving the
+/// expanded wrapper Step a call-site `head_line`/`head_file` while its state `line`/
+/// `file` stay at the def.
+#[test]
+fn inline_call_site_line_matches_oracle() {
+    assert_all(
+        "inline_call_site",
+        &[
+            // an inline call after an `if` — the if-convergence join takes the call-site
+            // line, the inline's d_step wrapper the def line.
+            (
+                "after_if",
+                "inline foo(a) {\n  d_step {\n    a = 1;\n    a = 2\n  }\n}\nbyte g;\nactive proctype P() {\n  if\n  :: g == 0 -> skip\n  :: else -> skip\n  fi;\n  foo(g)\n}\n",
+            ),
+            // an inline call after a `do` loop — the loop-exit join takes the call site.
+            (
+                "after_do",
+                "inline foo(a) {\n  d_step {\n    a = 1;\n    a = 2\n  }\n}\nbyte g;\nactive proctype P() {\n  do\n  :: g < 3 -> g++\n  :: else -> break\n  od;\n  foo(g)\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 001: `for (x in a)` over an ARRAY lowers to `for (x : 0..nel-1)` using
 /// only the compile-time `nel` (flow.c:1040) and never references the array — so the
 /// array is NOT accessed by the loop header and (if unread in the body) is auto-hidden

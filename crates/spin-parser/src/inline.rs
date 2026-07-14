@@ -96,13 +96,21 @@ fn expand_seq(
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
                 match expand_inline_call(&name, &args, defs, mtypes, depth) {
-                    // The wrapper Step carries the inline's *opening* line/file.
+                    // The wrapper's STATE line/file is the inline's opening `{` (C's
+                    // `prep_inline` `#line dln`, at the DEFINITION), but its HEAD line/file
+                    // — what a preceding if/do join looks ahead to — is the CALL SITE (C's
+                    // join lookahead runs before `pickup_inline` switches `lineno`/`Fname`).
+                    // So a `.` join before an inline call takes the call-site line/file,
+                    // while the block-wrapper element itself takes the def (finding 005 #2
+                    // / gustedt_mutex2 pan.c src table). The LABELLED case `L: name(...)`
+                    // is handled in `expand_stmt`'s `Stmt::Label` arm (diskhead).
                     Some(block) => {
                         let def = &defs[&name];
                         out.push(Step {
                             line: def.start_line,
-                            head_line: def.start_line,
+                            head_line: step.head_line,
                             file: def.start_file.clone(),
+                            head_file: step.head_file,
                             kind: StepKind::Stmt(block),
                             opt_marker: step.opt_marker,
                         });
@@ -112,6 +120,7 @@ fn expand_seq(
                         line: step.line,
                         head_line: step.head_line,
                         file: step.file,
+                        head_file: step.head_file,
                         kind: StepKind::Stmt(Stmt::InlineCall { name, args }),
                         opt_marker: step.opt_marker,
                     }),
@@ -123,6 +132,7 @@ fn expand_seq(
                     line: step.line,
                     head_line: step.head_line,
                     file: step.file,
+                    head_file: step.head_file,
                     kind: StepKind::Stmt(s),
                     opt_marker: step.opt_marker,
                 });
@@ -131,6 +141,7 @@ fn expand_seq(
                 line: step.line,
                 head_line: step.head_line,
                 file: step.file,
+                head_file: step.head_file,
                 kind: other,
                 opt_marker: step.opt_marker,
             }),

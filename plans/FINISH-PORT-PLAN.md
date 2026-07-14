@@ -416,6 +416,23 @@ Finding 011's main case (`d_step { {…} }`) is fixed. The narrower case
 
 ## M3 — `drepper_mutex2` `src_ln` off-by-one (finding 005 #2 residual)
 
+> **STATUS: COMPLETE (2026-07-14, commit b0dce93).** Turned out to be TWO distinct
+> `nn`-line-selection ports, both faithful (C's `nn`, main.c:1344, sets a node's line
+> from its first arg token):
+> (a) **printf line (drepper_mutex2)** — `nn($3=STRING, PRINT, …)` (spin.y:682) stamps
+> the format STRING's line, not the `printf` keyword; the port used the head. Fixed in
+> `print_stmt` (publish the string line via `nn_line`, treat `Print` as nn-headed).
+> (b) **inline call-site join line (gustedt_mutex2)** — C's join lookahead runs at the
+> call site BEFORE `pickup_inline` switches `lineno`/`Fname`, so a join before an inline
+> call takes the call-site line/file while the block-wrapper takes the def. Fixed by
+> adding `Step::head_file` and giving the expanded-inline wrapper a call-site
+> `head_line`/`head_file` with def `line`/`file`; the flow join lookahead reads
+> `head_file`. Probes `print_multiline_line_matches_oracle`,
+> `inline_call_site_line_matches_oracle`. Gates: corpus 78/78 (7 artifacts) + Stage J
+> 78/78 + LTL fuzz 1498/1500 + multi-seed sim 546/546. **ALL 10 runnable futexes now
+> MATCH (0 MISMATCH)**; manifest ratcheted (commit a03f614). The M4 §6.B-fuzzer
+> promotion is next.
+
 **Objective**: A distinct pre-existing `src_ln` debug-table divergence on
 drepper_mutex2, NOT the for-increment `opt_marker` class already fixed. pan.c
 error-trail line table only → verdict-equivalent, but wrong bytes.

@@ -455,6 +455,33 @@ oracle-accepted (complete `pan.*`) model with wrong Rust bytes:
    `for_nested_srcln_matches_oracle` (nested_do/nested_if/stmt_then_do/simple)
    byte-exact; corpus 78/78 (gen+sim), stagek 41/41.
 
+   **2b. Two more `src_ln` line-stamping residuals (futexes mutexes) FIXED 2026-07-14**
+   (commit b0dce93), both faithful ports of C's `nn` first-arg line-selection
+   (main.c:1344, `if (s && s->fn) n->ln = s->ln`):
+   - **printf line (drepper_mutex2).** `nn($3=STRING, PRINT, $5, ZN)` (spin.y:682) sets
+     the print node's line from the format STRING, not the `printf` keyword — they differ
+     for a printf whose `(` and string sit on different source lines. The port stamped the
+     statement head line. FIX (`crates/spin-parser/src/stmt.rs`): `print_stmt` captures
+     the STRING's line and publishes it via `nn_line` AFTER the args parse (the arg
+     `expr()` calls overwrite `nn_line`), and `step()` treats `Print` as nn-headed
+     alongside expr/assert guards. Probe `print_multiline_line_matches_oracle`.
+   - **inline call-site join line (gustedt_mutex2).** C's `pickup_inline` splices an
+     inline's opening `{` at the DEFINITION (`prep_inline` `#line dln`), but the if/do
+     join PRECEDING the call is stamped by C's lookahead BEFORE `pickup_inline` switches
+     `lineno`/`Fname` — so that join takes the CALL-SITE line/file while the block-wrapper
+     element takes the def. The port's expanded-inline wrapper Step advertised the def as
+     its `head_line`/`head_file` (what a preceding join reads via `build_seq`'s next-line
+     lookahead), mis-attributing the join to the inline definition file+line. FIX: added
+     `Step::head_file` (the file paired with `head_line`; `= file` for every step except
+     an inline wrapper), gave the expanded wrapper a call-site `head_line`/`head_file`
+     with def `line`/`file`, and made the flow join lookahead read `head_file`. The
+     LABELLED inline case (`L: name(...)`, diskhead) goes through a separate
+     `expand_stmt` path and is unaffected. Probe `inline_call_site_line_matches_oracle`.
+   - Both verified byte-exact: corpus 78/78 (7 artifacts) + Stage J 78/78 + LTL fuzz
+     1498/1500 + multi-seed sim 546/546. **Flip drepper_mutex2 + gustedt_mutex2 → MATCH;
+     ALL 10 runnable futexes now MATCH (0 MISMATCH).** Manifest ratcheted (commit
+     a03f614).
+
 3. **`unless` "bad hop" merge annotation (`unless_badhop`).** FIXED 2026-07-13.
    `nrhops` now emits the inline `// bad hop … <unless> looking for N -- merge …`
    note (pangen2.c:1503-1509) when the merge chain hops onto an off-chain element;

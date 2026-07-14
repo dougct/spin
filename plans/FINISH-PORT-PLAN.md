@@ -430,8 +430,14 @@ Finding 011's main case (`d_step { {…} }`) is fixed. The narrower case
 > `head_file`. Probes `print_multiline_line_matches_oracle`,
 > `inline_call_site_line_matches_oracle`. Gates: corpus 78/78 (7 artifacts) + Stage J
 > 78/78 + LTL fuzz 1498/1500 + multi-seed sim 546/546. **ALL 10 runnable futexes now
-> MATCH (0 MISMATCH)**; manifest ratcheted (commit a03f614). The M4 §6.B-fuzzer
-> promotion is next.
+> MATCH (0 MISMATCH)**; manifest ratcheted (commit a03f614).
+>
+> **Adversarial review (2×) closed the whole `nn`-line family + the sibling join site:**
+> printm line = arg line (commit 777d0f3), set_priority line = value-arg line (dbd1c0e),
+> and `build_branch`'s option-boundary join now reads `head_file` (603b4bd, the sibling
+> of the `build_seq` fix). Both reviewers verified the two core fixes faithful. A
+> separate dead-var/inline-arg over-hide gap they flagged is documented as **finding 017**
+> (deferred to M5, not line-stamping). The M4 §6.B-fuzzer promotion is next.
 
 **Objective**: A distinct pre-existing `src_ln` debug-table divergence on
 drepper_mutex2, NOT the for-increment `opt_marker` class already fixed. pan.c

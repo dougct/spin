@@ -788,6 +788,30 @@ byte-divergences (not caused by the γ/α/β commits):
   as-is with this note. Also latent: `L: d_step {…} unless {…}` (C `close_seq` nottop=7)
   currently bails to empty output, so it is not yet a live `extent` gap.
 
+### 017 — write-only global passed as an inline ARG is over-hidden
+
+- **Status:** OPEN (documented 2026-07-14), **latent, verdict-equivalent** — a distinct
+  dead-var / auto-hide mechanism, NOT line-stamping. Surfaced by BOTH M3 adversarial
+  reviewers as an out-of-scope observation while testing the inline-line fixes.
+- **Symptom:** a global that is WRITTEN only through an inline body (passed as the inline
+  ARGUMENT) and never read elsewhere is kept in the state vector by the oracle
+  (`now.g`, with `logval`/`c_globals` dump) but the port AUTO-HIDES it (bare `g`, dropped
+  logval + c_globals line). Diverges on pan.c (iniglobals/c_globals), pan.h (state
+  vector), pan.m. Reproduces single-file (not #include-specific).
+- **Characterized (2026-07-14):** `inline foo(a){d_step{a=1;a=2}} byte g; active
+  proctype P(){ foo(g); skip }` → oracle `now.g`, port `g` (MISMATCH). Controls that
+  MATCH: a DIRECT write-only global `d_step{g=1;g=2}` is hidden by BOTH; a global also
+  READ (`assert(g==2)`) is kept by BOTH. So the trigger is specifically **passing the
+  global as an inline actual parameter** — C counts that as an access (its `IArg`/
+  `setaccess` handling marks the actual accessed at capture/expansion), the port's
+  read-collector does not.
+- **Severity:** verdict-equivalent (a genuinely-dead var's value never affects behavior,
+  so hiding vs keeping is behaviour-neutral) but wrong bytes; the port hides MORE than C,
+  shrinking the state vector. Faithful fix = count an inline actual parameter varref as
+  an access in the port's dead-var analysis (mirror C's `setaccess` on the captured
+  actual). Deferred to a dead-var slot (M5 no-corpus corners) — a separate mechanism
+  from the finding-005 #2 line-stamping M3 closed.
+
 ### 012 — remote-ref referrer VAR_RANGES block
 
 - **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/pang.rs`, commit b94bbac). A

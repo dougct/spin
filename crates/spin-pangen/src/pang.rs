@@ -764,16 +764,25 @@ fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &Flow
                     Some(_) => format!("((P{} *)_this)->", find_id(g, s.context.as_deref())),
                     None => "now.".to_string(),
                 };
-                walk2_struct(
-                    b,
-                    syms,
-                    &field_nids,
-                    &pref,
-                    &s.name,
-                    &ut,
-                    s.context.as_deref(),
-                    f.has_unless > 0,
-                );
+                // A struct-array variable emits a `done_case` per element (`foo[0].c`,
+                // `foo[1].c`, …), matching its per-instance Nids and queues (§3.13).
+                let paths: Vec<String> = if s.nel > 1 || s.is_array {
+                    (0..s.nel).map(|ix| format!("{}[{ix}]", s.name)).collect()
+                } else {
+                    vec![s.name.clone()]
+                };
+                for path in &paths {
+                    walk2_struct(
+                        b,
+                        syms,
+                        &field_nids,
+                        &pref,
+                        path,
+                        &ut,
+                        s.context.as_deref(),
+                        f.has_unless > 0,
+                    );
+                }
             }
         }
     }
@@ -842,7 +851,17 @@ fn struct_field_chan_nids(
             s.context == ctx && s.type_code == STRUCT && syms.struct_def(&s.name).is_none()
         }) {
             if let Some(ut) = &s.user_type {
-                assign(syms, &s.name, ut, ctx.as_deref(), &mut nid, &mut map);
+                // A struct ARRAY variable materializes one instance per element (C's
+                // `ini_struct` `for i`, structs.c:313), each with fresh field Nids in
+                // element order (`foo[0].c`, `foo[1].c`, …).
+                if s.nel > 1 || s.is_array {
+                    for ix in 0..s.nel {
+                        let p = format!("{}[{ix}]", s.name);
+                        assign(syms, &p, ut, ctx.as_deref(), &mut nid, &mut map);
+                    }
+                } else {
+                    assign(syms, &s.name, ut, ctx.as_deref(), &mut nid, &mut map);
+                }
             }
         }
     }

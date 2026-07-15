@@ -1172,6 +1172,52 @@ fn struct_bare_inline_matches_oracle() {
     );
 }
 
+/// §3.13 a struct-ARRAY variable (`T foo[N]`) whose typedef has a CHANNEL field. Each
+/// element is a distinct struct instance with its own per-instance channel queue + Nid
+/// (C's `ini_struct` `for i` + `cpnn`, structs.c:313/342): `foo[0].c = addqueue(...,1)`,
+/// `foo[1].c = addqueue(...,2)`, and a `q_cond` `done_case` per element. Previously a
+/// clean bail (`has_struct_array`); now ported via per-element loops in the chan-facts
+/// pass and the `q_cond` Nid/`walk2_struct` path. Byte-exact on all six artifacts; the
+/// simulator materializes each element's queue lazily on access.
+#[test]
+fn struct_array_chan_field_matches_oracle() {
+    assert_all(
+        "struct_array_chan_field",
+        &[
+            // one chan field, 2 elements (global)
+            (
+                "one_chan",
+                "typedef T { chan c = [1] of { byte } };\nT foo[2];\nactive proctype P() {\n  foo[0].c ! 1\n}\n",
+            ),
+            // scalar + chan field mix
+            (
+                "scalar_mix",
+                "typedef T { byte v; chan c = [1] of { byte } };\nT foo[2];\nactive proctype P() {\n  foo[1].c ! foo[0].v\n}\n",
+            ),
+            // 3 elements, queued chan
+            (
+                "three",
+                "typedef T { chan c = [2] of { int } };\nT foo[3];\nactive proctype P() {\n  foo[2].c ! 5\n}\n",
+            ),
+            // two chan fields per element
+            (
+                "two_chans",
+                "typedef T { chan c1 = [1] of { byte }; chan c2 = [1] of { byte } };\nT foo[2];\nactive proctype P() {\n  foo[0].c1 ! 1; foo[1].c2 ! 2\n}\n",
+            ),
+            // nested struct with a chan field, in a struct array
+            (
+                "nested_chan",
+                "typedef In { chan c = [1] of { byte } };\ntypedef T { In n };\nT foo[2];\nactive proctype P() {\n  foo[0].n.c ! 1\n}\n",
+            ),
+            // struct-array chan field as a LOCAL
+            (
+                "local",
+                "typedef T { chan c = [1] of { byte } };\nactive proctype P() {\n  T foo[2];\n  foo[0].c ! 1\n}\n",
+            ),
+        ],
+    );
+}
+
 /// finding 019: a struct/typedef FIELD with a scalar/array default
 /// (`typedef T { byte x = 3 }`) is copied into each instance at startup (C's
 /// `ini_struct` copies the field template, structs.c). The port had dropped every

@@ -491,20 +491,25 @@ impl ModelFacts {
     }
 
     /// Register a per-instance queue (`ChanFacts`) for each *initialized* `chan` field
-    /// reachable from struct variables in declaration `d` (§3.6). Each instance is a
-    /// distinct queue (`ini_struct`/`cpnn`, structs.c:342) keyed by its full field path
-    /// (`foo.c`, `foo.inner.c`). Only a scalar (non-array) struct variable is handled;
-    /// a struct *array* with a chan field bails before codegen (`has_struct_array`), so
-    /// counting its queues here would only desync `NQS` from an already-empty pan.t.
+    /// reachable from struct variables in declaration `d` (§3.6/§3.13). Each instance is
+    /// a distinct queue (`ini_struct`/`cpnn`, structs.c:342) keyed by its full field path
+    /// (`foo.c`, `foo.inner.c`). A struct ARRAY (`T foo[N]`) contributes one queue set
+    /// per element (`foo[0].c`, `foo[1].c`, …), in element order — matching C's
+    /// `ini_struct` per-element `for` loop (structs.c:313) that the INIV/LOGV/dump
+    /// walkers replay with their `ix = 0..nel` loops.
     fn scan_decl_struct_chans(&mut self, d: &spin_ast::Decl, context: Option<&str>) {
         let spin_ast::TypeSpec::User(tyname) = &d.typ else {
             return;
         };
         for v in &d.vars {
             if v.array.is_some() {
-                continue; // struct array with chan field -> documented bail
+                let nel = v.array.as_deref().and_then(const_eval).unwrap_or(1).max(1) as i32;
+                for ix in 0..nel {
+                    self.push_struct_chan_queues(tyname, &format!("{}[{ix}]", v.name), context);
+                }
+            } else {
+                self.push_struct_chan_queues(tyname, &v.name, context);
             }
-            self.push_struct_chan_queues(tyname, &v.name, context);
         }
     }
 

@@ -51,7 +51,7 @@ const RATHERSMALL: u32 = 512;
 /// target is internal to the atomic. A `goto` that escapes has been walked (so tagged)
 /// by the time its failing `seq_has_el` returns and the mark-down prints.
 const CHECK3: u32 = 256;
-use spin_sym::{SymbolTable, CHAN, STRUCT};
+use spin_sym::{SymbolTable, STRUCT};
 
 use crate::emit::{ntimes, Buffers};
 use crate::facts::ModelFacts;
@@ -1675,50 +1675,27 @@ fn sub_seqs(node: &ElNode) -> Vec<SeqId> {
 /// Bailing (empty pan.t/m/b, truncated pan.h) is always correct — never wrong bytes. No
 /// corpus model reaches any of these.
 /// Does the model declare a STRUCT array shape the pan.c struct walkers cannot yet emit
-/// correctly? [`do_var_iniv`]/[`do_var_logv`]/[`c_var`] now loop `ix = 0..nel` with the
+/// correctly? [`do_var_iniv`]/[`do_var_logv`]/[`c_var`] loop `ix = 0..nel` with the
 /// `foo[ix].` (INIV/LOGV) / `foo[ ix ].` (state dump) element prefix (C's `walk_struct`/
 /// `c_struct`, structs.c:442-472), so a struct array of scalar fields — including scalar
-/// array fields (`byte a[3]`) and nested scalar structs — is handled and byte-exact.
-/// Two shapes remain unported and still bail: (1) a struct-array VARIABLE whose (possibly
-/// nested) structure contains a CHANNEL field — each element needs its own per-instance
-/// channel Nid + queue (`ini_struct`/`cpnn`, structs.c:342), part of the
-/// chan-field-as-channel deferral; (2) a `typedef` FIELD that is itself a struct array — the
-/// `(path, type)` walkers recurse a nested struct field WITHOUT looping its own `nel`, so
-/// `foo.inr[ix]` would be missed. No corpus model hits either (ltl_gen's `Node nodes[31]`
-/// has only scalar fields). Verified byte-exact vs `./Src/spin -a` on scalar / mtype /
-/// local / scalar-array-field / nested-scalar-struct probes, and still bailing on chan-field
-/// and nested-struct-array probes.
+/// array fields (`byte a[3]`) and nested scalar structs — is byte-exact. A struct-array
+/// VARIABLE whose (nested) structure contains a CHANNEL field is now also handled (§3.13):
+/// the chan-facts pass (`scan_decl_struct_chans`) registers a per-element queue set, and
+/// `struct_field_chan_nids`/`walk2_struct` (the `q_cond` path) loop `nel` for the
+/// per-instance Nids (`ini_struct`/`cpnn`, structs.c:313/342).
+///
+/// One shape remains unported and still bails: a `typedef` FIELD that is itself a struct
+/// array (`typedef T { In inr[2] }`) — the `(path, type)` walkers recurse a nested struct
+/// field WITHOUT looping its own `nel`, so `foo.inr[ix]` would be missed. No corpus model
+/// hits it (ltl_gen's `Node nodes[31]` has only scalar fields). Verified byte-exact vs
+/// `./Src/spin -a` on scalar / mtype / local / scalar-array-field / nested-scalar-struct /
+/// struct-array-chan-field probes, and still bailing on the nested-struct-array-field probe.
 fn has_struct_array(syms: &SymbolTable) -> bool {
     // A `typedef` field that is itself a struct array (recursion would miss its `[ix]`).
-    let field_struct_array = syms
-        .structs
+    syms.structs
         .iter()
         .flat_map(|sd| sd.fields.iter())
-        .any(|f| f.type_code == STRUCT && (f.nel > 1 || f.is_array));
-    // A struct-array VARIABLE whose (nested) structure contains a channel field.
-    let struct_array_with_chan = syms.syms.iter().any(|s| {
-        s.type_code == STRUCT
-            && syms.struct_def(&s.name).is_none()
-            && (s.nel > 1 || s.is_array)
-            && struct_has_chan_field(syms, s.user_type.as_deref(), 0)
-    });
-    field_struct_array || struct_array_with_chan
-}
-
-/// Does typedef `type_name` contain a channel field, directly or through nested structs?
-/// (Promela typedefs are acyclic; `depth` is a cheap belt-and-braces loop guard.)
-fn struct_has_chan_field(syms: &SymbolTable, type_name: Option<&str>, depth: u32) -> bool {
-    if depth > 32 {
-        return false;
-    }
-    let Some(sd) = type_name.and_then(|t| syms.struct_def(t)) else {
-        return false;
-    };
-    sd.fields.iter().any(|f| {
-        f.type_code == CHAN
-            || (f.type_code == STRUCT
-                && struct_has_chan_field(syms, f.user_type.as_deref(), depth + 1))
-    })
+        .any(|f| f.type_code == STRUCT && (f.nel > 1 || f.is_array))
 }
 
 fn seq_has_struct_chan_arg(

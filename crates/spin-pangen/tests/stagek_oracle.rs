@@ -1109,6 +1109,69 @@ fn array_broadcast_init_matches_oracle() {
     );
 }
 
+/// §3.15 struct/typedef BARE decl at a non-`init_ok` point. C builds the synthetic
+/// `foo = 0` node (bare NAME, no index even for a struct array), `keep_track_off`s it
+/// (spin.y:442), and `add_seq`s it. In codegen `check_track(now) == STRUCT` breaks at
+/// every site (body pangen2.c:3140, comment pangen3.c:442, backup pangen2.c:1443 +
+/// pangen4.c:164), so it renders as a NO-CODE element — empty label `[]`, empty pan.m
+/// body, empty pan.b restore — that still occupies a flow state. The port keeps it a
+/// bare whole-struct `Assign` (the only such shape valid Promela produces) and gates
+/// the codegen via `is_struct_track`. Byte-exact on all six artifacts; the sim already
+/// no-ops a whole-struct assignment.
+#[test]
+fn struct_bare_inline_matches_oracle() {
+    assert_all(
+        "struct_bare_inline",
+        &[
+            // nested block
+            (
+                "block",
+                "typedef T { byte x };\nactive proctype P() {\n  { T foo;\n    foo.x = 1 }\n}\n",
+            ),
+            // inside atomic
+            (
+                "atomic",
+                "typedef T { byte x };\nactive proctype P() {\n  atomic { T foo; foo.x = 1 }\n}\n",
+            ),
+            // inside an if option
+            (
+                "if_opt",
+                "typedef T { byte x };\nactive proctype P() {\n  if\n  :: T foo; foo.x = 1\n  fi\n}\n",
+            ),
+            // inside a do option
+            (
+                "do_opt",
+                "typedef T { byte x };\nactive proctype P() {\n  do\n  :: T foo; foo.x = 1; break\n  :: else -> break\n  od\n}\n",
+            ),
+            // top-level decl AFTER the first statement
+            (
+                "after_stmt",
+                "typedef T { byte x };\nactive proctype P() {\n  skip;\n  T foo;\n  foo.x = 1\n}\n",
+            ),
+            // two struct vars in one nested decl
+            (
+                "two_vars",
+                "typedef T { byte x };\nactive proctype P() {\n  { T a; T b;\n    a.x = b.x }\n}\n",
+            ),
+            // nested struct field
+            (
+                "nested",
+                "typedef In { byte y };\ntypedef T { In n };\nactive proctype P() {\n  { T foo;\n    foo.n.y = 1 }\n}\n",
+            ),
+            // struct ARRAY (still the bare `foo = 0` no-code element, no index)
+            (
+                "array",
+                "typedef T { byte x };\nactive proctype P() {\n  { T foo[2];\n    foo[0].x = 1 }\n}\n",
+            ),
+            // struct decl followed by a scalar decl (both inline elements)
+            (
+                "then_scalar",
+                "typedef T { byte x };\nactive proctype P() {\n  { T foo; byte z = 1;\n    foo.x = z }\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 004: a proctype header `priority N` is honored (via parse-time
 /// `runnable`, spin.y:149) ONLY for an **active** proctype. A non-active proctype
 /// never has `runnable` called at generation time, so its `ProcList->priority`

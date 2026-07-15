@@ -1011,6 +1011,11 @@ impl<'a> PutCtx<'a> {
     /// `bup.ovals[i]` in a merged case), do the assignment, then the `VAR_RANGES`
     /// `logval`.
     fn asgn(&mut self, b: &mut Vec<u8>, bup: &mut CaseBackup, lhs: &VarRef, rhs: &Expr) {
+        // `check_track(now) == STRUCT` (pangen2.c:3140): a tracked whole-struct
+        // decl-init (`foo = 0`) emits NO forward code — a no-code element.
+        if crate::pant::is_struct_track(lhs, self.syms, self.ctx) {
+            return;
+        }
         if self.tst_only {
             b.extend_from_slice(b"if (TstOnly) return 1; /* T3 */\n\t\t");
         }
@@ -1518,6 +1523,11 @@ impl<'a> PutCtx<'a> {
             // ASGN restore: `<lvalue> = trpt->bup.oval[s[i]]` (consumes one slot),
             // then `check_proc(rhs)` to delete any process the rhs `run` spawned.
             Stmt::Assign(lhs, rhs) => {
+                // `check_track == STRUCT` (pangen4.c:164): a tracked whole-struct
+                // decl-init has no backward move (it never backed up a value).
+                if crate::pant::is_struct_track(lhs, self.syms, self.ctx) {
+                    return;
+                }
                 self.nocast = true;
                 self.read_var(b, lhs);
                 self.nocast = false;

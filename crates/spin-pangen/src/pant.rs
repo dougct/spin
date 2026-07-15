@@ -1359,7 +1359,8 @@ impl Walk<'_> {
                 ctx.context(),
             )
         } else {
-            nr_bup(&e.node, &m.dead)
+            let is_track = node_is_struct_track(&e.node, ctx.syms(), ctx.context());
+            nr_bup(&e.node, &m.dead, is_track)
         };
         b.tm.extend_from_slice(
             format!(
@@ -1880,10 +1881,18 @@ fn nrhops(
     } else {
         m.merge
     };
-    let mut cnt = nr_bup(&g.el(eid).node, &merge.get(eid).dead);
+    let mut cnt = nr_bup(
+        &g.el(eid).node,
+        &merge.get(eid).dead,
+        node_is_struct_track(&g.el(eid).node, syms, context),
+    );
     let mut chain = MergeChain::new(g, merge, eid, stopat);
     for f in chain.by_ref() {
-        cnt += nr_bup(&g.el(f).node, &merge.get(f).dead);
+        cnt += nr_bup(
+            &g.el(f).node,
+            &merge.get(f).dead,
+            node_is_struct_track(&g.el(f).node, syms, context),
+        );
     }
     // A bad hop (the chain reaches an element that neither merges nor is a
     // merge_single before `stopat`): C emits an inline STATE-comment note
@@ -2008,6 +2017,26 @@ fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
 /// the `printm` mtype-list name; `in_settr` is true for the settr `"txt"` (quotes the
 /// list with `'`) and false for the `// STATE` comment (quotes with `"`), matching C's
 /// `in_settr` global (pangen3.c:482-486).
+/// C's `check_track(now) == STRUCT` (pangen2.c:113): the synthetic decl-init node a
+/// bare struct/typedef declaration builds (`foo = 0`, `keep_track_off`, spin.y:442)
+/// renders as a NO-CODE element — empty label, empty body, no backup. In valid
+/// Promela the ONLY assignment whose lvalue is a whole struct-typed variable (bare
+/// name, no field, no index) is that synthetic node — a user-written whole-struct
+/// assignment fatals in the parser — so this structural test is an exact, faithful
+/// stand-in for C's pointer-identity `keep_track` list.
+pub(crate) fn is_struct_track(lhs: &VarRef, syms: &SymbolTable, context: Option<&str>) -> bool {
+    lhs.field.is_none()
+        && lhs.index.is_none()
+        && syms
+            .lookup(context, &lhs.name)
+            .is_some_and(|s| s.type_code == STRUCT)
+}
+
+/// [`is_struct_track`] lifted to an element node.
+fn node_is_struct_track(node: &ElNode, syms: &SymbolTable, context: Option<&str>) -> bool {
+    matches!(node, ElNode::Stmt(Stmt::Assign(lhs, _)) if is_struct_track(lhs, syms, context))
+}
+
 fn comment_node(
     b: &mut Vec<u8>,
     node: &ElNode,
@@ -2042,8 +2071,13 @@ fn comment_node(
             crate::comment::comwork(b, e, &syms.mtypes);
             b.push(b')');
         }
-        // ASGN: `lhs = rhs`, both terse (pangen3.c:441).
+        // ASGN: `lhs = rhs`, both terse (pangen3.c:441). A tracked whole-struct
+        // decl-init (`check_track == STRUCT`, pangen3.c:442) renders NOTHING — an
+        // empty label — so the settr/pan.m comment is blank.
         ElNode::Stmt(Stmt::Assign(lhs, rhs)) => {
+            if is_struct_track(lhs, syms, context) {
+                return;
+            }
             crate::comment::comwork(b, &Expr::Var(lhs.clone()), &syms.mtypes);
             b.extend_from_slice(b" = ");
             crate::comment::comwork(b, rhs, &syms.mtypes);
@@ -2281,12 +2315,16 @@ fn expr_has_timeout(e: &Expr) -> bool {
 /// `nr_bup` (pangen2.c:1436): the number of value backups a step needs — its own
 /// lvalue backup (1 for an ASGN) plus one per dead-variable reset. (`good_dead`
 /// already excluded the `x = 0` special-2 case from `dead`, so each entry counts.)
-fn nr_bup(node: &ElNode, dead: &[DeadVar]) -> i32 {
+fn nr_bup(node: &ElNode, dead: &[DeadVar], is_track: bool) -> i32 {
     let mut nr = 0;
-    if matches!(
-        node,
-        ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_))
-    ) {
+    // `check_track == STRUCT` (pangen2.c:1443): a tracked whole-struct decl-init
+    // has no value to back up (its forward move emits nothing).
+    if !is_track
+        && matches!(
+            node,
+            ElNode::Stmt(Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_))
+        )
+    {
         nr += 1;
     }
     // recv backs up each store var, plus one extra when `now->val >= 1` — i.e. a random

@@ -676,11 +676,18 @@ impl Builder {
     /// element).
     fn build_inline_decl(&mut self, d: &spin_ast::Decl, seq: &mut Sequence) {
         use spin_ast::{Init, TypeSpec};
+        // A struct/typedef bare decl builds the synthetic `foo = 0` node (bare NAME,
+        // no index even for a struct ARRAY), `keep_track_off`s it (spin.y:442), and
+        // `add_seq`s it. In codegen `check_track(now) == STRUCT` breaks, so it renders
+        // as a NO-CODE element (empty label, empty body). The port keeps it a bare
+        // whole-struct `Assign` — the only such shape valid Promela produces — and the
+        // pant.rs codegen recognises it structurally (see `is_struct_track`).
+        let is_struct = matches!(&d.typ, TypeSpec::User(_));
         let code = match &d.typ {
             TypeSpec::Builtin { code, .. } => *code,
-            TypeSpec::User(_) => return, // struct/typedef: deferred
+            TypeSpec::User(_) => 0,
         };
-        if code == spin_lexer::CHAN {
+        if !is_struct && code == spin_lexer::CHAN {
             return; // chan: no inline element (startup addqueue kept)
         }
         // C's inline `add_seq(nn(zx, ASGN, zx, $3))` node captures `lineno` at the
@@ -695,25 +702,33 @@ impl Builder {
         for (i, v) in d.vars.iter().enumerate() {
             let is_array = v.array.is_some();
             // Build the inline assignment (varref, rhs) for this var, or skip.
-            let (varref, expr) = match (&v.init, is_array) {
-                // bare scalar → `z = 0`; bare array → `a[0] = 0` (C's bare NAME node
-                // renders element 0, spin.y:434-445).
-                (None, false) => (VarRef::scalar(v.name.clone()), Expr::Const(0)),
-                (None, true) => (
-                    VarRef {
-                        name: v.name.clone(),
-                        index: Some(Box::new(Expr::Const(0))),
-                        field: None,
-                    },
-                    Expr::Const(0),
-                ),
-                // scalar `= expr` → `z = expr`.
-                (Some(Init::Scalar(e)), false) => (VarRef::scalar(v.name.clone()), (**e).clone()),
-                // array `= expr` broadcast: C only WARNS, no inline element — the
-                // startup broadcast is kept (spin.y:474-479). array `= {list}`: a
-                // per-element merge chain (spin.y:447), still deferred.
-                (Some(Init::Scalar(_)), true) => continue,
-                (Some(_), _) => continue,
+            let (varref, expr) = if is_struct {
+                // struct/typedef → synthetic bare `foo = 0` (a NO-CODE element).
+                (VarRef::scalar(v.name.clone()), Expr::Const(0))
+            } else {
+                match (&v.init, is_array) {
+                    // bare scalar → `z = 0`; bare array → `a[0] = 0` (C's bare NAME node
+                    // renders element 0, spin.y:434-445).
+                    (None, false) => (VarRef::scalar(v.name.clone()), Expr::Const(0)),
+                    (None, true) => (
+                        VarRef {
+                            name: v.name.clone(),
+                            index: Some(Box::new(Expr::Const(0))),
+                            field: None,
+                        },
+                        Expr::Const(0),
+                    ),
+                    // scalar `= expr` → `z = expr`.
+                    (Some(Init::Scalar(e)), false) => {
+                        (VarRef::scalar(v.name.clone()), (**e).clone())
+                    }
+                    // array `= expr` broadcast: C only WARNS, no inline element — the
+                    // startup broadcast is kept (spin.y:474-479). array `= {list}` nested
+                    // is oracle-rejected (`cannot use an array list initializer here`,
+                    // pangen2.c:3170); the port rejects it in the generator.
+                    (Some(Init::Scalar(_)), true) => continue,
+                    (Some(_), _) => continue,
+                }
             };
             if i == last {
                 self.cur_line = self.next_line;

@@ -29,10 +29,14 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
     s.fname = fname.to_string();
     s.ltl_labels = collect_ltl_labels(prog);
 
-    // Output produced before the simulation proper:
+    // Output produced before the simulation proper (all at C parse time, so it
+    // precedes any simulation output):
+    //  - `enabled()`/`pc_value()` used outside a never claim draw a one-time
+    //    warning as the node is built (C `nn`, main.c:1409) — emitted first;
     //  - each `ltl { }` property is echoed at parse time (`ltl_to_string`);
     //  - `never`/`trace` declarations draw a "not used in random simulation"
     //    warning at the start of `sched`.
+    s.out.push_str(&enabled_pcvalue_warning(prog));
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
@@ -50,6 +54,192 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
 
     s.run(cutoff);
     s.out
+}
+
+/// C's `nn()` (main.c:1409) prints `spin: Warning, using enabled()/pc_value()
+/// outside never claim` the first time such a node is built in a non-claim
+/// context, guarded by `warn_nn |= t`. The two token constants (Src/y.tab.h:
+/// `ENABLED = 268`, `PC_VAL = 272`) share bit `0x100`, so once either warning
+/// fires the other's `warn_nn & t` test is already non-zero: at most ONE warning
+/// ever prints, naming whichever feature the parser *reduces* first outside a
+/// never claim. We reproduce that here by scanning every non-never unit body in
+/// C's bottom-up reduction order (statements top-down, sibling exprs left-to-right,
+/// and each expression's operands *before* the operator — so `enabled(pc_value(p))`
+/// reports `pc_value()`, matching the oracle).
+fn enabled_pcvalue_warning(prog: &spin_ast::Program) -> String {
+    use spin_ast::Unit;
+    let mut scan = EnPcScan {
+        warn_nn: 0,
+        out: String::new(),
+    };
+    for unit in &prog.0 {
+        let body = match unit {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Trace(t) => &t.body,
+            // A never claim is the intended context (no warning); the remaining
+            // units carry no executable body to scan.
+            _ => continue,
+        };
+        scan.seq(body);
+    }
+    scan.out
+}
+
+/// Post-order (reduction-order) scan for `enabled()`/`pc_value()` — see
+/// [`enabled_pcvalue_warning`]. Distinct from the shared pre-order
+/// `spin_ast::walk` visitors, which do not preserve C's operands-before-operator
+/// order and so would misname the warning for a nested `enabled(pc_value(_))`.
+struct EnPcScan {
+    warn_nn: i32,
+    out: String,
+}
+
+impl EnPcScan {
+    fn note(&mut self, e: &spin_ast::Expr) {
+        use spin_ast::Expr;
+        // Src/y.tab.h token constants (see doc above for the shared-bit quirk).
+        const ENABLED: i32 = 268;
+        const PC_VAL: i32 = 272;
+        let (t, name) = match e {
+            Expr::Enabled(_) => (ENABLED, "enabled()"),
+            Expr::PcValue(_) => (PC_VAL, "pc_value()"),
+            _ => return,
+        };
+        if self.warn_nn & t == 0 {
+            self.out.push_str(&format!(
+                "spin: Warning, using {name} outside never claim\n"
+            ));
+            self.warn_nn |= t;
+        }
+    }
+
+    fn seq(&mut self, seq: &spin_ast::Sequence) {
+        use spin_ast::StepKind;
+        for step in &seq.0 {
+            if let StepKind::Stmt(s) = &step.kind {
+                self.stmt(s);
+            }
+        }
+    }
+
+    fn stmt(&mut self, s: &spin_ast::Stmt) {
+        use spin_ast::{ForRange, Stmt};
+        match s {
+            Stmt::Assign(v, e) => {
+                self.vref(v);
+                self.expr(e);
+            }
+            Stmt::Incr(v) | Stmt::Decr(v) => self.vref(v),
+            Stmt::Send { chan, args, .. } => {
+                self.vref(chan);
+                args.iter().for_each(|a| self.expr(a));
+            }
+            Stmt::Recv { chan, args, .. } => {
+                self.vref(chan);
+                args.iter().for_each(|a| self.rarg(a));
+            }
+            Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => self.expr(e),
+            Stmt::Print { args, .. } => args.iter().for_each(|a| self.expr(a)),
+            Stmt::SetPriority(a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Stmt::InlineCall { args, .. } => args.iter().for_each(|a| self.expr(a)),
+            Stmt::Label { body, .. } => {
+                if let Some(b) = body {
+                    self.stmt(b);
+                }
+            }
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| self.seq(o)),
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => self.seq(seq),
+            Stmt::Unless { body, escape } => {
+                self.stmt(body);
+                self.stmt(escape);
+            }
+            Stmt::For {
+                var, range, body, ..
+            } => {
+                self.vref(var);
+                match range {
+                    ForRange::Range(a, b) => {
+                        self.expr(a);
+                        self.expr(b);
+                    }
+                    ForRange::In(v, _) => self.vref(v),
+                }
+                self.seq(body);
+            }
+            Stmt::Select { var, from, to } => {
+                self.vref(var);
+                self.expr(from);
+                self.expr(to);
+            }
+            Stmt::Else | Stmt::Break | Stmt::Goto(_) | Stmt::CCode { .. } => {}
+        }
+    }
+
+    /// Post-order: operands before the operator (C's bottom-up reduction).
+    fn expr(&mut self, e: &spin_ast::Expr) {
+        use spin_ast::Expr;
+        match e {
+            Expr::Bin(_, l, r) => {
+                self.expr(l);
+                self.expr(r);
+            }
+            Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+                self.expr(x)
+            }
+            Expr::Cond(a, b, c) => {
+                self.expr(a);
+                self.expr(b);
+                self.expr(c);
+            }
+            Expr::Len(v) | Expr::Probe(_, v) => self.vref(v),
+            Expr::Run { args, .. } => args.iter().for_each(|a| self.expr(a)),
+            Expr::Recv { chan, args, .. } => {
+                self.vref(chan);
+                args.iter().for_each(|a| self.rarg(a));
+            }
+            Expr::RemoteLabel { index, .. } | Expr::RemotePc { index, .. } => {
+                if let Some(i) = index {
+                    self.expr(i);
+                }
+            }
+            Expr::RemoteVar {
+                index, var_index, ..
+            } => {
+                if let Some(i) = index {
+                    self.expr(i);
+                }
+                if let Some(vi) = var_index {
+                    self.expr(vi);
+                }
+            }
+            Expr::Var(v) => self.vref(v),
+            _ => {}
+        }
+        // The operator node itself, visited after its operands.
+        self.note(e);
+    }
+
+    fn vref(&mut self, v: &spin_ast::VarRef) {
+        if let Some(i) = &v.index {
+            self.expr(i);
+        }
+        if let Some(f) = &v.field {
+            self.vref(f);
+        }
+    }
+
+    fn rarg(&mut self, a: &spin_ast::RecvArg) {
+        use spin_ast::RecvArg;
+        match a {
+            RecvArg::Eval(e) => self.expr(e),
+            RecvArg::Var(v) => self.vref(v),
+            RecvArg::Const(_) => {}
+        }
+    }
 }
 
 /// Collect label names referenced via `@label` across all `ltl { }` formulas,

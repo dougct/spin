@@ -1119,3 +1119,115 @@ fn struct_message_nested_roundtrip() {
     );
     assert_eq!(out, "      1,2,3\n1 process created\n");
 }
+
+// ===========================================================================
+// M6.1: `enabled(pid)` / `pc_value(pid)` outside a never claim (FOUND_DIVERGENCES2).
+// C returns the LIVE value and prints a one-time parse-time warning as the node is
+// built (main.c:1409). Every golden below is byte-exact from `spin -n1 -u200`.
+// ===========================================================================
+
+// `enabled(p)` of a just-created worker (`skip`) is 1: `skip` merges to the `-end-`
+// terminal, and C's `Enabled0('@')` returns `pid == nproc-nstop-1` (run.c:641) — W
+// is the highest live pid. The warning precedes the sim output.
+#[test]
+fn enabled_outside_claim_live_value() {
+    let out = run(
+        "m.pml",
+        "proctype W() { skip }\ninit { int p; p = run W(); printf(\"en=%d\\n\", enabled(p)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using enabled() outside never claim\n      en=1\n2 processes created\n"
+    );
+}
+
+// `pc_value(p)` is the seqno (control state) of the worker's current element (2).
+#[test]
+fn pc_value_outside_claim_live_value() {
+    let out = run(
+        "m.pml",
+        "proctype W() { skip }\ninit { int p; p = run W(); printf(\"pc=%d\\n\", pc_value(p)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using pc_value() outside never claim\n      pc=2\n2 processes created\n"
+    );
+}
+
+// Both features present: the warning fires ONCE, naming whichever the parser reduces
+// first (ENABLED=268 and PC_VAL=272 share bit 0x100, so `warn_nn` suppresses the
+// second — main.c:1409). `enabled(p)` left of `pc_value(p)` → the warning says
+// `enabled()`.
+#[test]
+fn enabled_pcvalue_single_warning_enabled_first() {
+    let out = run(
+        "m.pml",
+        "proctype W() { skip }\ninit { int p; p = run W(); printf(\"e=%d,pc=%d\\n\", enabled(p), pc_value(p)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using enabled() outside never claim\n      e=1,pc=2\n2 processes created\n"
+    );
+}
+
+// C reduces bottom-up: in `enabled(pc_value(p))` the INNER `pc_value` reduces first,
+// so the single warning names `pc_value()` (the post-order reduction-order scan).
+#[test]
+fn enabled_pcvalue_nested_warns_inner() {
+    let out = run(
+        "m.pml",
+        "proctype W() { skip }\ninit { int p; p = run W(); printf(\"v=%d\\n\", enabled(pc_value(p))) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using pc_value() outside never claim\n      v=0\n2 processes created\n"
+    );
+}
+
+// `enabled()` used ONLY inside a never claim is the intended context: no warning
+// (and, in random simulation, the claim is not run).
+#[test]
+fn enabled_inside_claim_no_warning() {
+    let out = run(
+        "m.pml",
+        "bit x;\nproctype W() { skip }\nnever { do :: enabled(0) -> break :: else od }\ninit { run W() }\n",
+    );
+    assert_eq!(
+        out,
+        "warning: never claim not used in random simulation\n2 processes created\n"
+    );
+}
+
+// A blocked worker (`g==1` never true) is not enabled: `enabled(p)=0`, and
+// `pc_value(p)` is its parked guard's seqno (1). The full dump also pins the
+// terminal-vs-live distinction.
+#[test]
+fn enabled_blocked_target_is_zero() {
+    let out = run(
+        "m.pml",
+        "bit g;\nproctype W() { g==1; skip }\ninit { int p; p = run W(); printf(\"en=%d,pc=%d\\n\", enabled(p), pc_value(p)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using enabled() outside never claim\n      en=0,pc=1\n      timeout\n\
+         #processes: 2\n\t\tg = 0\n  2:\tproc  1 (W:1) m.pml:2 (state 1)\n  \
+         2:\tproc  0 (:init::1) m.pml:3 (state 3) <valid end state>\n2 processes created\n"
+    );
+}
+
+// `enabled(_pid)` (the caller's own pid) is a C `fatal()` (run.c:681): the warning,
+// then `spin: file:line, Error: used: enabled(pid=thisproc) [name]`, and nothing
+// else — the enclosing `printf` never prints its line, and there is no end-of-run
+// dump (C `alldone(1)`).
+#[test]
+fn enabled_thisproc_is_fatal() {
+    let out = run(
+        "m.pml",
+        "active proctype W() { skip }\ninit { printf(\"x=%d\\n\", enabled(_pid)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using enabled() outside never claim\n\
+         spin: m.pml:2, Error: used: enabled(pid=thisproc) [:init:]\n"
+    );
+}

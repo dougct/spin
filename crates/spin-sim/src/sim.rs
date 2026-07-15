@@ -59,6 +59,11 @@ pub struct Sim<'a> {
     pub ltl_labels: Vec<String>,
     stdin_blocked: bool,
     suppress_wrapup: bool,
+    /// A C `fatal()` (main.c:1260 -> `alldone(1)`) was raised mid-step: the enclosing
+    /// statement must produce no further stdout (C aborts immediately, so e.g. a
+    /// `printf(..., enabled(_pid))` never prints its line). Paired with `err` (the
+    /// message) and `suppress_wrapup` (no end-of-run dump).
+    fatal: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -80,6 +85,7 @@ impl<'a> Sim<'a> {
             ltl_labels: Vec::new(),
             stdin_blocked: false,
             suppress_wrapup: false,
+            fatal: false,
         }
     }
 
@@ -142,10 +148,109 @@ impl<'a> Sim<'a> {
             }
             Expr::RemotePc { proc, index } => self.remote_pc(pid, proc, index.as_deref()) as i64,
             Expr::RemoteLabelNum { proc, label } => self.remote_label_num(proc, label) as i64,
-            // Remaining forms (remote vars, np_, pc_value, enabled) arrive in
-            // later iterations.
+            Expr::Enabled(x) => {
+                let target = self.eval(pid, x) as i32;
+                self.pc_enabled(pid, target)
+            }
+            Expr::PcValue(x) => {
+                let target = self.eval(pid, x) as i32;
+                self.pc_value_of(target)
+            }
+            // Remaining forms (remote vars, np_) arrive in later iterations.
             _ => 0,
         }
+    }
+
+    /// `enabled(pid)` (C `pc_enabled`, run.c:673): is the process selected by the
+    /// argument value executable at its current control point (C `Enabled0`, which
+    /// — unlike `enabled_proc` — ignores `provided`)? Using the caller's own pid is
+    /// fatal (run.c:681). The argument is resolved via the same `run_lst` walk as
+    /// `pc_value` (see [`Self::live_by_index`]).
+    fn pc_enabled(&mut self, cur: usize, target: i32) -> i64 {
+        if target == self.rt.procs[cur].pid {
+            // C `fatal()` (main.c:1260) prints "spin: file:line, Error: <msg>" and
+            // exits via `alldone(1)` — no `#processes` dump, no "N created" line.
+            let name = self.rt.procs[cur].name.clone();
+            self.err.get_or_insert_with(|| {
+                format!(
+                    "spin: {}:{}, Error: used: enabled(pid=thisproc) [{name}]\n",
+                    self.fname, self.cur_line
+                )
+            });
+            self.fatal = true;
+            self.suppress_wrapup = true;
+            return 0;
+        }
+        let Some(pidx) = self.live_by_index(target) else {
+            return 0;
+        };
+        let pc = self.rt.procs[pidx].pc;
+        match pc {
+            Some(pc) => self.enabled0(pidx, pc) as i64,
+            None => 0,
+        }
+    }
+
+    /// C `Enabled0` (run.c:633) as used by the `enabled(pid)` builtin: structural
+    /// executability of element `e` in process `pidx`'s context. Identical to the
+    /// scheduler's [`Self::enabled_el`] except at the `-end-` terminal (`ElNode::Stop`
+    /// = C's `'@'`), which C treats as executable iff `pidx` is the highest-numbered
+    /// live process (`X_lst->pid == nproc-nstop-1`, run.c:641) — the rule that lets a
+    /// finished process take its end transition in LIFO order. The scheduler encodes
+    /// that rule in its own `highest` gate, so `enabled_el` keeps `Stop => false`; the
+    /// builtin needs the faithful terminal answer, hence this dedicated variant.
+    fn enabled0(&mut self, pidx: usize, e: usize) -> bool {
+        match self.flow.els[e].node.clone() {
+            ElNode::Stop => self.rt.procs[pidx].pid == self.rt.nproc - self.rt.nstop - 1,
+            ElNode::Goto {
+                target: Some(t), ..
+            } => self.enabled0(pidx, self.huntele(t, self.flow.els[e].status)),
+            ElNode::Goto { target: None, .. } => false,
+            ElNode::Nop | ElNode::Break => {
+                self.flow.els[e].nxt.is_some_and(|n| self.enabled0(pidx, n))
+            }
+            ElNode::Unless { normal, escape } => [normal, escape].into_iter().any(|s| {
+                self.flow.seqs[s]
+                    .frst
+                    .is_some_and(|f| self.enabled0(pidx, f))
+            }),
+            ElNode::Seq { body, .. } => self.flow.seqs[body]
+                .frst
+                .is_some_and(|f| self.enabled0(pidx, f)),
+            ElNode::Branch { options, .. } => {
+                options.into_iter().any(|s| self.option_executable(pidx, s))
+            }
+            ElNode::Stmt(s) => self.stmt_enabled(pidx, &s),
+        }
+    }
+
+    /// `pc_value(pid)` (C `pc_value`, guided.c:419): the seqno (control state) of
+    /// the process selected by `target`, via the same `run_lst` walk as
+    /// `enabled()`; 0 if there is no such live process.
+    fn pc_value_of(&self, target: i32) -> i64 {
+        match self.live_by_index(target) {
+            Some(pidx) => self.rt.procs[pidx]
+                .pc
+                .map(|pc| self.flow.els[pc].seqno as i64)
+                .unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    /// Resolve an `enabled()`/`pc_value()` argument to a live-process index exactly
+    /// as C does (`pc_enabled`/`pc_value`): walk `run_lst` (newest-first) with a
+    /// counter from `nproc-nstop`, decrement before each compare, and match when it
+    /// equals `target`. That counter is the live-process ordinal in creation order
+    /// (0 = oldest live), which equals the real pid until a process stops.
+    fn live_by_index(&self, target: i32) -> Option<usize> {
+        let mut i = self.rt.nproc - self.rt.nstop;
+        for &pidx in &self.rt.run_lst {
+            i -= 1;
+            if i == target {
+                return Some(pidx);
+            }
+        }
+        None
     }
 
     // NO-CORPUS GAP (session review): C's `remotelab` (sched.c:1169) resolves `proc[i]`
@@ -531,14 +636,20 @@ impl<'a> Sim<'a> {
             Stmt::Else => Exec::Done,
             Stmt::Print { fmt, args } => {
                 let s = self.interprint(pid, fmt, args);
-                self.out.push_str(&s);
+                // A fatal raised while evaluating an argument (C `alldone(1)`)
+                // aborts before the line is printed.
+                if !self.fatal {
+                    self.out.push_str(&s);
+                }
                 Exec::Done
             }
             Stmt::Printm(e) => {
                 let v = self.eval(pid, e) as i32;
                 let name = self.mtype_text(pid, e, v);
                 let t = self.tagged(pid, &name);
-                self.out.push_str(&t);
+                if !self.fatal {
+                    self.out.push_str(&t);
+                }
                 Exec::Done
             }
             Stmt::Assert(e) => {

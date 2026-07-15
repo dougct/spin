@@ -1232,6 +1232,41 @@ fn enabled_thisproc_is_fatal() {
     );
 }
 
+// M6 review finding 1: `enabled()`/`pc_value()` inside a declaration's scalar
+// initializer (`int x = pc_value(0)`) is a parse-time occurrence too — it reduces
+// via `ivar : vardcl ASGN expr` (spin.y:460) before a later statement, so it wins
+// the single warning. Here `pc_value` in the initializer names the warning even
+// though a later `enabled(0)` (its own pid → thisproc fatal) follows.
+#[test]
+fn decl_scalar_initializer_wins_the_warning() {
+    let out = run(
+        "m.pml",
+        "init { int x = pc_value(0); printf(\"e=%d\\n\", enabled(0)) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using pc_value() outside never claim\n\
+         spin: m.pml:1, Error: used: enabled(pid=thisproc) [:init:]\n"
+    );
+}
+
+// M6 review finding 2: `pc_value()` in an INITIAL process's local initializer sees
+// the run list AS OF that process's creation — C's `runnable` (sched.c:74) runs
+// `setlocals` before linking the proc into `run_lst`, so the proc is not yet
+// visible. For the sole active `P` (pid 0), `pc_value(0)` at its own init walks an
+// empty run list → 0 (not P's live pc). The warning still fires.
+#[test]
+fn pc_value_in_initial_proc_initializer_sees_creation_time_run_list() {
+    let out = run(
+        "m.pml",
+        "active proctype P() { int x = pc_value(0); printf(\"x=%d\\n\", x) }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: Warning, using pc_value() outside never claim\n      x=0\n1 process created\n"
+    );
+}
+
 // ===========================================================================
 // M6.2 / §3.17: an initialized `chan` decl placed anywhere but the start of a
 // proctype draws a per-decl parse-time warning (C spin.y:490, gated by
@@ -1325,4 +1360,15 @@ fn printf_char_ge_128_is_raw_byte() {
     expected.push(0xC8);
     expected.extend_from_slice(b"\n1 process created\n");
     assert_eq!(out, expected);
+}
+
+// D1 corner: `%c` whose low byte is 0 (e.g. 256, or 0) emits NOTHING — C's
+// `sprintf(lbuf, "%c", j)` yields an empty C string (NUL terminator), so
+// `strcat` appends nothing, while the REST of the format still follows
+// (run.c:556/575). `"a%cb\n"` with 256 → `ab\n`, not `a\0b\n`.
+#[test]
+fn printf_char_zero_low_byte_is_dropped() {
+    let prog = spin_parser::parse_program("init { printf(\"a%cb\\n\", 256) }\n").expect("parse");
+    let out = spin_sim::simulate_bytes(&prog, 1, 200, "m.pml");
+    assert_eq!(out, b"      ab\n1 process created\n");
 }

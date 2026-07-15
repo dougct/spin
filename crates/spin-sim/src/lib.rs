@@ -173,25 +173,35 @@ impl ParseWarnScan<'_> {
         }
     }
 
-    /// §3.17: an initialized `chan` decl warns once per chan-init var when the decl
-    /// is not at proctype start (`initialization_ok` false). C rejects a comma after
-    /// a `ch_init`, so at most one var per decl carries `Init::Chan`.
-    fn note_chan_init(&mut self, d: &spin_ast::Decl, step: &spin_ast::Step, init_ok: bool) {
+    /// A declaration step, in reduction order over its vars (`ivar : vardcl ASGN
+    /// {expr|ch_init}`, spin.y:460/487). Two parse-time effects:
+    ///  - a scalar initializer's expression is scanned for `enabled()`/`pc_value()`
+    ///    (each `nn` fires as the initializer reduces, so an initializer can be the
+    ///    first — and thus warned — occurrence, e.g. `int x = pc_value(0)`);
+    ///  - an initialized `chan` decl warns once per chan-init var when not at
+    ///    proctype start (`initialization_ok` false, §3.17). C rejects a comma after
+    ///    a `ch_init`, so at most one var per decl carries `Init::Chan`.
+    fn scan_decl(&mut self, d: &spin_ast::Decl, step: &spin_ast::Step, init_ok: bool) {
         use spin_ast::Init;
-        if init_ok {
-            return;
-        }
         let file = step.file.as_deref().unwrap_or(self.fname);
         for v in &d.vars {
-            if matches!(v.init, Some(Init::Chan(_))) {
-                // C prints the *source* name: its `disambiguate` (sym.c:50) scope-
-                // prefixes block-local names only in a post-parse pass, after this
-                // warning fires, whereas the port bakes the prefix in at parse time.
-                let name = strip_scope_prefix(&v.name);
-                self.out.push_str(&format!(
-                    "spin: {}:{}, Error: place initialized chan decl of '{name}' at start of proctype \n",
-                    file, step.line
-                ));
+            match &v.init {
+                Some(Init::Chan(_)) if !init_ok => {
+                    // C prints the *source* name: its `disambiguate` (sym.c:50)
+                    // scope-prefixes block-local names only in a post-parse pass,
+                    // after this warning fires, whereas the port bakes the prefix in
+                    // at parse time.
+                    let name = strip_scope_prefix(&v.name);
+                    self.out.push_str(&format!(
+                        "spin: {}:{}, Error: place initialized chan decl of '{name}' at start of proctype \n",
+                        file, step.line
+                    ));
+                }
+                // A scalar initializer expression (`= expr`) reduces here, so any
+                // `enabled()`/`pc_value()` inside it is a parse-time occurrence.
+                Some(Init::Scalar(e)) => self.expr(e),
+                // `= {list}` array init is constant; `ch_init` len is a const_expr.
+                _ => {}
             }
         }
     }
@@ -203,7 +213,7 @@ impl ParseWarnScan<'_> {
         let mut init_ok = true;
         for step in &seq.0 {
             match &step.kind {
-                StepKind::Decl(d) => self.note_chan_init(d, step, init_ok),
+                StepKind::Decl(d) => self.scan_decl(d, step, init_ok),
                 StepKind::Stmt(s) => {
                     self.stmt(s);
                     init_ok = false;
@@ -219,7 +229,7 @@ impl ParseWarnScan<'_> {
         use spin_ast::StepKind;
         for step in &seq.0 {
             match &step.kind {
-                StepKind::Decl(d) => self.note_chan_init(d, step, false),
+                StepKind::Decl(d) => self.scan_decl(d, step, false),
                 StepKind::Stmt(s) => self.stmt(s),
                 StepKind::Xu { .. } => {}
             }

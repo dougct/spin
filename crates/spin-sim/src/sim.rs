@@ -173,6 +173,10 @@ impl<'a> Sim<'a> {
         if target == self.rt.procs[cur].pid {
             // C `fatal()` (main.c:1260) prints "spin: file:line, Error: <msg>" and
             // exits via `alldone(1)` — no `#processes` dump, no "N created" line.
+            // (For the exotic case of `enabled(_pid)` in a process's local
+            // *initializer*, `cur_line` is 0 — local inits carry no per-init source
+            // line — so the fatal's line is 0 rather than the decl's; a line-only
+            // divergence on invalid input in an exotic spot.)
             let name = self.rt.procs[cur].name.clone();
             self.err.get_or_insert_with(|| {
                 format!(
@@ -1157,8 +1161,18 @@ impl<'a> Sim<'a> {
                             let j = arg.map(|e| self.eval(pid, e)).unwrap_or(0);
                             ai += 1;
                             match spec {
-                                // The single raw byte, matching C `putchar(v)`.
-                                'c' => buf.push((j as u32 & 0xff) as u8),
+                                // C renders `%c` with `sprintf(lbuf, "%c", j)` then
+                                // `strcat(GBuf, lbuf)` (run.c:556/575): the single
+                                // byte `j & 0xff`, EXCEPT a zero low byte makes
+                                // `lbuf` an empty C string (NUL terminator), so it
+                                // contributes nothing — the rest of the format still
+                                // follows. Emit the byte only when it is non-zero.
+                                'c' => {
+                                    let b = (j as u32 & 0xff) as u8;
+                                    if b != 0 {
+                                        buf.push(b);
+                                    }
+                                }
                                 'd' => buf.extend_from_slice(j.to_string().as_bytes()),
                                 'e' => {
                                     // `%e` prints the mtype name in the arg's list.
@@ -1486,16 +1500,29 @@ impl<'a> Sim<'a> {
                 }
             }
         }
-        // Each process starts at `huntele(body.frst)` (`runnable`), and its local
-        // initializers are evaluated in its own context (`setlocals` — e.g.
-        // `byte me = _pid+1`).
+        // Each initial process starts at `huntele(body.frst)` (`runnable`), and its
+        // local initializers run in its own context (`setlocals` — e.g.
+        // `byte me = _pid+1`). C's `runnable` (sched.c:48/74/77) does `nproc++`,
+        // then `setlocals(r)`, then `run_lst = r`: so during a proc's init eval it
+        // is counted in `nproc` but NOT yet linked into `run_lst`. That only matters
+        // for `enabled()`/`pc_value()` in an initializer, which walk `run_lst`; we
+        // reproduce the timing by presenting the run list / count as of that proc's
+        // creation (procs created before it, newest-first) around `eval_proc_inits`.
+        let full_run_lst = self.rt.run_lst.clone();
+        let full_nproc = self.rt.nproc;
         for i in 0..self.rt.procs.len() {
             if let Some(pc) = self.rt.procs[i].pc {
                 let h = self.huntele(pc, 0);
                 self.rt.procs[i].pc = Some(h);
             }
+            // Procs are created in index order (index == pid for initial procs);
+            // at proc `i`'s `setlocals`, `run_lst` holds only procs `0..i`.
+            self.rt.run_lst = (0..i).rev().collect();
+            self.rt.nproc = (i + 1) as i32;
             self.eval_proc_inits(i);
         }
+        self.rt.run_lst = full_run_lst;
+        self.rt.nproc = full_nproc;
         if self.rt.run_lst.is_empty() {
             self.wrapup();
             return;

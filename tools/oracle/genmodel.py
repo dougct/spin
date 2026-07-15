@@ -89,10 +89,10 @@ def gen_printf(vars_):
 
     Format specs are exercised over the full faithful range (the former D1/D2
     steering was removed once those divergences were fixed in M6.x):
-      * ``%c`` takes any byte 1..255 — the port emits the raw byte (`putchar`),
-        matching C, for values >= 128 too. (0/NUL is skipped: the bash fuzz
-        harness compares outputs via command substitution, which cannot hold a
-        NUL byte, so it is excluded on the harness's account, not the port's.)
+      * ``%c`` takes any value 0..256 — the port emits the raw byte for
+        1..255 (matching C's `sprintf`/`strcat`, >= 128 too), and NOTHING when
+        the low byte is 0 (0 and 256), also matching C. The output never contains
+        a NUL, so the bash fuzz harness (command substitution) handles it.
       * ``%x``/``%o``/``%u`` take any var/constant, negatives included — the port
         renders them 32-bit-wide (`v as u32`), matching C's 32-bit ``int``.
     """
@@ -104,7 +104,7 @@ def gen_printf(vars_):
     args = []
     for spec in chosen:
         if spec == "%c":
-            args.append(str(random.randint(1, 255)))
+            args.append(str(random.randint(0, 256)))
         elif nm and random.random() < 0.6:  # any var (signed/unsigned) is faithful
             args.append(random.choice(nm))
         else:

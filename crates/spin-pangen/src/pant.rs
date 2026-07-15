@@ -527,13 +527,15 @@ struct Walk<'a> {
     /// is not (that is the CHECK2 rule, kept separate).
     iglob_forced: std::collections::HashSet<ElId>,
     /// C's `mark_seq` (pangen2.c:2121) `I_GLOB` set: every element inside a
-    /// global-referencing `atomic`/`d_step` body — the persistent stand-in for the
-    /// walk-time `PutCtx::mark`, which is emission-order-dependent and therefore wrong
-    /// for an atomic-body element swept into an `unless` escape's `put_seq` walk (via
-    /// nxt-chain sharing), or for an escape-clause leaf that inherited the enclosing
-    /// atomic's leaked `mark`. Populated per proctype by [`Walk::mark_iglob`] BEFORE the
-    /// walk (mark-free `scan_seq`, matching C's node-only `has_global`); the settr
-    /// `Global_ref` reads this instead of `mark`. `mark_seq` recurses into nested
+    /// global-referencing `atomic`/`d_step` body — the persistent per-element property
+    /// C stores as a status bit, needed because a purely walk-time flag is
+    /// emission-order-dependent and therefore wrong for an atomic-body element swept into
+    /// an `unless` escape's `put_seq` walk (via nxt-chain sharing), or for an escape-clause
+    /// leaf that would inherit the enclosing atomic's mark. Populated INLINE during the
+    /// walk: `put_sub`/`put_dstep` call [`Walk::mark_seq_into`] on each global-referencing
+    /// (`scan_seq`) body as they reach it — exactly C's `put_sub` timing
+    /// (pangen2.c:1199-1202), so it is set before any inner element is emitted. The settr
+    /// `Global_ref` reads this. `mark_seq` recurses into nested
     /// atomic/d_step/block bodies and branch/`unless` operands (`f->sub`) but NEVER an
     /// escape list (`f->esc`) — so an escape whose `unless` sits at top level keeps
     /// I_GLOB 0 while one nested in a marked atomic inherits 1, exactly as C.

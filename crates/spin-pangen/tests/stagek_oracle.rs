@@ -1172,6 +1172,57 @@ fn struct_bare_inline_matches_oracle() {
     );
 }
 
+/// §3.16 block-flow corners. Sibling `{}{}` blocks and deeply-nested empty blocks were
+/// already byte-exact (regression-guarded here); the labeled-block `unless` is newly
+/// ported: C's `do_unless` label-lift (flow.c:247-266) treats the inner block's sequence
+/// as the unless normal, wraps the whole unless in a fresh block, and lifts the label
+/// onto that wrapper (`Unless{Label{name,{seq}}, esc}` → `Label{name,{[Unless{{seq},esc}]}}`).
+/// A labeled ATOMIC/D_STEP normal body is a distinct mechanism (the C lift bypasses
+/// `make_atomic`) and is a documented clean bail.
+#[test]
+fn block_flow_corners_match_oracle() {
+    assert_all(
+        "block_flow_corners",
+        &[
+            // sibling blocks (already closed; regression guard)
+            (
+                "sibling",
+                "active proctype P() {\n  { byte x = 1; x = 2 }\n  { byte y = 3; y = 4 }\n}\n",
+            ),
+            (
+                "sibling_three",
+                "active proctype P() {\n  { skip } { skip } { skip }\n}\n",
+            ),
+            // deeply-nested empty blocks (already closed; regression guard)
+            (
+                "deep_nested",
+                "active proctype P() {\n  { { chan c = [1] of { byte }; c ! 3 } }\n}\n",
+            ),
+            (
+                "deep_triple",
+                "active proctype P() {\n  { { { skip } } }\n}\n",
+            ),
+            // labeled-block unless (newly ported)
+            (
+                "labeled_block_unless",
+                "active proctype P() {\n  byte x;\n  L: { x = 1 } unless { x == 2 -> x = 3 }\n}\n",
+            ),
+            (
+                "labeled_block_multi",
+                "active proctype P() {\n  byte x;\n  L: { x = 1; x = 2 } unless { x == 5 -> x = 9 }\n}\n",
+            ),
+            (
+                "endlabeled_block_unless",
+                "active proctype P() {\n  byte x;\n  end: { x = 1 } unless { x == 2 -> x = 3 }\n}\n",
+            ),
+            (
+                "labeled_unless_goto",
+                "active proctype P() {\n  byte x;\n  do\n  :: L: { x = 1 } unless { x == 2 -> goto L }\n  :: else -> break\n  od\n}\n",
+            ),
+        ],
+    );
+}
+
 /// §3.13 a struct-ARRAY variable (`T foo[N]`) whose typedef has a CHANNEL field. Each
 /// element is a distinct struct instance with its own per-instance channel queue + Nid
 /// (C's `ini_struct` `for i` + `cpnn`, structs.c:313/342): `foo[0].c = addqueue(...,1)`,

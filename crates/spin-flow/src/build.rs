@@ -862,7 +862,13 @@ impl Builder {
                 entry
             }
 
-            Stmt::Unless { body, escape } => Some(self.build_unless(body, escape, seq)),
+            Stmt::Unless { body, escape } => {
+                // `L: {…} unless …` lifts the label to wrap the whole unless (flow.c:247).
+                match Self::lift_labeled_unless(body, escape) {
+                    Some(lifted) => self.build_stmt(&lifted, seq),
+                    None => Some(self.build_unless(body, escape, seq)),
+                }
+            }
 
             // `for (v : lo..hi) BODY` expands to a counting do-loop (`for_setup`
             // + `for_body`); `for (v in ...)` needs the symbol table (array size
@@ -1081,6 +1087,47 @@ impl Builder {
         self.append(seq, guard);
         self.append(seq, target);
         guard
+    }
+
+    /// C's `do_unless` label-lift (flow.c:247-266): a LABELED block/atomic/d_step normal
+    /// body (`L: {…} unless …`) is rewritten so the inner block's SEQUENCE (`No->lft->sl`)
+    /// becomes the unless normal, the whole `unless` is wrapped in a FRESH wrapper of the
+    /// inner's KIND (`tok = No->lft->ntyp`), and the label is LIFTED onto that wrapper.
+    /// The unless's own normal is always a plain `Block` of the inner sequence (C uses the
+    /// seqlist directly — the inner atomic/d_step wrapper is discarded; the atomicity comes
+    /// from the OUTER wrapper). Equivalent AST:
+    /// `Unless{Label{name, K{seq}}, esc}` → `Label{name, K{ [ Unless{Block{seq}, esc} ] }}`.
+    /// Returns the lifted `Stmt` when `body` is such a labeled block, else `None`.
+    fn lift_labeled_unless(body: &Stmt, escape: &Stmt) -> Option<Stmt> {
+        let Stmt::Label {
+            name,
+            body_line,
+            body_file,
+            body: Some(inner),
+        } = body
+        else {
+            return None;
+        };
+        // Only a plain `{…}` block is lifted here. A labeled ATOMIC/D_STEP normal body
+        // (`L: atomic {…} unless …`) has a distinct C mechanism: the lift builds the
+        // wrapper via a manual `nn(ATOMIC, …)` that bypasses `make_atomic`, so the
+        // unless-normal elements end up NON-atomic (atom=0) — a real semantic change we
+        // do not model here. It is caught by a clean bail (`labeled_wrapper_unless`).
+        let Stmt::Block(inner_seq, end_line, end_file) = inner.as_ref() else {
+            return None;
+        };
+        let unless = Stmt::Unless {
+            body: Box::new(Stmt::Block(inner_seq.clone(), *end_line, end_file.clone())),
+            escape: Box::new(escape.clone()),
+        };
+        let step = Step::new_at(*end_line, end_file.clone(), StepKind::Stmt(unless));
+        let wrapper = Stmt::Block(AstSeq(vec![step]), *end_line, end_file.clone());
+        Some(Stmt::Label {
+            name: name.clone(),
+            body_line: *body_line,
+            body_file: body_file.clone(),
+            body: Some(Box::new(wrapper)),
+        })
     }
 
     /// Build an `unless` operand as a sequence: a `{...}` block uses its inner

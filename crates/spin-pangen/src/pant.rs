@@ -104,6 +104,12 @@ pub fn emit_tables(
     if dstep_unless_interaction(&g) {
         return None;
     }
+    // A LABELED atomic/d_step normal body of an `unless` — C's label-lift bypasses
+    // `make_atomic` (flow.c:257), a semantic change we do not model; bail (the
+    // plain-block form IS handled, `lift_labeled_unless`).
+    if has_labeled_wrapper_unless(program) {
+        return None;
+    }
     let check2 = collect_check2(program, &g);
     let badelse = collect_badelse(&g);
     let meta = ProcMeta::build(program, &g, syms, facts.has_code);
@@ -1609,6 +1615,47 @@ fn dstep_unless_interaction(g: &FlowGraph) -> bool {
             kind: SeqKind::DStep,
             body,
         } => !e.esc.is_empty() || seq_has_unless(g, *body),
+        _ => false,
+    })
+}
+
+/// A LABELED `atomic`/`d_step` normal body of an `unless` (`L: atomic {…} unless …`).
+/// C's `do_unless` label-lift (flow.c:257-259) builds the outer wrapper via a manual
+/// `nn(tok, …)` that BYPASSES `make_atomic`, so the unless-normal elements end up
+/// NON-atomic — a real semantic change the port does not model (the plain-block lift is
+/// handled in `spin-flow`'s `lift_labeled_unless`). Bail to empty rather than emit
+/// wrong atomicity bytes. No corpus model hits it.
+fn has_labeled_wrapper_unless(program: &Program) -> bool {
+    use spin_ast::{Sequence, StepKind, Unit};
+    fn scan_seq(s: &Sequence) -> bool {
+        s.0.iter().any(|st| match &st.kind {
+            StepKind::Stmt(stmt) => scan_stmt(stmt),
+            _ => false,
+        })
+    }
+    fn scan_stmt(s: &Stmt) -> bool {
+        match s {
+            Stmt::Unless { body, escape } => {
+                matches!(body.as_ref(), Stmt::Label { body: Some(inner), .. }
+                    if matches!(inner.as_ref(), Stmt::Atomic(..) | Stmt::DStep(..)))
+                    || scan_stmt(body)
+                    || scan_stmt(escape)
+            }
+            Stmt::Block(b, ..)
+            | Stmt::Atomic(b, ..)
+            | Stmt::DStep(b, ..)
+            | Stmt::For { body: b, .. } => scan_seq(b),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().any(scan_seq),
+            Stmt::Label {
+                body: Some(inner), ..
+            } => scan_stmt(inner),
+            _ => false,
+        }
+    }
+    program.0.iter().any(|u| match u {
+        Unit::Proc(p) => scan_seq(&p.body),
+        Unit::Init(i) => scan_seq(&i.body),
+        Unit::Never(n) => scan_seq(&n.body),
         _ => false,
     })
 }

@@ -109,6 +109,11 @@ pub struct RefInfo {
     /// top-level chan (whose init the sim tracks at cell creation). Lets the simulator
     /// lazily `qmake` a per-instance struct-field channel (§3.6).
     pub chan_init: Option<ChanInit>,
+    /// The scalar/array default `= expr` / `= {list}` of a NON-chan struct FIELD leaf
+    /// (`typedef T { byte x = 3 }`). `None` for a plain variable, a bare field, or a
+    /// chan field. Lets the simulator initialize a struct-field cell to its default
+    /// (C's `ini_struct` copies the field template), finding 019.
+    pub scalar_init: Option<spin_ast::Init>,
 }
 
 /// The type facts of one node in a varref chain — a [`Symbol`] at the base or a
@@ -120,6 +125,7 @@ struct TypeFacts<'a> {
     user_type: Option<&'a str>,
     mtype_name: Option<&'a str>,
     chan_init: Option<&'a ChanInit>,
+    scalar_init: Option<&'a spin_ast::Init>,
 }
 
 impl<'a> From<&'a Symbol> for TypeFacts<'a> {
@@ -129,7 +135,8 @@ impl<'a> From<&'a Symbol> for TypeFacts<'a> {
             nbits: s.nbits,
             user_type: s.user_type.as_deref(),
             mtype_name: s.mtype_name.as_deref(),
-            chan_init: None, // a top-level chan's init is tracked at cell creation
+            chan_init: None,   // a top-level chan's init is tracked at cell creation
+            scalar_init: None, // a base symbol has no field-level default
         }
     }
 }
@@ -142,6 +149,7 @@ impl<'a> From<&'a Field> for TypeFacts<'a> {
             user_type: f.user_type.as_deref(),
             mtype_name: f.mtype_name.as_deref(),
             chan_init: f.chan_init.as_ref(),
+            scalar_init: f.scalar_init.as_ref(),
         }
     }
 }
@@ -199,6 +207,7 @@ impl SymbolTable {
             mtype_name: cur.mtype_name.map(str::to_string),
             user_type: cur.user_type.map(str::to_string),
             chan_init: cur.chan_init.cloned(),
+            scalar_init: cur.scalar_init.cloned(),
         })
     }
 

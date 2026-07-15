@@ -1484,8 +1484,14 @@ fn walk_struct_iniv(
             let synth = field_symbol(field, full, dcx);
             // An INITIALIZED chan field (`chan c = [N] of {…}`) is a real per-instance
             // queue: `do_var_iniv`'s CHAN branch looks its qid up by full path and emits
-            // `addqueue(...)`. An uninitialized field (`chan c;`) keeps `= 0` (§3.6).
-            let init = field.chan_init.clone().map(spin_ast::Init::Chan);
+            // `addqueue(...)`. An uninitialized field (`chan c;`) keeps `= 0` (§3.6). A
+            // non-chan field's scalar/array default (`byte x = 3`) is copied per instance
+            // (finding 019): `foo.x = 3` for a scalar, a broadcast/list loop for an array.
+            let init = if field.type_code == CHAN {
+                field.chan_init.clone().map(spin_ast::Init::Chan)
+            } else {
+                field.scalar_init.clone()
+            };
             do_var_iniv(b, ctx, chans, dcx, &synth, init.as_ref(), pref);
         }
     }

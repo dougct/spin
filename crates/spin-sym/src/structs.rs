@@ -33,6 +33,12 @@ pub struct Field {
     /// field is `None` and defaults to `0` (no queue). Drives the per-instance queue
     /// (`qmake`/`addqueue`) for a struct-field channel (§3.6).
     pub chan_init: Option<spin_ast::ChanInit>,
+    /// The scalar/array default `= expr` / `= {list}` of a NON-channel field (C's
+    /// `Symbol.ini`, copied per instance at `ini_struct` time). `Some` only for a
+    /// field with a const-expr default (`typedef T { byte x = 3 }`); the startup init
+    /// emits `foo.x = <expr>` (a scalar) or a per-element/broadcast loop (an array)
+    /// via `do_var_iniv`. `None` (default `0`) for a bare field or a chan field.
+    pub scalar_init: Option<spin_ast::Init>,
 }
 
 /// A typedef's field layout, in declaration order.
@@ -51,11 +57,19 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
             // Same lowering as top-level symbols, so fields and symbols can't
             // drift (B1 `unsigned` width default + B2 array-bound folding).
             let f = lower_var(&d.typ, v);
-            // A chan field's `= [N] of {…}` init survives (C's `Symbol.ini`); every
-            // other init is layout-irrelevant for a field (C initializes struct
-            // instances from the template, not the field's `= expr`).
+            // A chan field's `= [N] of {…}` init survives as `chan_init`; a NON-chan
+            // field's scalar/array default (`= 3` / `= {1,2}`) survives as
+            // `scalar_init` — C copies the field's `Symbol.ini` into each instance at
+            // `ini_struct` time (structs.c), so the startup init emits `foo.x = 3`.
             let chan_init = match (f.type_code, &v.init) {
                 (crate::CHAN, Some(spin_ast::Init::Chan(ci))) => Some(ci.clone()),
+                _ => None,
+            };
+            let scalar_init = match (f.type_code, &v.init) {
+                (crate::CHAN, _) => None,
+                (_, Some(init @ (spin_ast::Init::Scalar(_) | spin_ast::Init::Array(_)))) => {
+                    Some(init.clone())
+                }
                 _ => None,
             };
             fields.push(Field {
@@ -68,6 +82,7 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
                 mtype_name: f.mtype_name,
                 nid: 0, // assigned by `build`'s source-order Nid pass
                 chan_init,
+                scalar_init,
             });
         }
     }

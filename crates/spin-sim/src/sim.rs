@@ -398,6 +398,30 @@ impl<'a> Sim<'a> {
         // An initialized `chan c = [N] of {…}` field carries its initializer so
         // `ensure_chan` can lazily `qmake` this instance's queue (§3.6).
         cell.chan_init = info.chan_init.clone();
+        // finding 019: a field with a scalar/array default (`typedef T { byte x = 3 }`)
+        // initializes to it at struct creation (C's `ini_struct` copies the template).
+        // A scalar init broadcasts to every element; a `{list}` init is per-element.
+        if let Some(init) = &info.scalar_init {
+            let v = match init {
+                spin_ast::Init::Scalar(e) => spin_ast::fold_const(e),
+                spin_ast::Init::Array(vals) => {
+                    let mut leaf: &VarRef = vr;
+                    while let Some(f) = leaf.field.as_deref() {
+                        leaf = f;
+                    }
+                    let idx = if leaf.index.is_some() {
+                        self.index_of(pid, leaf)
+                    } else {
+                        0
+                    };
+                    vals.get(idx).map(|n| *n as i32)
+                }
+                spin_ast::Init::Chan(_) => None,
+            };
+            if let Some(n) = v {
+                cell.set(0, n);
+            }
+        }
         if self.rt.procs[pid].locals.contains_key(&vr.name) {
             self.rt.procs[pid].locals.insert(key, cell);
         } else {

@@ -1172,6 +1172,56 @@ fn struct_bare_inline_matches_oracle() {
     );
 }
 
+/// finding 019: a struct/typedef FIELD with a scalar/array default
+/// (`typedef T { byte x = 3 }`) is copied into each instance at startup (C's
+/// `ini_struct` copies the field template, structs.c). The port had dropped every
+/// non-chan field init in `lower_fields`, initializing `foo.x = 0`. Fixed by
+/// capturing the field's `scalar_init` and forwarding it through `walk_struct_iniv`.
+/// A scalar default emits `foo.x = <expr>`; an array default broadcasts / per-element.
+#[test]
+fn struct_field_default_matches_oracle() {
+    assert_all(
+        "struct_field_default",
+        &[
+            // scalar field default (local)
+            (
+                "scalar",
+                "typedef T { byte x = 3 };\nactive proctype P() {\n  T foo; foo.x = foo.x\n}\n",
+            ),
+            // two field defaults
+            (
+                "multi",
+                "typedef T { byte x = 3; short y = 7 };\nactive proctype P() {\n  T foo; foo.x = foo.y\n}\n",
+            ),
+            // array field default (broadcast)
+            (
+                "array",
+                "typedef T { byte a[2] = 5 };\nactive proctype P() {\n  T foo; foo.a[0] = 1\n}\n",
+            ),
+            // const-expr default (rendered `(2+3)`, not folded)
+            (
+                "expr",
+                "typedef T { byte x = 2 + 3 };\nactive proctype P() {\n  T foo; foo.x = foo.x\n}\n",
+            ),
+            // nested struct field default
+            (
+                "nested",
+                "typedef In { byte y = 9 };\ntypedef T { In n };\nactive proctype P() {\n  T foo; foo.n.y = foo.n.y\n}\n",
+            ),
+            // global struct with a field default
+            (
+                "global",
+                "typedef T { byte x = 4 };\nT g;\nactive proctype P() {\n  g.x = g.x\n}\n",
+            ),
+            // struct ARRAY var whose field has a default (per-instance broadcast)
+            (
+                "struct_array",
+                "typedef T { byte x = 6 };\nactive proctype P() {\n  T foo[2]; foo[0].x = 1\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 004: a proctype header `priority N` is honored (via parse-time
 /// `runnable`, spin.y:149) ONLY for an **active** proctype. A non-active proctype
 /// never has `runnable` called at generation time, so its `ProcList->priority`

@@ -723,9 +723,12 @@ impl Builder {
                         (VarRef::scalar(v.name.clone()), (**e).clone())
                     }
                     // array `= expr` broadcast: C only WARNS, no inline element — the
-                    // startup broadcast is kept (spin.y:474-479). array `= {list}` nested
-                    // is oracle-rejected (`cannot use an array list initializer here`,
-                    // pangen2.c:3170); the port rejects it in the generator.
+                    // startup broadcast is kept (spin.y:474-479; `do_var_iniv`'s `else`
+                    // branch emits it). array `= {list}` at this non-init_ok point is
+                    // oracle-rejected (`cannot use an array list initializer here`,
+                    // pangen2.c:3170) — invalid input; the port emits no inline element
+                    // here but does NOT reject (the startup list-init is still retained,
+                    // a documented over-permissive invalid-input corner — HARNESS-FINDINGS).
                     (Some(Init::Scalar(_)), true) => continue,
                     (Some(_), _) => continue,
                 }
@@ -864,7 +867,11 @@ impl Builder {
 
             Stmt::Unless { body, escape } => {
                 // `L: {…} unless …` lifts the label to wrap the whole unless (flow.c:247).
-                match Self::lift_labeled_unless(body, escape) {
+                // C stamps the wrapper AND the unless with the LABEL's own line (`No->ln`,
+                // main.c:1345) — which is this step's line (the step starts at `L`), i.e.
+                // `cur_line`, not the inner block's `{`/`}` line.
+                match Self::lift_labeled_unless(body, escape, self.cur_line, self.cur_file.clone())
+                {
                     Some(lifted) => self.build_stmt(&lifted, seq),
                     None => Some(self.build_unless(body, escape, seq)),
                 }
@@ -1101,12 +1108,16 @@ impl Builder {
     /// from the OUTER wrapper). Equivalent AST:
     /// `Unless{Label{name, K{seq}}, esc}` → `Label{name, K{ [ Unless{Block{seq}, esc} ] }}`.
     /// Returns the lifted `Stmt` when `body` is such a labeled block, else `None`.
-    fn lift_labeled_unless(body: &Stmt, escape: &Stmt) -> Option<Stmt> {
+    fn lift_labeled_unless(
+        body: &Stmt,
+        escape: &Stmt,
+        label_line: u32,
+        label_file: Option<String>,
+    ) -> Option<Stmt> {
         let Stmt::Label {
             name,
-            body_line,
-            body_file,
             body: Some(inner),
+            ..
         } = body
         else {
             return None;
@@ -1115,7 +1126,7 @@ impl Builder {
         // (`L: atomic {…} unless …`) has a distinct C mechanism: the lift builds the
         // wrapper via a manual `nn(ATOMIC, …)` that bypasses `make_atomic`, so the
         // unless-normal elements end up NON-atomic (atom=0) — a real semantic change we
-        // do not model here. It is caught by a clean bail (`labeled_wrapper_unless`).
+        // do not model here. It is caught by a clean bail (`has_wrapper_normal_unless`).
         let Stmt::Block(inner_seq, end_line, end_file) = inner.as_ref() else {
             return None;
         };
@@ -1123,12 +1134,17 @@ impl Builder {
             body: Box::new(Stmt::Block(inner_seq.clone(), *end_line, end_file.clone())),
             escape: Box::new(escape.clone()),
         };
-        let step = Step::new_at(*end_line, end_file.clone(), StepKind::Stmt(unless));
+        // C stamps the UNLESS node and the fresh wrapper node with the LABEL's own line
+        // (`Re->ln = No->ln`, flow.c:233/260, where `No->ln` is the label NAME's line,
+        // main.c:1345) — NOT the inner block's `{`/`}` line. Passing `label_line` (this
+        // step's line, = the label) as both the unless step's line AND the lifted label's
+        // `body_line` (which drives the wrapper element's line) matches C's `src_ln`.
+        let step = Step::new_at(label_line, label_file.clone(), StepKind::Stmt(unless));
         let wrapper = Stmt::Block(AstSeq(vec![step]), *end_line, end_file.clone());
         Some(Stmt::Label {
             name: name.clone(),
-            body_line: *body_line,
-            body_file: body_file.clone(),
+            body_line: label_line,
+            body_file: label_file,
             body: Some(Box::new(wrapper)),
         })
     }

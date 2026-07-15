@@ -195,6 +195,11 @@ fn dstep_unless_interaction_bails() {
         "active proctype P() { byte x; d_step { x = 1 } unless { x == 9 -> x = 10 } }\n",
         // unless nested inside a d_step
         "active proctype P() { byte x; d_step { { x = 1 } unless { x == 5 -> x = 10 } } }\n",
+        // a DIRECT atomic normal body (`has_wrapper_normal_unless`, M5 review finding 4)
+        "active proctype P() { byte x; atomic { x = 1 } unless { x == 2 -> x = 3 } }\n",
+        // a LABELED atomic / d_step normal body (label-lift bypasses make_atomic)
+        "active proctype P() { byte x; L: atomic { x = 1 } unless { x == 2 -> x = 3 } }\n",
+        "active proctype P() { byte x; L: d_step { x = 1 } unless { x == 2 -> x = 3 } }\n",
     ];
     for (i, src) in cases.iter().enumerate() {
         match run_both(&format!("dsu{i}"), src) {
@@ -212,7 +217,7 @@ fn dstep_unless_interaction_bails() {
             Err(e) => panic!("dsu{i}: {e}"),
         }
     }
-    eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
+    eprintln!("stagek dstep_unless: bails cleanly (5 probes)");
 }
 
 /// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`
@@ -1209,6 +1214,13 @@ fn inline_actual_read_matches_oracle() {
                 "nested",
                 "inline outer(x) { inner(x) }\ninline inner(a) { a = 1 }\nbyte g;\nactive proctype P() { outer(g); skip }\n",
             ),
+            // a variable used only in a struct-field's ARRAY INDEX of an actual
+            // (`foo(s.a[g])`) is still read — the visitor must recurse the field chain's
+            // indices (M5 review finding 1).
+            (
+                "field_index",
+                "typedef T { byte a[2] };\nT s;\nbyte g;\ninline foo(x) { skip }\nactive proctype P() { foo(s.a[g]); d_step { g = 1; g = 2 } }\n",
+            ),
             // control: a DIRECT write-only global is still auto-hidden (both sides)
             (
                 "direct_hidden",
@@ -1264,6 +1276,17 @@ fn block_flow_corners_match_oracle() {
             (
                 "labeled_unless_goto",
                 "active proctype P() {\n  byte x;\n  do\n  :: L: { x = 1 } unless { x == 2 -> goto L }\n  :: else -> break\n  od\n}\n",
+            ),
+            // label on its OWN line: C stamps the wrapper/unless with the LABEL's line
+            // (No->ln), not the block's `{`/`}` line — a pan.c `src_ln` case the
+            // single-line probes miss (M5 review finding 1).
+            (
+                "labeled_own_line",
+                "active proctype P() {\n  byte x;\nL:\n  { x = 1\n  } unless { x == 2 -> x = 3 }\n}\n",
+            ),
+            (
+                "endlabeled_own_line",
+                "active proctype P() {\n  byte x;\n  myend:\n  { x = 1; x = 2 }\n  unless\n  { x == 5 -> x = 9 }\n}\n",
             ),
         ],
     );

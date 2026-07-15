@@ -235,11 +235,21 @@ pub fn visit_expr_vars(e: &Expr, f: &mut impl FnMut(&VarRef)) {
     }
 }
 
-/// Visit a [`VarRef`]'s base (via `f`) and any variables in its `[index]` expression.
+/// Visit a [`VarRef`]'s base (via `f`) and every variable in its `[index]` expressions
+/// — the base's own index AND each `.field`'s index down the chain (`s.a[g]` visits the
+/// base `s` and the index `g`). Field NAMES are not standalone variables and are not
+/// emitted; their index subexpressions are reads C's `trapwonly` marks.
 fn visit_varref_vars(v: &VarRef, f: &mut impl FnMut(&VarRef)) {
     f(v);
     if let Some(i) = &v.index {
         visit_expr_vars(i, f);
+    }
+    let mut cur = v.field.as_deref();
+    while let Some(fld) = cur {
+        if let Some(i) = &fld.index {
+            visit_expr_vars(i, f);
+        }
+        cur = fld.field.as_deref();
     }
 }
 

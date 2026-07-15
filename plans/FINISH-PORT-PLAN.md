@@ -545,6 +545,18 @@ adversarial campaign with all knobs ON to surface any remaining hidden class.
 > - **M5.5 §3.10** unknown/forward/undefined label — invalid input (oracle fatals);
 >   documented lenience, consistent with the other invalid-input corners (empty block
 >   `{ }` syntax error; a const inline-actual written by the body → `3=1` syntax error).
+> - **§3.13-tail** a `typedef` FIELD that is ITSELF a struct array (`typedef T { In
+>   inr[2] }`) — VALID input, still a clean bail (`has_struct_array`); the `(path,type)`
+>   walkers don't loop a nested struct field's own `nel`. Distinct from M5.2 (a struct
+>   ARRAY *variable*, which IS closed). No corpus/fuzzer hits it.
+>
+> **Adversarial review (codex + code-reviewer, 2026-07-15):** both confirmed the core
+> mechanisms FAITHFUL (finding-017 threading, `is_struct_track`, M5.2, M5.4 bail,
+> finding-019). Two byte-divergences found & FIXED (commit follows): (1) label-lift
+> stamped the block's `}` line instead of the LABEL's line (`No->ln`) — diverged
+> `pan.c` `src_ln` when the label is on its own line; (2) an inline actual's
+> struct-field ARRAY INDEX (`foo(s.a[g])`) missed the index variable. Plus probes for
+> both + the direct/labeled atomic-unless bail, and a stale-comment fix.
 >
 > Gates: corpus 78/78 (7 artifacts) gen + sim; full stagek 59 probes; knobs-ON gen-fuzz
 > 0 MISMATCH; third-party 0 MISMATCH held.

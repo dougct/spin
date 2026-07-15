@@ -17,10 +17,22 @@ pub use sim::{Exec, Sim};
 pub use state::{Cell, Channel, Process, Runtime};
 
 /// Simulate a parsed program with seed `n` and step bound `cutoff` (the
-/// `spin -n<n> -u<cutoff>` path), returning the produced stdout text. `fname` is
+/// `spin -n<n> -u<cutoff>` path), returning the produced stdout as text. `fname` is
 /// the source path shown in `file:line (state N)` lines (the model path, as the
 /// oracle was invoked).
+///
+/// The output is bytes ([`simulate_bytes`]); this convenience wrapper decodes it
+/// lossily. It is byte-exact for the ASCII output that Promela models produce; only
+/// `printf("%c", v)` with `v >= 128` (which C writes as a raw byte) is not
+/// representable as UTF-8 — use [`simulate_bytes`] for a byte-faithful result.
 pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -> String {
+    String::from_utf8_lossy(&simulate_bytes(prog, seed, cutoff, fname)).into_owned()
+}
+
+/// Simulate a parsed program, returning the produced stdout as raw bytes — exactly
+/// what the C oracle's `putchar`-based output emits (so a `%c` byte `>= 128` is a
+/// single byte, not its UTF-8 encoding). See [`simulate`] for the parameters.
+pub fn simulate_bytes(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -> Vec<u8> {
     use spin_ast::Unit;
     let flow = spin_flow::build(prog);
     let sym = spin_sym::build(prog);
@@ -38,20 +50,21 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
     //  - each `ltl { }` property is echoed at parse time (`ltl_to_string`);
     //  - `never`/`trace` declarations draw a "not used in random simulation"
     //    warning at the start of `sched`.
-    s.out.push_str(&parse_time_warnings(prog, fname));
+    s.out
+        .extend_from_slice(parse_time_warnings(prog, fname).as_bytes());
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
-            s.out.push_str(&ltl::echo(l));
+            s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
     }
     if prog.0.iter().any(|u| matches!(u, Unit::Never(_))) {
         s.out
-            .push_str("warning: never claim not used in random simulation\n");
+            .extend_from_slice(b"warning: never claim not used in random simulation\n");
     }
     if prog.0.iter().any(|u| matches!(u, Unit::Trace(_))) {
         s.out
-            .push_str("warning: trace assertion not used in random simulation\n");
+            .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
     }
 
     s.run(cutoff);
@@ -524,7 +537,7 @@ mod tests {
         let h = Harness::new("init { skip }\n");
         let mut s = h.sim(1);
         let out = s.interprint(0, "\"passed first test!\\n\"", &[]);
-        assert_eq!(out, "      passed first test!\n");
+        assert_eq!(out, b"      passed first test!\n");
     }
 
     #[test]
@@ -533,7 +546,7 @@ mod tests {
         let mut s = h.sim(1);
         let args = vec![spin_ast::Expr::Const(66), spin_ast::Expr::Const(65)];
         let out = s.interprint(0, "\"result: %d %c\\n\"", &args);
-        assert_eq!(out, "      result: 66 A\n");
+        assert_eq!(out, b"      result: 66 A\n");
     }
 
     #[test]
@@ -543,7 +556,7 @@ mod tests {
         // %e of mtype constant `green` (value 2) prints its name.
         let args = vec![spin_ast::Expr::Mtype("green".into())];
         let out = s.interprint(0, "\"%e\\n\"", &args);
-        assert_eq!(out, "      green\n");
+        assert_eq!(out, b"      green\n");
     }
 
     #[test]

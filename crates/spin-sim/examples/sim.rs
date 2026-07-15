@@ -31,5 +31,9 @@ fn main() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    print!("{}", spin_sim::simulate(&prog, seed, 200, &name));
+    // Write raw bytes (not a `String`) so `printf("%c", v)` with `v >= 128` emits
+    // the single byte the C oracle does — the differential fuzzer compares bytes.
+    use std::io::Write;
+    let bytes = spin_sim::simulate_bytes(&prog, seed, 200, &name);
+    std::io::stdout().write_all(&bytes).expect("write stdout");
 }

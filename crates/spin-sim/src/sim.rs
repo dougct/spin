@@ -29,7 +29,10 @@ pub struct Sim<'a> {
     pub flow: &'a FlowGraph,
     pub sym: &'a SymbolTable,
     /// stdout text accumulated so far (printf, diagnostics).
-    pub out: String,
+    /// Accumulated stdout as raw bytes — C's simulation writes bytes (`putchar`),
+    /// so `printf("%c", v)` for `v >= 128` must emit the single byte `v`, not its
+    /// multi-byte UTF-8 encoding (a `String` cannot hold a lone `0x80..=0xFF`).
+    pub out: Vec<u8>,
     /// A fatal error recorded during a step (assertion, div-by-zero, …); the
     /// scheduler turns this into the oracle's error output.
     pub err: Option<String>,
@@ -72,7 +75,7 @@ impl<'a> Sim<'a> {
             rt,
             flow,
             sym,
-            out: String::new(),
+            out: Vec::new(),
             err: None,
             blocked: std::collections::HashSet::new(),
             rvous: false,
@@ -408,7 +411,7 @@ impl<'a> Sim<'a> {
                     return;
                 };
             if truncated {
-                self.out.push_str(&format!(
+                self.emit(&format!(
                     "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
                     self.fname, self.cur_line, v, masked, type_code
                 ));
@@ -441,7 +444,7 @@ impl<'a> Sim<'a> {
         };
         if truncated {
             // `cast_val`'s non-fatal "value truncated in assignment" warning.
-            self.out.push_str(&format!(
+            self.emit(&format!(
                 "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
                 self.fname, self.cur_line, v, masked, type_code
             ));
@@ -583,11 +586,11 @@ impl<'a> Sim<'a> {
         };
         let raw = self.eval(pid, e);
         if raw < 0 || raw as usize >= nel {
-            self.out.push_str(&format!(
+            self.emit(&format!(
                 "spin: indexing {}[{}] - size is {}\n",
                 vr.name, raw, nel
             ));
-            self.out.push_str(&format!(
+            self.emit(&format!(
                 "spin: {}:{}, Error: indexing array '{}'\n",
                 self.fname, self.cur_line, vr.name
             ));
@@ -639,16 +642,16 @@ impl<'a> Sim<'a> {
                 // A fatal raised while evaluating an argument (C `alldone(1)`)
                 // aborts before the line is printed.
                 if !self.fatal {
-                    self.out.push_str(&s);
+                    self.out.extend_from_slice(&s);
                 }
                 Exec::Done
             }
             Stmt::Printm(e) => {
                 let v = self.eval(pid, e) as i32;
                 let name = self.mtype_text(pid, e, v);
-                let t = self.tagged(pid, &name);
+                let t = self.tagged(pid, name.as_bytes());
                 if !self.fatal {
-                    self.out.push_str(&t);
+                    self.out.extend_from_slice(&t);
                 }
                 Exec::Done
             }
@@ -702,7 +705,7 @@ impl<'a> Sim<'a> {
         let old = self.rt.procs[pidx].priority;
         self.rt.procs[pidx].priority = prio;
         self.rt.priority_sum += prio - old;
-        self.out.push_str(&format!(
+        self.emit(&format!(
             "{:3}: setting priority of proc {} ({}) to {}\n",
             self.rt.depth, pid, self.rt.procs[pidx].name, prio
         ));
@@ -1109,15 +1112,29 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// Append `s`'s UTF-8 bytes to the byte-accumulated output. Non-`%c` output is
+    /// always ASCII, so this is a plain byte copy; `%c >= 128` bypasses this and
+    /// pushes its raw byte directly (see `interprint`).
+    fn emit(&mut self, s: &str) {
+        self.out.extend_from_slice(s.as_bytes());
+    }
+
     // ---- printf (`interprint`) -------------------------------------------
 
-    /// Render a `printf` to its output text, including the `dotag` indent
-    /// (`interprint` + `dotag`). Byte-faithful to the oracle.
-    pub fn interprint(&mut self, pid: usize, fmt: &str, args: &[Expr]) -> String {
-        let mut buf = String::new();
+    /// Render a `printf` to its output bytes, including the `dotag` indent
+    /// (`interprint` + `dotag`). Byte-faithful to the oracle: `%c` emits the single
+    /// raw byte `v & 0xff` (C `putchar`), so `v >= 128` is one byte, not UTF-8.
+    pub fn interprint(&mut self, pid: usize, fmt: &str, args: &[Expr]) -> Vec<u8> {
+        let mut buf: Vec<u8> = Vec::new();
         let chars: Vec<char> = fmt.chars().collect();
         let mut ai = 0;
         let mut i = 0;
+        // Append a `char`'s UTF-8 bytes (format-string literals are ASCII in
+        // practice; a `%c` byte >= 128 is pushed directly, not through this).
+        let push_ch = |buf: &mut Vec<u8>, c: char| {
+            let mut b = [0u8; 4];
+            buf.extend_from_slice(c.encode_utf8(&mut b).as_bytes());
+        };
         while i < chars.len() {
             let c = chars[i];
             match c {
@@ -1125,38 +1142,45 @@ impl<'a> Sim<'a> {
                 '\\' => {
                     i += 1;
                     match chars.get(i) {
-                        Some('t') => buf.push('\t'),
-                        Some('n') => buf.push('\n'),
-                        Some(other) => buf.push(*other),
+                        Some('t') => buf.push(b'\t'),
+                        Some('n') => buf.push(b'\n'),
+                        Some(other) => push_ch(&mut buf, *other),
                         None => {}
                     }
                 }
                 '%' => {
                     i += 1;
                     match chars.get(i) {
-                        Some('%') => buf.push('%'),
+                        Some('%') => buf.push(b'%'),
                         Some(spec) => {
                             let arg = args.get(ai);
                             let j = arg.map(|e| self.eval(pid, e)).unwrap_or(0);
                             ai += 1;
                             match spec {
-                                'c' => buf.push(char::from_u32((j as u32) & 0xff).unwrap_or('\0')),
-                                'd' => buf.push_str(&j.to_string()),
+                                // The single raw byte, matching C `putchar(v)`.
+                                'c' => buf.push((j as u32 & 0xff) as u8),
+                                'd' => buf.extend_from_slice(j.to_string().as_bytes()),
                                 'e' => {
                                     // `%e` prints the mtype name in the arg's list.
                                     let name = arg.map(|e| self.mtype_text(pid, e, j as i32));
-                                    buf.push_str(&name.unwrap_or_else(|| j.to_string()));
+                                    buf.extend_from_slice(
+                                        name.unwrap_or_else(|| j.to_string()).as_bytes(),
+                                    );
                                 }
-                                'o' => buf.push_str(&format!("{:o}", j)),
-                                'u' => buf.push_str(&format!("{}", j as u32)),
-                                'x' => buf.push_str(&format!("{:x}", j)),
+                                // `%o`/`%x`/`%u` view the value as a 32-bit
+                                // `unsigned` (C `int` is 32-bit), so a negative
+                                // operand prints its 32-bit two's-complement form
+                                // (e.g. `-14` → `fffffff2`), not a 64-bit one.
+                                'o' => buf.extend_from_slice(format!("{:o}", j as u32).as_bytes()),
+                                'u' => buf.extend_from_slice(format!("{}", j as u32).as_bytes()),
+                                'x' => buf.extend_from_slice(format!("{:x}", j as u32).as_bytes()),
                                 _ => {}
                             }
                         }
                         None => {}
                     }
                 }
-                other => buf.push(other),
+                other => push_ch(&mut buf, other),
             }
             i += 1;
         }
@@ -1164,12 +1188,12 @@ impl<'a> Sim<'a> {
     }
 
     /// Prepend the `dotag` indent: `"  "` then `"    "` repeated `pid+1` times.
-    fn tagged(&self, pid: usize, s: &str) -> String {
-        let mut out = String::from("  ");
+    fn tagged(&self, pid: usize, s: &[u8]) -> Vec<u8> {
+        let mut out: Vec<u8> = b"  ".to_vec();
         for _ in 0..=self.rt.procs[pid].pid {
-            out.push_str("    ");
+            out.extend_from_slice(b"    ");
         }
-        out.push_str(s);
+        out.extend_from_slice(s);
         out
     }
 
@@ -1500,9 +1524,8 @@ impl<'a> Sim<'a> {
                 break;
             }
             if cutoff > 0 && self.rt.depth >= cutoff {
-                self.out.push_str("-------------\n");
-                self.out
-                    .push_str(&format!("depth-limit (-u{cutoff} steps) reached\n"));
+                self.emit("-------------\n");
+                self.emit(&format!("depth-limit (-u{cutoff} steps) reached\n"));
                 break;
             }
             let pidx = x;
@@ -1544,7 +1567,7 @@ impl<'a> Sim<'a> {
 
             if let Some(msg) = self.err.take() {
                 // assertion/div-by-zero: emit the error, then wrap up (`wrapup(1)`).
-                self.out.push_str(&msg);
+                self.emit(&msg);
                 break;
             }
 
@@ -1620,7 +1643,7 @@ impl<'a> Sim<'a> {
                         if self.rt.tval != 0 {
                             break;
                         }
-                        self.out.push_str("      timeout\n");
+                        self.emit("      timeout\n");
                         if self.stdin_blocked {
                             self.suppress_wrapup = true;
                             self.rt.nstop = self.rt.nproc;
@@ -1912,7 +1935,7 @@ impl<'a> Sim<'a> {
         }
         if self.rt.nproc != self.rt.nstop {
             let live = self.rt.nproc - self.rt.nstop;
-            self.out.push_str(&format!("#processes: {live}\n"));
+            self.emit(&format!("#processes: {live}\n"));
             self.dumpglobals();
             // One `p_talk` state line per live process, in run-list order
             // (newest-first).
@@ -1922,7 +1945,7 @@ impl<'a> Sim<'a> {
         }
         let n = self.rt.nproc;
         let suffix = if n != 1 { "es" } else { "" };
-        self.out.push_str(&format!("{n} process{suffix} created\n"));
+        self.emit(&format!("{n} process{suffix} created\n"));
     }
 
     /// Emit one process's current-state line (`whoruns` + `p_talk`):
@@ -1950,7 +1973,7 @@ impl<'a> Sim<'a> {
             s.push_str(" <valid end state>");
         }
         s.push('\n');
-        self.out.push_str(&s);
+        self.emit(&s);
     }
 
     /// Dump global variables (`dumpglobals`): `\t\t<name>[idx] = <value>` per
@@ -2004,7 +2027,7 @@ impl<'a> Sim<'a> {
                     }
                     for (dotted, tc, mt, v) in leaves {
                         let val = self.value_text(tc, mt.as_deref(), v);
-                        self.out.push_str(&format!("\t\t{dotted} = {val}\n"));
+                        self.emit(&format!("\t\t{dotted} = {val}\n"));
                     }
                 }
                 continue;
@@ -2033,16 +2056,18 @@ impl<'a> Sim<'a> {
                 let v = cell.get(j.min(cell.vals.len() - 1));
                 let val = self.value_text(type_code, mtype_name.as_deref(), v);
                 if nel > 1 || is_array {
-                    self.out.push_str(&format!("\t\t{name}[{j}] = {val}\n"));
+                    self.emit(&format!("\t\t{name}[{j}] = {val}\n"));
                 } else {
-                    self.out.push_str(&format!("\t\t{name} = {val}\n"));
+                    self.emit(&format!("\t\t{name} = {val}\n"));
                 }
             }
         }
         // Labels referenced via `@label` in LTL formulas become global symbols
         // (value 0), dumped after the real globals.
         for lbl in &self.ltl_labels {
-            self.out.push_str(&format!("\t\t{lbl} = 0\n"));
+            // Direct field write (not `emit`) to keep the `&self.ltl_labels` borrow.
+            self.out
+                .extend_from_slice(format!("\t\t{lbl} = 0\n").as_bytes());
         }
     }
 
@@ -2110,7 +2135,7 @@ impl<'a> Sim<'a> {
             line.push(']');
         }
         line.push('\n');
-        self.out.push_str(&line);
+        self.emit(&line);
     }
 
     /// Render a stored value: an mtype value as its name, else the number.

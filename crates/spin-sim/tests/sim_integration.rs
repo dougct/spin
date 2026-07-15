@@ -1292,3 +1292,37 @@ fn initialized_chan_decl_at_start_no_warning() {
     );
     assert_eq!(out, "2 processes created\n");
 }
+
+// ===========================================================================
+// M6.x / FOUND_DIVERGENCES D1 & D2: printf byte/width fidelity.
+// ===========================================================================
+
+// D2: `%x`/`%o`/`%u` of a negative int use a 32-bit `unsigned` view (C `int` is
+// 32-bit), so `-14` prints `fffffff2` / `37777777762` / `4294967282` — not a
+// 64-bit-wide form. Golden byte-exact from `spin -n1 -u200`.
+#[test]
+fn printf_hex_octal_of_negative_is_32_bit() {
+    let out = run(
+        "m.pml",
+        "init { int v = -14; printf(\"x=%x o=%o u=%u d=%d\\n\", v, v, v, v) }\n",
+    );
+    assert_eq!(
+        out,
+        "      x=fffffff2 o=37777777762 u=4294967282 d=-14\n1 process created\n"
+    );
+}
+
+// D1: `printf("%c", v)` for `v >= 128` writes the single raw byte `v` (C
+// `putchar`), NOT its 2-byte UTF-8 encoding. Uses the byte-faithful
+// `simulate_bytes` API; the `String` `simulate` wrapper cannot represent a lone
+// 0x80..=0xFF byte. Golden bytes verified against `spin -n1 -u200`.
+#[test]
+fn printf_char_ge_128_is_raw_byte() {
+    let prog = spin_parser::parse_program("init { printf(\"%c\\n\", 200) }\n").expect("parse");
+    let out = spin_sim::simulate_bytes(&prog, 1, 200, "m.pml");
+    // 6-space indent, then the single byte 0xC8 (200), newline, then the summary.
+    let mut expected: Vec<u8> = b"      ".to_vec();
+    expected.push(0xC8);
+    expected.extend_from_slice(b"\n1 process created\n");
+    assert_eq!(out, expected);
+}

@@ -494,17 +494,16 @@ fn struct_field_chan_matches_oracle() {
 /// unported; the walker must keep its clean bail (empty `pan.t`), never emit wrong bytes.
 /// `pan.t` index in `ARTIFACTS` is 2.
 #[test]
-fn struct_field_chan_array_bails() {
-    let src = "typedef T { chan c = [2] of { byte } };\nT foo[2];\ninit { foo[0].c!1 }\n";
-    match run_both("sfc_array", src) {
-        Ok((_oracle, rust)) => assert!(
-            rust[2].is_empty(),
-            "struct-array-with-chan-field must bail to empty pan.t, not wrong bytes"
-        ),
-        Err(e) if e == "no oracle" => eprintln!("stagek sfc_array: SKIPPED (no oracle)"),
-        Err(e) => panic!("sfc_array: {e}"),
-    }
-    eprintln!("stagek struct_field_chan_array: bails cleanly");
+fn struct_field_chan_array_matches_oracle() {
+    // §3.13 (M5.2): a struct-ARRAY with a chan field is now byte-exact (was a clean
+    // bail). This `init {}` variant complements `struct_array_chan_field_matches_oracle`.
+    assert_all(
+        "struct_field_chan_array",
+        &[(
+            "init",
+            "typedef T { chan c = [2] of { byte } };\nT foo[2];\ninit { foo[0].c!1 }\n",
+        )],
+    );
 }
 
 /// "bad else" (`if_seq`, flow.c:424): an if/do with an `else` option AND a non-else

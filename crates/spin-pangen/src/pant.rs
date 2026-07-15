@@ -104,10 +104,10 @@ pub fn emit_tables(
     if dstep_unless_interaction(&g) {
         return None;
     }
-    // A LABELED atomic/d_step normal body of an `unless` — C's label-lift bypasses
-    // `make_atomic` (flow.c:257), a semantic change we do not model; bail (the
-    // plain-block form IS handled, `lift_labeled_unless`).
-    if has_labeled_wrapper_unless(program) {
+    // An atomic/d_step DIRECT normal body of an `unless` — C's body/wrapper numbering
+    // split (and, for the labeled form, its `make_atomic` bypass) is not modeled; bail
+    // (the plain-block and labeled-block forms ARE handled, `lift_labeled_unless`).
+    if has_wrapper_normal_unless(program) {
         return None;
     }
     let check2 = collect_check2(program, &g);
@@ -1619,14 +1619,21 @@ fn dstep_unless_interaction(g: &FlowGraph) -> bool {
     })
 }
 
-/// A LABELED `atomic`/`d_step` normal body of an `unless` (`L: atomic {…} unless …`).
-/// C's `do_unless` label-lift (flow.c:257-259) builds the outer wrapper via a manual
-/// `nn(tok, …)` that BYPASSES `make_atomic`, so the unless-normal elements end up
-/// NON-atomic — a real semantic change the port does not model (the plain-block lift is
-/// handled in `spin-flow`'s `lift_labeled_unless`). Bail to empty rather than emit
-/// wrong atomicity bytes. No corpus model hits it.
-fn has_labeled_wrapper_unless(program: &Program) -> bool {
+/// An `atomic`/`d_step` used as the DIRECT normal body of an `unless` (`atomic {…}
+/// unless …`, `L: atomic {…} unless …`; the d_step forms are also caught by
+/// `dstep_unless_interaction`). C's `do_unless` (flow.c:244-266) numbers such a normal
+/// with a body/wrapper SPLIT — the wrapper's `Seqno` is assigned in `do_unless` (after
+/// the escape) while the body was numbered at parse (before it) — and the label-lift
+/// form builds the wrapper via a manual `nn(tok,…)` that BYPASSES `make_atomic` (so the
+/// unless-normal elements end up non-atomic). The port's `build_wrapper` couples
+/// body+wrapper numbering, so neither is modeled: bail to empty rather than emit wrong
+/// bytes. A plain `{…}` block normal (and a labeled block) IS handled. No corpus model
+/// hits this; the §6.B fuzzer is steered around it (`no_dstep`).
+fn has_wrapper_normal_unless(program: &Program) -> bool {
     use spin_ast::{Sequence, StepKind, Unit};
+    fn is_wrapper(s: &Stmt) -> bool {
+        matches!(s, Stmt::Atomic(..) | Stmt::DStep(..))
+    }
     fn scan_seq(s: &Sequence) -> bool {
         s.0.iter().any(|st| match &st.kind {
             StepKind::Stmt(stmt) => scan_stmt(stmt),
@@ -1636,8 +1643,9 @@ fn has_labeled_wrapper_unless(program: &Program) -> bool {
     fn scan_stmt(s: &Stmt) -> bool {
         match s {
             Stmt::Unless { body, escape } => {
-                matches!(body.as_ref(), Stmt::Label { body: Some(inner), .. }
-                    if matches!(inner.as_ref(), Stmt::Atomic(..) | Stmt::DStep(..)))
+                is_wrapper(body)
+                    || matches!(body.as_ref(), Stmt::Label { body: Some(inner), .. }
+                        if is_wrapper(inner))
                     || scan_stmt(body)
                     || scan_stmt(escape)
             }

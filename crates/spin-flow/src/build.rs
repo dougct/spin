@@ -1048,6 +1048,9 @@ impl Builder {
         // d_step) is numbered at its source position (before the escape); a BARE normal
         // body is numbered *inside* do_unless, AFTER the (also-then-numbered) escape. So:
         // block normal → normal then escape; bare normal → escape then normal.
+        // (A DIRECT atomic/d_step normal — `atomic {…} unless …` — has a subtler
+        // body/wrapper numbering split C does at parse vs `do_unless` time; the port does
+        // not model it and bails, `dstep_unless_interaction`/`has_labeled_wrapper_unless`.)
         let normal_is_block = matches!(body, Stmt::Block(..) | Stmt::Atomic(..) | Stmt::DStep(..));
         let (normal, esc) = if normal_is_block {
             let normal = self.build_operand_seq(body);

@@ -166,11 +166,11 @@ pub fn emit_tables(
             .with_event(is_event)
             .with_claim(is_claim);
         walk.tn = tn as i32;
-        // C's `mark_seq` runs per atomic/d_step during `put_sub`; precompute the whole
-        // proc's I_GLOB set up front (ctx.mark() is still false here, so `scan_seq`'s
-        // `has_global` matches C's node-only version). Element ids are proc-unique, so a
-        // fresh set per proctype is correct.
-        walk.iglob = walk.mark_iglob(&ctx, p.body);
+        // `Walk::iglob` (C's `mark_seq` set) is accumulated inline during the walk —
+        // `put_sub`/`put_dstep` mark each global-referencing atomic/d_step body as they
+        // reach it (exactly C's `put_sub` timing, pangen2.c:1199-1202), so `check3`
+        // accumulates in C's order and no separate precompute is needed. Reset per proc.
+        walk.iglob.clear();
         walk.putproc(b, &mut ctx, p.body, &p.name, is_claim, is_event);
     }
     // Final transition count for pan.h `_T5`/`_T2` (C reads `uniq` here, after the
@@ -783,8 +783,17 @@ impl Walk<'_> {
             .unwrap_or(0);
         // mark_seq: an ATOMIC (or d_step) containing a global reference marks every
         // inner element I_GLOB, so the head `g` flag is 1 and the inner statements are
-        // forced global. NON_ATOMIC is never marked (pangen2.c:1199).
+        // forced global. NON_ATOMIC is never marked (pangen2.c:1199). Mirroring C's
+        // `put_sub` (pangen2.c:1199-1202), mark the body into `self.iglob` HERE — before
+        // the head settr and the body walk — so every inner element (and any swept into an
+        // `unless` escape's `put_seq` walk via nxt-chain sharing) reads its persistent
+        // I_GLOB bit, not an emission-order-dependent walk flag.
         let scan = kind == SeqKind::Atomic && self.scan_seq(ctx, &mut b.tt, body);
+        if scan {
+            let mut marks = std::collections::HashSet::new();
+            self.mark_seq_into(body, &mut marks);
+            self.iglob.extend(marks);
+        }
         // CHECK2 propagation (pangen2.c:1260-1262): if the wrapper element itself, or its
         // `huntstart` child, is a remotely-referenced (CHECK2) state, C sets `s->frst`
         // I_GLOB (so the head + the first inner element are global). A CHECK2 on a deeper
@@ -829,13 +838,9 @@ impl Walk<'_> {
         b.tt.extend_from_slice(format!("\", {iglob}, {e0}, {e1});\n").as_bytes());
         self.blurb(&mut b.tt, eid); // pangen2.c:1275/1279
 
-        // Inner walk. When the atomic references a global, mark_seq forces every inner
-        // element global — replicated by forcing AllGlobal for the inner scope.
-        let saved = if scan { ctx.set_mark(true) } else { false };
+        // Inner walk. The body's elements were marked into `self.iglob` above, so each
+        // leaf/head reads its own persistent I_GLOB bit — no walk-time mark needed.
         self.put_seq(b, ctx, body, e0, e1);
-        if scan {
-            ctx.set_mark(saved);
-        }
     }
 
     /// `put_sub`'s D_STEP branch (pangen2.c:1207-1252): a d_step is emitted as ONE
@@ -862,10 +867,19 @@ impl Walk<'_> {
         let a = enxt
             .map(|n| self.g.el(crate::fsm::huntele(self.g, n, estatus, -1)).seqno)
             .unwrap_or(0);
-        // mark_seq applies to a d_step that references a global -> head I_GLOB.
-        // (No mark-down can be emitted here: every element of a d_step body carries
-        // `D_ATOM`, so `scan_seq`'s goto-escape check — gated on `!D_ATOM` — never fires.)
-        let iglob = self.scan_seq(ctx, &mut b.tt, body) as i32;
+        // mark_seq applies to a d_step that references a global -> head I_GLOB. Mark the
+        // body into `self.iglob` (C's put_sub, pangen2.c:1199-1202 covers ATOMIC || D_STEP)
+        // and the head reads the inherited mark (nested in an outer marked atomic) OR this
+        // d_step's own `scan`. (No mark-down can be emitted here: every element of a d_step
+        // body carries `D_ATOM`, so `scan_seq`'s goto-escape check — gated on `!D_ATOM` —
+        // never fires.)
+        let scan = self.scan_seq(ctx, &mut b.tt, body);
+        if scan {
+            let mut marks = std::collections::HashSet::new();
+            self.mark_seq_into(body, &mut marks);
+            self.iglob.extend(marks);
+        }
+        let iglob = (self.iglob.contains(&eid) || scan) as i32;
         let (tpe0, tpe1) = self.typ_seq(ctx, body);
         let weight = self
             .g
@@ -934,58 +948,6 @@ impl Walk<'_> {
         }
     }
 
-    /// Driver for C's `mark_seq` (pangen2.c:1199-1202): mirror `put_sub`'s rule that
-    /// every ATOMIC/D_STEP element whose body `scan_seq`s true marks that body `I_GLOB`.
-    /// Descend the whole proc body (through blocks / branch options / unless operands /
-    /// nested wrappers) to reach every wrapper, exactly as the codegen walk would call
-    /// `put_sub`; `mark_seq_into` then recurses to mark the body and all its nested
-    /// sub-sequences. Idempotent under nesting (an outer marked atomic already covers a
-    /// nested one's body). Returns the marked-element set (see [`Walk::iglob`]).
-    fn mark_iglob(&self, ctx: &PutCtx, body: SeqId) -> std::collections::HashSet<ElId> {
-        let mut set = std::collections::HashSet::new();
-        let mut scratch = Vec::new();
-        self.drive_mark(ctx, body, &mut set, &mut scratch);
-        set
-    }
-
-    fn drive_mark(
-        &self,
-        ctx: &PutCtx,
-        seq: SeqId,
-        set: &mut std::collections::HashSet<ElId>,
-        scratch: &mut Vec<u8>,
-    ) {
-        let last = self.g.seq(seq).last;
-        let mut cur = self.g.seq(seq).frst;
-        let mut seen = std::collections::HashSet::new();
-        while let Some(eid) = cur {
-            if !seen.insert(eid) {
-                break; // do-loop back-edge guard
-            }
-            // `(e->n->ntyp == ATOMIC || D_STEP) && scan_seq(s)` -> mark_seq(s). scan_seq
-            // writes a throwaway mark-down here (the real one is emitted during put_sub);
-            // ctx.mark() is false at precompute time, so it matches C's node-only scan.
-            if let ElNode::Seq {
-                kind: SeqKind::Atomic | SeqKind::DStep,
-                body,
-            } = &self.g.el(eid).node
-            {
-                let body = *body;
-                if self.scan_seq(ctx, scratch, body) {
-                    self.mark_seq_into(body, set);
-                }
-            }
-            // Descend to reach nested wrappers (blocks, branch options, unless operands).
-            for sub in child_seqs(&self.g.el(eid).node) {
-                self.drive_mark(ctx, sub, set, scratch);
-            }
-            if Some(eid) == last {
-                break;
-            }
-            cur = self.g.el(eid).nxt;
-        }
-    }
-
     /// C's `mark_seq` (pangen2.c:2121): stamp `I_GLOB` on every element of `seq`, then
     /// recurse into nested atomic/d_step/non-atomic bodies and `f->sub` (branch options /
     /// `unless` operands) — the union captured by [`child_seqs`]. Never descends `f->esc`.
@@ -1034,8 +996,11 @@ impl Walk<'_> {
         let mut cur = s.frst;
         while let Some(eid) = cur {
             let e = self.g.el(eid);
-            // (1) `f->status & CHECK2 || has_global(f->n)` (pangen2.c:2204-2206).
-            if self.check2.contains(&eid) || ctx.has_global(&e.node) {
+            // (1) `f->status & CHECK2 || has_global(f->n)` (pangen2.c:2204-2206). C's
+            // `has_global` (pangen2.c:2267) is a pure node predicate with NO walk mark, so
+            // use the mark-free form — otherwise a nested atomic inside a marked one would
+            // short-circuit here and skip the goto-escape (mark-down) rule below.
+            if self.check2.contains(&eid) || ctx.has_global_nomark(&e.node) {
                 return true;
             }
             // (2) `f->n->ntyp == GOTO && !(f->status & D_ATOM)` (pangen2.c:2207-2208):
@@ -1318,19 +1283,16 @@ impl Walk<'_> {
         }
         // An `unless` escape is reached via the normal element's `->esc` list, which
         // C's `mark_seq` NEVER descends (pangen2.c:2121-2137 recurses only into
-        // atomic/d_step bodies and `f->sub` branch/unless operands, never `f->esc`).
-        // So an escape whose enclosing normal body is a global-referencing atomic is
-        // NOT I_GLOB-marked — its `g` flag is each leaf's own `has_global`. The walker
-        // reaches `put_escp` mid-atomic-body walk with `ctx.mark()` still set, so reset
-        // it for the escape walk (a nested atomic INSIDE the escape re-marks via its own
-        // `scan_seq`); restore afterwards. Without this the escape leaves inherit the
-        // atomic's I_GLOB (glob=1 vs the oracle's 0 — M4 knobs-ON fuzzer finding).
-        let saved_mark = ctx.set_mark(false);
+        // atomic/d_step bodies and `f->sub` branch/unless operands, never `f->esc`). So an
+        // escape whose enclosing normal body is a global-referencing atomic is NOT
+        // I_GLOB-marked — its `g` flag is each leaf's own `has_global` (`self.iglob` never
+        // contains these elements). A nested atomic INSIDE the escape re-marks its own body
+        // via `put_sub`. This is now driven entirely by the persistent `self.iglob`, so the
+        // escape walk needs no walk-mark reset.
         for (n, (&s, &i)) in esc.iter().zip(targets.iter()).enumerate() {
             b.tt.extend_from_slice(format!("\t/* escape #{n}: {i} */\n").as_bytes());
             self.put_seq(b, ctx, s, 2, 0);
         }
-        ctx.set_mark(saved_mark);
         b.tt.extend_from_slice(b"\t/* end-escapes */\n");
     }
 

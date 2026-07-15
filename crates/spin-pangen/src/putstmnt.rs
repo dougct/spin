@@ -48,14 +48,10 @@ pub(crate) struct PutCtx<'a> {
     tst_only: bool,
     /// `AllGlobal` (`provided` clause, pangen2.c:994/2272) — makes `has_global`
     /// return 1 for every **leaf**. PERMANENT for the proctype. C does NOT consult it
-    /// for branch/seq heads (those use the `I_GLOB` bit only), so it must stay
-    /// separate from [`Self::mark`].
+    /// for branch/seq heads (those use the `I_GLOB` bit only). The `mark_seq` I_GLOB bit
+    /// itself is a persistent per-element property, ported as [`crate::pant`]'s `Walk::iglob`
+    /// (not a walk-time flag here).
     all_global: bool,
-    /// The `mark_seq` `I_GLOB` stand-in (pangen2.c:2120) — set TEMPORARILY while
-    /// walking an atomic that references a global, so every inner element (branch/seq
-    /// heads and leaves) carries `I_GLOB`. Unlike `all_global`, this is NOT set by a
-    /// `provided` clause.
-    mark: bool,
     /// Proctype index/`Npars` facts for `run` (`addproc`).
     meta: &'a ProcMeta,
     /// `Mpars` — max channel message-field count (qsend/qrecv arg padding).
@@ -235,7 +231,6 @@ impl<'a> PutCtx<'a> {
             ctx,
             tst_only,
             all_global,
-            mark: false,
             meta,
             mpars: 0,
             u_async: 0,
@@ -392,26 +387,10 @@ impl<'a> PutCtx<'a> {
         self.pid
     }
 
-    /// Set the `mark_seq` `I_GLOB` stand-in for the duration of an inner atomic walk
-    /// (pangen2.c:2120 sets `I_GLOB` on every element of a global-referencing atomic).
-    /// Returns the previous value to restore. Distinct from `all_global` (`provided`),
-    /// which C never applies to branch/seq heads.
-    pub(crate) fn set_mark(&mut self, v: bool) -> bool {
-        std::mem::replace(&mut self.mark, v)
-    }
-
-    /// `(e->status&I_GLOB)?1:has_global(e->n)` for a **leaf** — the `settr` `g` flag
-    /// (pangen2.c:1938). `I_GLOB` is the atomic `mark`; `has_global` honours `AllGlobal`
-    /// (the `provided` clause). Branch/seq heads use [`Self::mark`] only.
-    pub(crate) fn has_global(&self, node: &ElNode) -> bool {
-        self.mark || globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)
-    }
-
-    /// `has_global(e->n)` WITHOUT the atomic `mark` — C's `has_global` (pangen2.c:2267)
-    /// is a pure node predicate (no walk-time mark). The leaf `settr` `g` flag reads the
-    /// persistent `mark_seq` bit ([`Walk::iglob`]) separately, so the fallback here must
-    /// NOT re-add `mark` (which is emission-order-dependent and leaks into `unless`
-    /// escape walks). `AllGlobal` (a `provided` clause) is still honoured.
+    /// `has_global(e->n)` — C's `has_global` (pangen2.c:2267) is a PURE node predicate
+    /// (no walk-time mark; I_GLOB is a persistent status bit, ported as [`Walk::iglob`]).
+    /// The `settr` `g` flag reads `Walk::iglob` for the mark and this for the node's own
+    /// global reference. `AllGlobal` (a `provided` clause) is honoured here.
     pub(crate) fn has_global_nomark(&self, node: &ElNode) -> bool {
         globals::has_global_node(self.syms, self.ctx, self.all_global, self.meta, node)
     }

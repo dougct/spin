@@ -1835,8 +1835,11 @@ fn add_decl_inits(it: &mut Inits, ctx: Option<&str>, vars: &[spin_ast::VarDecl],
     for v in vars {
         if let Some(init) = &v.init {
             let key = (ctx.map(String::from), v.name.clone());
-            if !ok && matches!(init, Init::Scalar(_)) {
-                it.nulled.insert(key); // C nulls a non-init_ok scalar's `ini`
+            // C nulls `ini` only for a non-init_ok NON-array scalar (spin.y:483-484,
+            // the `else` of `if ($1->sym->isarray)`). An ARRAY `= expr` keeps its
+            // startup broadcast (spin.y:474-479 only warns), so it must NOT be nulled.
+            if !ok && matches!(init, Init::Scalar(_)) && v.array.is_none() {
+                it.nulled.insert(key);
             } else {
                 it.map.entry(key).or_insert_with(|| init.clone());
             }

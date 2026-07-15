@@ -1057,6 +1057,58 @@ fn nested_scalar_inline_init_matches_oracle() {
     );
 }
 
+/// §3.15 array `= expr` BROADCAST at a non-`init_ok` point. Unlike a scalar `= expr`
+/// (whose `ini` C nulls, spin.y:483-484, so it inlines and drops the startup init),
+/// an array `= expr` keeps its startup broadcast with NO inline element: C only WARNS
+/// (`initialization of a[] could fail if placed here`, spin.y:474-479) and leaves
+/// `ini` intact. The port had nulled the array's `ini` too, dropping the pan.c
+/// `for (l_in...) a[l_in] = <expr>` broadcast. Fixed in `add_decl_inits`
+/// (`crates/spin-pangen/src/pang.rs`): null only a non-array scalar. Each shape is
+/// byte-exact on all six artifacts.
+#[test]
+fn array_broadcast_init_matches_oracle() {
+    assert_all(
+        "array_broadcast_init",
+        &[
+            // nested block, const rhs
+            (
+                "block",
+                "active proctype P() {\n  { byte a[3] = 5;\n    a[0] = 1 }\n}\n",
+            ),
+            // top-level decl AFTER the first statement (name `a`, not scoped)
+            (
+                "after_stmt",
+                "active proctype P() {\n  skip;\n  byte a[3] = 5;\n  a[0] = 1\n}\n",
+            ),
+            // inside a do option
+            (
+                "do_opt",
+                "active proctype P() {\n  do\n  :: byte a[4] = 7; a[1] = a[0]\n  :: else -> break\n  od\n}\n",
+            ),
+            // inside an if option
+            (
+                "if_opt",
+                "active proctype P() {\n  if\n  :: byte a[2] = 9; skip\n  fi\n}\n",
+            ),
+            // inside atomic
+            (
+                "atomic",
+                "active proctype P() {\n  atomic { byte a[3] = 2; a[0] = 1 }\n}\n",
+            ),
+            // rhs references an outer global (non-const broadcast expr)
+            (
+                "expr_rhs",
+                "byte g = 4;\nactive proctype P() {\n  { byte a[3] = g + 1;\n    a[0] = 1 }\n}\n",
+            ),
+            // two enclosing blocks
+            (
+                "deep",
+                "active proctype P() {\n  { { byte a[3] = 5;\n      a[0] = 1 } }\n}\n",
+            ),
+        ],
+    );
+}
+
 /// Finding 004: a proctype header `priority N` is honored (via parse-time
 /// `runnable`, spin.y:149) ONLY for an **active** proctype. A non-active proctype
 /// never has `runnable` called at generation time, so its `ProcList->priority`

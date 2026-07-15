@@ -527,16 +527,26 @@ corpus. **Classified via synthetic probes (both oracle-accepted, valid input):**
   the body) — see the "Invalid-input lenience corners" block in HARNESS-FINDINGS.
   Implementing C's exact fatals for all of them is an optional low-value follow-up.
 
-### 3.11 Sim `proc[i]@label` runtime diagnostic — DOCUMENTED DEFERRAL (error case only)
+### 3.11 Sim `proc[i]@label` runtime diagnostic — DOCUMENTED DEFERRAL (error case only; reaffirmed M6.2 2026-07-15)
 
 The simulator evaluates `proc[i]@label` via pid lookup, not C's live-slot-order
 `remotelab` with its wrong-proctype runtime diagnostic.
 
-- **C refs:** `Src/sched.c:1169` (`remotelab`).
-- **Rust refs:** `crates/spin-sim/src/sim.rs:139-151` (documented no-corpus gap
-  comment at :151), `:179` (`remote_label_num`).
-- **Status:** valid refs agree (sim 78/78); only the error/diagnostic case
-  differs. No corpus.
+- **C refs:** `Src/sched.c:1169-1176` (`remotelab`): walks `run_lst` with
+  `i = nproc-nstop+Skip_claim`, and when `--i == prno` finds a process of a
+  DIFFERENT proctype it prints `spin: remote reference error on '<name>[<i>]'` +
+  `non_fatal("refers to wrong proctype '%s'", …)`, then returns the wrong
+  proctype's `pc->seqno` anyway.
+- **Rust refs:** `crates/spin-sim/src/sim.rs` (`remote_pc`, documented no-corpus
+  gap comment), `remote_label_num`.
+- **Status: DEFERRED (error case on INVALID input).** This fires only when a
+  remote ref names a slot holding the wrong proctype — invalid input, no corpus.
+  Valid refs agree (sim 78/78). M6's objective is faithfulness on VALID input,
+  already met. Porting would rewrite `remote_pc` (on the valid corpus path) for
+  pure error-case value; the C path itself is a tangle (empirically also hits the
+  `_p not found` / `remote ref:` error paths for a mismatched slot). Kept as a
+  scoped diagnostic-only divergence, consistent with the other invalid-input
+  corners (§3.10, empty block, const inline-actual).
 
 ### 3.12 `deadvar` auto-hide of unread mtype constants (`c_globals`) — NON-ISSUE (classified 2026-07-09)
 
@@ -651,13 +661,20 @@ C refs: `Src/spin.y:434-485`, `Src/flow.c:20/44-48/158`, `Src/pangen2.c:103`.
   split) — a clean bail (`has_wrapper_normal_unless`, §3.4-tail). A truly EMPTY block
   `{ }` is an oracle syntax error (invalid-input lenience).
 
-### 3.17 Sim diagnostics for nested/exotic channel decls — DOCUMENTED DEFERRAL (2026-07-09)
+### 3.17 Sim diagnostics for nested/exotic channel decls — CLOSED (M6.2, 2026-07-15)
 
-The `spin -n` simulator emits a non-fatal warning `place initialized chan decl of 'c' at
-start of proctype` for an initialized chan declared inside a nested block (`atomic { chan
-c = [N] of {…} }`). The generator (`spin -a`) accepts it and is byte-exact + Stage-J
-verdict-equivalent; only the sim's warning line differs (like §3.11, a sim-diagnostic-only
-divergence). No corpus model declares a nested initialized chan.
+**Ported byte-exact.** The `spin -n` simulator emits `spin: <file>:<line>, Error: place
+initialized chan decl of '<name>' at start of proctype ` (trailing space — C's PART2 macro)
+for an initialized chan declared where `initialization_ok` is false: inside any nested
+sequence (`atomic`/`d_step`/block/if-do option/`for`/`unless`/label body) OR at proctype top
+level after the first statement (spin.y:490, gated by `initialization_ok`, flow.c). Ported in
+`spin_sim`'s parse-time-warning scan (`ParseWarnScan`, `crates/spin-sim/src/lib.rs`): a
+per-chan-init-var, source-order warning interleaved with the enabled/pc_value warnings. C's
+`disambiguate` (sym.c:50) scope-prefixes block-local names only in a post-parse pass, so it
+prints the SOURCE name — the port recovers it via `strip_scope_prefix` (the parser bakes the
+`_seq_seq_` prefix in at parse time). Verified byte-exact across 12 probes (nested atomic/
+block/if-option, deep nesting, top-after-stmt, two-nested, decl line, leading-underscore var,
+global no-warn, combined-with-enabled ordering both ways); 4 pinned in `sim_integration.rs`.
 
 ## 4. Verified Closed (knowledge retained)
 

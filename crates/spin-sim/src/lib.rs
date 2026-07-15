@@ -32,11 +32,13 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
     // Output produced before the simulation proper (all at C parse time, so it
     // precedes any simulation output):
     //  - `enabled()`/`pc_value()` used outside a never claim draw a one-time
-    //    warning as the node is built (C `nn`, main.c:1409) — emitted first;
+    //    warning as the node is built (C `nn`, main.c:1409), and an initialized
+    //    `chan` decl placed anywhere but the start of a proctype draws a per-decl
+    //    warning (C, spin.y:490) — both emitted here, interleaved in source order;
     //  - each `ltl { }` property is echoed at parse time (`ltl_to_string`);
     //  - `never`/`trace` declarations draw a "not used in random simulation"
     //    warning at the start of `sched`.
-    s.out.push_str(&enabled_pcvalue_warning(prog));
+    s.out.push_str(&parse_time_warnings(prog, fname));
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
@@ -56,48 +58,92 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
     s.out
 }
 
-/// C's `nn()` (main.c:1409) prints `spin: Warning, using enabled()/pc_value()
-/// outside never claim` the first time such a node is built in a non-claim
-/// context, guarded by `warn_nn |= t`. The two token constants (Src/y.tab.h:
-/// `ENABLED = 268`, `PC_VAL = 272`) share bit `0x100`, so once either warning
-/// fires the other's `warn_nn & t` test is already non-zero: at most ONE warning
-/// ever prints, naming whichever feature the parser *reduces* first outside a
-/// never claim. We reproduce that here by scanning every non-never unit body in
-/// C's bottom-up reduction order (statements top-down, sibling exprs left-to-right,
-/// and each expression's operands *before* the operator — so `enabled(pc_value(p))`
-/// reports `pc_value()`, matching the oracle).
-fn enabled_pcvalue_warning(prog: &spin_ast::Program) -> String {
+/// Emit the two parse-time diagnostics C prints as it builds the AST, interleaved
+/// in source order (statements top-down, then each statement's expressions):
+///
+///  1. **`enabled()`/`pc_value()` outside a never claim** — C's `nn()` (main.c:1409)
+///     warns once, guarded by `warn_nn |= t`. The token constants (Src/y.tab.h:
+///     `ENABLED = 268`, `PC_VAL = 272`) share bit `0x100`, so once either fires the
+///     other's `warn_nn & t` test is already set: at most ONE such warning ever
+///     prints, naming whichever feature the parser *reduces* first outside a claim.
+///     The expression scan is post-order (operands before operator, C's bottom-up
+///     reduction), so `enabled(pc_value(p))` reports `pc_value()`.
+///  2. **initialized `chan` decl not at proctype start** — C's `vardcl ASGN ch_init`
+///     rule (spin.y:490) calls `non_fatal(...)` per offending decl when
+///     `initialization_ok` is false. `initialization_ok` (flow.c) is true only for a
+///     declaration at the very start of a proctype body — it is cleared by the first
+///     statement in the body (spin.y:572) and is false throughout any nested
+///     sequence (an `atomic`/`d_step`/block/option/`for`/`unless`/label body).
+fn parse_time_warnings(prog: &spin_ast::Program, fname: &str) -> String {
     use spin_ast::Unit;
-    let mut scan = EnPcScan {
+    let mut scan = ParseWarnScan {
         warn_nn: 0,
         out: String::new(),
+        fname,
+        claim: false,
     };
     for unit in &prog.0 {
-        let body = match unit {
-            Unit::Proc(p) => &p.body,
-            Unit::Init(i) => &i.body,
-            Unit::Trace(t) => &t.body,
-            // A never claim is the intended context (no warning); the remaining
-            // units carry no executable body to scan.
+        let (body, claim) = match unit {
+            Unit::Proc(p) => (&p.body, false),
+            Unit::Init(i) => (&i.body, false),
+            Unit::Trace(t) => (&t.body, false),
+            // A never claim is the intended context for `enabled()`/`pc_value()`
+            // (no warning there), but an initialized chan decl still warns.
+            Unit::Never(n) => (&n.body, true),
             _ => continue,
         };
-        scan.seq(body);
+        scan.claim = claim;
+        scan.body(body);
     }
     scan.out
 }
 
-/// Post-order (reduction-order) scan for `enabled()`/`pc_value()` — see
-/// [`enabled_pcvalue_warning`]. Distinct from the shared pre-order
-/// `spin_ast::walk` visitors, which do not preserve C's operands-before-operator
-/// order and so would misname the warning for a nested `enabled(pc_value(_))`.
-struct EnPcScan {
-    warn_nn: i32,
-    out: String,
+/// Recover a block-local variable's source name from the port's parse-time-mangled
+/// form. The parser prepends the scope prefix `_<seq>_<seq>_..._` to a name declared
+/// in a nested block (`declare_scoped`, mirroring C's `disambiguate`); C only does
+/// so *after* the chan-decl warning is emitted, so it prints the un-prefixed name.
+/// Identifiers never start with a digit, so a leading run of `_<digits>_` groups is
+/// unambiguously the scope prefix; a name with no such prefix is returned unchanged.
+fn strip_scope_prefix(name: &str) -> &str {
+    let Some(mut rest) = name.strip_prefix('_') else {
+        return name;
+    };
+    let mut stripped_any = false;
+    // Consume each leading "<digits>_" scope-sequence group.
+    while let Some(i) = rest.find('_') {
+        if i > 0 && rest[..i].bytes().all(|b| b.is_ascii_digit()) {
+            rest = &rest[i + 1..];
+            stripped_any = true;
+        } else {
+            break;
+        }
+    }
+    if stripped_any {
+        rest
+    } else {
+        name
+    }
 }
 
-impl EnPcScan {
-    fn note(&mut self, e: &spin_ast::Expr) {
+/// Source-order scanner for the two parse-time diagnostics — see
+/// [`parse_time_warnings`]. The expression scan is deliberately post-order (C's
+/// bottom-up reduction), unlike the shared pre-order `spin_pangen`-style visitors,
+/// so the single enabled/pc_value warning names the feature C reduces first.
+struct ParseWarnScan<'a> {
+    warn_nn: i32,
+    out: String,
+    fname: &'a str,
+    /// Scanning a never-claim body: `enabled()`/`pc_value()` are the intended use
+    /// there and draw no warning (chan-decl warnings still fire).
+    claim: bool,
+}
+
+impl ParseWarnScan<'_> {
+    fn note_enpc(&mut self, e: &spin_ast::Expr) {
         use spin_ast::Expr;
+        if self.claim {
+            return;
+        }
         // Src/y.tab.h token constants (see doc above for the shared-bit quirk).
         const ENABLED: i32 = 268;
         const PC_VAL: i32 = 272;
@@ -114,11 +160,55 @@ impl EnPcScan {
         }
     }
 
-    fn seq(&mut self, seq: &spin_ast::Sequence) {
+    /// §3.17: an initialized `chan` decl warns once per chan-init var when the decl
+    /// is not at proctype start (`initialization_ok` false). C rejects a comma after
+    /// a `ch_init`, so at most one var per decl carries `Init::Chan`.
+    fn note_chan_init(&mut self, d: &spin_ast::Decl, step: &spin_ast::Step, init_ok: bool) {
+        use spin_ast::Init;
+        if init_ok {
+            return;
+        }
+        let file = step.file.as_deref().unwrap_or(self.fname);
+        for v in &d.vars {
+            if matches!(v.init, Some(Init::Chan(_))) {
+                // C prints the *source* name: its `disambiguate` (sym.c:50) scope-
+                // prefixes block-local names only in a post-parse pass, after this
+                // warning fires, whereas the port bakes the prefix in at parse time.
+                let name = strip_scope_prefix(&v.name);
+                self.out.push_str(&format!(
+                    "spin: {}:{}, Error: place initialized chan decl of '{name}' at start of proctype \n",
+                    file, step.line
+                ));
+            }
+        }
+    }
+
+    /// A proctype/init/never/trace top-level body: `initialization_ok` starts true
+    /// and is cleared by the first statement (spin.y:572).
+    fn body(&mut self, seq: &spin_ast::Sequence) {
+        use spin_ast::StepKind;
+        let mut init_ok = true;
+        for step in &seq.0 {
+            match &step.kind {
+                StepKind::Decl(d) => self.note_chan_init(d, step, init_ok),
+                StepKind::Stmt(s) => {
+                    self.stmt(s);
+                    init_ok = false;
+                }
+                StepKind::Xu { .. } => {}
+            }
+        }
+    }
+
+    /// A nested sequence (block/atomic/d_step/option/for/unless/label body):
+    /// `initialization_ok` is false throughout (`open_seq(top=0)`, flow.c:48).
+    fn nested(&mut self, seq: &spin_ast::Sequence) {
         use spin_ast::StepKind;
         for step in &seq.0 {
-            if let StepKind::Stmt(s) = &step.kind {
-                self.stmt(s);
+            match &step.kind {
+                StepKind::Decl(d) => self.note_chan_init(d, step, false),
+                StepKind::Stmt(s) => self.stmt(s),
+                StepKind::Xu { .. } => {}
             }
         }
     }
@@ -151,8 +241,8 @@ impl EnPcScan {
                     self.stmt(b);
                 }
             }
-            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| self.seq(o)),
-            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => self.seq(seq),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| self.nested(o)),
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => self.nested(seq),
             Stmt::Unless { body, escape } => {
                 self.stmt(body);
                 self.stmt(escape);
@@ -168,7 +258,7 @@ impl EnPcScan {
                     }
                     ForRange::In(v, _) => self.vref(v),
                 }
-                self.seq(body);
+                self.nested(body);
             }
             Stmt::Select { var, from, to } => {
                 self.vref(var);
@@ -220,7 +310,7 @@ impl EnPcScan {
             _ => {}
         }
         // The operator node itself, visited after its operands.
-        self.note(e);
+        self.note_enpc(e);
     }
 
     fn vref(&mut self, v: &spin_ast::VarRef) {

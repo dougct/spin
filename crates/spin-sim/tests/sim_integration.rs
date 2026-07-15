@@ -1231,3 +1231,64 @@ fn enabled_thisproc_is_fatal() {
          spin: m.pml:2, Error: used: enabled(pid=thisproc) [:init:]\n"
     );
 }
+
+// ===========================================================================
+// M6.2 / §3.17: an initialized `chan` decl placed anywhere but the start of a
+// proctype draws a per-decl parse-time warning (C spin.y:490, gated by
+// `initialization_ok`). Goldens byte-exact from `spin -n1 -u200` (note the
+// trailing space after "proctype" — C's PART2 macro). C's `disambiguate` scope-
+// prefixes block-local names only after this warning fires, so it prints the
+// source name (`c`), which the port recovers by stripping the parser's prefix.
+// ===========================================================================
+
+// A chan decl inside a nested `atomic` block is not at proctype start → warns.
+#[test]
+fn nested_initialized_chan_decl_warns() {
+    let out = run(
+        "m.pml",
+        "init { atomic { chan c = [1] of { byte }; c!5; byte v; c?v; printf(\"v=%d\\n\", v) } }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: m.pml:1, Error: place initialized chan decl of 'c' at start of proctype \n      v=5\n1 process created\n"
+    );
+}
+
+// A chan decl after a statement at proctype top level is also not at the start
+// (`initialization_ok` cleared by the first statement, spin.y:572) → warns.
+#[test]
+fn initialized_chan_decl_after_stmt_warns() {
+    let out = run(
+        "m.pml",
+        "proctype P() { skip; chan c = [1] of { byte }; c!1 }\ninit { run P() }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: m.pml:1, Error: place initialized chan decl of 'c' at start of proctype \n2 processes created\n"
+    );
+}
+
+// Two nested chan decls → one warning each, in source order.
+#[test]
+fn two_nested_initialized_chan_decls_warn_each() {
+    let out = run(
+        "m.pml",
+        "init { atomic { chan c = [1] of { byte }; chan d = [1] of { byte }; c!1; d!1 } }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: m.pml:1, Error: place initialized chan decl of 'c' at start of proctype \n\
+         spin: m.pml:1, Error: place initialized chan decl of 'd' at start of proctype \n\
+         1 process created\n"
+    );
+}
+
+// A chan decl AT proctype start (`initialization_ok` true) does not warn.
+#[test]
+fn initialized_chan_decl_at_start_no_warning() {
+    let out = run(
+        "m.pml",
+        "proctype P() { chan c = [1] of { byte }; c!1 }\ninit { run P() }\n",
+    );
+    assert_eq!(out, "2 processes created\n");
+}

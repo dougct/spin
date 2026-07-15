@@ -31,14 +31,32 @@ pub fn expand_inlines(prog: &mut Program) {
     // inline argument renders by its NUMBER after substitution (C's `ismtyp=0` on
     // the body's param), so we declassify such args to `Const(value)` below.
     let mtypes = MtypeTable::from_program(prog);
+    // Every variable referenced in an inline CALL's actual argument is marked accessed
+    // by C at the call site (`trapwonly`, main.c:1306) — even when the body ignores the
+    // parameter — so it is NOT auto-hidden. Collected here (post-substitution, so a
+    // nested call's actual resolves to the outer caller's variable) and stashed in
+    // `prog.1` for `hidden_globals` (finding 017). Empty when there are no inlines.
+    let mut reads = std::collections::HashSet::new();
     for unit in &mut prog.0 {
         match unit {
-            Unit::Proc(p) => expand_seq(&mut p.body, &defs, &mtypes, 0),
-            Unit::Init(i) => expand_seq(&mut i.body, &defs, &mtypes, 0),
-            Unit::Never(n) => expand_seq(&mut n.body, &defs, &mtypes, 0),
+            Unit::Proc(p) => expand_seq(&mut p.body, &defs, &mtypes, 0, &mut reads),
+            Unit::Init(i) => expand_seq(&mut i.body, &defs, &mtypes, 0, &mut reads),
+            Unit::Never(n) => expand_seq(&mut n.body, &defs, &mtypes, 0, &mut reads),
             _ => {}
         }
     }
+    prog.1 = reads;
+}
+
+/// Collect every variable name referenced anywhere in an inline actual-argument
+/// expression (`foo(g+h)` → {g, h}; `foo(3)` → {}). C's `trapwonly` marks each such
+/// scalar read (`hidden|=128`); we over-collect (locals/consts too), harmless because
+/// `hidden_globals` only consults the set for GLOBAL names.
+fn collect_actual_vars(e: &Expr, out: &mut std::collections::HashSet<String>) {
+    use spin_ast::visit_expr_vars;
+    visit_expr_vars(e, &mut |vr| {
+        out.insert(vr.name.clone());
+    });
 }
 
 /// C's inline expansion is textual token substitution, which strips `ismtyp` from
@@ -90,12 +108,13 @@ fn expand_seq(
     defs: &HashMap<String, InlineDef>,
     mtypes: &MtypeTable,
     depth: u32,
+    reads: &mut std::collections::HashSet<String>,
 ) {
     let mut out: Vec<Step> = Vec::new();
     for step in seq.0.drain(..) {
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
-                match expand_inline_call(&name, &args, defs, mtypes, depth) {
+                match expand_inline_call(&name, &args, defs, mtypes, depth, reads) {
                     // The wrapper's STATE line/file is the inline's opening `{` (C's
                     // `prep_inline` `#line dln`, at the DEFINITION), but its HEAD line/file
                     // — what a preceding if/do join looks ahead to — is the CALL SITE (C's
@@ -127,7 +146,7 @@ fn expand_seq(
                 }
             }
             StepKind::Stmt(mut s) => {
-                expand_stmt(&mut s, defs, mtypes, depth);
+                expand_stmt(&mut s, defs, mtypes, depth, reads);
                 out.push(Step {
                     line: step.line,
                     head_line: step.head_line,
@@ -151,20 +170,26 @@ fn expand_seq(
 }
 
 /// Recurse into a statement's nested sequences/sub-statements to expand inlines.
-fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTable, depth: u32) {
+fn expand_stmt(
+    s: &mut Stmt,
+    defs: &HashMap<String, InlineDef>,
+    mtypes: &MtypeTable,
+    depth: u32,
+    reads: &mut std::collections::HashSet<String>,
+) {
     match s {
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             for o in opts {
-                expand_seq(o, defs, mtypes, depth);
+                expand_seq(o, defs, mtypes, depth, reads);
             }
         }
         Stmt::Atomic(b, _, _)
         | Stmt::DStep(b, _, _)
         | Stmt::Block(b, _, _)
-        | Stmt::For { body: b, .. } => expand_seq(b, defs, mtypes, depth),
+        | Stmt::For { body: b, .. } => expand_seq(b, defs, mtypes, depth, reads),
         Stmt::Unless { body, escape } => {
-            expand_stmt(body, defs, mtypes, depth);
-            expand_stmt(escape, defs, mtypes, depth);
+            expand_stmt(body, defs, mtypes, depth, reads);
+            expand_stmt(escape, defs, mtypes, depth, reads);
         }
         Stmt::Label {
             body: Some(inner),
@@ -179,7 +204,7 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTa
             // takes the inline's start line AND file, not the call site (diskhead's
             // `progress_N: Serve_client(N)` wrappers are the inline's `{` at line 14).
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
-                if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth) {
+                if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth, reads) {
                     let def = &defs[name];
                     *body_line = def.start_line;
                     *body_file = def.start_file.clone();
@@ -187,7 +212,7 @@ fn expand_stmt(s: &mut Stmt, defs: &HashMap<String, InlineDef>, mtypes: &MtypeTa
                     return;
                 }
             }
-            expand_stmt(inner, defs, mtypes, depth)
+            expand_stmt(inner, defs, mtypes, depth, reads)
         }
         _ => {}
     }
@@ -205,10 +230,17 @@ fn expand_inline_call(
     defs: &HashMap<String, InlineDef>,
     mtypes: &MtypeTable,
     depth: u32,
+    reads: &mut std::collections::HashSet<String>,
 ) -> Option<Stmt> {
     let def = defs.get(name)?;
     if depth >= 200 {
         return None;
+    }
+    // Mark every variable in each actual argument accessed (finding 017). Done here,
+    // AFTER outer substitution has run (the args of a nested call already carry the
+    // outer caller's variables), so a chain `outer(g)` → `inner(x)` records `g`.
+    for a in args {
+        collect_actual_vars(a, reads);
     }
     let mut body = def.body.clone();
     // Declassify bare-mtype args as they enter the param map (they render by number
@@ -224,7 +256,7 @@ fn expand_inline_call(
         )
         .collect();
     subst_seq(&mut body, &map);
-    expand_seq(&mut body, defs, mtypes, depth + 1);
+    expand_seq(&mut body, defs, mtypes, depth + 1, reads);
     Some(Stmt::Block(body, def.end_line, def.end_file.clone()))
 }
 

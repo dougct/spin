@@ -6,11 +6,29 @@
 //! assertions, and global declarations. Only `c_code`/`c_state` embedded-C
 //! units remain unmodelled.
 
+use std::collections::HashSet;
+
 use crate::{Decl, Expr, Sequence};
 
-/// A whole ProMeLa program: a sequence of top-level units.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Program(pub Vec<Unit>);
+/// A whole ProMeLa program: a sequence of top-level units (`.0`), plus the set of
+/// GLOBAL-or-any variable names referenced in an INLINE CALL's actual arguments
+/// (`.1`). C marks each such actual accessed at the call site (`trapwonly`,
+/// `hidden|=128`, main.c:1306-1313) — an access that survives even when the inline
+/// body ignores the parameter. The port expands inlines textually before codegen, so
+/// the call sites are gone by then; the parser captures the referenced names here so
+/// the dead-var auto-hide (`hidden_globals`) does not over-hide a write-only global
+/// merely passed to an inline (finding 017). Empty on any transformed/rebuilt program.
+#[derive(Debug, Clone)]
+pub struct Program(pub Vec<Unit>, pub HashSet<String>);
+
+// Equality ignores the inline-actual read set (a derived side-table, not source
+// structure), so structural comparisons and tests are unaffected by it.
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for Program {}
 
 /// One top-level unit.
 #[derive(Debug, Clone, PartialEq, Eq)]

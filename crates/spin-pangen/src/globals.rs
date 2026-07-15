@@ -183,7 +183,7 @@ impl ProcMeta {
                 });
             }
         }
-        let hidden = hidden_globals(prog, syms, has_code);
+        let hidden = hidden_globals(prog, syms, has_code, &prog.1);
         // `labtab` (main.c) flattened to (proctype, label) -> target seqno, from the
         // per-proctype label maps `spin_flow` records.
         let mut label_seqno = HashMap::new();
@@ -528,6 +528,7 @@ pub(crate) fn hidden_globals(
     prog: &Program,
     syms: &SymbolTable,
     has_code: bool,
+    inline_reads: &HashSet<String>,
 ) -> HashSet<String> {
     // `hidden&1` has two independent sources (both checked as `sp->hidden&1`
     // downstream). (1) The EXPLICIT `hidden` keyword (`:hide:`, sym.c:283 /
@@ -544,7 +545,11 @@ pub(crate) fn hidden_globals(
     if has_code {
         return set;
     }
-    let mut reads: HashSet<String> = HashSet::new();
+    // A global passed as an inline actual argument is marked accessed by C at the call
+    // site (`trapwonly`, main.c:1306), so it is NOT auto-hidden even if written-only —
+    // the parser captured these names before inline expansion erased the calls
+    // (finding 017).
+    let mut reads: HashSet<String> = inline_reads.clone();
     for u in &prog.0 {
         match u {
             Unit::Proc(p) => {

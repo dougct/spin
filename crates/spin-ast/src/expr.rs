@@ -187,6 +187,62 @@ pub enum Expr {
     },
 }
 
+/// Visit every [`VarRef`] referenced anywhere in `e` (base of each `Var`/`Len`/
+/// `Probe`/`Recv`-chan, plus recursively through binary/unary/conditional operands,
+/// `run`/`recv` arg lists, remote-ref indices, and array-index subexpressions). The
+/// callback receives each varref; the base name is `vr.name`. Field subrefs are not
+/// revisited (a `.field` name is not a standalone variable). Used by the inline
+/// expander to mark actual-argument variables accessed (finding 017).
+pub fn visit_expr_vars(e: &Expr, f: &mut impl FnMut(&VarRef)) {
+    match e {
+        Expr::Var(v) | Expr::Len(v) | Expr::Probe(_, v) => visit_varref_vars(v, f),
+        Expr::Bin(_, a, b) => {
+            visit_expr_vars(a, f);
+            visit_expr_vars(b, f);
+        }
+        Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
+            visit_expr_vars(x, f)
+        }
+        Expr::Cond(c, t, e2) => {
+            visit_expr_vars(c, f);
+            visit_expr_vars(t, f);
+            visit_expr_vars(e2, f);
+        }
+        Expr::Run { args, .. } => args.iter().for_each(|a| visit_expr_vars(a, f)),
+        Expr::Recv { chan, args, .. } => {
+            visit_varref_vars(chan, f);
+            for a in args {
+                match a {
+                    RecvArg::Var(v) => visit_varref_vars(v, f),
+                    RecvArg::Eval(x) | RecvArg::Const(x) => visit_expr_vars(x, f),
+                }
+            }
+        }
+        Expr::RemoteVar {
+            index, var_index, ..
+        } => {
+            if let Some(i) = index {
+                visit_expr_vars(i, f);
+            }
+            if let Some(j) = var_index {
+                visit_expr_vars(j, f);
+            }
+        }
+        Expr::RemoteLabel { index: Some(i), .. } | Expr::RemotePc { index: Some(i), .. } => {
+            visit_expr_vars(i, f)
+        }
+        _ => {}
+    }
+}
+
+/// Visit a [`VarRef`]'s base (via `f`) and any variables in its `[index]` expression.
+fn visit_varref_vars(v: &VarRef, f: &mut impl FnMut(&VarRef)) {
+    f(v);
+    if let Some(i) = &v.index {
+        visit_expr_vars(i, f);
+    }
+}
+
 /// A variable reference: a `name`, an optional `[index]`, and an optional
 /// `.field` subreference. Mirrors `cmpnd : pfld sfld` where `pfld` is `NAME` or
 /// `NAME '[' expr ']'` and `sfld` is `'.' cmpnd`.

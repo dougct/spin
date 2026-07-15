@@ -106,7 +106,9 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     }
 
     units.extend(claims);
-    Program(units)
+    // Preserve the inline-actual read set (finding 017) so downstream `ProcMeta`/
+    // `hidden_globals` see it on the lowered program too.
+    Program(units, program.1.clone())
 }
 
 /// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).

@@ -194,7 +194,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
         // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
         // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
-        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code);
+        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code, &program.1);
         panh::state_vector(&mut bufs.th, &facts, &syms, &hidden);
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
@@ -207,7 +207,7 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
         // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
         // `hidden` = the auto-hidden (dead) global set, which decides the `now.`
         // prefix in `iniglobals`/`c_globals` (same predicate as putstmnt).
-        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code);
+        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code, &program.1);
         pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
     }
 
@@ -238,7 +238,7 @@ mod smoke {
 
     #[test]
     fn emits_pan_p_and_the_pan_h_pan_c_heads() {
-        let prog = spin_ast::Program(Vec::new());
+        let prog = spin_ast::Program(Vec::new(), Default::default());
         let pan = generate(&prog, "/tmp/model.pml").expect("generate");
         // pan.p is the model-invariant boilerplate.
         assert!(pan.pan_p.starts_with(b"#include <sys/ipc.h>\n"));

@@ -1171,6 +1171,53 @@ fn struct_bare_inline_matches_oracle() {
     );
 }
 
+/// finding 017: a global passed as an INLINE actual argument is marked accessed by C
+/// at the call site (`trapwonly`, `hidden|=128`, main.c:1306) — even when the inline
+/// body ignores the parameter — so it is NOT auto-hidden, and stays in the state
+/// vector (`now.g`, with `logval`/`c_globals`). The port had over-hidden it (bare `g`)
+/// because inline expansion erases the call sites before the dead-var read analysis.
+/// Fixed by capturing every variable in each inline actual (`spin-parser`, stored in
+/// `Program.1`) and seeding `hidden_globals`' read set with it. Every variable in the
+/// actual EXPRESSION counts (`foo(g+h)` → both), across nested inline calls.
+#[test]
+fn inline_actual_read_matches_oracle() {
+    assert_all(
+        "inline_actual_read",
+        &[
+            // body WRITES the arg (the characterized repro): g kept, not hidden
+            (
+                "writes",
+                "inline foo(a) { d_step { a = 1; a = 2 } }\nbyte g;\nactive proctype P() { foo(g); skip }\n",
+            ),
+            // body IGNORES the arg — passing g still marks it accessed
+            (
+                "ignores",
+                "inline foo(a) { skip }\nbyte g;\nactive proctype P() { foo(g); skip }\n",
+            ),
+            // expression arg: every referenced variable is marked
+            (
+                "expr",
+                "inline foo(a) { skip }\nbyte g;\nactive proctype P() { foo(g + 1); skip }\n",
+            ),
+            // two args, both write-only globals
+            (
+                "two",
+                "inline foo(a, b) { a = 1 }\nbyte g; byte h;\nactive proctype P() { foo(g, h); skip }\n",
+            ),
+            // nested inline: the inner call's actual resolves to the outer's variable
+            (
+                "nested",
+                "inline outer(x) { inner(x) }\ninline inner(a) { a = 1 }\nbyte g;\nactive proctype P() { outer(g); skip }\n",
+            ),
+            // control: a DIRECT write-only global is still auto-hidden (both sides)
+            (
+                "direct_hidden",
+                "byte g;\nactive proctype P() { d_step { g = 1; g = 2 } }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.16 block-flow corners. Sibling `{}{}` blocks and deeply-nested empty blocks were
 /// already byte-exact (regression-guarded here); the labeled-block `unless` is newly
 /// ported: C's `do_unless` label-lift (flow.c:247-266) treats the inner block's sequence

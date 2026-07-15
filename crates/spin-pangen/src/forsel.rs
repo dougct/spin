@@ -46,7 +46,8 @@ use spin_sym::{Symbol, SymbolTable, BYTE, SHORT, STRUCT};
 pub fn lower(prog: Program, syms: &SymbolTable) -> (Program, Vec<Symbol>) {
     let chan_bufs = collect_chan_bufs(&prog);
     let mut temps: Vec<Symbol> = Vec::new();
-    let mut units = prog.0;
+    // Preserve the inline-actual read set (finding 017).
+    let spin_ast::Program(mut units, reads) = prog;
     for unit in &mut units {
         match unit {
             Unit::Proc(p) => lower_seq(&mut p.body, Some(&p.name), syms, &chan_bufs, &mut temps),
@@ -55,7 +56,7 @@ pub fn lower(prog: Program, syms: &SymbolTable) -> (Program, Vec<Symbol>) {
             _ => {}
         }
     }
-    (Program(units), temps)
+    (Program(units, reads), temps)
 }
 
 /// Lower every for-in-channel step in `seq` (recursing into every nested body first so an

@@ -116,7 +116,8 @@ impl Parser {
             }
             units.push(self.unit()?);
         }
-        Ok(Program(units))
+        // `.1` (inline-actual reads) is filled by `expand_inlines`; empty until then.
+        Ok(Program(units, Default::default()))
     }
 
     /// `unit` — dispatch on the leading token.

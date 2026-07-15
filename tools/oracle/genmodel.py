@@ -35,23 +35,17 @@ random.seed(SEED)
 INT_TYPES = ["byte", "short", "int", "bit"]
 
 
-# Variables are tracked as (name, type) pairs so generation can stay inside the
-# port's matching feature set. Two type properties matter for divergence-free
-# generation:
-#   * `bit` wraps mod 2, so `bit` is never used as a counting-loop counter (a
-#     `bit < 4` guard never terminates -> unbounded loop, which surfaces D3).
-#   * A signed var (`short`/`int`) can hold a negative value; `%x`/`%o`/`%u` of a
-#     negative operand surfaces D2 (32- vs 64-bit width). So those specs only ever
-#     get a non-negative constant or an always-non-negative `byte`/`bit` var.
-NONNEG_TYPES = ("byte", "bit")  # reads are always 0..255 / 0..1
+# Variables are tracked as (name, type) pairs so generation stays inside the
+# port's matching feature set. `bit` is never used as a counting-loop counter (a
+# `bit < 4` guard never terminates -> an unbounded loop that always hits the
+# `-u200` depth limit) — kept only to keep fuzz models terminating cleanly/fast,
+# NOT as a divergence workaround: the depth-limit-dump bug it once surfaced (D3)
+# is fixed, and `%c`/`%x`/`%o`/`%u` are now exercised over their full ranges
+# (D1/D2 fixed in M6.x).
 
 
 def names_of(vars_):
     return [n for (n, _t) in vars_]
-
-
-def nonneg_names(vars_):
-    return [n for (n, t) in vars_ if t in NONNEG_TYPES]
 
 
 def lit(t):
@@ -93,33 +87,28 @@ def cond(vars_):
 def gen_printf(vars_):
     """A printf with a random mix of format specs over declared vars/consts.
 
-    Two known port divergences (see FOUND_DIVERGENCES.md) are steered around so
-    they don't show up as fuzz noise:
-      * D1 — ``%c`` of a value >= 128 emits UTF-8, not a raw byte. So ``%c`` only
-        ever gets a *printable-ASCII constant* (33..126).
-      * D2 — ``%x``/``%o``/``%u`` of a *negative* operand render 64-bit-wide. So
-        those specs only get a non-negative constant or an always-non-negative
-        ``byte``/``bit`` variable. ``%d`` (signed) takes any var/constant freely.
+    Format specs are exercised over the full faithful range (the former D1/D2
+    steering was removed once those divergences were fixed in M6.x):
+      * ``%c`` takes any byte 1..255 — the port emits the raw byte (`putchar`),
+        matching C, for values >= 128 too. (0/NUL is skipped: the bash fuzz
+        harness compares outputs via command substitution, which cannot hold a
+        NUL byte, so it is excluded on the harness's account, not the port's.)
+      * ``%x``/``%o``/``%u`` take any var/constant, negatives included — the port
+        renders them 32-bit-wide (`v as u32`), matching C's 32-bit ``int``.
     """
     specs = ["%d", "%d", "%x", "%o", "%u", "%c"]
     nm = names_of(vars_)
-    nn = nonneg_names(vars_)
     n = random.randint(1, 3)
     chosen = [random.choice(specs) for _ in range(n)]
     fmt = " ".join(chosen)
     args = []
     for spec in chosen:
         if spec == "%c":
-            args.append(str(random.randint(33, 126)))
-        elif spec in ("%x", "%o", "%u"):
-            if nn and random.random() < 0.6:
-                args.append(random.choice(nn))
-            else:
-                args.append(str(random.randint(0, 200)))
-        elif nm and random.random() < 0.6:  # %d: signed, any var ok
+            args.append(str(random.randint(1, 255)))
+        elif nm and random.random() < 0.6:  # any var (signed/unsigned) is faithful
             args.append(random.choice(nm))
         else:
-            args.append(str(random.randint(33, 120)))
+            args.append(str(random.randint(-200, 200)))
     # The literal `\n` inside the printf format string must survive shell `%b`
     # decoding in sim_fuzz.sh, so it is emitted as a double-escaped `\\n`.
     return 'printf("%s\\\\n", %s)' % (fmt, ", ".join(args))

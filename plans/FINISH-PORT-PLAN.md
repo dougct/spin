@@ -87,9 +87,11 @@ third-party corpora and the §6.B fuzzer. All are on VALID input.
 | §3.16 | sibling `{}{}` blocks (parser rejects 2nd `{`); deeply-nested empty blocks flow mis-link; labeled-block-`unless` | no corpus (rare/invalid) | parser/flow gap | **M5** |
 | §3.13 | struct-ARRAY with a chan field; array-element `xr`/`xs` | no corpus | clean bail (latent) | **M5** |
 | §3.4 tail | `d_step` × `unless` (d_step is an unless normal body, or contains one) — `put_sub`/`putcode` unless handling unported | no corpus (valid, oracle-accepted) | **clean bail today** (`dstep_unless_interaction_bails`) — port or explicitly scope | **M5** |
-| §3.17 | sim warning for a nested initialized chan decl | no corpus | sim-diagnostic only | **M6** |
-| §3.11 | sim `proc[i]@label` wrong-proctype runtime diagnostic | error case | sim-diagnostic only | **M6** |
-| FOUND_DIVERGENCES2 | `enabled(pid)` / `pc_value(pid)` used OUTSIDE a never claim return 0 in sim (oracle warns + returns live value) | sim | wrong sim value | **M6** |
+| §3.17 | sim warning for a nested initialized chan decl | no corpus | sim-diagnostic only | **M6.2 DONE — PORTED byte-exact** |
+| §3.11 | sim `proc[i]@label` wrong-proctype runtime diagnostic | error case (invalid input) | sim-diagnostic only | **M6.2 DONE — DOCUMENTED (valid refs 78/78; `saw`-suffix needs parser lookahead)** |
+| FOUND_DIVERGENCES2 | `enabled(pid)` / `pc_value(pid)` used OUTSIDE a never claim return 0 in sim (oracle warns + returns live value) | sim | wrong sim value | **M6.1 DONE — PORTED byte-exact** |
+| FOUND_DIVERGENCES D1/D2 | sim `printf` `%c`>=128 raw byte; `%x`/`%o` 32-bit view | sim | wrong bytes | **M6.x DONE — PORTED (Vec<u8> output)** |
+| FOUND_DIVERGENCES D3/D4 | depth-limit dump after `ch?rv`; `else`+i/o diagnostic | sim | D3 wrong dump / D4 missing warn | **M6.x — D3 already fixed (verified); D4 DOCUMENTED (`saw`-suffix)** |
 | §3.10 | unknown / forward / undefined label: Rust lenient, oracle fatals | invalid input | optional-fatal | **M5** |
 
 **Out of scope by design (do NOT chase — need a CLI/API flag that does not exist):**

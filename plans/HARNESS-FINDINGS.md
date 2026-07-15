@@ -835,14 +835,24 @@ byte-divergences (not caused by the γ/α/β commits):
   options / `unless` operands) but NEVER `f->esc`. So an escape whose `unless` sits at top
   level keeps I_GLOB 0 (never reached by `mark_seq`), while an `unless` nested inside a marked
   atomic inherits I_GLOB 1 via `f->sub` — matching the oracle in BOTH directions.
-- **Fix:** precompute the `mark_seq` set per proctype (`Walk::mark_iglob`/`mark_seq_into`,
-  driven exactly as `put_sub`, mark-free `scan_seq` = C's node-only `has_global`) and read it
-  (`Walk::iglob`) for the settr `g` flag at every I_GLOB site (leaf, branch head/option,
-  atomic head) instead of `ctx.mark()`. `scan_seq`/`set_mark` are untouched (they still drive
-  the mark-down comment + `scan` boolean). Corpus 78/78 on all 7 artifacts; probe
-  `unless_escape_iglob_matches_oracle` (4 shapes, both directions). Knobs-ON campaign
-  (40×8): 17 → 11 MISMATCH (the remaining 11 = the d_step×unless bail, steered in the
-  generator, commit 5fde48e); after steering, 299/299, 0 MISMATCH.
+- **Fix:** port C's persistent `mark_seq` bit as a `Walk::iglob` set and read it for the
+  settr `g` flag at every I_GLOB site (leaf, branch head/option, atomic/d_step head) instead
+  of the walk-time `ctx.mark()`. Corpus 78/78 on all 7 artifacts; probe
+  `unless_escape_iglob_matches_oracle` (4 shapes, both directions: escape glob 0 at top
+  level, glob 1 nested in a marked atomic via `f->sub`). Knobs-ON campaign (40×8): 17 → 11
+  MISMATCH (the remaining 11 = the d_step×unless bail, steered in the generator, commit
+  5fde48e); after steering, 299/299, 0 MISMATCH.
+- **Review follow-up (2026-07-15, commit 611acb9):** the codex adversarial review flagged
+  two faithfulness gaps in the first cut (both latent): (1) `scan_seq` stayed walk-mark-
+  dependent (C's `has_global`, pangen2.c:2267, is a pure node predicate) so a nested atomic
+  inside a marked one could skip the goto-escape mark-down; (2) the `mark_seq` set was
+  PRECOMPUTED, and its `scan_seq` mutated the persistent `check3` (via `seq_has_el`) before
+  real codegen, perturbing later goto-escape decisions. Both fixed at the root by REMOVING
+  the precompute and marking INLINE during the walk (`put_sub`/`put_dstep` call
+  `mark_seq_into` on each `scan_seq`-true body as they reach it — exactly C's `put_sub`
+  timing, pangen2.c:1199-1202) and making `scan_seq` mark-free (`has_global_nomark`). The
+  now-dead walk-mark machinery (`PutCtx::mark`/`set_mark`/mark-carrying `has_global`,
+  `mark_iglob`/`drive_mark`) is deleted (net −107/+48). Re-review verdict: FAITHFUL.
 
 ### 012 — remote-ref referrer VAR_RANGES block
 

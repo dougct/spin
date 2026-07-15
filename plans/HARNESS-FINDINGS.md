@@ -1005,3 +1005,21 @@ are the `#include` fragments — no proctype/init, so no pan.c standalone). Repr
   before parsing, mirroring C's call-time visibility. With c1+c2 (condvars also
   `#include futex.pml`) this flips **condvar1..4 → MATCH**. Probe
   `forward_inline_ref_matches_oracle`.
+
+## M6 — simulator findings (2026-07-15)
+
+M6 targeted the `spin -n` simulator (not the generator), so its findings live with
+the sim docs; recorded here for a complete backlog. All FIXED or DOCUMENTED; gates
+green (corpus_sim 78/78, multi-seed 546/546 + 780/780, sim_fuzz 1200/1200 widened).
+
+- **enabled()/pc_value() outside a never claim** (FOUND_DIVERGENCES2) — FIXED
+  (M6.1): live value + one-time parse-time warning. See that file / `REMAINING-WORK`.
+- **§3.17 nested initialized chan decl warning** — FIXED (M6.2, ported byte-exact).
+- **§3.11 remotelab wrong-proctype** — DOCUMENTED (error/invalid input; REMAINING-WORK §3.11).
+- **D1 `%c`>=128 raw byte + `%c` zero-low-byte drop; D2 `%x`/`%o` 32-bit** — FIXED
+  (M6.x). **D3** already-fixed (verified). **D4 `else`+i/o diagnostic** — DOCUMENTED
+  (needs the parser lookahead `saw '<tok>'` suffix). See `FOUND_DIVERGENCES.md`.
+- **M6 adversarial review** (opus + codex/gpt-5.5) found + fixed 3 byte-divergences:
+  `%c` zero-low-byte (C sprintf/strcat NUL terminator, run.c:556/575); declaration
+  SCALAR-initializer warning scan (spin.y:460); initial-process local-initializer
+  `run_lst`/`nproc` timing (C `setlocals` before `run_lst` link, sched.c:74).

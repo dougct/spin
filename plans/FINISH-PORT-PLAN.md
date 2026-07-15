@@ -517,6 +517,38 @@ adversarial campaign with all knobs ON to surface any remaining hidden class.
 
 ## M5 — Close (or explicitly scope) the no-corpus §3 corners
 
+> **STATUS: COMPLETE (2026-07-15).** All §3 corners closed-with-probe or explicitly
+> scoped. New byte-exact ports (each a `stagek_oracle` probe, corpus 78/78 gen+sim):
+> - **M5.1a** array `= expr` startup broadcast retention at non-init_ok scope
+>   (`add_decl_inits` nulls only a non-array scalar) — `array_broadcast_init` (7).
+> - **M5.1c** struct/typedef bare-decl NO-CODE inline element (C's `check_track ==
+>   STRUCT`, ported via `is_struct_track` gating comment/body/backup) —
+>   `struct_bare_inline` (9).
+> - **M5.2 §3.13** struct-ARRAY variable with a chan field (per-element queue set +
+>   `q_cond` Nid loop, `ini_struct` `for i`) — `struct_array_chan_field` (6).
+> - **M5.3c §3.16** labeled-block `unless` label-lift (`lift_labeled_unless`, C's
+>   `do_unless` flow.c:247) — `block_flow_corners` (8, incl. sibling `{}{}` and
+>   deep-nested empty blocks, which were already closed; regression-guarded).
+> - **finding 019** struct FIELD scalar/array default init (`typedef T{byte x=3}`) —
+>   gen + sim — `struct_field_default` (7).
+> - **finding 017** an inline-actual global is accessed, not auto-hidden (C's
+>   `trapwonly`) — `inline_actual_read` (6); clean cross-crate port via `Program.1`.
+>
+> Explicitly SCOPED (documented, fuzzer-steered / invalid-input):
+> - **M5.1b §3.15** nested array `= {list}` — PROVEN oracle-REJECT (`non_fatal`
+>   "cannot use an array list initializer here", pangen2.c:3170), not a merge chain.
+> - **M5.4 §3.4-tail** d_step/atomic (labeled or direct) as an `unless` normal body —
+>   clean bail (`has_wrapper_normal_unless` + `dstep_unless_interaction`); the §6.B
+>   fuzzer is provably steered (`stmt_unless` wraps in `{…}` + `no_dstep`). C's
+>   body/wrapper `Seqno` split (and the label-lift's `make_atomic` bypass) is a shared-
+>   builder restructure beyond a modest extension.
+> - **M5.5 §3.10** unknown/forward/undefined label — invalid input (oracle fatals);
+>   documented lenience, consistent with the other invalid-input corners (empty block
+>   `{ }` syntax error; a const inline-actual written by the body → `3=1` syntax error).
+>
+> Gates: corpus 78/78 (7 artifacts) gen + sim; full stagek 59 probes; knobs-ON gen-fuzz
+> 0 MISMATCH; third-party 0 MISMATCH held.
+
 Each entry: port faithfully with a synthetic-oracle probe, OR keep a documented
 clean bail with a written reason. This satisfies DoC item 4 for all valid input.
 
@@ -696,7 +728,7 @@ deferred follow-ups.
 - [x] **M2** d_step `{…} stmt` redundant goto (011-sub) → gustedt_mutex1/2 MATCH
 - [x] **M3** drepper_mutex2 src_ln (005#2 res.) → futexes 0 MISMATCH
 - [x] **M4** §6.B fuzzer promoted to hard gate + campaign clean (finding 018 fixed; d_step×unless steered; knobs-ON 299/299)
-- [ ] **M5** no-corpus §3 corners closed/scoped (3.15/3.13/3.16/3.10)
+- [x] **M5** no-corpus §3 corners closed/scoped (3.15/3.13/3.16/3.10) — M5.1a/1c/2/3c + findings 017/019 ported byte-exact; M5.1b/3.4-tail/3.10 scoped (oracle-reject / fuzzer-steered bail / invalid-input lenience)
 - [ ] **M6** sim completeness (enabled/pc_value, warnings, seed sweep)
 - [ ] **M7** harness finish (metamorphic, corpus adds, Stage-J variants) — optional
 - [ ] **M8** DoC audit + docs/memory + archive + final review

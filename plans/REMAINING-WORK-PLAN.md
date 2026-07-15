@@ -341,10 +341,16 @@ dead-var DFS sees an escape read before the step's own write), `has_unless` →
 operand's `last` = join target). 7 synthetic probes byte-exact (block / multi /
 do-loop / atomic / nested / in-do-option / global — `tests/stagek_oracle.rs`
 `unless_matches_oracle`). C only accepts `unless` when the normal body ends in `}`.
-**Remaining tail (gated, no corpus):** a `d_step` that INTERACTS with an `unless`
-(is the normal body of one, or contains one) needs C's `put_sub` `put_escp` +
-`putcode` unless handling — unported; gated to a clean empty bail
-(`dstep_unless_interaction`, commit d296249) so it never emits wrong bytes.
+**Remaining tail — SCOPED (M5.4, 2026-07-15, commit e2d837b):** a `d_step`/`atomic`
+used as an `unless` NORMAL body (labeled or direct), or an `unless` nested in a d_step,
+is a documented clean bail (`dstep_unless_interaction` + `has_wrapper_normal_unless`).
+C's `do_unless` numbers such a normal with a body/wrapper `Seqno` split (body at parse,
+wrapper in `do_unless` after the escape) — and the label-lift form bypasses
+`make_atomic` (unless-normal elements become non-atomic; verified oracle atom=0 vs the
+non-labeled atom=2) — a shared-builder restructure beyond a modest extension. The §6.B
+fuzzer is provably steered around it (`stmt_unless` wraps the normal in `{…}` — never a
+direct atomic/d_step — and threads `no_dstep`); knobs-ON campaign 0 MISMATCH. A plain
+`{…}` block (and a labeled block, §3.16) IS handled.
 
 Original notes: `unless` is parsed and represented in flow; the pangen table walker
 bailed.
@@ -515,8 +521,11 @@ corpus. **Classified via synthetic probes (both oracle-accepted, valid input):**
 - A forward remote ref to a not-yet-defined label: C emits a parse-time
   `unknown label` error (`Src/flow.c:741`); Rust emits a transition.
 - **Rust refs:** `crates/spin-pangen/src/globals.rs`, `crates/spin-flow/src/build.rs:399`.
-- **Status:** all invalid input; no corpus. Optionally make Rust fatal to match,
-  but this does not block completion.
+- **Status:** RESOLVED-AS-DOCUMENTED (M5.5, 2026-07-15). All invalid input; no corpus.
+  Confirmed a decision to keep the lenience, consistent with the other invalid-input
+  corners (empty block `{ }`; nested array `= {list}`; a const inline-actual written by
+  the body) — see the "Invalid-input lenience corners" block in HARNESS-FINDINGS.
+  Implementing C's exact fatals for all of them is an optional low-value follow-up.
 
 ### 3.11 Sim `proc[i]@label` runtime diagnostic — DOCUMENTED DEFERRAL (error case only)
 
@@ -550,10 +559,12 @@ Recorded so a future regression is recognized, not re-derived:
   marker (`Src/guided.c:79`, runs during `-a`); do not "simplify" it away.
 - **Array-element `xr`/`xs`** and **struct-field chan init in `walk_struct`**:
   documented latent — not reached by corpus; guard if extending channel arrays.
-- **Struct array with a chan field / nested struct-array field**: the ONLY part of
-  §3.6 still deferred (scalar struct-field channels are CLOSED) — each element needs
-  its own per-instance Nid + queue (`ini_struct`'s `for i`, structs.c:313); currently
-  a clean bail in `has_struct_array` (`crates/spin-pangen/src/pant.rs`).
+- **Struct array with a chan field**: **CLOSED (M5.2, 2026-07-15, commit 74cf21a)** —
+  each element gets its own per-instance Nid + queue (`ini_struct`'s `for i`,
+  structs.c:313): per-element loops in `scan_decl_struct_chans` (queue set) and
+  `struct_field_chan_nids`/`walk2_struct` (`q_cond` Nids). Probe
+  `struct_array_chan_field` (6). A `typedef` FIELD that is ITSELF a struct array
+  (`typedef T { In inr[2] }`) is the remaining clean bail (`has_struct_array`).
 
 ### 3.14 explicit `hidden` variable emission — CLOSED (2026-07-10, commit 75b28ba)
 
@@ -610,32 +621,35 @@ leading top-level run.
 bare NAME node renders element 0, spin.y:434-445) — byte-exact + sim-matched
 (`stagek_oracle` probe `bare_array`).
 
-**Still deferred (rarer, distinct mechanisms — documented, no regression):**
-- an array `= expr` BROADCAST (`byte a[N] = 5;`): C warns and keeps the startup
-  broadcast with NO inline element (spin.y:474-479); Rust currently DROPS the startup
-  broadcast for a nested-block array local (a pre-existing `put_pinit`/`do_var_iniv`
-  gap, independent of this flow port — `crates/spin-pangen/src/pang.rs`);
-- an array `= {list}` (`byte a[N] = {c0,c1};`): C inlines a per-element merge chain
-  (spin.y:447) — the `,`-list element codegen is unported;
-- a STRUCT/typedef decl (`T foo;`): C inlines a no-code element (`keep_track_off` →
-  `check_track==STRUCT` break, spin.y:434 + pangen2.c:103).
-A CHANNEL decl correctly keeps its startup `addqueue` (no element, spin.y:489).
+**CLOSED in M5 (2026-07-15):**
+- an array `= expr` BROADCAST (`byte a[N] = 5;`): **M5.1a (commit 849025d)** — C keeps
+  the startup broadcast with NO inline element (spin.y:474-479); `add_decl_inits` now
+  nulls only a non-array scalar. Probe `array_broadcast_init` (7).
+- a STRUCT/typedef decl (`T foo;`): **M5.1c (commit eda79b4)** — C's `check_track ==
+  STRUCT` NO-CODE inline element (spin.y:434 + pangen2.c:103), ported via
+  `is_struct_track` gating the comment/body/backup. Probe `struct_bare_inline` (9).
+- struct FIELD default (`typedef T { byte x = 3 }`): **finding 019 (commit 0acb7e7)** —
+  gen + sim.
+
+**SCOPED (invalid input):** an array `= {list}` at non-init_ok (`{ byte a[N] = {c0,c1} }`)
+is oracle-REJECTED (`non_fatal` "cannot use an array list initializer here",
+pangen2.c:3170), NOT a merge chain; the port's leniency is a documented invalid-input
+corner (see HARNESS-FINDINGS). A CHANNEL decl correctly keeps its startup `addqueue`.
 C refs: `Src/spin.y:434-485`, `Src/flow.c:20/44-48/158`, `Src/pangen2.c:103`.
 
-### 3.16 Consecutive `{}` blocks + deep empty-block flow — NO-CORPUS GAPs (found 2026-07-09)
+### 3.16 Consecutive `{}` blocks + deep empty-block flow — CLOSED/SCOPED (M5.3, 2026-07-15)
 
-Small pre-existing gaps surfaced while probing block scoping / the review:
-- **Sibling blocks** (`{ … } { … }` with no separator) — the Rust parser rejects the
-  second `{` (`expected '}'`); C accepts a sequence of blocks. Parser gap.
-- **Deeply-nested empty blocks** (`{ { chan c=…; c!3 } }`, or a `{}` block inside an
-  `atomic`) — the block-scope name is byte-exact but the flow mis-links the inner
-  statement / adds an extra state (a degenerate `-end-` settr). A nested-block
-  flow-linking gap for 2+ empty enclosing blocks.
-- **Labeled-block `unless` normal body** (`L: { x=1 } unless (x==2)`) — C's `do_unless`
-  lifts the label via its `No->ntyp == ':'` special-case (flow.c:246-266), unported;
-  `build_unless`'s `normal_is_block` matches only `Block`/`Atomic`/`DStep`, not a
-  `Label`-wrapped block. Diverged at the parent too (pre-existing).
-All invalid/rare; no corpus model hits them.
+- **Sibling blocks** (`{ … } { … }`) and **deeply-nested empty blocks** (`{ { chan
+  c=…; c!3 } }`): already byte-exact (the earlier "parser rejects"/"flow mis-links"
+  notes were STALE) — now regression-guarded by `block_flow_corners`.
+- **Labeled-block `unless` normal body** (`L: { x=1 } unless …`): **CLOSED (commit
+  e88c6b2)** — C's `do_unless` label-lift (flow.c:247-266) ported as
+  `lift_labeled_unless` (inner block's sequence → unless normal; whole unless wrapped
+  in a fresh block; label lifted onto the wrapper). Probe `block_flow_corners` (8).
+- **SCOPED:** a labeled/direct ATOMIC/D_STEP `unless` normal (`L: atomic {…} unless …`)
+  is a distinct mechanism (C's lift bypasses `make_atomic`; the body/wrapper `Seqno`
+  split) — a clean bail (`has_wrapper_normal_unless`, §3.4-tail). A truly EMPTY block
+  `{ }` is an oracle syntax error (invalid-input lenience).
 
 ### 3.17 Sim diagnostics for nested/exotic channel decls — DOCUMENTED DEFERRAL (2026-07-09)
 

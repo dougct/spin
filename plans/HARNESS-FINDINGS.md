@@ -790,7 +790,17 @@ byte-divergences (not caused by the γ/α/β commits):
 
 ### 017 — write-only global passed as an inline ARG is over-hidden
 
-- **Status:** OPEN (documented 2026-07-14), **latent, verdict-equivalent** — a distinct
+- **Status:** FIXED 2026-07-15 (M5, commit d7c50f7). C marks the actual accessed at the
+  call site via `trapwonly` (`hidden|=128`, main.c:1306) — even when the body ignores the
+  parameter — and EVERY variable in the actual expression counts (`foo(g+h)` → both).
+  Ported by capturing the inline-actual variable names during expansion (`spin-parser`,
+  stored in a new `Program.1` set + a reusable `spin_ast::visit_expr_vars`) and seeding
+  `hidden_globals`' read set with them (both the engine and `ProcMeta` `now.`-prefix
+  paths); `.1` is preserved through `claims`/`forsel` lowering. Probe
+  `inline_actual_read_matches_oracle` (6 shapes incl. nested inline). Corpus 78/78
+  gen+sim. (A const actual WRITTEN by the body — `foo(3){a=1}` → `3=1` — is an oracle
+  syntax error; the port's leniency there is a documented invalid-input corner.)
+- **Was:** OPEN (documented 2026-07-14), **latent, verdict-equivalent** — a distinct
   dead-var / auto-hide mechanism, NOT line-stamping. Surfaced by BOTH M3 adversarial
   reviewers as an out-of-scope observation while testing the inline-line fixes.
 - **Symptom:** a global that is WRITTEN only through an inline body (passed as the inline
@@ -811,6 +821,40 @@ byte-divergences (not caused by the γ/α/β commits):
   an access in the port's dead-var analysis (mirror C's `setaccess` on the captured
   actual). Deferred to a dead-var slot (M5 no-corpus corners) — a separate mechanism
   from the finding-005 #2 line-stamping M3 closed.
+
+### 019 — struct FIELD scalar/array default init dropped
+
+- **Status:** FIXED 2026-07-15 (M5, commit 0acb7e7). Surfaced while probing M5.1c.
+- **Symptom:** a typedef FIELD with a scalar/array default (`typedef T { byte x = 3 }`,
+  `byte a[2] = 5`) had its default dropped by the port's struct startup init — `foo.x = 0`
+  where the oracle emits `foo.x = 3` (a scalar) / a `for (l_in…) foo.a[l_in] = 5` broadcast.
+  Both generator (`walk_struct_iniv`) AND simulator (lazy field cells) affected. Fails at
+  top level too (unrelated to inline/no-code); a distinct pre-existing bug.
+- **Root cause:** `spin-sym` `lower_fields` (structs.rs) discarded every non-chan field
+  init ("layout-irrelevant"); C's `ini_struct` copies the field's `Symbol.ini` per instance.
+- **Fix:** capture a non-chan field's `scalar_init` on `Field`; forward it in
+  `walk_struct_iniv` (`do_var_iniv`); carry it to the leaf via `RefInfo.scalar_init` so the
+  sim's `ensure_field_cell` initializes the cell (scalar broadcast; `{list}` per element).
+  Field defaults are const-exprs (a global-referencing default fatals), rendered verbatim
+  (`(2+3)`). Probe `struct_field_default_matches_oracle` (7) gen + sim seeds 1-3. Corpus
+  78/78.
+
+### Invalid-input lenience corners (documented; DoC item 4 is VALID input only)
+
+The port ACCEPTS several shapes the oracle REJECTS. Classified as invalid-input lenience
+(not byte gaps); the §6.B fuzzer never emits them. Making the port fatal on each (with
+C's exact error text) is a large, low-value undertaking left as an optional follow-up.
+
+- **§3.10 unknown/forward/undefined label:** `goto NOWHERE` → oracle `Error: undefined
+  label`; `P[0]@BADLABEL` → oracle `Error: unknown label`. Port's `find_lab`-equivalent
+  returns 0 (a transition). (A valid FORWARD `goto L; L: skip` matches both.)
+- **§3.15 nested array `= {list}`:** `{ byte a[N] = {c0,c1} }` at non-init_ok →
+  oracle `non_fatal` "cannot use an array list initializer here" (pangen2.c:3170). Port
+  accepts. (At the top level, `= {list}` is valid and byte-exact.)
+- **§3.16 empty block `{ }`:** oracle `syntax error saw '}'`. Port accepts (a block needs
+  ≥1 statement in the oracle grammar).
+- **inline actual written by the body via a const:** `inline foo(a){a=1}; foo(3)` → `3=1`
+  → oracle `syntax error saw 'operator: ='`. Port accepts.
 
 ### 018 — `unless` escape-clause I_GLOB via walk-time `mark` instead of persistent `mark_seq`
 

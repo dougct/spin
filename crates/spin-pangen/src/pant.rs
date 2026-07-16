@@ -95,19 +95,14 @@ pub fn emit_tables(
     if has_struct_array(syms) {
         return None;
     }
-    // A `d_step` that INTERACTS with an `unless` — it is the normal body of one (an
-    // escape is attached to the d_step element), or it CONTAINS one — needs C's
-    // `put_sub` `put_escp(e)` (pangen2.c:1251) and `putcode` unless handling, neither of
-    // which the `put_dstep`/`dstep` port does yet. Bail to empty rather than emit wrong
-    // bytes (§3.4 deferral). Plain `d_step` and a `d_step` coexisting with an *unrelated*
-    // `unless` are unaffected; no corpus model hits this.
+    // A `d_step` that INTERACTS with an `unless` in a still-unported way (see
+    // `dstep_unless_interaction`): shape 2 (`d_step {…} unless …`, escape on the head —
+    // needs `put_escp` on the d_step head), or a mid-stream / nested / second `unless`
+    // inside a d_step (C's `putCode` fan-out). The direct/labeled `atomic {…} unless …`
+    // shapes (1/3), the labeled `d_step` (via the shape-4 emit), and a d_step whose
+    // sole first element is an `unless` (shape 4) ARE handled. Bail to empty rather than
+    // emit wrong bytes; no corpus model hits the remaining shapes.
     if dstep_unless_interaction(&g) {
-        return None;
-    }
-    // An atomic/d_step DIRECT normal body of an `unless` — C's body/wrapper numbering
-    // split (and, for the labeled form, its `make_atomic` bypass) is not modeled; bail
-    // (the plain-block and labeled-block forms ARE handled, `lift_labeled_unless`).
-    if has_wrapper_normal_unless(program) {
         return None;
     }
     let check2 = collect_check2(program, &g);
@@ -1685,66 +1680,6 @@ fn count_unless(g: &FlowGraph, seq: SeqId) -> usize {
         cur = g.el(eid).nxt;
     }
     n
-}
-
-/// Still-unported `atomic`/`d_step` × `unless` DIRECT-normal shapes. C's `do_unless`
-/// (flow.c:244-266) numbers such a normal with a body/wrapper SPLIT — the wrapper's
-/// `Seqno` is assigned in `do_unless` (after the escape) while the body was numbered at
-/// parse (before it).
-///
-/// Now HANDLED (no longer bailed here): the DIRECT unlabeled `atomic {…} unless …`
-/// (shape 1) — `build_unless` reproduces the split (`build_wrapper_body` at parse,
-/// `wrapper_el` after the escape).
-///
-/// Still bailed:
-///  * the DIRECT `d_step {…} unless …` (shape 2): the flow split is built, but the
-///    emit needs `put_escp` on the d_step head (F4) — also caught by
-///    `dstep_unless_interaction`, kept here too for clarity;
-///  * the LABELED `L: atomic {…} unless …` / `L: d_step {…} unless …` (shape 3): the
-///    label-lift builds the wrapper via a manual `nn(tok,…)` that BYPASSES `make_atomic`
-///    and numbers the wrapper LAST (F3), still unported.
-///
-/// A plain `{…}` block normal (and a labeled block) IS handled (`lift_labeled_unless`).
-fn has_wrapper_normal_unless(program: &Program) -> bool {
-    use spin_ast::{Sequence, StepKind, Unit};
-    fn is_wrapper(s: &Stmt) -> bool {
-        matches!(s, Stmt::Atomic(..) | Stmt::DStep(..))
-    }
-    fn scan_seq(s: &Sequence) -> bool {
-        s.0.iter().any(|st| match &st.kind {
-            StepKind::Stmt(stmt) => scan_stmt(stmt),
-            _ => false,
-        })
-    }
-    fn scan_stmt(s: &Stmt) -> bool {
-        match s {
-            Stmt::Unless { body, escape } => {
-                // Direct: only d_step still bails here (shape 2). Direct atomic (shape 1)
-                // is now handled by `build_unless`'s split.
-                matches!(body.as_ref(), Stmt::DStep(..))
-                    // Labeled atomic/d_step (shape 3), both still unported.
-                    || matches!(body.as_ref(), Stmt::Label { body: Some(inner), .. }
-                        if is_wrapper(inner))
-                    || scan_stmt(body)
-                    || scan_stmt(escape)
-            }
-            Stmt::Block(b, ..)
-            | Stmt::Atomic(b, ..)
-            | Stmt::DStep(b, ..)
-            | Stmt::For { body: b, .. } => scan_seq(b),
-            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().any(scan_seq),
-            Stmt::Label {
-                body: Some(inner), ..
-            } => scan_stmt(inner),
-            _ => false,
-        }
-    }
-    program.0.iter().any(|u| match u {
-        Unit::Proc(p) => scan_seq(&p.body),
-        Unit::Init(i) => scan_seq(&i.body),
-        Unit::Never(n) => scan_seq(&n.body),
-        _ => false,
-    })
 }
 
 /// The sub-sequences hanging off an element (branch options / atomic-block body /

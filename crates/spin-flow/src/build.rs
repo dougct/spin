@@ -866,6 +866,35 @@ impl Builder {
             }
 
             Stmt::Unless { body, escape } => {
+                // `L: atomic/d_step {…} unless …` (shape 3): the label-lift discards the
+                // inner wrapper, bypasses `make_atomic` on a FRESH outer wrapper, and
+                // numbers it LAST — a distinct mechanism from the labeled-BLOCK lift.
+                if let Stmt::Label {
+                    body: Some(inner), ..
+                } = body.as_ref()
+                {
+                    let kb = match inner.as_ref() {
+                        Stmt::Atomic(iseq, el, ef) => Some((SeqKind::Atomic, iseq, *el, ef, ATOM)),
+                        Stmt::DStep(iseq, el, ef) => {
+                            Some((SeqKind::DStep, iseq, *el, ef, ATOM | D_ATOM))
+                        }
+                        _ => None,
+                    };
+                    if let (Stmt::Label { name, .. }, Some((kind, iseq, el, ef, bits))) =
+                        (body.as_ref(), kb)
+                    {
+                        return Some(self.build_labeled_wrapper_unless(
+                            name,
+                            kind,
+                            iseq,
+                            el,
+                            ef.clone(),
+                            bits,
+                            escape,
+                            seq,
+                        ));
+                    }
+                }
                 // `L: {…} unless …` lifts the label to wrap the whole unless (flow.c:247).
                 // C stamps the wrapper AND the unless with the LABEL's own line (`No->ln`,
                 // main.c:1345) — which is this step's line (the step starts at `L`), i.e.
@@ -1125,6 +1154,77 @@ impl Builder {
         self.append(seq, guard);
         self.append(seq, target);
         guard
+    }
+
+    /// C `do_unless`'s `:` label-lift branch (flow.c:247-266) for a LABELED `atomic`/
+    /// `d_step` normal (`L: atomic {…} unless …`). The inner wrapper is DISCARDED — the
+    /// unless's normal operand is the inner block's SEQUENCE directly (`Re->sl =
+    /// No->lft->sl`, already numbered + `make_atomic`'d at parse), the escape is numbered
+    /// next, then the unless guard + `.` target, then a FRESH outer wrapper of the
+    /// inner's KIND. That fresh wrapper is built by a manual `nn(tok,…)` + `close_seq(7)`
+    /// that BYPASSES `make_atomic`, so the guard/target/escape stay non-atomic — only the
+    /// inner body carries the atomic bits — and it is numbered LAST. The label is lifted
+    /// onto that wrapper (`Re = nn(No, ':', Re, ZN)`).
+    ///
+    /// Numbering: `body(parse), escape, guard, target, outer-wrapper` — vs the UNLABELED
+    /// split (`body, escape, wrapper, guard, target`, see `build_unless`). Returns the
+    /// wrapper (the label targets it).
+    #[allow(clippy::too_many_arguments)]
+    fn build_labeled_wrapper_unless(
+        &mut self,
+        name: &str,
+        kind: SeqKind,
+        inner: &AstSeq,
+        inner_end_line: u32,
+        inner_end_file: Option<String>,
+        bits: u32,
+        escape: &Stmt,
+        seq: &mut Sequence,
+    ) -> ElId {
+        // C stamps the UNLESS + fresh wrapper with the LABEL's own line (`Re->ln =
+        // No->ln`, flow.c:233/260) — the unless step's line = `cur_line` on entry.
+        let (lab_line, lab_file) = (self.cur_line, self.cur_file.clone());
+        // 1. normal = the inner block's sequence, made_atomic at parse (no wrapper
+        //    element — C uses `No->lft->sl` directly). Numbered first.
+        let normal = self.build_wrapper_body(inner, inner_end_line, inner_end_file, bits);
+        // 2. escape.
+        let esc = self.build_operand_seq(escape);
+        let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+        // 3. unless guard (label line) + `.` target (escape end line), after the escape.
+        self.cur_line = lab_line;
+        self.cur_file = lab_file.clone();
+        let guard = self.new_el(ElNode::Unless {
+            normal,
+            escape: esc,
+        });
+        self.cur_line = esc_line;
+        self.cur_file = esc_file;
+        let target = self.new_el(ElNode::Nop);
+        for &s in &[normal, esc] {
+            if let Some(last) = self.g.seqs[s].last {
+                self.g.els[last].nxt = Some(target);
+            }
+            self.g.seqs[s].last = Some(target);
+        }
+        self.attach_escape(normal, esc);
+        // 4. wseq = [guard, target] — the fresh outer wrapper's body, NOT make_atomic'd
+        //    (the `close_seq(7)` wrap bypasses `make_atomic`).
+        let mut wseq = Sequence::default();
+        self.append(&mut wseq, guard);
+        self.append(&mut wseq, target);
+        wseq.extent = wseq.last;
+        let wseq_id = self.g.add_seq(wseq);
+        // 5. the fresh outer wrapper element (numbered LAST), label line.
+        let wrapper = self.wrapper_el(kind, wseq_id, lab_line, lab_file);
+        self.append(seq, wrapper);
+        // 6. lift the label onto the wrapper (`Re = nn(No, ':', Re, ZN)`); a user label
+        //    makes the element merge-ineligible (`has_lab`), `end…` marks an end state.
+        self.labels.insert(name.to_string(), wrapper);
+        self.g.els[wrapper].has_lab = true;
+        if name.starts_with("end") {
+            self.g.els[wrapper].status |= ENDSTATE;
+        }
+        wrapper
     }
 
     /// C's `do_unless` label-lift (flow.c:247-266): a LABELED block/atomic/d_step normal

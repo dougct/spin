@@ -142,6 +142,10 @@ else
         bad "verifier verdict-equivalence -> $LOG/verify.log"
         grep -E "DIFF:|verifier corpus default|panicked" "$LOG/verify.log" | head
     fi
+    # Non-gating Stage-J follow-up (M7.3): compile+run a SAMPLE under the
+    # alternative search modes -DSAFETY/-DBFS/-DBITSTATE. Deliberately NOT part of
+    # the gate (plans §1) — run it on demand:
+    #   cargo test -p spin-pangen --test compile_verifier_variants -- --ignored --nocapture
 fi
 
 step "third-party differential corpus (opt-in: THIRDPARTY_GEN=1)"

@@ -769,8 +769,9 @@ impl Walk<'_> {
             return;
         }
         // putskip(s->frst->seqno) (pangen2.c:1193): the atomic/block sub-sequence's
-        // first state need not be reached. (d_step does this too but immediately
-        // `unskip`s it — dstep.c:310 — a net no-op, so the early return above suffices.)
+        // first state need not be reached. (d_step does this too — `put_dstep` above
+        // handles the d_step putskip itself, since its `unskip` timing depends on the
+        // `unless`-first case.)
         if let Some(f) = self.g.seq(body).frst {
             let sub_first = self.g.el(f).seqno;
             self.srcmap.putskip(sub_first);
@@ -897,6 +898,21 @@ impl Walk<'_> {
             .unwrap_or(3);
         let casenr = self.uniq;
         self.uniq += 1;
+
+        // putskip(s->frst->seqno) (pangen2.c:1193): C's `put_sub` putskips the sub-
+        // sequence's first state for EVERY wrapper type, d_step included. `putcode`
+        // (dstep.c:310) then `unskip`s it because a d_step's entry state IS reached —
+        // a net no-op for a plain d_step, which is why the port historically omitted
+        // both. But when the d_step body's first element is an `unless`, `putcode`'s
+        // UNLESS case tail-recurses into the NORMAL sequence and returns BEFORE that
+        // `unskip` (dstep.c:215) — so the unless-guard frst stays skipped (need-not-be-
+        // reached), i.e. `reached[frst] = 1`. Do the putskip here so the recursion's
+        // early return leaves the exact skip set C produces; the outer `putcode` (only
+        // the non-UNLESS path) still unskips this same frst, keeping the plain-d_step
+        // net no-op intact.
+        if let Some(f) = self.g.seq(body).frst {
+            self.srcmap.putskip(self.g.el(f).seqno);
+        }
 
         // pan.m: case header, the inline d_step body, then the `_m = …; goto P999`
         // tail unless the body ended in a goto (LastGoto).
@@ -1607,16 +1623,68 @@ impl Walk<'_> {
     }
 }
 
-/// Gate for the unported `d_step` × `unless` interaction (see `emit_tables`): a d_step
-/// that carries an escape (it is an unless's normal body) or contains an `unless`.
+/// Gate for the still-unported `d_step` × `unless` interaction (see `emit_tables`).
+///
+/// * Shape 2 — a d_step that is the DIRECT normal body of an `unless` (`d_step {…}
+///   unless …`): an escape is attached to the d_step element. Needs the body/wrapper
+///   numbering split AND `put_escp` on the d_step head (pangen2.c:1251), still WIP.
+///
+/// * Shape 4 — a d_step that CONTAINS an `unless` as its body's FIRST element
+///   (`d_step { {…} unless … }`): now handled by `putcode`'s UNLESS-first case
+///   (dstep.c:213 — the escape is ignored inside an indivisible step, tail-recursing
+///   into the normal). Admitted here.
+///
+/// A d_step whose `unless` is NOT the sole first element (mid-stream, nested in a
+/// branch, or a second `unless`) hits C's `putCode` generic `e->sub` fan-out
+/// (dstep.c:397 — normal AND escape both become d_step options + a "blocking sel"
+/// `Uerror`), which the port does not yet emit: bail on those rather than emit wrong
+/// bytes. No corpus model has any of these.
 fn dstep_unless_interaction(g: &FlowGraph) -> bool {
     g.els.iter().any(|e| match &e.node {
         ElNode::Seq {
             kind: SeqKind::DStep,
             body,
-        } => !e.esc.is_empty() || seq_has_unless(g, *body),
+        } => {
+            if !e.esc.is_empty() {
+                return true; // shape 2
+            }
+            let n = count_unless(g, *body);
+            let frst_is_unless = g
+                .seq(*body)
+                .frst
+                .map(|f| matches!(g.el(f).node, ElNode::Unless { .. }))
+                .unwrap_or(false);
+            // Handled iff the ONLY unless is the body's first element (shape 4).
+            n > 0 && !(n == 1 && frst_is_unless)
+        }
         _ => false,
     })
+}
+
+/// Count the `unless` elements reachable in `seq` (recursively through nested
+/// sub-sequences), used to gate the d_step×unless bail to the single handled shape.
+fn count_unless(g: &FlowGraph, seq: SeqId) -> usize {
+    let last = g.seq(seq).last;
+    let mut cur = g.seq(seq).frst;
+    let mut seen = std::collections::HashSet::new();
+    let mut n = 0;
+    while let Some(eid) = cur {
+        if !seen.insert(eid) {
+            break; // do-loop back-edge cycle guard
+        }
+        let node = &g.el(eid).node;
+        if matches!(node, ElNode::Unless { .. }) {
+            n += 1;
+        }
+        for s in child_seqs(node) {
+            n += count_unless(g, s);
+        }
+        if Some(eid) == last {
+            break;
+        }
+        cur = g.el(eid).nxt;
+    }
+    n
 }
 
 /// An `atomic`/`d_step` used as the DIRECT normal body of an `unless` (`atomic {…}
@@ -1666,29 +1734,6 @@ fn has_wrapper_normal_unless(program: &Program) -> bool {
         Unit::Never(n) => scan_seq(&n.body),
         _ => false,
     })
-}
-
-/// Does `seq` (recursively, through nested sub-sequences) contain an `unless` element?
-fn seq_has_unless(g: &FlowGraph, seq: SeqId) -> bool {
-    let last = g.seq(seq).last;
-    let mut cur = g.seq(seq).frst;
-    let mut seen = std::collections::HashSet::new();
-    while let Some(eid) = cur {
-        if !seen.insert(eid) {
-            break; // do-loop back-edge cycle guard
-        }
-        let node = &g.el(eid).node;
-        if matches!(node, ElNode::Unless { .. })
-            || child_seqs(node).into_iter().any(|s| seq_has_unless(g, s))
-        {
-            return true;
-        }
-        if Some(eid) == last {
-            break;
-        }
-        cur = g.el(eid).nxt;
-    }
-    false
 }
 
 /// The sub-sequences hanging off an element (branch options / atomic-block body /

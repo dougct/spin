@@ -192,6 +192,17 @@ impl<'a> Dstep<'a> {
         just_guards: bool,
     ) -> bool {
         let frst = self.g.seq(body).frst.expect("d_step body is non-empty");
+        // case UNLESS (dstep.c:213-215): an `unless` as the d_step body's FIRST element
+        // is IGNORED — the escape cannot preempt inside an indivisible step. C warns
+        // ("'unless' inside d_step - ignored") and tail-recurses into the unless's NORMAL
+        // sequence only (`s->frst->n->sl->this`), dropping the escape entirely. The
+        // recursion carries the SAME `nxt`/`seqno`/`just_guards`, so the d_step's own
+        // guard/reached/body all come from the normal branch. (The port's generator emits
+        // no stderr diagnostics — the warning itself is a documented residual folded into
+        // M7.5d; the pan.* mechanism, normal-only emission, is what these gates check.)
+        if let ElNode::Unless { normal, .. } = self.g.el(frst).node {
+            return self.putcode(tm, ctx, srcmap, normal, nxt, seqno, false);
+        }
         let extent = self.g.seq(body).extent;
         // `s->frst->n->ntyp == NON_ATOMIC` (dstep.c:216/285): a nested `{…}` block (or a
         // converted nested atomic/d_step) as the FIRST statement.

@@ -730,6 +730,78 @@ deferred follow-ups.
 
 ---
 
+## M7.5 — Close the remaining deferred / clean-bail gaps (2026-07-16)
+
+**Added after a full validation sweep** (every documented gap/deferral run through
+the LIVE oracle + current port and classified by TRUE state, not the doc label).
+The sweep confirmed the doc labels EXCEPT one mislabel, and the user chose to close
+**everything closable** before M8. Ordered safe→risky; each sub-item: port C's
+mechanism faithfully (NO HACKS) → `stagek_oracle` probe → corpus 78/78 guard (+ sim
+/ Stage-J where the FlowGraph is shared) → adversarial review → un-steer the §6.B
+fuzzer for the newly-closed shape → separate signed-off ratchet commit.
+
+Validation snapshot (all vs `Src/spin -a` + `example dump`, 2026-07-16):
+- **VALID-input clean-bails (genuinely open):** `atomic`/`d_step`×`unless` (4 shapes),
+  nested struct-array field (`typedef T { In inr[2] }`), remote label in a `for` bound.
+- **MISLABEL:** `byte a[N] = {list}` at non-`init_ok` was documented "oracle-REJECTED"
+  but the oracle only **non-fatal-warns** and still emits an inline `a[0] = ','` — the
+  port DROPS it → real wrong-bytes, not a reject.
+- **Invalid-input lenience (port accepts what the oracle hard-fatals):** unknown-label
+  `goto`, empty block `{ }`, `hidden chan`, `run Q(struct-with-array-field)`.
+- **Diagnostic-only (pan.* already byte-exact):** `else`+i/o "dubious use" (D4),
+  parse-time warnings (empty inline def, c_state array-init, c_expr side-effects).
+- **Re-verified CLOSED, no regression:** struct-array chan field (M5.2), `run`
+  struct-scalar (§3.7), struct recv args, + the 9 synthetic-corpus + all stagek probes.
+
+### M7.5a — array `= {list}` at non-`init_ok` (mislabel → close)
+C (spin.y:447 `,`-list codegen) emits an inline element assigning element 0 to the
+`,`-node (`a[0] = ','`) + a non_fatal warning; the port drops the whole decl. Port
+the `,`-node first-element inline element; correct §3.15 / HARNESS-FINDINGS. Probe +
+corpus 78/78 + sim.
+
+### M7.5b — nested struct-array field (`typedef T { In inr[2] }`)
+`has_struct_array` bails when a typedef field is itself a struct array because the
+`(path, type)` walkers recurse a nested struct field without looping its own `nel`.
+Port the per-element loop (C `ini_struct`'s `for i` + `cpnn` + `walk2_struct`,
+structs.c:313/342/442). Remove the bail. Probe + corpus + sim.
+
+### M7.5c — faithful fatals for the invalid-input corners
+Make the port REJECT what the oracle rejects (currently it emits plausible pan.c):
+unknown/undefined label `goto` (flow.c:726-760 `unknown label`), empty block `{ }`
+(syntax error), `hidden chan` (fatal), `run Q(struct-with-array-field)`
+(pangen1.c:1183 `hidden array in parameter`). Match the oracle's fatal without
+breaking any valid model (corpus 78/78 + fuzzer must stay green).
+
+### M7.5d — missing diagnostics
+Port the gen.txt/stderr diagnostics the port drops while pan.* already match: D4
+`else` combined with i/o "dubious use of 'else' combined with i/o" (flow.c:433 —
+needs the parser `saw` i/o-suffix lookahead), and the parse-time warnings ("empty
+inline definition" spinlex.c:1267, c_state array-init non_fatal spinlex.c:480,
+c_expr `no_side_effects`). Diagnostic-only; keep pan.* byte-exact.
+
+### M7.5e — remote label in a `for` bound (§3.9)
+`for (i : 1 .. (Q[0]@L))` bails because `remote::decompose` skips `ForRange::Range`
+and `build_for_range` builds `init` before scanning `hi` (fix_dest timing). Port both.
+**Shared decompose / spin-flow build → REQUIRES the multi-seed sim sweep** + corpus.
+
+### M7.5f — `atomic`/`d_step` × `unless` normal body (§3.4-tail) — HIGH RISK, LAST
+The flagged shared-builder restructure. C's `do_unless` (flow.c:244-266) numbers an
+atomic/d_step unless-normal with a body/wrapper `Seqno` SPLIT (body at parse, wrapper
+in `do_unless` after the escape) and the label-lift form BYPASSES `make_atomic`
+(unless-normal elements become non-atomic). Port the split in `build_wrapper` +
+`do_unless`; remove `has_wrapper_normal_unless` + `dstep_unless_interaction`. **Shared
+FlowGraph (sim) → full corpus 78/78 + multi-seed sim 546/546 + Stage-J guards.** Then
+REMOVE the §6.B fuzzer `no_dstep` steering so it exercises the closed shape.
+
+### Exit (M7.5)
+Each sub-item byte-exact with a probe (+ corpus/sim/Stage-J where shared) OR, for the
+invalid-input corners, a faithful fatal matching the oracle. §6.B fuzzer un-steered
+for every newly-closed shape and 0 MISMATCH. `REMAINING-WORK-PLAN.md` §3.4/3.9/3.13/
+3.15/3.16 + HARNESS-FINDINGS updated (mislabel corrected). Adversarial review; all
+gates green.
+
+---
+
 ## M8 — Completion sweep + archive
 
 ### M8.1 Definition-of-Done audit (§1)

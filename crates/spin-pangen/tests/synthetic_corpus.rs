@@ -35,13 +35,17 @@ fn root() -> String {
 fn synthetic_corpus_matches_golden() {
     let root = root();
     let syn = format!("{root}/tests/synthetic");
-    let manifest = match fs::read_to_string(format!("{syn}/MANIFEST.txt")) {
-        Ok(m) => m,
-        Err(_) => {
-            eprintln!("skipping: no tests/synthetic/MANIFEST.txt");
-            return;
-        }
-    };
+    // Skip ONLY if the checked-in golden TREE is absent (parity with corpus_gen,
+    // which skips without tests/golden — a source-only checkout may omit the large
+    // golden data). A PRESENT tree with a missing/empty manifest is NOT skipped: it
+    // falls through to the `total > 0` assertion, so this default regression gate
+    // can never silently pass with zero coverage (codex M7 review finding 1: the
+    // manifest is checked-in test data, not an optional external dependency).
+    if !Path::new(&format!("{syn}/golden")).exists() {
+        eprintln!("skipping: no tests/synthetic/golden");
+        return;
+    }
+    let manifest = fs::read_to_string(format!("{syn}/MANIFEST.txt")).unwrap_or_default();
 
     let mut total = 0usize;
     let mut ok = 0usize;
@@ -92,7 +96,7 @@ fn synthetic_corpus_matches_golden() {
     eprintln!("synthetic corpus: {ok}/{total} match");
     assert!(
         total > 0,
-        "empty synthetic corpus (MANIFEST.txt has no probes)"
+        "empty synthetic corpus: missing/empty tests/synthetic/MANIFEST.txt while the golden tree is present"
     );
     assert_eq!(ok, total, "synthetic corpus regressed on: {fails:?}");
 }

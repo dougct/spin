@@ -29,10 +29,14 @@ while read -r name; do
   out="$SYN/golden/$name"
   mkdir -p "$out"
   ( cd "$out"
+    # Drop ANY prior capture first so a failed/timed-out re-run leaves the
+    # artifacts ABSENT (caught by the -s check below) instead of silently
+    # validating stale goldens (codex M7 review finding 3).
+    rm -f pan.* _spin_nvr.tmp
     timeout "$TIMEOUT" "$ORACLE" -a "$abs" </dev/null >/dev/null 2>&1 || true
     rm -f pan.pre _spin_nvr.tmp
     for a in "${ARTS[@]}"; do
-      [ -s "$a" ] || { echo "MISSING $a for $name (invalid model?)" >&2; exit 1; }
+      [ -s "$a" ] || { echo "MISSING $a for $name (oracle failed / timed out?)" >&2; exit 1; }
     done
   )
   echo "captured $name"

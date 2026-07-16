@@ -8,11 +8,17 @@
 //! (breadth-first), `-DBITSTATE` (bitstate/supertrace hashing) — and asserts the
 //! Rust-generated `pan.c` stays verdict-equivalent to the oracle golden under
 //! each mode. `-DSAFETY`/`-DBFS`/`-DBITSTATE` compile DIFFERENT `#ifdef`-guarded
-//! regions of `pan.c` than the default build, so this proves those regions of the
-//! port's generator are well-formed and behave identically — coverage the default
-//! gate cannot give. It mirrors `tools/oracle/diff_gen_compile.sh`'s already
-//! scaffolded `safety|bfs|bitstate` modes, and the same plumbing is what the
-//! differential fuzzer reuses on NOVEL (non-byte-exact) models.
+//! regions of `pan.c` than the default `-DMEMLIM`-only build.
+//!
+//! HONEST SCOPE (same caveat `compile_verifier.rs` states about the default
+//! gate): on a byte-exact corpus the two sides are IDENTICAL `pan.c`, so this is
+//! largely compiling+running the same file twice under each `-D` mode — mostly
+//! tautological. Its value is (1) a compile-mode SMOKE that the mode-guarded
+//! regions actually build+run at all (the default gate never compiles them),
+//! (2) a regression tripwire, and (3) the exact plumbing the differential fuzzer
+//! reuses on NOVEL (non-byte-exact) models, where it stops being tautological. It
+//! mirrors `tools/oracle/diff_gen_compile.sh`'s already scaffolded
+//! `safety|bfs|bitstate` modes.
 //!
 //! This is EXPLICITLY not a completion gate (plans §1: the -D* variants "do not
 //! gate completion"). It lives in its OWN test file so the `--test

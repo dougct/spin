@@ -279,6 +279,26 @@ fn array_list_non_init_ok_matches_oracle() {
                 "three",
                 "active proctype P() { skip; byte a[3] = {5, 6, 7}; skip }\n",
             ),
+            // SINGLE-element list `{5}`: C's `c_list` is a bare CONST, not a `,`-node
+            // (spin.y:430) — the inline comment renders the VALUE `5` (not `','`), the
+            // startup init BROADCASTS 5 to every slot, and codegen takes the non-`,`
+            // ASGN path (no non_fatal). (Opus review F1/F2.)
+            (
+                "single",
+                "active proctype P() { skip; byte a[2] = {5}; a[0] = a[1] }\n",
+            ),
+            // SHORT list (fewer values than nel): the trailing slots REUSE the last
+            // value in the startup init (C keeps `y = z`, pangen1.c:942). (Opus review F3.)
+            (
+                "short",
+                "active proctype P() { skip; byte a[4] = {5, 6}; a[0] = a[1] }\n",
+            ),
+            // SINGLE value into a MULTI-slot array `a[3] = {5}`: broadcast (all = 5) at
+            // startup, value-comment inline element. (Opus review F1/F2 combined.)
+            (
+                "single_multislot",
+                "active proctype P() { skip; int a[3] = {5}; a[1] = a[0] }\n",
+            ),
         ],
     );
 }

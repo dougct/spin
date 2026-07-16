@@ -572,6 +572,9 @@ pub(crate) fn hidden_globals(
             // never claim (a nested-temporal sub-formula: `A | (g == v V B)`). Walking
             // the lowered never body alone (above) can miss it, so account the formula's
             // reads directly, mirroring facts.rs::count_ltl_refs (fuzz finding, M7.5a).
+            // A formula that fails to re-parse is skipped (no reads accounted) — the
+            // SAME lenience as claims.rs `lower_ltl`, which then injects no `Unit::Never`
+            // for it either, so there is no claim reading the globals to account for.
             Unit::Ltl(p) => {
                 if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
                     reads_ltl(syms, None, &tree, &mut reads);

@@ -746,7 +746,17 @@ impl Builder {
                             index: None,
                             field: None,
                         },
-                        Expr::CommaList(vals.clone()),
+                        // C's `c_list` is a bare `CONST` for a SINGLE element
+                        // (spin.y:430) and a `,`-chain only for 2+ (spin.y:431). Match
+                        // that shape: a 1-element `{c}` is a scalar CONST — the comment
+                        // renders the value `c` (not `','`) and codegen takes the
+                        // non-`,` ASGN path (no `non_fatal`); 2+ is a `,`-node
+                        // (`CommaList`: comment `','`, first element in code).
+                        if vals.len() == 1 {
+                            Expr::Const(vals[0])
+                        } else {
+                            Expr::CommaList(vals.clone())
+                        },
                     ),
                     (Some(_), _) => continue,
                 }

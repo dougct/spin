@@ -1396,14 +1396,23 @@ fn do_var_iniv(
         write!(b, "\t\t{pref}{} = ", s.name).unwrap();
         do_scalar_init(b, ctx, init);
         b.extend_from_slice(b";\n");
-    } else if let Some(Init::Array(vals)) = init {
-        // `= { c0, c1, ... }` comma-list: one element per constant (C's `,` walk).
+    } else if let Some(Init::Array(vals)) =
+        init.filter(|i| matches!(i, Init::Array(v) if v.len() >= 2))
+    {
+        // `= { c0, c1, ... }` MULTI-element list — C takes the element-wise path only
+        // when `sp->ini->ntyp == ','` (pangen1.c:936). Once the `,`-chain is exhausted
+        // the trailing slots REUSE the LAST value (C keeps `y = z` when `z` is no longer
+        // a `,`-node, pangen1.c:942-947), NOT 0.
+        let last = *vals.last().expect("len >= 2");
         for i in 0..s.nel {
-            let v = vals.get(i as usize).copied().unwrap_or(0);
+            let v = vals.get(i as usize).copied().unwrap_or(last);
             writeln!(b, "\t\t{pref}{}[{i}] = {v};", s.name).unwrap();
         }
     } else {
-        // Scalar-broadcast: `for (l_in ...) name[l_in] = <init>;`.
+        // Scalar-broadcast: `for (l_in ...) name[l_in] = <init>;`. C's non-`,` `else`
+        // branch (pangen1.c:952) — a scalar `= expr`, an unspecified init (→ 0), OR a
+        // SINGLE-element array list `{c}` (a bare CONST, not a `,`-node): every element
+        // gets the same value.
         b.extend_from_slice(b"\t{\tint l_in; /* 2 */\n");
         writeln!(b, "\t\tfor (l_in = 0; l_in < {}; l_in++)", s.nel).unwrap();
         b.extend_from_slice(b"\t\t{\n");
@@ -1418,6 +1427,13 @@ fn do_var_iniv(
 fn do_scalar_init(b: &mut Vec<u8>, ctx: &mut PutCtx, init: Option<&Init>) {
     match init {
         Some(Init::Scalar(e)) => ctx.expr(b, e),
+        // A SINGLE-element array list `{c}` is a bare `CONST` in C (not a `,`-node), so
+        // it broadcasts its lone value like a scalar (pangen1.c:952). (A 2+ list is
+        // handled element-wise upstream and never reaches here.)
+        Some(Init::Array(vals)) => ctx.expr(
+            b,
+            &spin_ast::Expr::Const(vals.first().copied().unwrap_or(0)),
+        ),
         _ => b.extend_from_slice(b"0"),
     }
 }

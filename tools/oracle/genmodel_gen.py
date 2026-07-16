@@ -503,8 +503,12 @@ class Gen:
         pad = "\t" * indent
         t = self.r.choice(["byte", "short", "int"])
         name = self.uid("l")
-        nel = self.r.randint(2, 4)
-        vals = ", ".join(str(self.r.randint(0, 20)) for _ in range(nel))
+        nel = self.r.randint(1, 4)
+        # Vary the list length vs `nel` to exercise all three C shapes (review F1-F4):
+        # a SINGLE value `{c}` is a bare CONST (broadcast), a SHORT list reuses the last
+        # value for trailing slots, and a full-length list is one-per-slot.
+        nvals = self.r.randint(1, nel)
+        vals = ", ".join(str(self.r.randint(0, 20)) for _ in range(nvals))
         self.emit(f"{pad}{t} {name}[{nel}] = {{{vals}}};")
         # Let later statements read the first elements. Kept OUT of scope["arrays"] so
         # the opt-in `for (x in ARRAY)` knob (finding #001) can't pick it up.

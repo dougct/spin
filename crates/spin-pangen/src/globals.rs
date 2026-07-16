@@ -550,6 +550,9 @@ pub(crate) fn hidden_globals(
     // the parser captured these names before inline expansion erased the calls
     // (finding 017).
     let mut reads: HashSet<String> = inline_reads.clone();
+    // Proctype names seed the `ltl {}` re-parse so a remote ref `P[i]:v` in a formula
+    // classifies (§3.3), matching claims.rs / gentxt.
+    let proctypes = crate::gentxt::proctype_names(prog);
     for u in &prog.0 {
         match u {
             Unit::Proc(p) => {
@@ -562,6 +565,17 @@ pub(crate) fn hidden_globals(
             Unit::Init(i) => reads_seq(syms, Some(":init:"), &i.body, &mut reads),
             Unit::Never(n) => {
                 reads_seq(syms, Some(&n.name), &n.body, &mut reads);
+            }
+            // C marks every variable in an `ltl {}` FORMULA as accessed while processing
+            // `ltl_list` (main.c) — so a global read ONLY inside a formula is NOT
+            // auto-hidden, EVEN when the Büchi translation strips it from the generated
+            // never claim (a nested-temporal sub-formula: `A | (g == v V B)`). Walking
+            // the lowered never body alone (above) can miss it, so account the formula's
+            // reads directly, mirroring facts.rs::count_ltl_refs (fuzz finding, M7.5a).
+            Unit::Ltl(p) => {
+                if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
+                    reads_ltl(syms, None, &tree, &mut reads);
+                }
             }
             // A `trace`/`notrace` monitor is a real `mk_rdy` process whose body C
             // walks for global reads too, so a global read only by the monitor is
@@ -616,6 +630,28 @@ fn reads_varref_indices(
     }
 }
 
+/// Mark every variable read anywhere in a parsed `ltl {}` formula tree, resolving
+/// each leaf in `ctx` (the global scope for a top-level formula). A leaf Expr may
+/// itself carry an `Expr::Ltl` LEAK — a temporal operator that landed in expression
+/// position because a logical `|`/`&` parsed as a bitwise expr op (e.g.
+/// `A | (g==v V B)`) — so `reads_expr` recurses back here for it. Mirrors
+/// `facts.rs::count_ltl_refs`, which likewise sees refs inside the leak.
+fn reads_ltl(
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+    t: &spin_ast::Ltl,
+    reads: &mut HashSet<String>,
+) {
+    match t {
+        spin_ast::Ltl::Leaf(e) => reads_expr(syms, ctx, e, reads),
+        spin_ast::Ltl::Un(_, a) => reads_ltl(syms, ctx, a, reads),
+        spin_ast::Ltl::Bin(_, a, b) => {
+            reads_ltl(syms, ctx, a, reads);
+            reads_ltl(syms, ctx, b, reads);
+        }
+    }
+}
+
 fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashSet<String>) {
     match e {
         Expr::Var(v) => reads_varref(syms, ctx, v, reads),
@@ -662,15 +698,19 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
         }
         // A label-number is a compile-time constant (its seqno): reads nothing.
         Expr::RemoteLabelNum { .. } => {}
-        // `Expr::Ltl` only occurs in a parsed `ltl {}` echo tree, which this
-        // read-set analysis (over proctype bodies) never processes. `Expr::CExpr`'s
-        // raw C is opaque to the deadvar read analysis (and `has_code` disables
-        // deadvar anyway, so this arm is never actually reached for a c_expr model).
+        // An `Expr::Ltl` LEAK: a temporal operator that landed in expression position
+        // inside an `ltl {}` formula (a logical `|`/`&` parsed as a bitwise expr op).
+        // Its operand subtree is kept, so recurse to mark reads inside it — a global
+        // read ONLY there must still block auto-hide (mirrors facts.rs remote-ref
+        // counting). Only reached via the `Unit::Ltl` formula walk; a proctype body
+        // never carries an `Expr::Ltl`.
+        Expr::Ltl(l) => reads_ltl(syms, ctx, l, reads),
+        // `Expr::CExpr`'s raw C is opaque to the deadvar read analysis (and `has_code`
+        // disables deadvar anyway, so this arm is never actually reached for c_expr).
         Expr::Const(_)
         | Expr::Mtype(_)
         | Expr::Timeout
         | Expr::Nonprogress
-        | Expr::Ltl(_)
         | Expr::CommaList(_)
         | Expr::CExpr { .. } => {}
     }

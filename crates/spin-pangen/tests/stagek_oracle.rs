@@ -283,6 +283,41 @@ fn array_list_non_init_ok_matches_oracle() {
     );
 }
 
+/// A global read ONLY inside an `ltl {}` formula must NOT be auto-hidden — C marks
+/// formula variables accessed during `ltl_list` (main.c). The read can be lost two
+/// ways the port now covers: (a) the Büchi translation strips it from the generated
+/// never claim, so `hidden_globals` walks the `Unit::Ltl` formula directly; (b) a
+/// logical `|`/`&` parsed as a bitwise expr op leaves a nested temporal operator as
+/// an `Expr::Ltl` LEAK, so `reads_expr` recurses into the leak. Surfaced by the
+/// §6.B array-list campaign (a pre-existing latent bug, fixed with M7.5a un-steer).
+#[test]
+fn ltl_formula_read_blocks_autohide_matches_oracle() {
+    assert_all(
+        "ltl_formula_read_autohide",
+        &[
+            // g2 read only under `|`-nested `V` (the leaked case): the Büchi drops g2
+            // from the claim, so only the formula walk + Expr::Ltl recursion keep it.
+            (
+                "nested_release",
+                "mtype = { E0, E1 }\n\
+                 mtype g2 = E1;\n\
+                 byte g0[2];\n\
+                 active proctype P() { g2 = E0; g0[0] = 1 }\n\
+                 ltl q1 { ! ((((g0[0] <= 9) <-> (0)) | ((g2 == E0) V (g0[1] != 2)))) }\n",
+            ),
+            // g2 read only in a SIMPLE top-level formula (retained by the never body):
+            // the control case that always worked.
+            (
+                "simple",
+                "mtype = { E0, E1 }\n\
+                 mtype g2 = E1;\n\
+                 active proctype P() { g2 = E0 }\n\
+                 ltl q1 { (g2 == E0) }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.4-tail shape 1 (M7.5f-F2): a DIRECT unlabeled `atomic {…} unless …`. C's
 /// `do_unless` else-branch (flow.c:267-269) numbers the atomic BODY at parse (before
 /// the escape) but its WRAPPER element inside `do_unless`, AFTER the escape — a

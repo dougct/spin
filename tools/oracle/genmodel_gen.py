@@ -492,6 +492,25 @@ class Gen:
             self.lines.append(f"{pad}c_code {{ int _cz = 0; (void) _cz; }};")
 
     # -- proctypes ----------------------------------------------------------
+    def local_array_list_decl(self, scope, indent):
+        """A local array declared with a `= {list}` initialiser AFTER the first body
+        statement — i.e. at `!initialization_ok` (§3.15 / M7.5a, closed). C
+        `non_fatal`-warns ("cannot use an array list initializer here") but STILL emits
+        an inline `a[0] = ,list` element (spin.y:447) + keeps the startup list-init, so
+        the oracle writes a complete pan.* (exit 1). gen_fuzz compares it: its reject
+        check is an EMPTY pan.c, not the exit code, and it strips `Error:`/`warning:`
+        from gen.txt. A closed feature, so default-on (part of the zero-diff gate)."""
+        pad = "\t" * indent
+        t = self.r.choice(["byte", "short", "int"])
+        name = self.uid("l")
+        nel = self.r.randint(2, 4)
+        vals = ", ".join(str(self.r.randint(0, 20)) for _ in range(nel))
+        self.emit(f"{pad}{t} {name}[{nel}] = {{{vals}}};")
+        # Let later statements read the first elements. Kept OUT of scope["arrays"] so
+        # the opt-in `for (x in ARRAY)` knob (finding #001) can't pick it up.
+        for i in range(min(nel, 2)):
+            scope["int"].append(f"{name}[{i}]")
+
     def gen_proctype(self):
         name = self.uid("P")
         ninst = self.r.randint(1, 2)
@@ -584,11 +603,15 @@ class Gen:
             rlabel = self.uid("RL")
             self.emit(f"\t{rlabel}: skip;")
 
-        for _ in range(self.r.randint(2, 5)):
+        for si in range(self.r.randint(2, 5)):
             if INCLUDE_EMBEDDED_C and self.r.random() < 0.2:
                 self.stmt_embedded_c(scope, 1)
             else:
                 self.stmt(scope, set(), 1)
+            # After the first body statement `init_ok` is false; sometimes declare a
+            # local array with a `= {list}` initialiser here (M7.5a, closed feature).
+            if si == 0 and self.r.random() < 0.3:
+                self.local_array_list_decl(scope, 1)
         self.emit("}")
         self.remote_targets.append(
             {"name": name, "ninst": max(ninst, active or 1), "label": rlabel, "var": rvar}

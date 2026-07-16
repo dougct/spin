@@ -83,46 +83,66 @@ fn run_both(name: &str, src: &str) -> Result<(Artifacts, Artifacts), String> {
     Ok((oracle_arts, rust_arts))
 }
 
-/// Diff `pan.{c,h,t,m,b,p}` oracle-vs-spin-rs. `Ok(vec![])` = byte-exact.
-fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
-    let (oracle, rust) = run_both(name, src)?;
-    // Guard against a silently-empty oracle side (an invalid transformed model
-    // would write no pan.*): every artifact must be non-empty on both sides.
-    if oracle.iter().all(|a| a.is_empty()) {
-        return Err(format!(
-            "oracle emitted no artifacts for {name} (invalid model?)"
-        ));
-    }
-    let diffs = ARTIFACTS
+/// Which of `pan.{c,h,t,m,b,p}` differ between the two sides.
+fn artifact_diffs(oracle: &Artifacts, rust: &Artifacts) -> Vec<String> {
+    ARTIFACTS
         .iter()
         .zip(oracle.iter().zip(rust.iter()))
         .filter(|(_, (o, r))| o != r)
         .map(|(n, _)| n.to_string())
-        .collect();
-    Ok(diffs)
+        .collect()
 }
 
-/// Assert every case is byte-exact against the oracle (or skip if no oracle).
-fn assert_all(feature: &str, cases: &[(&str, &str)]) {
-    let mut skipped = false;
-    for (name, src) in cases {
-        match diff_oracle(name, src) {
-            Ok(diffs) => assert!(
-                diffs.is_empty(),
-                "{feature}/{name}: spin-rs differs from oracle on {diffs:?}"
-            ),
-            Err(e) if e == "no oracle" => skipped = true,
-            Err(e) => panic!("{feature}/{name}: {e}"),
+/// Run `base` and each `(name, mutated)` case through the oracle and the port.
+/// Assert every one is byte-exact vs the oracle AND that each mutation actually
+/// CHANGES the port's six artifacts vs the base — so a transform that silently
+/// no-ops (a broken mutator) fails loudly instead of passing vacuously. Skips
+/// cleanly if the oracle is absent.
+fn assert_metamorphic(feature: &str, base: &str, mutated: &[(&str, &str)]) {
+    let (o0, base_rust) = match run_both("base", base) {
+        Ok(pair) => pair,
+        Err(e) if e == "no oracle" => {
+            eprintln!("metamorphic {feature}: SKIPPED (no Src/spin oracle)");
+            return;
         }
-    }
-    if skipped {
-        eprintln!("metamorphic {feature}: SKIPPED (no Src/spin oracle)");
-    } else {
-        eprintln!(
-            "metamorphic {feature}: {} cases byte-exact vs oracle",
-            cases.len()
+        Err(e) => panic!("{feature}/base: {e}"),
+    };
+    // A silently-empty oracle side means an invalid model wrote no pan.*.
+    assert!(
+        !o0.iter().all(|a| a.is_empty()),
+        "{feature}/base: oracle emitted no artifacts (invalid model?)"
+    );
+    let d = artifact_diffs(&o0, &base_rust);
+    assert!(
+        d.is_empty(),
+        "{feature}/base: spin-rs differs from oracle on {d:?}"
+    );
+
+    for (name, src) in mutated {
+        let (o, r) = match run_both(name, src) {
+            Ok(pair) => pair,
+            Err(e) if e == "no oracle" => return,
+            Err(e) => panic!("{feature}/{name}: {e}"),
+        };
+        assert!(
+            !o.iter().all(|a| a.is_empty()),
+            "{feature}/{name}: oracle emitted no artifacts (invalid model?)"
+        );
+        let d = artifact_diffs(&o, &r);
+        assert!(
+            d.is_empty(),
+            "{feature}/{name}: spin-rs differs from oracle on {d:?}"
+        );
+        assert!(
+            r != base_rust,
+            "{feature}/{name}: the transform did not change the generated output \
+             — the metamorphic case is vacuous"
         );
     }
+    eprintln!(
+        "metamorphic {feature}: base + {} mutation(s) byte-exact vs oracle (non-vacuous)",
+        mutated.len()
+    );
 }
 
 /// Replace every whole-word occurrence of `from` with `to` (identifier-boundary
@@ -180,7 +200,7 @@ active proctype ProcOne() {\n\
             ("ProcOne", "Worker"),
         ],
     );
-    assert_all("rename", &[("base", base), ("renamed", &renamed)]);
+    assert_metamorphic("rename", base, &[("renamed", &renamed)]);
 }
 
 /// (2) Reorder independent globals. Spin numbers state-vector slots in
@@ -195,9 +215,10 @@ active proctype P() {\n  printf(\"%d %d %d\\n\", gx, gy, gz)\n}\n";
 active proctype P() {\n  printf(\"%d %d %d\\n\", gx, gy, gz)\n}\n";
     let order_yzx = "short gy = 2;\nint gz = 3;\nbyte gx = 1;\n\
 active proctype P() {\n  printf(\"%d %d %d\\n\", gx, gy, gz)\n}\n";
-    assert_all(
+    assert_metamorphic(
         "reorder-globals",
-        &[("xyz", order_xyz), ("zxy", order_zxy), ("yzx", order_yzx)],
+        order_xyz,
+        &[("zxy", order_zxy), ("yzx", order_yzx)],
     );
 }
 
@@ -216,10 +237,7 @@ ltl fair { [] (gp -> <> gq) }\n";
 active proctype P() {\n  gp = 1;   /* set p */\n  gq = 1\n}\n\n\
 #define IMPL (gp -> <> gq)\n\n\
 ltl fair {\n   []   IMPL    /* liveness */\n}\n";
-    assert_all(
-        "ltl-whitespace-macro",
-        &[("base", base), ("mutated", mutated)],
-    );
+    assert_metamorphic("ltl-whitespace-macro", base, &[("mutated", mutated)]);
 }
 
 /// (4) Duplicate a named claim under a renamed name. One claim uses the
@@ -233,5 +251,5 @@ active proctype P() {\n  do\n  :: gp = 1\n  :: gp = 0\n  od\n}\n\
 ltl live { [] <> gp }\n";
     // The same claim body duplicated under a fresh name -> two never claims.
     let two = format!("{one}ltl live_again {{ [] <> gp }}\n");
-    assert_all("duplicate-claim", &[("one", one), ("two", &two)]);
+    assert_metamorphic("duplicate-claim", one, &[("two", &two)]);
 }

@@ -665,6 +665,48 @@ on all valid input, and reconfirm the multi-seed sweep.
 
 ## M7 — Harness hardening finish (optional / follow-up)
 
+> **STATUS: COMPLETE (2026-07-16).** All three parts delivered as small,
+> independent, DCO-signed commits (f843f15, 9b4f039, 3a6e674, 9e0b228):
+> - **M7.1 §6.C metamorphic tests** (`crates/spin-pangen/tests/metamorphic_oracle.rs`):
+>   four transformation families — rename every ident (source order preserved),
+>   reorder independent globals, inject whitespace+comments+`#define` around an
+>   inline `ltl{}`, duplicate a named claim under a new name — each applied to a
+>   base model and diffed byte-exact vs `Src/spin -a` on the transformed input.
+>   Genuinely metamorphic: each mutation must also CHANGE the generated output vs
+>   the base (`assert_metamorphic` non-vacuity guard), so a silent no-op transform
+>   fails loudly. Oracle-gated (skips without the oracle), runs in `cargo test`.
+> - **M7.2 §6.D synthetic corpus** (`crates/spin-pangen/tests/synthetic_corpus.rs`,
+>   `tests/synthetic/`, `tools/oracle/capture_synthetic.sh`): the 9 strongest
+>   M1/M2/M5 no-corpus probes (d_step-in-atomic-if merge, d_step `{block} stmt`,
+>   array broadcast, struct-bare inline, struct-array chan field, labeled-block
+>   `unless`, struct-field default, inline-actual read) promoted to a CHECKED-IN
+>   golden gate so they get **oracle-free** regression protection in the default
+>   `cargo test --workspace` (unlike `stagek_oracle`, which skips without the
+>   oracle). Kept **isolated** from `tests/corpus/MANIFEST.txt` on purpose — that
+>   manifest is consumed by gates with `== total` invariants (compile_verifier
+>   verdict-equiv, corpus_pp exact, multi_seed_sim all-seeds), which would force
+>   every hand-written probe to satisfy all of them at once; the isolated gate
+>   diffs only the six pan.* artifacts (the set stagek uses) with an exact
+>   `ok == total`. Goldens are path-pinned to this checkout exactly like
+>   `tests/golden/`. Same shapes are re-verified live by `stagek_oracle.rs`.
+>   Surfaced in `run-tests.sh` headline gates (`synthetic corpus: 9/9 match`).
+> - **M7.3 Stage-J compile variants** (`crates/spin-pangen/tests/compile_verifier_variants.rs`):
+>   a NON-GATING opt-in (`#[ignore]`, its OWN file so `VERIFY_PAN`'s `--test
+>   compile_verifier` invocation doesn't pull it in) harness that compiles+runs a
+>   6-model sample under `-DSAFETY`/`-DBFS`/`-DBITSTATE` (mirroring the already-
+>   scaffolded modes in `diff_gen_compile.sh`) and asserts verdict-equivalence
+>   per mode (6/6 × 3). Largely tautological on the byte-exact corpus (identical
+>   pan.c both sides) — its value is compiling the mode-`#ifdef` regions the
+>   default gate never touches, a regression tripwire, and the plumbing the
+>   differential fuzzer reuses on novel models — honestly documented as such.
+>
+> Gates after M7: `./run-tests.sh` ALL CHECKS PASSED (fmt+clippy clean, 49 test
+> binaries, sim 78/78, gen 78/78×7, **synthetic 9/9**, FUZZ 2498, ECHO 2500, GEN
+> FUZZ 40/40 0 MISMATCH); metamorphic 4/4; variant harness 6/6×3. No production
+> code changed, so Stage-J 78/78, third-party 0 MISMATCH, and multi-seed 546/546
+> are structurally unaffected (re-confirmed). Adversarial review: opus self-review
+> (added the non-vacuity guard) + codex pass.
+
 Not required for DoC, but completes the safety net and the scoped-out Stage-J
 variants. Small, independent commits.
 
@@ -743,6 +785,6 @@ deferred follow-ups.
 - [x] **M3** drepper_mutex2 src_ln (005#2 res.) → futexes 0 MISMATCH
 - [x] **M4** §6.B fuzzer promoted to hard gate + campaign clean (finding 018 fixed; d_step×unless steered; knobs-ON 299/299)
 - [x] **M5** no-corpus §3 corners closed/scoped (3.15/3.13/3.16/3.10) — M5.1a/1c/2/3c + findings 017/019 ported byte-exact; M5.1b/3.4-tail/3.10 scoped (oracle-reject / fuzzer-steered bail / invalid-input lenience)
-- [ ] **M6** sim completeness (enabled/pc_value, warnings, seed sweep)
-- [ ] **M7** harness finish (metamorphic, corpus adds, Stage-J variants) — optional
+- [x] **M6** sim completeness — enabled/pc_value outside claim (live value + parse-time warn), §3.17 nested chan-decl warning, §3.11 documented, printf byte fidelity (%c raw byte via Vec<u8>, %x/%o 32-bit); multi-seed 546/546 + 780/780, sim_fuzz 1200/1200 widened
+- [x] **M7** harness finish (optional) — M7.1 metamorphic differential tests (rename/reorder/ltl-ws-macro/dup-claim, non-vacuous); M7.2 isolated §6.D synthetic golden corpus (9 M1/M2/M5 probes, oracle-FREE gate); M7.3 non-gating Stage-J -DSAFETY/-DBFS/-DBITSTATE variant harness
 - [ ] **M8** DoC audit + docs/memory + archive + final review

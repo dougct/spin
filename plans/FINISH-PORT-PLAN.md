@@ -784,7 +784,7 @@ c_expr `no_side_effects`). Diagnostic-only; keep pan.* byte-exact.
 and `build_for_range` builds `init` before scanning `hi` (fix_dest timing). Port both.
 **Shared decompose / spin-flow build → REQUIRES the multi-seed sim sweep** + corpus.
 
-### M7.5f — `atomic`/`d_step` × `unless` normal body (§3.4-tail) — HIGH RISK, LAST
+### M7.5f — `atomic`/`d_step` × `unless` normal body (§3.4-tail) — DONE (2026-07-16)
 The flagged shared-builder restructure. C's `do_unless` (flow.c:244-266) numbers an
 atomic/d_step unless-normal with a body/wrapper `Seqno` SPLIT (body at parse, wrapper
 in `do_unless` after the escape) and the label-lift form BYPASSES `make_atomic`
@@ -792,6 +792,30 @@ in `do_unless` after the escape) and the label-lift form BYPASSES `make_atomic`
 `do_unless`; remove `has_wrapper_normal_unless` + `dstep_unless_interaction`. **Shared
 FlowGraph (sim) → full corpus 78/78 + multi-seed sim 546/546 + Stage-J guards.** Then
 REMOVE the §6.B fuzzer `no_dstep` steering so it exercises the closed shape.
+
+**STATUS (DONE):** all four shapes byte-exact, closed in four commits:
+- **F1** (shape 4, `d_step { {…} unless … }`): `putcode` UNLESS-first case (dstep.c:213
+  — ignore escape, recurse normal) + `put_dstep` putskip; `dstep_unless_interaction`
+  narrowed to only the still-unported fan-out (mid-stream/nested/second unless in a
+  d_step, C's `putCode` `e->sub`, dstep.c:397).
+- **F2** (shape 1, direct atomic): `build_wrapper` split into `build_wrapper_body` +
+  `wrapper_el`; `build_unless` direct-wrapper arm numbers body→escape→wrapper.
+- **F3** (shape 3, labeled): `build_labeled_wrapper_unless` (C's `:` branch — inner
+  wrapper discarded, guard/target before a fresh outer wrapper that bypasses
+  `make_atomic`, numbered last, label lifted); `has_wrapper_normal_unless` DELETED.
+- **F4** (shape 2, direct d_step): `put_dstep` calls `put_escp`; `attach_escape`/
+  `escape_el` rewritten to mirror C's per-node-type recursion (D_STEP guard-only,
+  flow.c:487) fixing `merge_in`; `dstep_unless_interaction` down to the fan-out only.
+- **Un-steer + latent fix:** §6.B `no_dstep` removed; the RNG shift surfaced a
+  pre-existing d_step-`{block}`-with-DONE2-successor `;`-vs-bare goto bug, fixed
+  codegen-only via a `nested` flag in `put_code` (a flow-level `loose_ends` D_ATOM-skip
+  was tried and reverted — broke atomic settr on 7 other shapes).
+
+Probes: `atomic_direct_unless` / `labeled_wrapper_unless` / `dstep_direct_unless` /
+`dstep_contains_unless` / `dstep_block_done2_successor`. Gates: §6.B 2265/2265 0
+MISMATCH (8 seeds, all knobs); corpus 78/78×7; corpus_sim 78/78; stagek 64/64.
+**Diagnostic residual → M7.5d:** the "unless in d_step (ignored)" parse-time warning
+(flow.c:1128) is not emitted (generator has no diagnostic channel; pan.* byte-exact).
 
 ### Exit (M7.5)
 Each sub-item byte-exact with a probe (+ corpus/sim/Stage-J where shared) OR, for the

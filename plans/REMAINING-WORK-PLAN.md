@@ -332,7 +332,7 @@ added probes: nest_pid / nest_arr / nest_vidx.
   `Src/main.c:1443-1454` (`rem_var`: sets `has_remote++`, `has_remvar++`, and
   crucially `dataflow = 0` / `merger = 0`), render `Src/pangen3.c:496-506`.
 
-### 3.4 `unless` — CLOSED (2026-07-08, commit 0770078; d_step tail gated)
+### 3.4 `unless` — CLOSED (2026-07-08, commit 0770078; d_step×unless tail CLOSED M7.5f 2026-07-16)
 
 **DONE.** Ported `put_escp` (the escape `escp[]` entries + escape-sequence walk),
 the FSM escape edges (`Edge.step: Option`, null-step edges prepended so the
@@ -341,16 +341,31 @@ dead-var DFS sees an escape read before the step's own write), `has_unless` →
 operand's `last` = join target). 7 synthetic probes byte-exact (block / multi /
 do-loop / atomic / nested / in-do-option / global — `tests/stagek_oracle.rs`
 `unless_matches_oracle`). C only accepts `unless` when the normal body ends in `}`.
-**Remaining tail — SCOPED (M5.4, 2026-07-15, commit e2d837b):** a `d_step`/`atomic`
-used as an `unless` NORMAL body (labeled or direct), or an `unless` nested in a d_step,
-is a documented clean bail (`dstep_unless_interaction` + `has_wrapper_normal_unless`).
-C's `do_unless` numbers such a normal with a body/wrapper `Seqno` split (body at parse,
-wrapper in `do_unless` after the escape) — and the label-lift form bypasses
-`make_atomic` (unless-normal elements become non-atomic; verified oracle atom=0 vs the
-non-labeled atom=2) — a shared-builder restructure beyond a modest extension. The §6.B
-fuzzer is provably steered around it (`stmt_unless` wraps the normal in `{…}` — never a
-direct atomic/d_step — and threads `no_dstep`); knobs-ON campaign 0 MISMATCH. A plain
-`{…}` block (and a labeled block, §3.16) IS handled.
+
+**d_step/atomic × unless tail — CLOSED (M7.5f, 2026-07-16).** All four shapes are now
+byte-exact:
+- **Shape 1** `atomic {…} unless …` (direct, unlabeled) — `build_unless` reproduces C's
+  `do_unless` else-branch body/wrapper Seqno SPLIT: `build_wrapper_body` numbers the
+  body at parse, `wrapper_el` creates the wrapper AFTER the escape (flow.c:267-269).
+- **Shape 2** `d_step {…} unless …` (direct) — same split + `put_dstep` calls `put_escp`
+  on the d_step head (pangen2.c:1251). `escape_el`'s D_STEP special case (flow.c:487)
+  attaches the escape to ONLY the d_step's guard statement (not every inner stmt), so
+  the escape start's `merge_in` is 1.
+- **Shape 3** `L: atomic/d_step {…} unless …` (labeled) — `build_labeled_wrapper_unless`
+  is C's `do_unless` `:` branch: inner wrapper discarded, unless normal = inner seq
+  (made_atomic), guard/target numbered BEFORE a FRESH outer wrapper that BYPASSES
+  `make_atomic` and is numbered LAST, label lifted (flow.c:247-266).
+- **Shape 4** `d_step { {…} unless … }` (unless inside d_step) — `putcode`'s UNLESS-first
+  case (dstep.c:213) ignores the escape + recurses into the normal.
+
+Probes: `stagek_oracle.rs` `atomic_direct_unless` / `labeled_wrapper_unless` /
+`dstep_direct_unless` / `dstep_contains_unless` (all match). §6.B fuzzer un-steered
+(`no_dstep` removed) → 2265/2265, 0 MISMATCH. **Still bailed (`dstep_unless_interaction`,
+narrowed):** a d_step whose `unless` is NOT its sole first element (mid-stream / nested /
+second `unless` → C's `putCode` `e->sub` fan-out, dstep.c:397) — a degenerate corner no
+corpus/gap needs; clean bail, never wrong bytes. **Diagnostic residual (→ M7.5d):** the
+parse-time "unless in d_step (ignored)" warning (flow.c:1128) is not emitted (the
+generator has no diagnostic channel); pan.* are byte-exact.
 
 Original notes: `unless` is parsed and represented in flow; the pangen table walker
 bailed.
@@ -656,10 +671,9 @@ C refs: `Src/spin.y:434-485`, `Src/flow.c:20/44-48/158`, `Src/pangen2.c:103`.
   e88c6b2)** — C's `do_unless` label-lift (flow.c:247-266) ported as
   `lift_labeled_unless` (inner block's sequence → unless normal; whole unless wrapped
   in a fresh block; label lifted onto the wrapper). Probe `block_flow_corners` (8).
-- **SCOPED:** a labeled/direct ATOMIC/D_STEP `unless` normal (`L: atomic {…} unless …`)
-  is a distinct mechanism (C's lift bypasses `make_atomic`; the body/wrapper `Seqno`
-  split) — a clean bail (`has_wrapper_normal_unless`, §3.4-tail). A truly EMPTY block
-  `{ }` is an oracle syntax error (invalid-input lenience).
+- **Labeled/direct ATOMIC/D_STEP `unless` normal** (`L: atomic {…} unless …`,
+  `atomic {…} unless …`): **CLOSED (M7.5f, 2026-07-16)** — see §3.4-tail. A truly EMPTY
+  block `{ }` is an oracle syntax error (invalid-input lenience).
 
 ### 3.17 Sim diagnostics for nested/exotic channel decls — CLOSED (M6.2, 2026-07-15)
 

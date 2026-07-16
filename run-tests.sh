@@ -95,6 +95,10 @@ cargo test -p spin-pangen --test panh_section -- --nocapture 2>&1 \
     | grep -oE "pan.h H1-H4 prefix: [0-9]+/[0-9]+ match" | sed 's/^/    /'
 cargo test -p spin-pangen --test panc_section -- --nocapture 2>&1 \
     | grep -oE "pan.c C1-C6 prefix: [0-9]+/[0-9]+ match" | sed 's/^/    /'
+# §6.D adversarial synthetic corpus (M7.2): the strongest M1/M2/M5 no-corpus
+# probes as a checked-in golden gate (oracle-free; runs in step 3 above).
+cargo test -p spin-pangen --test synthetic_corpus -- --nocapture 2>&1 \
+    | grep -oE "synthetic corpus: [0-9]+/[0-9]+ match" | sed 's/^/    /'
 
 step "4/4 LTL fuzzer (random formulas, oracle differential)"
 if [ "$FUZZ_N" = 0 ]; then

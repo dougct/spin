@@ -1,0 +1,26 @@
+# §6.D adversarial synthetic corpus (plans/FINISH-PORT-PLAN.md M7.2).
+#
+# The strongest no-corpus probes from M1/M2/M5 — closed features the 78-model
+# corpus never exercises — promoted to a CHECKED-IN golden gate so no closed
+# feature can silently regress even on a source-only checkout (unlike
+# stagek_oracle.rs, which needs the live oracle and skips without it).
+#
+# Kept ISOLATED from tests/corpus/MANIFEST.txt on purpose: that manifest is
+# consumed by gates with `== total` invariants (compile_verifier verdict-equiv,
+# corpus_pp exact, multi_seed_sim all-seeds), which would force every probe to
+# satisfy all of them at once. This corpus asserts only the six pan.* artifacts
+# byte-exact (the same set stagek_oracle diffs), which is where these features
+# live. Goldens are captured by tools/oracle/capture_synthetic.sh; the same
+# shapes are independently re-verified against the LIVE oracle by
+# crates/spin-pangen/tests/stagek_oracle.rs.
+#
+# One probe basename per line (models/<name>.pml, golden/<name>/). '#' = comment.
+dstep_atomic_if_merge
+dstep_atomic_if_lock
+dstep_block_then_stmt
+array_broadcast_init
+struct_bare_inline
+struct_array_chan_field
+labeled_block_unless
+struct_field_default
+inline_actual_read

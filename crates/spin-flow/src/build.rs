@@ -1051,22 +1051,50 @@ impl Builder {
         // flow.c:233), which is the `unless` step's line on entry — capture it before
         // building the operands advances `cur_line` past the escape.
         let (guard_line, guard_file) = (self.cur_line, self.cur_file.clone());
-        // Numbering order (`do_unless`, flow.c:229): a BLOCK normal body (`{…}`/atomic/
-        // d_step) is numbered at its source position (before the escape); a BARE normal
-        // body is numbered *inside* do_unless, AFTER the (also-then-numbered) escape. So:
-        // block normal → normal then escape; bare normal → escape then normal.
-        // (A DIRECT atomic/d_step normal — `atomic {…} unless …` — has a subtler
-        // body/wrapper numbering split C does at parse vs `do_unless` time; the port does
-        // not model it and bails, `dstep_unless_interaction`/`has_labeled_wrapper_unless`.)
-        let normal_is_block = matches!(body, Stmt::Block(..) | Stmt::Atomic(..) | Stmt::DStep(..));
-        let (normal, esc) = if normal_is_block {
-            let normal = self.build_operand_seq(body);
-            let esc = self.build_operand_seq(escape);
-            (normal, esc)
-        } else {
-            let esc = self.build_operand_seq(escape);
-            let normal = self.build_operand_seq(body);
-            (normal, esc)
+        // Numbering order (`do_unless`, flow.c:229-270):
+        //  * a `{…}` BLOCK normal body is numbered at its source position, before the
+        //    escape (`normal then escape`);
+        //  * a BARE (non-block) normal body is numbered *inside* do_unless, AFTER the
+        //    (also-then-numbered) escape (`escape then normal`);
+        //  * a DIRECT `atomic`/`d_step` normal (`atomic {…} unless …`) has a body/wrapper
+        //    SPLIT: its BODY is numbered at parse (before the escape) but its WRAPPER
+        //    element is created inside do_unless, AFTER the escape (flow.c:267-269, the
+        //    `else` branch's `open_seq(0); add_seq(No)`). So the order is
+        //    `body, escape, wrapper`.
+        let (normal, esc) = match body {
+            Stmt::Atomic(inner, end_line, end_file) | Stmt::DStep(inner, end_line, end_file) => {
+                let (kind, bits) = match body {
+                    Stmt::DStep(..) => (SeqKind::DStep, ATOM | D_ATOM),
+                    _ => (SeqKind::Atomic, ATOM),
+                };
+                // body (parse-time numbering + make_atomic), then escape, then wrapper el.
+                let body_id = self.build_wrapper_body(inner, *end_line, end_file.clone(), bits);
+                let esc = self.build_operand_seq(escape);
+                // The join `.` target keeps the escape's END line (C numbers `t` in
+                // unless_seq at the end of the reduction). `wrapper_el` moves `cur_line`
+                // to the wrapper's line, so snapshot the escape end first and restore it
+                // after, for the shared `after_line`/`after_file` capture below.
+                let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                let wrapper = self.wrapper_el(kind, body_id, guard_line, guard_file.clone());
+                // normal = the one-element sequence [wrapper]; freeze `extent` so
+                // `attach_escape` walks just the wrapper (recursing into its body).
+                let mut nseq = Sequence::default();
+                self.append(&mut nseq, wrapper);
+                nseq.extent = nseq.last;
+                self.cur_line = esc_line;
+                self.cur_file = esc_file;
+                (self.g.add_seq(nseq), esc)
+            }
+            Stmt::Block(..) => {
+                let normal = self.build_operand_seq(body);
+                let esc = self.build_operand_seq(escape);
+                (normal, esc)
+            }
+            _ => {
+                let esc = self.build_operand_seq(escape);
+                let normal = self.build_operand_seq(body);
+                (normal, esc)
+            }
         };
         let (after_line, after_file) = (self.cur_line, self.cur_file.clone());
 
@@ -1403,6 +1431,27 @@ impl Builder {
     ) -> ElId {
         let wrapper_line = self.cur_line;
         let wrapper_file = self.cur_file.clone();
+        let body_id = self.build_wrapper_body(body, end_line, end_file, bits);
+        let wrapper = self.wrapper_el(kind, body_id, wrapper_line, wrapper_file);
+        self.append(seq, wrapper);
+        wrapper
+    }
+
+    /// Number an `atomic`/`d_step`/`{…}` block's BODY as its own sequence and run
+    /// `make_atomic` (for `bits & ATOM`), returning the body sequence — WITHOUT creating
+    /// the enclosing wrapper element. Split out of [`Builder::build_wrapper`] so an
+    /// `unless` whose normal body is a DIRECT `atomic`/`d_step` can reproduce C's
+    /// `do_unless` numbering SPLIT: the body is numbered at parse (before the escape),
+    /// but the wrapper element is created later, in `do_unless`, AFTER the escape
+    /// (flow.c:267-269). Callers that don't split (`build_wrapper`) create the wrapper
+    /// immediately via [`Builder::wrapper_el`].
+    fn build_wrapper_body(
+        &mut self,
+        body: &AstSeq,
+        end_line: u32,
+        end_file: Option<String>,
+        bits: u32,
+    ) -> SeqId {
         let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
         // C `close_seq` (flow.c:222) freezes `extent = last` for EVERY sequence,
         // wrapper bodies included; the port only did so for proctype bodies, branch
@@ -1440,14 +1489,25 @@ impl Builder {
                 self.g.els[last].status |= L_ATOM;
             }
         }
-        self.cur_line = wrapper_line;
-        self.cur_file = wrapper_file;
-        let wrapper = self.new_el(ElNode::Seq {
+        body_id
+    }
+
+    /// Create the wrapper element (`new_el(ATOMIC/D_STEP/NON_ATOMIC)`) for an
+    /// already-built body, stamped with `line`/`file` (C's `new_el(No)` uses the
+    /// wrapper node's own `->ln`/`->fn`). Returns the element WITHOUT appending it.
+    fn wrapper_el(
+        &mut self,
+        kind: SeqKind,
+        body_id: SeqId,
+        line: u32,
+        file: Option<String>,
+    ) -> ElId {
+        self.cur_line = line;
+        self.cur_file = file;
+        self.new_el(ElNode::Seq {
             kind,
             body: body_id,
-        });
-        self.append(seq, wrapper);
-        wrapper
+        })
     }
 
     /// C `walk_atomic` (flow.c:1094): a faithful single-pass port that, for each

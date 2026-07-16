@@ -1687,16 +1687,24 @@ fn count_unless(g: &FlowGraph, seq: SeqId) -> usize {
     n
 }
 
-/// An `atomic`/`d_step` used as the DIRECT normal body of an `unless` (`atomic {…}
-/// unless …`, `L: atomic {…} unless …`; the d_step forms are also caught by
-/// `dstep_unless_interaction`). C's `do_unless` (flow.c:244-266) numbers such a normal
-/// with a body/wrapper SPLIT — the wrapper's `Seqno` is assigned in `do_unless` (after
-/// the escape) while the body was numbered at parse (before it) — and the label-lift
-/// form builds the wrapper via a manual `nn(tok,…)` that BYPASSES `make_atomic` (so the
-/// unless-normal elements end up non-atomic). The port's `build_wrapper` couples
-/// body+wrapper numbering, so neither is modeled: bail to empty rather than emit wrong
-/// bytes. A plain `{…}` block normal (and a labeled block) IS handled. No corpus model
-/// hits this; the §6.B fuzzer is steered around it (`no_dstep`).
+/// Still-unported `atomic`/`d_step` × `unless` DIRECT-normal shapes. C's `do_unless`
+/// (flow.c:244-266) numbers such a normal with a body/wrapper SPLIT — the wrapper's
+/// `Seqno` is assigned in `do_unless` (after the escape) while the body was numbered at
+/// parse (before it).
+///
+/// Now HANDLED (no longer bailed here): the DIRECT unlabeled `atomic {…} unless …`
+/// (shape 1) — `build_unless` reproduces the split (`build_wrapper_body` at parse,
+/// `wrapper_el` after the escape).
+///
+/// Still bailed:
+///  * the DIRECT `d_step {…} unless …` (shape 2): the flow split is built, but the
+///    emit needs `put_escp` on the d_step head (F4) — also caught by
+///    `dstep_unless_interaction`, kept here too for clarity;
+///  * the LABELED `L: atomic {…} unless …` / `L: d_step {…} unless …` (shape 3): the
+///    label-lift builds the wrapper via a manual `nn(tok,…)` that BYPASSES `make_atomic`
+///    and numbers the wrapper LAST (F3), still unported.
+///
+/// A plain `{…}` block normal (and a labeled block) IS handled (`lift_labeled_unless`).
 fn has_wrapper_normal_unless(program: &Program) -> bool {
     use spin_ast::{Sequence, StepKind, Unit};
     fn is_wrapper(s: &Stmt) -> bool {
@@ -1711,7 +1719,10 @@ fn has_wrapper_normal_unless(program: &Program) -> bool {
     fn scan_stmt(s: &Stmt) -> bool {
         match s {
             Stmt::Unless { body, escape } => {
-                is_wrapper(body)
+                // Direct: only d_step still bails here (shape 2). Direct atomic (shape 1)
+                // is now handled by `build_unless`'s split.
+                matches!(body.as_ref(), Stmt::DStep(..))
+                    // Labeled atomic/d_step (shape 3), both still unported.
                     || matches!(body.as_ref(), Stmt::Label { body: Some(inner), .. }
                         if is_wrapper(inner))
                     || scan_stmt(body)

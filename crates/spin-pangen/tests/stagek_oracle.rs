@@ -211,10 +211,43 @@ fn dstep_contains_unless_matches_oracle() {
     );
 }
 
+/// §3.4-tail shape 1 (M7.5f-F2): a DIRECT unlabeled `atomic {…} unless …`. C's
+/// `do_unless` else-branch (flow.c:267-269) numbers the atomic BODY at parse (before
+/// the escape) but its WRAPPER element inside `do_unless`, AFTER the escape — a
+/// body/wrapper Seqno split the port reproduces in `build_unless`. Byte-exact.
+#[test]
+fn atomic_direct_unless_matches_oracle() {
+    assert_all(
+        "atomic_direct_unless",
+        &[
+            // single-statement atomic normal body
+            (
+                "one",
+                "active proctype P() { byte x; atomic { x = 1 } unless { x == 2 -> x = 3 } }\n",
+            ),
+            // multi-statement atomic body + multi-statement escape (merge chain)
+            (
+                "multi",
+                "active proctype P() { byte x; byte y; atomic { x = 1; y = 2 } unless { x == 5 -> y = 9; x = 10 } }\n",
+            ),
+            // if/do inside the atomic normal body
+            (
+                "if",
+                "active proctype P() { byte x; atomic { if :: x = 1 :: x = 2 fi } unless { x == 7 -> x = 8 } }\n",
+            ),
+            // atomic-unless embedded in a larger sequence (successor wiring)
+            (
+                "seq",
+                "active proctype P() { byte x; x = 0; atomic { x = 1 } unless { x == 2 -> x = 3 }; x = 9 }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.4 deferral tail (still open): the d_step×unless shapes the port does NOT yet
-/// emit — shape 2 (`d_step {…} unless …`, escape attached to the head; needs the
-/// numbering split + `put_escp`), the labeled d_step form, the direct/labeled
-/// `atomic {…} unless …` shapes (M7.5f-F2/F3), and a d_step whose `unless` is NOT
+/// emit — shape 2 (`d_step {…} unless …`, escape attached to the head; needs
+/// `put_escp` on the d_step head — F4), the labeled `atomic`/`d_step {…} unless …`
+/// shapes (label-lift bypasses `make_atomic` — F3), and a d_step whose `unless` is NOT
 /// its sole first element (mid-stream / nested / second `unless` → C's `putCode`
 /// fan-out, dstep.c:397). The walker must BAIL to empty `pan.t` (never emit wrong
 /// bytes) — the oracle accepts these, so this is a documented clean deferral, not a
@@ -224,8 +257,6 @@ fn dstep_unless_interaction_bails() {
     let cases = [
         // shape 2: d_step as an unless normal body (escape on the d_step head)
         "active proctype P() { byte x; d_step { x = 1 } unless { x == 9 -> x = 10 } }\n",
-        // a DIRECT atomic normal body (`has_wrapper_normal_unless`, M5 review finding 4)
-        "active proctype P() { byte x; atomic { x = 1 } unless { x == 2 -> x = 3 } }\n",
         // a LABELED atomic / d_step normal body (label-lift bypasses make_atomic)
         "active proctype P() { byte x; L: atomic { x = 1 } unless { x == 2 -> x = 3 } }\n",
         "active proctype P() { byte x; L: d_step { x = 1 } unless { x == 2 -> x = 3 } }\n",
@@ -248,7 +279,7 @@ fn dstep_unless_interaction_bails() {
             Err(e) => panic!("dsu{i}: {e}"),
         }
     }
-    eprintln!("stagek dstep_unless: bails cleanly (5 probes)");
+    eprintln!("stagek dstep_unless: bails cleanly (4 probes)");
 }
 
 /// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`

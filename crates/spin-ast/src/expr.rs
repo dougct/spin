@@ -185,6 +185,18 @@ pub enum Expr {
         prec: Option<String>,
         line: u32,
     },
+
+    /// An array-list initializer `{ c0, c1, ... }` used as the RHS of an inline
+    /// array-decl assignment reached with `!initialization_ok` (C's `,`-node,
+    /// spin.y:447 `add_seq(nn(zx, ASGN, zx, $4))`). C keeps the whole `,`-list on
+    /// the ASGN's rgt but only ever emits its FIRST element: codegen renders
+    /// `now->rgt->lft` (pangen2.c:3168) + a `non_fatal` "cannot use an array list
+    /// initializer here", while the comment (`comwork`) has no `,` case and falls
+    /// to `default: '%c'` → `','` (pangen3.c). So this variant renders as its
+    /// first element in executable code and as `','` in a comment. Produced only
+    /// by the inline-decl builder for `byte a[N] = {..}` after the first
+    /// statement / in a nested scope — never parsed as a general expression.
+    CommaList(Vec<i64>),
 }
 
 /// Visit every [`VarRef`] referenced anywhere in `e` (base of each `Var`/`Len`/

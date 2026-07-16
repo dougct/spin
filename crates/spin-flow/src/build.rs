@@ -306,6 +306,7 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
         | Expr::Timeout
         | Expr::Nonprogress
         | Expr::Ltl(_)
+        | Expr::CommaList(_)
         | Expr::CExpr { .. } => {}
     }
 }
@@ -724,16 +725,40 @@ impl Builder {
                     }
                     // array `= expr` broadcast: C only WARNS, no inline element — the
                     // startup broadcast is kept (spin.y:474-479; `do_var_iniv`'s `else`
-                    // branch emits it). array `= {list}` at this non-init_ok point is
-                    // oracle-rejected (`cannot use an array list initializer here`,
-                    // pangen2.c:3170) — invalid input; the port emits no inline element
-                    // here but does NOT reject (the startup list-init is still retained,
-                    // a documented over-permissive invalid-input corner — HARNESS-FINDINGS).
+                    // branch emits it).
                     (Some(Init::Scalar(_)), true) => continue,
+                    // array `= {list}` at this non-init_ok point: C emits an inline
+                    // element `a[0] = ,list` (spin.y:447 `add_seq(nn(zx, ASGN, zx, $4))`),
+                    // rendered `a[0] = <first>` in codegen (pangen2.c:3168
+                    // `putstmnt(now->rgt->lft)`) + a `non_fatal` (diagnostic-only, the
+                    // pan.* stay byte-exact — the warning is deferred to M7.5d). C's `zx`
+                    // is a BARE NAME (no index): `ana_var` records only bare refs
+                    // (pangen5.c:548 `!now->lft`), so the write has no matching indexed
+                    // read downstream and is UNCONDITIONALLY dead-after-write → C emits a
+                    // `/* dead */` reset. `putname` auto-indexes the bare array to `[0]`
+                    // in both code and comment (pangen2.c:3331). So we keep the LHS bare
+                    // (`index: None`); the startup list-init is ALSO kept (spin.y:447
+                    // does not clear `sym->ini`). `CommaList` renders `','` in the merge
+                    // comment and the first element in code — C's `,`-node duality.
+                    (Some(Init::Array(vals)), true) => (
+                        VarRef {
+                            name: v.name.clone(),
+                            index: None,
+                            field: None,
+                        },
+                        Expr::CommaList(vals.clone()),
+                    ),
                     (Some(_), _) => continue,
                 }
             };
-            if i == last {
+            // An array `= {list}` inline element captures the DECL's own line: C's
+            // `add_seq(nn(...))` runs at the `{ c_list }` `}` reduction, whose explicit
+            // delimiter means bison's lookahead does NOT advance into the following
+            // statement (unlike a scalar `= expr` / bare decl, whose LAST var reduces
+            // with a lookahead that reaches `next_line`). Verified byte-exact: the
+            // array-list element stays on the decl line even with no following stmt.
+            let is_list_init = matches!(&v.init, Some(Init::Array(_))) && is_array;
+            if i == last && !is_list_init {
                 self.cur_line = self.next_line;
                 self.cur_file = self.next_file.clone();
             } else {

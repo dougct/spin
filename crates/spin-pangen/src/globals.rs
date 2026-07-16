@@ -671,6 +671,7 @@ fn reads_expr(syms: &SymbolTable, ctx: Option<&str>, e: &Expr, reads: &mut HashS
         | Expr::Timeout
         | Expr::Nonprogress
         | Expr::Ltl(_)
+        | Expr::CommaList(_)
         | Expr::CExpr { .. } => {}
     }
 }

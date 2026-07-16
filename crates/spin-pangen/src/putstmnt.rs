@@ -400,6 +400,10 @@ impl<'a> PutCtx<'a> {
         match e {
             // `fprintf(fd, "%d", now->val)` — C `int`, so mirror its 32-bit width.
             Expr::Const(n) => write!(b, "{}", *n as i32).unwrap(),
+            // An array-list initializer in an inline array-decl assignment: C's ASGN
+            // codegen renders `now->rgt->lft` — the FIRST list element (pangen2.c:3168).
+            // (The `non_fatal` there is diagnostic-only; pan.* stay byte-exact.)
+            Expr::CommaList(vals) => write!(b, "{}", *vals.first().unwrap_or(&0) as i32).unwrap(),
             // An mtype constant is a CONST node carrying the mtype number in C.
             Expr::Mtype(name) => {
                 let v = self.syms.mtypes.value_of(name).unwrap_or(0);
@@ -1702,9 +1706,12 @@ impl<'a> PutCtx<'a> {
     /// terse `putstmnt` for unary/ternary/`timeout`/… nodes; the faithful end-state is
     /// to route the whole label through terse `putstmnt` (no corpus model needs it yet).
     fn logval_name(&self, b: &mut Vec<u8>, vr: &VarRef) {
+        // A bare array ref (the inline array-list init's `zx`) logs as `a[0]`, like
+        // C's `putname` (pangen2.c:3331); `array_base_zero` is a no-op otherwise.
+        let vr = crate::comment::array_base_zero(vr, self.syms, self.ctx);
         crate::comment::put_varref(
             b,
-            vr,
+            &vr,
             &WithProcname {
                 syms: self.syms,
                 ctx: self.ctx,

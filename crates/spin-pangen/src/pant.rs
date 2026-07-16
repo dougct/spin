@@ -423,7 +423,12 @@ fn stmt_supported(s: &Stmt) -> bool {
 
 fn expr_supported(e: &Expr) -> bool {
     match e {
-        Expr::Const(_) | Expr::Mtype(_) | Expr::Timeout | Expr::Nonprogress => true,
+        // `CommaList` is a codegen'd inline array-init RHS (renders its first element).
+        Expr::Const(_)
+        | Expr::Mtype(_)
+        | Expr::Timeout
+        | Expr::Nonprogress
+        | Expr::CommaList(_) => true,
         Expr::Var(v) => varref_supported(v),
         Expr::Bin(_, l, r) => expr_supported(l) && expr_supported(r),
         Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) | Expr::GetPriority(x) => {
@@ -2099,7 +2104,10 @@ fn comment_node(
             if is_struct_track(lhs, syms, context) {
                 return;
             }
-            crate::comment::comwork(b, &Expr::Var(lhs.clone()), &syms.mtypes);
+            // A bare array LHS (the inline array-list init's `zx`) renders `a[0]`, like
+            // C's `putname` (pangen2.c:3331); `array_base_zero` is a no-op otherwise.
+            let lhs = crate::comment::array_base_zero(lhs, syms, context);
+            crate::comment::comwork(b, &Expr::Var(lhs.into_owned()), &syms.mtypes);
             b.extend_from_slice(b" = ");
             crate::comment::comwork(b, rhs, &syms.mtypes);
         }

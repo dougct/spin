@@ -173,6 +173,7 @@ pub fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
         | Expr::Mtype(_)
         | Expr::Timeout
         | Expr::Nonprogress
+        | Expr::CommaList(_)
         | Expr::CExpr { .. }
         | Expr::RemoteLabelNum { .. } => {}
     }

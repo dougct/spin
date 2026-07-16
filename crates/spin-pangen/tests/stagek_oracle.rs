@@ -244,6 +244,45 @@ fn dstep_block_done2_successor_matches_oracle() {
     );
 }
 
+/// §3.15 (M7.5a): an array `= {list}` declaration reached with `!initialization_ok`
+/// (after the first statement / in a nested scope). C `non_fatal`-warns but STILL
+/// emits an inline element `a[0] = ,list` (spin.y:447 `add_seq(nn(zx, ASGN, zx,
+/// $4))`), rendered `a[0] = <first>` in code (pangen2.c:3168 `putstmnt(rgt->lft)`)
+/// and `a[0] = ','` in the comment (`comwork` `default:'%c'`). C's `zx` is a BARE
+/// NAME, so `ana_var` (pangen5.c:548) records the write, making it UNCONDITIONALLY
+/// dead-after-write → a `/* dead */` reset. The inline element keeps the DECL's own
+/// line (the `}` reduction does not advance the lookahead). Both the startup
+/// list-init AND the inline element are emitted. Was mislabelled "oracle-rejected".
+#[test]
+fn array_list_non_init_ok_matches_oracle() {
+    assert_all(
+        "array_list_non_init_ok",
+        &[
+            // decl after a statement; next stmt overwrites a[0] without reading it.
+            (
+                "next",
+                "active proctype P() { skip; byte a[2] = {1, 2}; a[0] = a[1] }\n",
+            ),
+            // decl is the last element (no following statement) — still dead-after-write.
+            (
+                "noeat",
+                "active proctype P() { skip; byte a[2] = {1, 2} }\n",
+            ),
+            // next stmt reads a[0] — C still marks the bare write dead (indexed reads are
+            // never recorded by ana_var), so the reset fires regardless.
+            (
+                "readback",
+                "active proctype P() { skip; byte a[3] = {7, 8, 9}; a[1] = a[0] }\n",
+            ),
+            // three-element list; the inline element still assigns only element 0.
+            (
+                "three",
+                "active proctype P() { skip; byte a[3] = {5, 6, 7}; skip }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.4-tail shape 1 (M7.5f-F2): a DIRECT unlabeled `atomic {…} unless …`. C's
 /// `do_unless` else-branch (flow.c:267-269) numbers the atomic BODY at parse (before
 /// the escape) but its WRAPPER element inside `do_unless`, AFTER the escape — a

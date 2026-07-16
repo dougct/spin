@@ -2258,6 +2258,9 @@ pub(crate) fn render_expr(e: &Expr) -> String {
         Expr::Ltl(l) => spin_ast::leak_token(l).to_string(),
         // c_expr renders as its `{name}` echo (comment, pangen3.c:512).
         Expr::CExpr { name, .. } => format!("{{{name}}}"),
+        // An array-list initializer `,`-node renders `','` in comment context
+        // (C's `comwork` `default: '%c'`, pangen3.c).
+        Expr::CommaList(_) => "','".into(),
     }
 }
 

@@ -8,10 +8,36 @@
 //! (`Cat1`: `(l op r)`); a `proc[idx]@label` remote ref renders as
 //! `(proc[idx]@label)`.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use spin_ast::{BinOp, Expr, MtypeTable, ProbeKind, RecvArg, UnOp, VarRef};
 use spin_sym::SymbolTable;
+
+/// C's `putname` (pangen2.c:3331) renders a BARE array reference (a NAME node with
+/// no index child) as element `[0]` (`!n->lft && s->nel > 0`), in code AND in the
+/// terse comment/`logval` label. The port's comment renderers are symbol-light —
+/// they only emit an explicit `[index]` — so a caller that HAS the symbol table
+/// canonicalises a bare array `VarRef` to an explicit `[0]` first, reproducing that
+/// auto-index. A no-op for scalars, struct fields, and every parser-produced ref
+/// (the parser always attaches an index to an array access); only the inline
+/// array-list init (`build_inline_decl`, C's bare `zx`) yields such a bare ref.
+pub fn array_base_zero<'a>(
+    vr: &'a VarRef,
+    syms: &SymbolTable,
+    ctx: Option<&str>,
+) -> Cow<'a, VarRef> {
+    if vr.index.is_none() && vr.field.is_none() {
+        if let Some(s) = syms.lookup(ctx, &vr.name) {
+            if s.is_array || s.nel > 1 {
+                let mut v = vr.clone();
+                v.index = Some(Box::new(Expr::Const(0)));
+                return Cow::Owned(v);
+            }
+        }
+    }
+    Cow::Borrowed(vr)
+}
 
 thread_local! {
     /// Nesting depth inside an array index (`v[<index>]`). C renders an array index
@@ -294,6 +320,9 @@ pub fn comwork_styled(
             b.extend_from_slice(name.as_bytes());
             b.push(b'}');
         }
+        // An array-list initializer `,`-node: C's `comwork` has no `,` case, so its
+        // `default:` renders `'%c'` for the printable token `,` → `','` (pangen3.c).
+        Expr::CommaList(_) => b.extend_from_slice(b"','"),
     }
 }
 

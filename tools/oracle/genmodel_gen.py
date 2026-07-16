@@ -431,15 +431,13 @@ class Gen:
     def stmt_block(self, scope, ctx, indent):
         pad = "\t" * indent
         kinds = ["atomic", "d_step", "block"]
-        # A `d_step` INTERACTING with an `unless` (as its normal body, or nesting one) is a
-        # documented clean-bail deferral (§3.4 / plan M5.4): the port emits an empty pan.t
-        # rather than wrong bytes, so a knobs-ON diff there is a KNOWN bail, not a bug.
-        # `stmt_unless` threads "no_dstep" through the normal body's ctx so we never emit
-        # that shape here — keeping the generator's "a diff is always a real bug" invariant
-        # (the d_step body itself uses `simple_stmt`, so the mirror — unless inside d_step —
-        # cannot arise). Remove this steer once M5.4 ports the `put_escp`/`putcode` path.
-        if "no_dstep" in ctx:
-            kinds = ["atomic", "block"]
+        # M7.5f closed all four `d_step`/`atomic` × `unless` shapes (direct/labeled
+        # atomic, direct/labeled d_step, unless-inside-d_step) byte-exact, so the old
+        # `no_dstep` steer around `d_step {…} unless …` is gone — the unless normal body
+        # may now be a `d_step`. The ONE d_step×unless shape still bailed is a MID-STREAM
+        # `unless` inside a d_step body (C's `putCode` `e->sub` fan-out, dstep.c:397); that
+        # cannot arise here because a d_step body is built from `simple_stmt` (never an
+        # `unless`), so the generator's "a diff is always a real bug" invariant holds.
         kind = self.r.choice(kinds)
         if kind == "d_step":
             # d_step forbids jumps (break/goto) and misplaced control flow; keep its
@@ -476,9 +474,11 @@ class Gen:
     def stmt_unless(self, scope, ctx, indent):
         pad = "\t" * indent
         self.lines.append(f"{pad}{{")
-        # The normal body must not contain a `d_step` — d_step × unless is a documented
-        # clean-bail deferral (§3.4 / M5.4); steer around it (see stmt_block).
-        self.stmt(scope, ctx | {"no_dstep"}, indent + 1)
+        # The normal body may now be a `d_step`/`atomic`/block/nested-unless — all of the
+        # `× unless` shapes are ported byte-exact (M7.5f). A d_step body is `simple_stmt`
+        # (no nested unless), so the still-unported mid-stream-unless-in-d_step fan-out
+        # cannot be generated.
+        self.stmt(scope, ctx, indent + 1)
         self.lines.append(f"{pad}}}")
         self.lines.append(f"{pad}unless")
         self.lines.append(f"{pad}{{ {self.cond(scope)} -> skip }}")

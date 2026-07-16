@@ -346,7 +346,7 @@ impl<'a> Dstep<'a> {
         tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
 
         // The recursive body.
-        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false);
+        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false, false);
 
         // Exit-label for the d_step's successor (dstep.c:302-310).
         if let Some(n) = nxt {
@@ -375,6 +375,14 @@ impl<'a> Dstep<'a> {
     /// with `NextLab`-driven guard bailouts and a trailing "blocking sel" `Uerror`.
     // Mirrors C's `putCode(fd, f, last, next, isguard)` cursor signature (+ tm/ctx/
     // srcmap sinks); all args are load-bearing, so keep the flat parameter list.
+    //
+    // `nested` is `true` only for the NON_ATOMIC-block recursion (dstep.c:341-345). C's
+    // block-last element has `e->nxt == NULL` (only `put_sub` wires a d_step body's
+    // top-level last; `putCode` never wires a nested block's last), so its exit takes the
+    // `e==last` bare goto via the passed `next` — NOT the `;`-continuation goto
+    // (dstep.c:390). The port's `loose_ends` pre-wires that nested last's `nxt` (needed by
+    // the sim + atomic settr), so `nested` reconstructs C's distinction here: at the
+    // recursion's `last`, suppress the `;` check so the bare `e==last` goto fires.
     #[allow(clippy::too_many_arguments)]
     fn put_code(
         &mut self,
@@ -385,6 +393,7 @@ impl<'a> Dstep<'a> {
         last: Option<ElId>,
         next: Option<ElId>,
         isguard: bool,
+        nested: bool,
     ) {
         let mut cur = frst;
         let mut isguard = isguard;
@@ -432,7 +441,7 @@ impl<'a> Dstep<'a> {
                             let s = self.g.seq(os);
                             (s.frst, s.extent)
                         };
-                        self.put_code(tm, ctx, srcmap, ofrst, oextent, n, true);
+                        self.put_code(tm, ctx, srcmap, ofrst, oextent, n, true, false);
                         ctx.pop_nextlab();
                         tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
                         self.last_goto = false;
@@ -522,7 +531,7 @@ impl<'a> Dstep<'a> {
                         let s = self.g.seq(*body);
                         (s.frst, s.extent)
                     };
-                    self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false);
+                    self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false, true);
                 }
                 // LATENT: a nested `atomic`/`d_step` wrapper should not survive here
                 // (walk_atomic converts them to Block inside a d_step), and `unless` in
@@ -530,9 +539,15 @@ impl<'a> Dstep<'a> {
                 ElNode::Stop | ElNode::Seq { .. } | ElNode::Unless { .. } => {}
             }
 
-            // Fall-through to an already-emitted successor: jump instead.
+            // Fall-through to an already-emitted successor: jump instead (C's `;`
+            // continuation, dstep.c:390). SUPPRESSED for a nested block's LAST element
+            // (`nested && eid == last`): C's block-last has `e->nxt == NULL` there, so the
+            // `;` check fails and the bare `e==last` goto (below) fires via `next`. The
+            // port's `loose_ends` pre-wired that `nxt` (for the sim/atomic settr), so
+            // without this guard the emitter would render a spurious `; goto`.
+            let at_nested_last = nested && Some(eid) == last;
             if let Some(n) = enxt {
-                if self.done2.contains(&n) && !self.last_goto {
+                if self.done2.contains(&n) && !self.last_goto && !at_nested_last {
                     let i = self.g.el(n).global;
                     tm.extend_from_slice(format!("\t\tgoto S_{i:03}_0; /* ';' */\n").as_bytes());
                     self.dested(i);

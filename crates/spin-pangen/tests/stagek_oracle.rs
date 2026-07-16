@@ -211,6 +211,39 @@ fn dstep_contains_unless_matches_oracle() {
     );
 }
 
+/// M7.5f-F4 regression: a `d_step { {block} }` (M2 shape) whose exit successor is
+/// ALREADY emitted (DONE2) by a sibling branch. C's `putCode` emits the inner block's
+/// last as a BARE `goto` via the `next` param (the block-last has `e->nxt == NULL`,
+/// dstep.c:416), then a `; goto` for the block wrapper (dstep.c:390). The port's
+/// `loose_ends` pre-wires the nested last's `nxt` (for the sim/atomic settr), so
+/// `put_code`'s `nested`-recursion suppresses the `;` check at that last element to match.
+/// The un-steered §6.B fuzzer surfaced this latent d_step-block bug (RNG shift).
+#[test]
+fn dstep_block_done2_successor_matches_oracle() {
+    assert_all(
+        "dstep_block_done2",
+        &[(
+            "conv",
+            "int g0[3];\n\
+             active proctype P0() { RL0: skip }\n\
+             active proctype P1() { byte l3; l3 = 4 }\n\
+             active proctype P2() {\n\
+             \tbyte l4;\n\
+             \tdo\n\
+             \t:: (P1[0]:l3 == 1) ->\n\
+             \t\tif\n\
+             \t\t:: (P1[0]:l3 == 12) -> d_step { g0[1] = 0; skip }\n\
+             \t\t:: (P0[0]@RL0)      -> d_step { g0[0] = (l4 + g0[1]) }\n\
+             \t\t:: (g0[1] < 3)      -> d_step { { skip; l4 = 12 } }\n\
+             \t\t:: else -> skip\n\
+             \t\tfi\n\
+             \t:: else -> break\n\
+             \tod\n\
+             }\n",
+        )],
+    );
+}
+
 /// §3.4-tail shape 1 (M7.5f-F2): a DIRECT unlabeled `atomic {…} unless …`. C's
 /// `do_unless` else-branch (flow.c:267-269) numbers the atomic BODY at parse (before
 /// the escape) but its WRAPPER element inside `do_unless`, AFTER the escape — a

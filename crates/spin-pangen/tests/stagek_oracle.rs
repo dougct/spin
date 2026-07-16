@@ -275,18 +275,49 @@ fn labeled_wrapper_unless_matches_oracle() {
     );
 }
 
-/// §3.4 deferral tail (still open): the d_step×unless shapes the port does NOT yet
-/// emit — shape 2 (`d_step {…} unless …`, escape attached to the head; needs
-/// `put_escp` on the d_step head — F4), and a d_step whose `unless` is NOT its sole
-/// first element (mid-stream / nested / second `unless` → C's `putCode` fan-out,
-/// dstep.c:397). The walker must BAIL to empty `pan.t` (never emit wrong bytes) — the
-/// oracle accepts these, so this is a documented clean deferral, not a match. `pan.t`
+/// §3.4-tail shape 2 (M7.5f-F4): a DIRECT `d_step {…} unless …`. Like shape 1 the flow
+/// numbers the body/wrapper with a split, and the escape attaches to the d_step HEAD;
+/// C's `put_sub` D_STEP branch emits it via `put_escp` (pangen2.c:1251). CRUCIALLY the
+/// escape attaches to ONLY the d_step's guard statement (`escape_el`'s D_STEP case,
+/// flow.c:487), not every inner statement, so the escape's start state gets a single
+/// incoming FSM edge (`merge_in == 1`). Byte-exact.
+#[test]
+fn dstep_direct_unless_matches_oracle() {
+    assert_all(
+        "dstep_direct_unless",
+        &[
+            (
+                "one",
+                "active proctype P() { byte x; d_step { x = 1 } unless { x == 2 -> x = 3 } }\n",
+            ),
+            // multi-statement d_step body + multi-statement escape (merge_in probe)
+            (
+                "multi",
+                "active proctype P() { byte x; byte y; d_step { x = 1; y = 2 } unless { x == 5 -> y = 9; x = 10 } }\n",
+            ),
+            (
+                "seq",
+                "active proctype P() { byte x; x = 0; d_step { x = 1 } unless { x == 2 -> x = 3 }; x = 9 }\n",
+            ),
+            // d_step nested in a plain block that is the unless normal
+            (
+                "in_blk",
+                "active proctype P() { byte x; { d_step { x = 1 } } unless { x == 2 -> x = 3 } }\n",
+            ),
+        ],
+    );
+}
+
+/// §3.4 deferral tail (still open): the ONE d_step×unless shape the port does not yet
+/// emit — a d_step whose `unless` is NOT its sole first element (mid-stream / nested in
+/// a branch / a second `unless`), which hits C's `putCode` generic `e->sub` fan-out
+/// (dstep.c:397 — normal AND escape both become d_step options + a "blocking sel"
+/// `Uerror`). The walker must BAIL to empty `pan.t` (never emit wrong bytes) — the
+/// oracle accepts it, so this is a documented clean deferral, not a match. `pan.t`
 /// index in `ARTIFACTS` is 2.
 #[test]
 fn dstep_unless_interaction_bails() {
     let cases = [
-        // shape 2: d_step as an unless normal body (escape on the d_step head)
-        "active proctype P() { byte x; d_step { x = 1 } unless { x == 9 -> x = 10 } }\n",
         // a d_step whose unless is NOT the sole first element → putCode fan-out
         "active proctype P() { byte x; d_step { x = 0; { x = 1 } unless { x == 2 -> x = 3 } } }\n",
     ];

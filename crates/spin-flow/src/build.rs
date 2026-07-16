@@ -1251,10 +1251,10 @@ impl Builder {
             return None;
         };
         // Only a plain `{…}` block is lifted here. A labeled ATOMIC/D_STEP normal body
-        // (`L: atomic {…} unless …`) has a distinct C mechanism: the lift builds the
-        // wrapper via a manual `nn(ATOMIC, …)` that bypasses `make_atomic`, so the
-        // unless-normal elements end up NON-atomic (atom=0) — a real semantic change we
-        // do not model here. It is caught by a clean bail (`has_wrapper_normal_unless`).
+        // (`L: atomic {…} unless …`) has a distinct C mechanism (the fresh wrapper
+        // bypasses `make_atomic` and is numbered last) handled by the dedicated
+        // `build_labeled_wrapper_unless`, routed to from the `Stmt::Unless` dispatch
+        // before this lift is consulted.
         let Stmt::Block(inner_seq, end_line, end_file) = inner.as_ref() else {
             return None;
         };
@@ -1295,24 +1295,62 @@ impl Builder {
         self.g.add_seq(seq)
     }
 
-    /// Wire escape sequence `esc` into every element of normal sequence `normal`
-    /// (and recursively into their child subsequences), in LIFO order
-    /// (`attach_escape`/`escape_el`). Walks `frst..=extent` so it does not run
-    /// past the join target appended later.
+    /// C `attach_escape` (flow.c:449): wire escape sequence `esc` into every element of
+    /// normal sequence `normal` via [`Builder::escape_el`]. Walks `frst..=extent` so it
+    /// does not run past the join target appended later.
     fn attach_escape(&mut self, normal: SeqId, esc: SeqId) {
         let extent = self.g.seqs[normal].extent;
         let mut cur = self.g.seqs[normal].frst;
         while let Some(f) = cur {
-            if !self.g.els[f].esc.contains(&esc) {
-                self.g.els[f].esc.insert(0, esc);
-                for s in crate::model::child_seqs(&self.g.els[f].node) {
-                    self.attach_escape(s, esc);
-                }
-            }
+            self.escape_el(f, esc);
             if Some(f) == extent {
                 break;
             }
             cur = self.g.els[f].nxt;
+        }
+    }
+
+    /// C `escape_el` (flow.c:457): attach escape `esc` to element `f` (LIFO), then
+    /// recurse per node type. CRUCIALLY the recursion is NOT uniform over child
+    /// sequences:
+    ///  * `UNLESS` → the NORMAL operand only (`f->sub->this`, not the escape);
+    ///  * `IF`/`DO` → every option;
+    ///  * `ATOMIC`/`NON_ATOMIC` (block) → ALL body statements;
+    ///  * `D_STEP` → ONLY the body's FIRST (guard) statement — a d_step is indivisible,
+    ///    so the escape can preempt only at its boundary; attaching to inner statements
+    ///    would give the escape's start state spurious incoming FSM edges (inflating
+    ///    `merge_in`). This is the flow.c:487-490 special case.
+    ///
+    /// Lower-level escapes already on `f` are covered first (flow.c:465-466), so a new
+    /// outer escape also wraps any inner (nested-`unless`) escape's states.
+    fn escape_el(&mut self, f: ElId, esc: SeqId) {
+        if self.g.els[f].esc.contains(&esc) {
+            return; // already there
+        }
+        // Cover the lower-level escapes of this state first.
+        let lower = self.g.els[f].esc.clone();
+        for z in lower {
+            self.attach_escape(z, esc);
+        }
+        // Attach the escape to the state itself (LIFO).
+        self.g.els[f].esc.insert(0, esc);
+        match self.g.els[f].node.clone() {
+            ElNode::Unless { normal, .. } => self.attach_escape(normal, esc),
+            ElNode::Branch { options, .. } => {
+                for o in options {
+                    self.attach_escape(o, esc);
+                }
+            }
+            ElNode::Seq {
+                kind: SeqKind::DStep,
+                body,
+            } => {
+                if let Some(fr) = self.g.seq(body).frst {
+                    self.escape_el(fr, esc);
+                }
+            }
+            ElNode::Seq { body, .. } => self.attach_escape(body, esc),
+            _ => {}
         }
     }
 

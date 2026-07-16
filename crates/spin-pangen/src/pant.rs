@@ -940,6 +940,11 @@ impl Walk<'_> {
             )
             .as_bytes(),
         );
+        // put_escp(e) (pangen2.c:1251): a d_step used as an `unless` normal body has the
+        // escape clause(s) attached to its HEAD element — emit the `->escp[]` edges and
+        // walk each escape sequence (shape 2, `d_step {…} unless …`). No-op for a plain
+        // d_step (empty `esc`).
+        self.put_escp(b, ctx, eid);
     }
 
     /// `blurb` (pangen2.c:19-20): the `/* file:ln */` source annotation emitted after
@@ -1618,39 +1623,32 @@ impl Walk<'_> {
     }
 }
 
-/// Gate for the still-unported `d_step` × `unless` interaction (see `emit_tables`).
+/// Gate for the last still-unported `d_step` × `unless` shape (see `emit_tables`): a
+/// d_step whose body contains an `unless` the emitter cannot render.
 ///
-/// * Shape 2 — a d_step that is the DIRECT normal body of an `unless` (`d_step {…}
-///   unless …`): an escape is attached to the d_step element. Needs the body/wrapper
-///   numbering split AND `put_escp` on the d_step head (pangen2.c:1251), still WIP.
+/// The d_step emitter handles exactly ONE `unless`-in-body shape: `putcode` (dstep.c:
+/// 213) intercepts an `unless` that is the body's FIRST element, drops its escape, and
+/// tail-recurses into the normal. Every OTHER `unless` inside a d_step body — a second
+/// one, one after the first, one nested in a branch/block, or one inside the handled
+/// normal — reaches `put_code`'s `e->sub` fan-out (dstep.c:397: normal AND escape both
+/// become d_step options + a "blocking sel" `Uerror`), which the port does not emit.
 ///
-/// * Shape 4 — a d_step that CONTAINS an `unless` as its body's FIRST element
-///   (`d_step { {…} unless … }`): now handled by `putcode`'s UNLESS-first case
-///   (dstep.c:213 — the escape is ignored inside an indivisible step, tail-recursing
-///   into the normal). Admitted here.
-///
-/// A d_step whose `unless` is NOT the sole first element (mid-stream, nested in a
-/// branch, or a second `unless`) hits C's `putCode` generic `e->sub` fan-out
-/// (dstep.c:397 — normal AND escape both become d_step options + a "blocking sel"
-/// `Uerror`), which the port does not yet emit: bail on those rather than emit wrong
-/// bytes. No corpus model has any of these.
+/// So an unported `unless` exists iff the body's total `unless` count exceeds the single
+/// handled first-element one. (A d_step that merely has an escape on its HEAD — shape 2,
+/// `d_step {…} unless …` — has no `unless` in its own body and is admitted; shape 4
+/// `d_step { {…} unless … }` has exactly the one handled first-element `unless`; the
+/// labeled d_step routes through shape 4's emit.) No corpus model hits the fan-out.
 fn dstep_unless_interaction(g: &FlowGraph) -> bool {
     g.els.iter().any(|e| match &e.node {
         ElNode::Seq {
             kind: SeqKind::DStep,
             body,
         } => {
-            if !e.esc.is_empty() {
-                return true; // shape 2
-            }
-            let n = count_unless(g, *body);
-            let frst_is_unless = g
+            let handled_first = g
                 .seq(*body)
                 .frst
-                .map(|f| matches!(g.el(f).node, ElNode::Unless { .. }))
-                .unwrap_or(false);
-            // Handled iff the ONLY unless is the body's first element (shape 4).
-            n > 0 && !(n == 1 && frst_is_unless)
+                .is_some_and(|f| matches!(g.el(f).node, ElNode::Unless { .. }));
+            count_unless(g, *body) > usize::from(handled_first)
         }
         _ => false,
     })

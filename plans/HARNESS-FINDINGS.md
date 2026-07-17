@@ -1023,3 +1023,23 @@ green (corpus_sim 78/78, multi-seed 546/546 + 780/780, sim_fuzz 1200/1200 widene
   `%c` zero-low-byte (C sprintf/strcat NUL terminator, run.c:556/575); declaration
   SCALAR-initializer warning scan (spin.y:460); initial-process local-initializer
   `run_lst`/`nproc` timing (C `setlocals` before `run_lst` link, sched.c:74).
+
+## M7.5b — nested struct-array field findings (2026-07-17)
+
+- **Two-phase struct-field Nid** — FIXED (M7.5b). `struct_field_chan_nids` was
+  single-pass; C's `ini_struct`/`cpnn` (structs.c:313) assigns Nids to all DIRECT
+  chan fields FIRST, then recurses. Latent for the corpus (no model mixes a direct
+  chan after a nested-struct chan); the un-bail exposed it. qid path stays walk-order.
+- **Sim struct chan-field dump** — FIXED (M7.5b). A struct's chan field is dumped as
+  its queue (`doq`, mesg.c:738), not a scalar; queues materialize eagerly on first
+  touch of ANY field (C `ini_struct`) and at dump time for never-touched globals
+  (C `dump_struct`→`ini_struct`, structs.c:489). Both pre-existing latent sim gaps.
+- **M7.5b adversarial review** (opus-4.8 + codex): both independently found the
+  never-touched-global-struct queue omission → FIXED (commit "M7.5b review (codex)").
+  Opus also flagged a stray committed `rerr.txt` (removed via amend) and the item below.
+- **Send-arity lenience (sim, invalid input) — DOCUMENTED, DEFER to M7.5c/d.** For
+  `chan m2 = [2] of {int}` (ONE field), `m2!3,4` sends too many params: C's generator
+  rejects it (`too many pars in send`) and C's *simulator* truncates the queued
+  message to `[3]`, while the port keeps `[3,4]`. Pre-existing, unrelated to structs
+  (send/recv arity vs the declared message signature). Faithful fix = validate send
+  arity against `q_flds` and truncate/reject like C. Surfaced during the M7.5b review.

@@ -65,12 +65,19 @@ pub struct GeneratedPan {
 pub enum Error {
     /// A feature present in the model is not yet supported by the generator.
     Unsupported(String),
+    /// The model is invalid input that the oracle `fatal()`s on (C prints
+    /// `spin: <file>:<line>, Error: <msg>` and emits no artifacts). The payload is
+    /// the bare `<msg>` (e.g. `cannot hide channels (c)`); it lets the port REJECT
+    /// what the oracle rejects instead of emitting a plausible-but-wrong pan.c
+    /// (M7.5c). Detected in `generate` before any artifact is written.
+    Fatal(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unsupported(what) => write!(f, "spin -a: unsupported feature: {what}"),
+            Error::Fatal(msg) => write!(f, "spin: Error: {msg}"),
         }
     }
 }
@@ -154,10 +161,31 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // (which need the walker's transition count). P-structs/state-vector/Head* (H6+)
     // land in later steps.
     let flow = spin_flow::build(&lowered);
+    // An undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) is a fatal the oracle
+    // raises before emitting artifacts — surface it as `Err` here so the port rejects
+    // it too (M7.5c). The bare message matches the oracle's `Error:` text.
+    if let Some((_line, msg)) = &flow.fatal {
+        return Err(Error::Fatal(msg.clone()));
+    }
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
     let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code);
+    // Now the codegen-time fatals, IN C'S PIPELINE ORDER: `gensrc` runs `putproc`
+    // (which resolves remote refs, `remotelab`) BEFORE `genheader`→`dohidden` and
+    // `genaddproc`→`put_pinit`. So the fatal precedence is: goto (FSM, above) →
+    // remote-label → hidden → array/struct param — each rejected here so the port
+    // emits no artifacts, exactly like the oracle (M7.5c). Empty-block is the parser.
+    //
+    // A remote reference `proc@label` to a NON-existent label is fatal (`remotelab`
+    // "unknown labelname", sched.c:1133) — the sibling of the plain-goto undefined-
+    // label fatal above, for `proc[i]@label`. `meta` carries the resolved label table.
+    if let Some((_proc, label)) = remote::first_unknown_label(&lowered, &meta) {
+        return Err(Error::Fatal(format!("unknown labelname: {label}")));
+    }
+    // Then `dohidden` (a `hidden` channel / non-global) and `genaddproc`→`put_pinit`
+    // (an array / struct-with-array proctype parameter).
+    pang::check_fatals(&lowered, &syms)?;
     // `ELSE_IN_GUARD` (dstep.c:262-270): a d_step whose first statement is an `else`
     // guard makes C emit the pan.h define. Detected as a pre-pass (pan.h precedes the
     // transition walk that hits the arm) and emitted between the proctype state defines

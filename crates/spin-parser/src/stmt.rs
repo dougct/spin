@@ -49,6 +49,17 @@ impl Parser {
     pub(crate) fn body_end_loc(&mut self) -> Result<(Sequence, u32, Option<String>), String> {
         self.expect_char('{')?;
         let seq = self.sequence()?;
+        // C's grammar has NO empty-sequence production (`sequence : step | sequence
+        // MS step`, spin.y): an empty brace body `{ }` — a proctype/init/never/trace
+        // body, a nested block, or an `atomic`/`d_step`/`for` body — is a syntax
+        // error: the parser expects a `step` but sees the closing `}`
+        // (`syntax error\tsaw ''}' = 125'` — note the TAB, then `aborting
+        // (ana_stmnt)`). This is the single choke point for every brace-delimited
+        // body, so reject it here to match the oracle (which emits no artifacts).
+        // §3.16 / M7.5c.
+        if seq.0.is_empty() {
+            return Err("syntax error\tsaw ''}' = 125'".to_string());
+        }
         let end = self.peek_line();
         let file = self.peek_file();
         self.expect_char('}')?;

@@ -14,6 +14,43 @@
 
 use spin_ast::{BinOp, Expr, Program, RecvArg, Sequence, StepKind, Stmt, Unit};
 
+/// Scan the lowered program for the `proc@label` remote reference whose label does
+/// not resolve — C's `remotelab` "unknown labelname" fatal (sched.c:1133), the
+/// sibling of the plain-goto undefined-label fatal. The refs were already decomposed
+/// to `EQ(RemotePc, RemoteLabelNum { proc, label })`; a remote *variable* uses
+/// `RemoteVar` (resolved separately). C's fatal fires during codegen, which walks the
+/// `ready` list built LIFO by `mk_rdy` (sched.c:98), so the LAST-declared body's first
+/// unknown ref is reported — hence the reverse unit iteration (forward within a body).
+/// Returns `None` when every ref is valid (the corpus case). M7.5c.
+pub(crate) fn first_unknown_label(
+    prog: &Program,
+    meta: &crate::globals::ProcMeta,
+) -> Option<(String, String)> {
+    for unit in prog.0.iter().rev() {
+        let body = match unit {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Never(n) => &n.body,
+            Unit::Trace(t) => &t.body,
+            _ => continue,
+        };
+        let mut found: Option<(String, String)> = None;
+        crate::walk::seq_visit(body, &mut |e| {
+            if found.is_none() {
+                if let Expr::RemoteLabelNum { proc, label } = e {
+                    if !meta.remote_label_defined(proc, label) {
+                        found = Some((proc.clone(), label.clone()));
+                    }
+                }
+            }
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 /// Rewrite every `proc[i]@label` in the flowed units (proctypes/init/never/trace) to
 /// the decomposed `_p == seqno` form.
 pub(crate) fn decompose(mut prog: Program) -> Program {

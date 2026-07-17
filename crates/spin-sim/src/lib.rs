@@ -67,6 +67,16 @@ pub fn simulate_bytes(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &
             .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
     }
 
+    // An undefined-label `goto` (`get_lab(n, 1)`, run.c:74 / sched.c:395) aborts the
+    // oracle during setup — after the parse-time diagnostics above, before any process
+    // is scheduled. Emit the same fatal and stop, so the simulator rejects what the
+    // oracle rejects instead of running an invalid model (M7.5c).
+    if let Some((line, msg)) = &flow.fatal {
+        s.out
+            .extend_from_slice(format!("spin: {fname}:{line}, Error: {msg}\n").as_bytes());
+        return s.out;
+    }
+
     s.run(cutoff);
     s.out
 }

@@ -1864,6 +1864,100 @@ pub(crate) fn struct_leaf_names(
     Some(out)
 }
 
+/// M7.5c — reject the codegen-time invalid-input corners the oracle `fatal()`s on
+/// (`dohidden` + the `genaddproc` param loop), so the port emits NO artifacts
+/// instead of a plausible-but-wrong pan.c. The undefined-label `goto` (shared flow)
+/// and the empty-block syntax error (shared parser) are rejected upstream; this
+/// covers the two `spin -a`-only fatals. No valid model (corpus/fuzzer) trips these.
+pub(crate) fn check_fatals(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+    hidden_fatal(syms)?;
+    param_fatal(prog, syms)?;
+    Ok(())
+}
+
+/// `dohidden` (pangen1.c:864-878): each `hidden` variable is validated at codegen
+/// time, iterated by C's `Types[]` (major) then `all_names` declaration order. A
+/// hidden NON-global (a local — `sp->context`/`owner` set) is fatal `cannot hide
+/// non-globals`; a hidden CHANNEL is fatal `cannot hide channels`. The non-global
+/// rule is checked FIRST, so a hidden LOCAL channel reports the non-global message.
+/// A `hidden` typedef FIELD is a non-global too — C registers every field in
+/// `all_names` with `owner` set (sym.c:128), so it always hits the non-global rule.
+/// Every other hidden global type is a supported feature (§3.14).
+fn hidden_fatal(syms: &SymbolTable) -> Result<(), crate::Error> {
+    for &ty in &TYPES {
+        // Globals + locals, in declaration order (C's `all_names` for this type).
+        for s in &syms.syms {
+            if s.vis != spin_ast::Vis::Hidden || s.type_code != ty {
+                continue;
+            }
+            if s.context.is_some() {
+                return Err(crate::Error::Fatal(format!(
+                    "cannot hide non-globals ({})",
+                    s.name
+                )));
+            }
+            if s.type_code == CHAN {
+                return Err(crate::Error::Fatal(format!(
+                    "cannot hide channels ({})",
+                    s.name
+                )));
+            }
+        }
+        // Typedef fields (registered in `all_names` with `owner`) — a `hidden` field
+        // always hits the non-global rule, whatever its type.
+        for sd in &syms.structs {
+            for f in &sd.fields {
+                if f.vis == spin_ast::Vis::Hidden && f.type_code == ty {
+                    return Err(crate::Error::Fatal(format!(
+                        "cannot hide non-globals ({})",
+                        f.name
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The `put_pinit` parameter loop (pangen1.c:1170-1185), called by `genaddproc`:
+/// validated when each proctype's P-struct is generated (so it fires at proctype-
+/// declaration time, no `run` required). An ARRAY parameter (`byte a[2]`) is fatal
+/// `array in parameter
+/// list`; a STRUCT parameter whose (nested) layout contains an array field is fatal
+/// `hidden array in parameter` (C's `full_name` returns nonzero — equivalently our
+/// [`struct_leaf_names`] returns `None`). Within a proctype the formals are checked
+/// left-to-right; ACROSS proctypes, C walks the `ready` list, which `mk_rdy` builds
+/// LIFO (`r->nxt = ready`, sched.c:98), so the LAST-declared proctype is validated
+/// first — hence the reverse iteration here. `init`/`never`/`trace` carry no formals.
+fn param_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+    for u in prog.0.iter().rev() {
+        let Unit::Proc(pt) = u else { continue };
+        for d in &pt.params {
+            let ut = match &d.typ {
+                spin_ast::TypeSpec::User(t) => Some(t.as_str()),
+                _ => None,
+            };
+            for v in &d.vars {
+                if v.array.is_some() {
+                    return Err(crate::Error::Fatal(format!(
+                        "array in parameter list, {}",
+                        v.name
+                    )));
+                }
+                if let Some(t) = ut {
+                    if struct_leaf_names(syms, &v.name, t).is_none() {
+                        return Err(crate::Error::Fatal(format!(
+                            "hidden array in parameter {}",
+                            v.name
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `ini = huntele(P->s->frst, ...)->seqno` (put_pinit): the proctype's start
 /// state — the same value panh emits as `_start{tn}`.
 fn proc_ini(g: &FlowGraph, body: SeqId) -> i32 {

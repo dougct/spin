@@ -206,14 +206,23 @@ impl ProcMeta {
     /// `find_lab`/`remotelab` (sched.c:1119): the state number of `label` in
     /// proctype `proc`. C `fatal`s ("unknown labelname") when the ref does not
     /// resolve; here we return 0, which would emit `_p==0` for a MALFORMED model.
-    /// Every corpus remote ref resolves, so this never fires today. DEFERRED: surface
-    /// this (and the d_step-remote-ref fatal) as a real error once `generate`'s error
-    /// path threads through the renderer — a scoped deferral, not a corpus-fit.
+    /// A malformed remote ref is now rejected up front by [`Self::remote_label_defined`]
+    /// (M7.5c), so this only ever sees resolvable refs — the `unwrap_or(0)` is a
+    /// defensive fallback.
     pub(crate) fn find_lab(&self, proc: &str, label: &str) -> i32 {
         self.label_seqno
             .get(&(proc.to_string(), label.to_string()))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Whether a remote reference `proc@label` resolves to a real label — C's
+    /// `remotelab` (sched.c:1119) searches the proctype's labels and `fatal`s
+    /// "unknown labelname" (sched.c:1133) when it does not. Used by `generate` to
+    /// REJECT a malformed remote ref (M7.5c) rather than silently emit `_p==0`.
+    pub(crate) fn remote_label_defined(&self, proc: &str, label: &str) -> bool {
+        self.label_seqno
+            .contains_key(&(proc.to_string(), label.to_string()))
     }
 
     /// `sp->hidden & 1` (pangen1.c:855): is global variable `name` auto-hidden

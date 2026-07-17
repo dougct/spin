@@ -32,6 +32,16 @@ fn printf_format_specifiers() {
     );
 }
 
+/// M7.5c — an undefined-label `goto` aborts the simulator during setup (`get_lab(n,
+/// 1)`, run.c:74 / sched.c:395), exactly as `spin -n` does: it prints the fatal and
+/// stops before any process is scheduled (no "1 process created"). Ground truth:
+/// `spin -n1 -u200` emits `spin: <file>:<line>, Error: undefined label nowhere`.
+#[test]
+fn undefined_label_goto_fatal() {
+    let out = run("t.pml", "active proctype P() {\n  goto nowhere\n}\n");
+    assert_eq!(out, "spin: t.pml:2, Error: undefined label nowhere\n");
+}
+
 #[test]
 fn buffered_channel_fifo() {
     let out = run(

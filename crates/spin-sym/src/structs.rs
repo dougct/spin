@@ -39,6 +39,11 @@ pub struct Field {
     /// emits `foo.x = <expr>` (a scalar) or a per-element/broadcast loop (an array)
     /// via `do_var_iniv`. `None` (default `0`) for a bare field or a chan field.
     pub scalar_init: Option<spin_ast::Init>,
+    /// The field's visibility prefix (`hidden`/`show`/`local`). C registers each
+    /// typedef field in `all_names` with `owner` set (sym.c:128), so `dohidden`
+    /// (pangen1.c:868) fatals `cannot hide non-globals` on a `hidden` field — the port
+    /// mirrors that via `pang::check_fatals` (M7.5c). Almost always `Vis::None`.
+    pub vis: spin_ast::Vis,
 }
 
 /// A typedef's field layout, in declaration order.
@@ -83,6 +88,7 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
                 nid: 0, // assigned by `build`'s source-order Nid pass
                 chan_init,
                 scalar_init,
+                vis: d.vis,
             });
         }
     }

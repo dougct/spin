@@ -73,6 +73,82 @@ fn run_both(name: &str, src: &str) -> Result<(Artifacts, Artifacts), String> {
     Ok((oracle_arts, rust_arts))
 }
 
+/// Like [`run_both`] but for INVALID input (M7.5c): instead of diffing artifacts,
+/// report whether each side REJECTS the model. Returns `(oracle_rejected,
+/// port_error)`: `oracle_rejected` is true when the oracle wrote no `pan.c` (it
+/// `fatal`ed / aborted), and `port_error` is `Some(msg)` when the port's
+/// parse/generate errored (`None` when it produced pan.c). `Err("no oracle")` to
+/// skip.
+fn run_reject(name: &str, src: &str) -> Result<(bool, Option<String>), String> {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        return Err("no oracle".into());
+    }
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp =
+        std::env::temp_dir().join(format!("spinrs-stagek-{}-{seq}-{name}", std::process::id()));
+    let odir = tmp.join("oracle");
+    std::fs::create_dir_all(&odir).map_err(|e| e.to_string())?;
+    let model = tmp.join(format!("{name}.pml"));
+    std::fs::write(&model, src).map_err(|e| e.to_string())?;
+    let abs = std::fs::canonicalize(&model).map_err(|e| e.to_string())?;
+
+    // Oracle: run, then check whether pan.c was written (absent => it fataled).
+    Command::new(&oracle)
+        .current_dir(&odir)
+        .arg("-a")
+        .arg(&abs)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let oracle_rejected = !odir.join("pan.c").exists();
+
+    // Port: parse + generate, capturing any error (a fatal => rejected).
+    let port_error = (|| -> Result<(), String> {
+        let pre = spin_lexer::preprocess(&abs, &[]).map_err(|e| format!("preprocess: {e}"))?;
+        let prog = spin_parser::parse_program(&pre).map_err(|e| format!("parse: {e}"))?;
+        spin_pangen::generate(&prog, &abs.to_string_lossy()).map_err(|e| format!("{e}"))?;
+        Ok(())
+    })()
+    .err();
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok((oracle_rejected, port_error))
+}
+
+/// Assert every case is REJECTED by BOTH the oracle (no pan.c) and the port (a
+/// parse/generate error whose message contains `expect`). Skips without the oracle.
+fn assert_rejects(feature: &str, cases: &[(&str, &str, &str)]) {
+    let mut skipped = false;
+    for (name, src, expect) in cases {
+        match run_reject(name, src) {
+            Ok((oracle_rejected, port_error)) => {
+                assert!(
+                    oracle_rejected,
+                    "{feature}/{name}: oracle should reject (fatal) but emitted pan.c"
+                );
+                let msg = port_error.unwrap_or_else(|| {
+                    panic!("{feature}/{name}: port ACCEPTED invalid input (emitted pan.c); the oracle rejects it")
+                });
+                assert!(
+                    msg.contains(expect),
+                    "{feature}/{name}: port error {msg:?} should mention {expect:?}"
+                );
+            }
+            Err(e) if e == "no oracle" => skipped = true,
+            Err(e) => panic!("{feature}/{name}: {e}"),
+        }
+    }
+    if skipped {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+    } else {
+        eprintln!(
+            "stagek {feature}: {} probes reject (oracle-faithful fatal)",
+            cases.len()
+        );
+    }
+}
+
 /// Diff `pan.{c,h,t,m,b,p}` oracle-vs-spin-rs. `Ok(vec![])` = byte-exact;
 /// `Ok(diffs)` = the differing files; `Err("no oracle")` = skip.
 fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
@@ -516,7 +592,8 @@ fn unless_escape_iglob_matches_oracle() {
 /// C's `full_name`, pangen1.c:1180) and `Npars` counts leaves. The per-leaf logval /
 /// c_var come from the already-ported `walk_struct` (struct locals). Byte-exact on all
 /// six artifacts. (A struct with an ARRAY field is invalid input — C fatals "hidden
-/// array in parameter"; the walker keeps its clean bail, §3.10.)
+/// array in parameter"; the port rejects it faithfully, see
+/// `invalid_input_fatals_match_oracle`.)
 #[test]
 fn run_struct_arg_matches_oracle() {
     assert_all(
@@ -556,25 +633,129 @@ fn run_struct_arg_matches_oracle() {
     );
 }
 
-/// §3.7 tail: a `run Q(structvar)` where the struct has an ARRAY field is invalid input —
-/// C fatals `hidden array in parameter` (pangen1.c:1183), emitting no artifacts. The
-/// walker must keep its clean bail (empty `pan.t`), never emit wrong bytes. `pan.t` index
-/// in `ARTIFACTS` is 2.
+/// M7.5c — faithful fatals for the invalid-input corners. The oracle `fatal()`s and
+/// emits NO artifacts on each of these; the port must REJECT them (a parse/generate
+/// error) rather than emit a plausible-but-wrong pan.c. Four distinct C mechanisms:
+///  1. an undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) — shared flow, so both
+///     `spin -a` and `spin -n` abort; surfaced from `FlowGraph::fatal`;
+///  2. an empty brace body `{ }` (the grammar has no empty-`sequence` production) —
+///     shared parser (`body_end_loc`), covering proctype/init/never/block/atomic/
+///     d_step/for bodies;
+///  3. a `hidden` channel / non-global (`dohidden`, pangen1.c:864-878) — `spin -a`
+///     only (the simulator accepts a hidden chan);
+///  4. an array / struct-with-array proctype parameter (`genaddproc`, pangen1.c:
+///     1170-1185) — `spin -a` only, fired at proctype-declaration time (no `run`).
+///
+/// (A label placed INSIDE an atomic/block and referenced from outside — `label X
+/// placed incorrectly` — is a DISTINCT invalid-input corner the port still accepts;
+/// it is out of M7.5c's scope, documented in HARNESS-FINDINGS as a residual lenience.)
 #[test]
-fn run_struct_array_field_bails() {
-    let src = "typedef T { byte arr[2]; short b };\nproctype Q(T x) { assert(x.b == 0) }\ninit { T foo; run Q(foo) }\n";
-    match run_both("rs_arrfield", src) {
-        Ok((oracle, rust)) => {
-            assert!(oracle[2].is_empty(), "oracle should fatal (no pan.t)");
-            assert!(
-                rust[2].is_empty(),
-                "array-field struct param must bail to empty pan.t, not wrong bytes"
-            );
-        }
-        Err(e) if e == "no oracle" => eprintln!("stagek run_struct_arrfield: SKIPPED (no oracle)"),
-        Err(e) => panic!("rs_arrfield: {e}"),
-    }
-    eprintln!("stagek run_struct_arrfield: bails cleanly");
+fn invalid_input_fatals_match_oracle() {
+    assert_rejects(
+        "invalid_fatals",
+        &[
+            // 1. undefined-label goto (bare, and a cross-proctype ref — labels are
+            //    proctype-scoped, so a ref to another proctype's label is undefined).
+            ("undef_goto", "active proctype P() { goto nowhere }\n", "undefined label nowhere"),
+            (
+                "undef_goto_cross",
+                "active proctype P(){ L: skip } active proctype Q(){ goto L }\n",
+                "undefined label L",
+            ),
+            // 1b. a remote reference `proc@label` to a non-existent label — the sibling
+            //     "unknown labelname" fatal (remotelab, sched.c:1133).
+            (
+                "remote_unknown_label",
+                "active proctype Q() { L: skip }\nactive proctype P() { do :: (Q[0]@BADLABEL) -> skip od }\n",
+                "unknown labelname: BADLABEL",
+            ),
+            // 2. empty brace body — every body shape funnels through `body_end_loc`.
+            ("empty_proctype", "active proctype P() { }\n", "syntax error"),
+            ("empty_nested_block", "active proctype P() { skip; { } }\n", "syntax error"),
+            ("empty_atomic", "active proctype P() { atomic { } }\n", "syntax error"),
+            ("empty_dstep", "active proctype P() { d_step { } }\n", "syntax error"),
+            ("empty_init", "init { }\n", "syntax error"),
+            // 3. hidden channel (global) and hidden non-global (a local, any type —
+            //    the non-global rule is checked before the channel rule).
+            (
+                "hidden_chan",
+                "hidden chan c = [1] of { int };\nactive proctype P() { c!3 }\n",
+                "cannot hide channels (c)",
+            ),
+            (
+                "hidden_local",
+                "active proctype P() { hidden byte g; g = 3 }\n",
+                "cannot hide non-globals (g)",
+            ),
+            // 4. array parameter, and a struct parameter whose (nested) layout has an
+            //    array field — both fire at proctype-decl time; `run` not required.
+            (
+                "array_param",
+                "proctype Q(byte a[2]) { skip }\ninit { skip }\n",
+                "array in parameter list, a",
+            ),
+            (
+                "struct_array_param",
+                "typedef T { byte a[2] };\nproctype Q(T x) { skip }\ninit { skip }\n",
+                "hidden array in parameter x",
+            ),
+            // struct-array parameter reached via a `run` (the §3.7-tail shape that
+            // formerly bailed to an empty pan.t; now a faithful reject).
+            (
+                "run_struct_array",
+                "typedef T { byte arr[2]; short b };\nproctype Q(T x) { assert(x.b == 0) }\ninit { T foo; run Q(foo) }\n",
+                "hidden array in parameter x",
+            ),
+            // two bad proctypes: C walks the `ready` list LIFO, so the LATER-declared
+            // R (array param `b`) is reported before the earlier Q (struct-array `x`).
+            (
+                "two_bad_procs_lifo",
+                "typedef T { byte a[2] };\nproctype Q(T x) { skip }\nproctype R(byte b[3]) { skip }\ninit { skip }\n",
+                "array in parameter list, b",
+            ),
+            // 3b. hidden typedef FIELD — C registers fields in `all_names` with `owner`,
+            //     so `dohidden` reports the non-global rule (review F1).
+            (
+                "hidden_field",
+                "typedef T { hidden byte x };\nT g;\ninit { skip }\n",
+                "cannot hide non-globals (x)",
+            ),
+            // LIFO ordering across bodies for the goto + remote-label fatals (C's
+            // ready-list is LIFO, so the LATER-declared body is reported first) —
+            // review F2 / F3.
+            (
+                "two_bad_gotos_lifo",
+                "proctype A(){ goto BAD_A }\nproctype B(){ goto BAD_B }\ninit { skip }\n",
+                "undefined label BAD_B",
+            ),
+            (
+                "two_bad_remotes_lifo",
+                "proctype T(){ L: skip }\nproctype A(){ assert(T[0]@BAD_A) }\nproctype B(){ assert(T[0]@BAD_B) }\ninit { skip }\n",
+                "unknown labelname: BAD_B",
+            ),
+            // fatal PRECEDENCE: the FSM `get_lab` goto check fires before codegen's
+            // `dohidden`, so an undefined-label goto beats a hidden-channel error even
+            // though the hidden decl is declared first (review F4).
+            (
+                "goto_before_hidden",
+                "hidden chan c = [1] of { byte };\nactive proctype P(){ goto BAD }\n",
+                "undefined label BAD",
+            ),
+            // fatal PRECEDENCE: `gensrc` runs `putproc` (remotelab) BEFORE
+            // `genheader`/`dohidden` and `genaddproc`/`put_pinit`, so a bad remote ref
+            // beats a hidden-chan / array-param error (Opus review — remote sibling of F4).
+            (
+                "remote_before_hidden",
+                "hidden chan c = [1] of { int };\nactive proctype Q(){ L: skip }\nactive proctype P(){ do :: (Q[0]@BADLABEL) -> skip od }\n",
+                "unknown labelname: BADLABEL",
+            ),
+            (
+                "remote_before_param",
+                "proctype Z(byte a[2]){ skip }\nactive proctype Q(){ L: skip }\nactive proctype P(){ do :: (Q[0]@BADLABEL) -> skip od }\n",
+                "unknown labelname: BADLABEL",
+            ),
+        ],
+    );
 }
 
 /// §3.8 proctype-to-proctype remote **label** ref `Q[i]@L` from a *live* proctype

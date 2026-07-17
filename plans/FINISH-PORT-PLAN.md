@@ -765,12 +765,36 @@ corpus 78/78 + sim.
 Port the per-element loop (C `ini_struct`'s `for i` + `cpnn` + `walk2_struct`,
 structs.c:313/342/442). Remove the bail. Probe + corpus + sim.
 
-### M7.5c — faithful fatals for the invalid-input corners
-Make the port REJECT what the oracle rejects (currently it emits plausible pan.c):
+### M7.5c — faithful fatals for the invalid-input corners — DONE (2026-07-17)
+Make the port REJECT what the oracle rejects (it used to emit plausible pan.c):
 unknown/undefined label `goto` (flow.c:726-760 `unknown label`), empty block `{ }`
 (syntax error), `hidden chan` (fatal), `run Q(struct-with-array-field)`
 (pangen1.c:1183 `hidden array in parameter`). Match the oracle's fatal without
 breaking any valid model (corpus 78/78 + fuzzer must stay green).
+
+**STATUS (DONE):** new `Error::Fatal(msg)` + `FlowGraph::fatal` surface each C
+`fatal()` as a clean reject (no artifacts), matching the oracle. Five corners closed
+byte-faithful (probe `invalid_input_fatals_match_oracle`, 14 shapes):
+- **undefined-label `goto`** (`get_lab`, flow.c:688) — shared `FlowGraph::fatal`, so
+  BOTH `spin -a` (`Err`) and `spin -n` (stderr fatal + stop) reject; sim probe
+  `undefined_label_goto_fatal`.
+- **remote `proc@BADLABEL`** (`remotelab` "unknown labelname", sched.c:1133) —
+  `ProcMeta::remote_label_defined` + `remote::first_unknown_label`, closing `find_lab`'s
+  deferral (unblocked by the new error path). `-a`-only.
+- **empty brace body `{ }`** — parser `body_end_loc` (no empty-`sequence` production);
+  shared, covers proctype/init/never/block/atomic/d_step/for bodies.
+- **hidden channel / non-global** (`dohidden`, pangen1.c:864) — `pang::check_fatals`,
+  Types[]-then-decl order; `-a`-only.
+- **array / struct-array proctype param** (`genaddproc`, pangen1.c:1170) —
+  `pang::check_fatals`, C's LIFO `ready`-list order; fires at proctype-decl time (no
+  `run`); replaces the old `run_struct_array_field_bails` partial bail.
+
+Gates: corpus 78/78×7 gen + 78/78 sim + synthetic 9/9; gen_fuzz knobs-ON 0 MISMATCH;
+multi-seed sim 390/390; fmt+clippy clean. Other invalid-input lenience (jump-into-
+d_step, no-runable-process, `else`+i/o [M7.5d], multiple-msg-fields, label-placed-
+incorrectly, §3.15 nested `={list}`) stays documented lenience — distinct mechanisms,
+out of M7.5c's named scope. The §6.B fuzzer skips all oracle-rejects (checks only the
+oracle's pan.c) so it does not gate port-lenience; the stagek probe is the net.
 
 ### M7.5d — missing diagnostics
 Port the gen.txt/stderr diagnostics the port drops while pan.* already match: D4

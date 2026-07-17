@@ -484,9 +484,10 @@ and Npars counts leaves. Per-leaf logval/c_var come from the already-ported
 `walk_struct` (dolocal INIV skips the formal via `hidden&16`, LOGV does not). Ported:
 `structexp::expand_run_args` (gated on `flat_expandable` — all-scalar), `pang`
 `proc_param_bases`/`proc_param_leaves`/`struct_leaf_names`, `globals` Npars leaf count.
-6 probes byte-exact + `run_struct_array_field_bails` (a struct with an array field is
-invalid input — C fatals `hidden array in parameter`, pangen1.c:1183 — walker bails).
-Corpus 78/78.
+6 probes byte-exact. A struct with an array field is invalid input — C fatals `hidden
+array in parameter` (pangen1.c:1183); the port now REJECTS it faithfully (M7.5c,
+`pang::check_fatals`, probe `invalid_input_fatals_match_oracle`), superseding the former
+`run_struct_array_field_bails` partial bail. Corpus 78/78.
 
 - **C refs:** `Src/spin.y:830` (`Expand_Ok`), `Src/pangen1.c:1168-1189` (genaddproc
   param assignment via `full_name`), `Src/pangen1.c:576` (dolocal INIV `hidden&16` skip).
@@ -529,18 +530,23 @@ corpus. **Classified via synthetic probes (both oracle-accepted, valid input):**
 - **Rust refs:** `crates/spin-pangen/src/remote.rs` (`decompose` skips `ForRange::Range`;
   handles `Select`), `crates/spin-flow/src/build.rs` (`build_for_range`).
 
-### 3.10 Unknown / forward / undefined label — DOCUMENTED DEFERRAL (invalid input)
+### 3.10 Unknown / forward / undefined label — CLOSED (M7.5c, 2026-07-17)
 
-- Unknown label: C fatals (`Src/flow.c:726-760` label lookup); Rust's
-  `find_lab`-equivalent returns `0`.
-- A forward remote ref to a not-yet-defined label: C emits a parse-time
-  `unknown label` error (`Src/flow.c:741`); Rust emits a transition.
-- **Rust refs:** `crates/spin-pangen/src/globals.rs`, `crates/spin-flow/src/build.rs:399`.
-- **Status:** RESOLVED-AS-DOCUMENTED (M5.5, 2026-07-15). All invalid input; no corpus.
-  Confirmed a decision to keep the lenience, consistent with the other invalid-input
-  corners (empty block `{ }`; nested array `= {list}`; a const inline-actual written by
-  the body) — see the "Invalid-input lenience corners" block in HARNESS-FINDINGS.
-  Implementing C's exact fatals for all of them is an optional low-value follow-up.
+- Undefined-label `goto` (`goto nowhere`): C fatals `undefined label` (`get_lab(n,1)`,
+  `Src/flow.c:688`). PORTED — detected in shared flow `resolve_gotos`
+  (`FlowGraph::fatal`) so both `spin -a` (`Err(Error::Fatal)`) and `spin -n` (stderr
+  fatal + stop) reject.
+- Remote `proc@BADLABEL`: C fatals `unknown labelname` (`remotelab`, `Src/sched.c:1133`).
+  PORTED — `ProcMeta::remote_label_defined` + `remote::first_unknown_label`, rejected in
+  `generate` (closes `find_lab`'s deferral).
+- **Rust refs:** `crates/spin-flow/src/{model,build}.rs` (`fatal`/`resolve_gotos`),
+  `crates/spin-pangen/src/{lib,remote,globals}.rs`.
+- **Status: CLOSED-WITH-PROBE (M7.5c).** Probe `stagek_oracle::invalid_input_fatals_
+  match_oracle` (undef_goto / undef_goto_cross / remote_unknown_label) +
+  `sim_integration::undefined_label_goto_fatal`; corpus 78/78 held (valid FORWARD
+  `goto L; L: skip` and valid remote refs still resolve). Empty block `{ }` and
+  hidden-chan / array-param corners closed in the same milestone (see HARNESS-FINDINGS
+  "M7.5c"). A const inline-actual write + nested `={list}` stay documented lenience.
 
 ### 3.11 Sim `proc[i]@label` runtime diagnostic — DOCUMENTED DEFERRAL (error case only; reaffirmed M6.2 2026-07-15)
 
@@ -608,7 +614,9 @@ prefix + logval + c_globals dump). The earlier scalar `hidden byte g` probe only
 keyword). Byte-exact vs `./Src/spin -a` on 8 synthetic probes
 (`stagek_oracle::hidden_var_matches_oracle`: scalar write-only + genuinely-read,
 struct, two hidden vars → `HAS_HIDDEN 2`, array, mtype, nested struct, unsigned
-bit-field). Corpus 78/78. Invalid `hidden chan c` (C fatals) stays a deferral.
+bit-field). Corpus 78/78. Invalid `hidden chan c` / a hidden LOCAL (C fatals `cannot
+hide channels` / `cannot hide non-globals`, `dohidden` pangen1.c:864) is now REJECTED
+faithfully (M7.5c, `pang::check_fatals`, probe `invalid_input_fatals_match_oracle`).
 
 - **C refs:** `Src/sym.c:281-293` (`:hide:` → `hidden|=1`, `has_hidden++`),
   `Src/structs.c:115-123` (same for `hidden T foo`), `Src/sym.c:673-680`
@@ -673,7 +681,8 @@ C refs: `Src/spin.y:434-485`, `Src/flow.c:20/44-48/158`, `Src/pangen2.c:103`.
   in a fresh block; label lifted onto the wrapper). Probe `block_flow_corners` (8).
 - **Labeled/direct ATOMIC/D_STEP `unless` normal** (`L: atomic {…} unless …`,
   `atomic {…} unless …`): **CLOSED (M7.5f, 2026-07-16)** — see §3.4-tail. A truly EMPTY
-  block `{ }` is an oracle syntax error (invalid-input lenience).
+  block `{ }` is an oracle syntax error — now REJECTED faithfully (M7.5c, parser
+  `body_end_loc`, probe `invalid_input_fatals_match_oracle`), no longer lenient.
 
 ### 3.17 Sim diagnostics for nested/exotic channel decls — CLOSED (M6.2, 2026-07-15)
 

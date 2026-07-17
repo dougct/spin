@@ -188,6 +188,14 @@ pub struct FlowGraph {
     pub els: Vec<Element>,
     pub seqs: Vec<Sequence>,
     pub procs: Vec<ProcEntry>,
+    /// A flow-time `fatal()` the oracle raises on invalid input (M7.5c): currently
+    /// an undefined-label `goto` (`get_lab(n, 1)`, flow.c:688). `Some((line, msg))`
+    /// — `line` is the goto's source line, `msg` the bare error text (`undefined
+    /// label X`). `spin_pangen::generate` turns this into `Err(Error::Fatal)` and the
+    /// simulator emits `spin: <file>:<line>, Error: <msg>` and stops before running,
+    /// matching the oracle (which aborts before any artifact / process output). `None`
+    /// on every valid model.
+    pub fatal: Option<(u32, String)>,
 }
 
 impl FlowGraph {

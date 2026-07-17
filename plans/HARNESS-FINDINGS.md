@@ -842,19 +842,45 @@ byte-divergences (not caused by the γ/α/β commits):
 ### Invalid-input lenience corners (documented; DoC item 4 is VALID input only)
 
 The port ACCEPTS several shapes the oracle REJECTS. Classified as invalid-input lenience
-(not byte gaps); the §6.B fuzzer never emits them. Making the port fatal on each (with
-C's exact error text) is a large, low-value undertaking left as an optional follow-up.
+(not byte gaps); the §6.B fuzzer never emits them. **M7.5c CLOSED the labelled ones
+below (the port now REJECTS them faithfully); the remainder stay documented lenience.**
 
-- **§3.10 unknown/forward/undefined label:** `goto NOWHERE` → oracle `Error: undefined
-  label`; `P[0]@BADLABEL` → oracle `Error: unknown label`. Port's `find_lab`-equivalent
-  returns 0 (a transition). (A valid FORWARD `goto L; L: skip` matches both.)
+CLOSED by M7.5c (2026-07-17):
+- **§3.10 undefined-label `goto`:** `goto NOWHERE` → oracle `Error: undefined label`.
+  Now surfaced from `FlowGraph::fatal` (shared flow, C `get_lab(n,1)`, flow.c:688), so
+  BOTH `spin -a` (→ `Err(Error::Fatal)`) and `spin -n` (→ the same stderr fatal) reject.
+  A valid FORWARD `goto L; L: skip` still matches (labels resolve before the check).
+- **§3.10 remote `proc@BADLABEL`:** oracle `Error: unknown labelname` (remotelab,
+  sched.c:1133). Now rejected in `generate` via `ProcMeta::remote_label_defined`
+  (`find_lab`'s deferral, unblocked once `generate` grew an error path).
+- **§3.16 empty block `{ }`:** oracle `syntax error saw ''}' = 125'`. Now rejected in
+  the parser (`body_end_loc`) — the grammar has no empty-`sequence` production, so every
+  brace body (proctype/init/never/block/atomic/d_step/for) needs ≥1 step.
+- **hidden channel / non-global:** `hidden chan c` → oracle `cannot hide channels`;
+  `hidden` local → `cannot hide non-globals` (dohidden, pangen1.c:864). Now rejected in
+  `generate` (`pang::check_fatals`).
+- **array / struct-with-array proctype parameter:** `proctype Q(byte a[2])` → `array in
+  parameter list`; `proctype Q(T x)` with an array field in `T` → `hidden array in
+  parameter` (genaddproc, pangen1.c:1170). Now rejected in `generate`
+  (`pang::check_fatals`), matching C's LIFO `ready`-list order for multi-bad models.
+
+Probe: `stagek_oracle::invalid_input_fatals_match_oracle` (14 shapes) +
+`sim_integration::undefined_label_goto_fatal`.
+
+STILL documented lenience (out of M7.5c's named scope — distinct mechanisms):
 - **§3.15 nested array `= {list}`:** `{ byte a[N] = {c0,c1} }` at non-init_ok →
   oracle `non_fatal` "cannot use an array list initializer here" (pangen2.c:3170). Port
   accepts. (At the top level, `= {list}` is valid and byte-exact.)
-- **§3.16 empty block `{ }`:** oracle `syntax error saw '}'`. Port accepts (a block needs
-  ≥1 statement in the oracle grammar).
 - **inline actual written by the body via a const:** `inline foo(a){a=1}; foo(3)` → `3=1`
   → oracle `syntax error saw 'operator: ='`. Port accepts.
+- **jump into a d_step sequence** (`goto` into a d_step; flow.c:94), **no runable
+  process** (a model with no active proc / `run`), **`else` combined with i/o** (D4,
+  → M7.5d), **`cannot use var in multiple msg fields`**, **label placed incorrectly**
+  (a label inside an atomic/block referenced from outside; flow), **`break` outside a
+  loop** (`misplaced break statement`, break_dest, flow.c:830 — a distinct flow-time
+  fatal; closing it conflicts with the goto-LIFO overwrite, so left as a follow-up) —
+  surfaced by the §6.B fuzzer's oracle-rejected models / the M7.5c reviews; each is a
+  distinct invalid-input corner, not one of M7.5c's four named cases.
 
 ### 018 — `unless` escape-clause I_GLOB via walk-time `mark` instead of persistent `mark_seq`
 
@@ -1043,3 +1069,100 @@ green (corpus_sim 78/78, multi-seed 546/546 + 780/780, sim_fuzz 1200/1200 widene
   message to `[3]`, while the port keeps `[3,4]`. Pre-existing, unrelated to structs
   (send/recv arity vs the declared message signature). Faithful fix = validate send
   arity against `q_flds` and truncate/reject like C. Surfaced during the M7.5b review.
+
+## M7.5c — faithful fatals for the invalid-input corners (2026-07-17)
+
+The port used to emit a plausible-but-wrong pan.c (or bail to partial artifacts) on
+several inputs the oracle `fatal()`s on. M7.5c makes the port REJECT them, matching the
+oracle (which writes NO artifacts). New `Error::Fatal(msg)` variant carries the bare
+oracle `Error:` text; a `FlowGraph::fatal` field carries the shared-flow fatal.
+
+Five corners closed (all vs `Src/spin`, probe `invalid_input_fatals_match_oracle`, 14
+shapes; corpus 78/78×7 + sim + gen_fuzz 0 MISMATCH held):
+
+1. **Undefined-label `goto`** (`goto nowhere`) — `get_lab(n, 1)` fatal `undefined label`
+   (flow.c:688). Detected in shared flow `resolve_gotos`: after resolution, a `Goto`
+   with `target: None` and a non-empty, non-`:b<n>` label is a user goto to a missing
+   label. Stored in `FlowGraph::fatal = (line, msg)`. Honored by BOTH `generate`
+   (→ `Err(Error::Fatal)`) and the simulator (→ `spin: <file>:<line>, Error: undefined
+   label X` + stop before scheduling), because C's `get_lab` fatals in both `spin -a`
+   (pangen) and `spin -n` (run.c:74 / sched.c:395). Sim probe: `undefined_label_goto_fatal`.
+2. **Remote `proc@BADLABEL`** — `remotelab` fatal `unknown labelname` (sched.c:1133).
+   `ProcMeta::remote_label_defined` + `remote::first_unknown_label` scan the lowered
+   program's `RemoteLabelNum` nodes; `generate` rejects the first unresolved one. This
+   closes `find_lab`'s long-standing deferral (globals.rs), unblocked by the new
+   `generate` error path. `-a`-only (the sim's remotelab path is separate).
+3. **Empty brace body `{ }`** — grammar has no empty-`sequence` production; the oracle
+   aborts `syntax error saw ''}' = 125'`. Rejected in the parser `body_end_loc` (the
+   single choke point for proctype/init/never/block/atomic/d_step/for bodies). Shared,
+   so both `spin -a` and `spin -n` reject. Boundary verified: a decl-only body
+   (`{ byte x; }`) is a step and stays valid.
+4. **Hidden channel / non-global** — `dohidden` (pangen1.c:864). A hidden CHANNEL
+   `cannot hide channels`; a hidden LOCAL (any type) `cannot hide non-globals` (the
+   non-global rule checked first). `pang::check_fatals::hidden_fatal`, iterating C's
+   `Types[]` (major) then declaration order. `-a`-only (the sim accepts a hidden chan).
+5. **Array / struct-with-array proctype parameter** — `genaddproc` (pangen1.c:1170). A
+   direct array param `array in parameter list`; a struct param with a (nested) array
+   field `hidden array in parameter` (C `full_name` != 0 = our `struct_leaf_names` ==
+   None). Fires at proctype-DECL time (no `run` needed). `pang::check_fatals::param_fatal`,
+   iterating proctypes in REVERSE source order (C walks the LIFO `ready` list, sched.c:98)
+   and params left-to-right. `-a`-only. Replaces the former `run_struct_array_field_bails`
+   (a partial bail) with a faithful reject.
+
+**Scope discipline:** M7.5c closes exactly its named corners. OTHER invalid-input
+lenience (jump-into-d_step, no-runable-process, `else`+i/o [M7.5d], multiple-msg-fields,
+label-placed-incorrectly, §3.15 nested `={list}`, const inline-actual write) remain
+documented lenience — distinct mechanisms, out of scope. The §6.B fuzzer skips ALL
+oracle-rejects (checks only the oracle's pan.c), so it does not gate port-lenience; the
+stagek probe is the targeted regression net for the closed corners.
+
+**M7.5c adversarial review (codex, 2026-07-17)** — found + FIXED five findings (probes
+`hidden_field` / `two_bad_procs_lifo` / `two_bad_gotos_lifo` / `two_bad_remotes_lifo` /
+`goto_before_hidden` added):
+- **F1 (High): hidden typedef FIELD accepted.** `typedef T { hidden byte x }` → oracle
+  `cannot hide non-globals (x)` (fields carry `owner` in all_names, sym.c:128); the port
+  didn't see fields (not in `syms.syms`). FIXED: `Field` gained a `vis` field
+  (structs.rs), and `hidden_fatal` scans `syms.structs[].fields` within the `Types[]`
+  loop. Fires from the typedef DEF alone (no instance needed — verified).
+- **F2 / F3 (Medium): goto & remote fatals used source order, not C's LIFO.** For
+  multiple bad bodies the oracle reports the LAST-declared first (codegen walks the
+  `ready` list, LIFO per `mk_rdy` sched.c:98). FIXED: `resolve_gotos` now OVERWRITES
+  `FlowGraph::fatal` (last-built body with a bad goto wins); `first_unknown_label`
+  iterates units in reverse. (Within a body: first bad ref, matching C.) Consistent with
+  `param_fatal`'s already-LIFO iteration.
+- **F4 (Medium): precedence goto vs hidden.** `hidden chan` + undefined `goto` → oracle
+  reports the goto (FSM `get_lab` runs before codegen `dohidden`); the port reported the
+  hidden chan. FIXED: `generate` now checks `flow.fatal` (goto) BEFORE `check_fatals`
+  (hidden → param); remote-label last. Mirrors C's pipeline order.
+- **F5 (Low, ACCEPTED): `Error::Fatal` Display omits `file:line`.** The oracle prints
+  `spin: <file>:<line>, Error: <msg>`; the port's `Display` is `spin: Error: <msg>`. The
+  reject (no artifacts) and the bare `<msg>` payload are faithful, and the generator's
+  stderr is not part of the artifact comparison; the codegen fatals (dohidden/genaddproc)
+  use an end-of-file `lineno` anyway, so a precise line is not meaningful. Left as-is.
+  (The sim's undefined-label fatal DOES carry the exact `file:line` via `FlowGraph::fatal`.)
+
+**M7.5c adversarial review (Opus-4.8, 2026-07-17)** — independently verified the milestone
+verdict-correct on every corner probed (rejects exactly what the oracle rejects, accepts
+all valid input: forward/back/if/do/atomic/block/unless gotos, `accept:`/`end:`/`progress:`
+gotos, decl-only bodies, auto-hidden write-only globals/chans, hidden global arrays; the
+`:`-prefix break-label heuristic sound; the sim's eager pre-run fatal matches `spin -n`,
+which aborts on an undefined-label goto before any output even behind a never-taken guard).
+Confirmed all five codex fixes correct. Found ONE substantive new finding + minor items:
+- **O1 (Med, FIXED): remote-label fatal ran AFTER `check_fatals` but C fires it BEFORE.**
+  The symmetric twin of F4: `gensrc` runs `putproc`→`remotelab` (pangen2.c:602/3246) BEFORE
+  `genheader`→`dohidden` (:657) and `genaddproc`→`put_pinit` (:669). So a bad remote ref
+  beats a hidden-chan / array-param error. FIXED: `generate` now checks remote-label BEFORE
+  `check_fatals`; final precedence goto → remote → hidden → param. Probes
+  `remote_before_hidden` / `remote_before_param`.
+- **O2 (cosmetic, ACCEPTED): remote fatal omits the two `fix_dest` diagnostic lines**
+  (`label 'X' (proctype Q)` + `unknown label 'X' near 'X'`); the port emits only the abort
+  line. Stderr isn't byte-contracted.
+- **O3 (FIXED): empty-block message used a SPACE, oracle uses a TAB** (`syntax error\tsaw
+  ''}' = 125'`, `cat -A`-confirmed). Now a TAB.
+- **O4 (residual, DOCUMENTED): `break` outside a loop is accepted** — oracle `misplaced
+  break statement` (`break_dest`, flow.c:830). A DISTINCT flow-time fatal (not a label/goto
+  case); closing it would conflict with the F2 goto-LIFO overwrite (break fires before goto
+  in C, but the port's `resolve_gotos` overwrite would report the goto). Added to the
+  residual-lenience list; a clean follow-up if the break/goto precedence is threaded.
+- **O5 (doc, FIXED): the param loop is in `put_pinit` (called by `genaddproc`)**, not
+  `genaddproc` directly (line range 1170-1185 correct). Comment corrected.

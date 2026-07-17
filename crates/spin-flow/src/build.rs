@@ -1768,6 +1768,30 @@ impl Builder {
                 }
             }
         }
+        // C's `get_lab(n, 1)` (flow.c:688) fatals on a `goto` whose label was never
+        // defined in the proctype. After resolution, a still-unresolved goto to a
+        // USER label is exactly that undefined-label case: generated break targets
+        // are the only other `Goto` nodes and they carry a `:b<n>` label (always
+        // resolved; a `break` outside a loop leaves an empty label — a separate
+        // corner), so a non-empty label not starting with `:` that stayed `None` is
+        // a user `goto` to a missing label. C fatals at the first `get_lab` during
+        // codegen, which walks the `ready` list built LIFO by `mk_rdy` (sched.c:98);
+        // proctype bodies are built here in SOURCE order, so OVERWRITE with each
+        // body's first bad goto — the LAST-declared body with one wins, matching C's
+        // "last-declared reported first". `generate` → `Err(Error::Fatal)`, the
+        // simulator → `spin: <file>:<line>, Error: undefined label X`. §3.10 / M7.5c.
+        for el in self.g.els.iter().skip(start) {
+            if let ElNode::Goto {
+                label,
+                target: None,
+            } = &el.node
+            {
+                if !label.is_empty() && !label.starts_with(':') {
+                    self.g.fatal = Some((el.line, format!("undefined label {label}")));
+                    break;
+                }
+            }
+        }
     }
 }
 

@@ -524,18 +524,46 @@ impl<'a> Sim<'a> {
             },
             _ => return,
         };
-        let is_local = self.rt.procs[pid].locals.contains_key(&vr.name);
-        let key = (is_local.then_some(pid), vr.name.clone());
-        if !self.materialized_structs.insert(key) {
+        // A local shadows a global of the same name; a local's queues live in this proc.
+        let local_pid = self.rt.procs[pid]
+            .locals
+            .contains_key(&vr.name)
+            .then_some(pid);
+        self.materialize_struct_root(local_pid, &vr.name, &user, nel, is_arr);
+    }
+
+    /// Materialize a GLOBAL struct's channel fields at DUMP time — C's `dump_struct`
+    /// calls `ini_struct` before walking (structs.c:489), so a global struct that was
+    /// NEVER touched during execution still has its queues created (dumped empty) in
+    /// declaration order. Idempotent: an already-materialized struct keeps its qids.
+    fn materialize_global_struct(&mut self, name: &str, user: &str, nel: i32, is_arr: bool) {
+        self.materialize_struct_root(None, name, user, nel.max(1), is_arr);
+    }
+
+    /// Create every channel field's queue+cell of a struct instance in declaration order
+    /// (C's `ini_struct`, structs.c:304), expanded over the root's own `nel`. `local_pid`
+    /// = `Some(pid)` for a proctype-local struct, `None` for a global. Idempotent per root.
+    fn materialize_struct_root(
+        &mut self,
+        local_pid: Option<usize>,
+        name: &str,
+        user: &str,
+        nel: i32,
+        is_arr: bool,
+    ) {
+        if !self
+            .materialized_structs
+            .insert((local_pid, name.to_string()))
+        {
             return;
         }
         for ix in 0..nel {
             let prefix = if is_arr {
-                format!("{}[{ix}]", vr.name)
+                format!("{name}[{ix}]")
             } else {
-                vr.name.clone()
+                name.to_string()
             };
-            self.materialize_struct_chans(pid, &prefix, &user, is_local);
+            self.materialize_struct_chans(local_pid, &prefix, user);
         }
     }
 
@@ -543,7 +571,7 @@ impl<'a> Sim<'a> {
     /// queue+cell in declaration order (C's `ini_struct` field walk, structs.c:316). A
     /// nested struct-array field expands per element; a chan-array field is one queue per
     /// element. Non-chan leaves stay lazy (default 0 on read).
-    fn materialize_struct_chans(&mut self, pid: usize, prefix: &str, user: &str, is_local: bool) {
+    fn materialize_struct_chans(&mut self, local_pid: Option<usize>, prefix: &str, user: &str) {
         let Some(sd) = self.sym.struct_def(user).cloned() else {
             return;
         };
@@ -557,7 +585,7 @@ impl<'a> Sim<'a> {
                 };
                 if f.type_code == spin_sym::STRUCT {
                     if let Some(u) = &f.user_type {
-                        self.materialize_struct_chans(pid, &elem, u, is_local);
+                        self.materialize_struct_chans(local_pid, &elem, u);
                     }
                 } else if f.type_code == spin_sym::CHAN {
                     if let Some(ci) = &f.chan_init {
@@ -565,11 +593,10 @@ impl<'a> Sim<'a> {
                         let mut cell = crate::Cell::new(spin_sym::CHAN, f.nbits, 1);
                         cell.chan_init = Some(ci.clone());
                         cell.set(0, qid);
-                        if is_local {
-                            self.rt.procs[pid].locals.insert(elem, cell);
-                        } else {
-                            self.rt.globals.insert(elem, cell);
-                        }
+                        match local_pid {
+                            Some(pid) => self.rt.procs[pid].locals.insert(elem, cell),
+                            None => self.rt.globals.insert(elem, cell),
+                        };
                     }
                 }
             }
@@ -2126,6 +2153,10 @@ impl<'a> Sim<'a> {
                 // dump path multiplies by `nel` (B3), unlike the channel-flatten
                 // path (`field_leaf_count`/`push_field_refs`), which does not.
                 if let Some(user) = user_type {
+                    // C's `dump_struct` calls `ini_struct` first (structs.c:489), so a
+                    // never-touched global struct still gets its chan queues here (dumped
+                    // empty) in declaration order; an already-materialized one is untouched.
+                    self.materialize_global_struct(&name, &user, nel, is_array || nel > 1);
                     let mut leaves = Vec::new();
                     for ix in 0..nel.max(1) {
                         let prefix = if is_array || nel > 1 {

@@ -1053,6 +1053,26 @@ fn struct_chan_field_never_accessed_dumps_empty_in_decl_order() {
     );
 }
 
+// M7.5b (codex review): a global struct that is NEVER touched during execution still
+// dumps its chan fields as (empty) queues — C's `dump_struct` calls `ini_struct` at dump
+// time (structs.c:489), materializing the queues in declaration order (interleaved with
+// the scalar fields). The port materializes each global struct in `dumpglobals` too.
+#[test]
+fn never_touched_global_struct_dumps_chan_queues_empty() {
+    let out = run(
+        "never_all.pml",
+        "typedef In { chan c = [1] of { byte }; byte x };\ntypedef T { In inr[2] };\nT foo;\n\
+         init { false }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\
+         \t\tqueue 1 (c): \n\t\tfoo.inr[0].x = 0\n\t\tqueue 2 (c): \n\t\tfoo.inr[1].x = 0\n\
+         \x20\x200:\tproc  0 (:init::1) never_all.pml:4 (state 1)\n\
+         1 process created\n"
+    );
+}
+
 // ===========================================================================
 // C-edge byte-exact pins (formerly sim_c_edge_extra2.rs): random-recv eval,
 // provided clause, get/set_priority, large select rewrite.

@@ -14,8 +14,10 @@ use spin_ast::{
     VarRef,
 };
 
-/// Expand all inline calls in every proctype/init/never body.
-pub fn expand_inlines(prog: &mut Program) {
+/// Expand all inline calls in every proctype/init/never body. Returns `Err` when an
+/// EMPTY inline is expanded — C splices its `{ }` body, which re-parses to a syntax
+/// error (M7.5d); an empty inline that is never called stays legal (only warned).
+pub fn expand_inlines(prog: &mut Program) -> Result<(), String> {
     let defs: HashMap<String, InlineDef> = prog
         .0
         .iter()
@@ -25,7 +27,7 @@ pub fn expand_inlines(prog: &mut Program) {
         })
         .collect();
     if defs.is_empty() {
-        return;
+        return Ok(());
     }
     // Mtype numbering (shared with spin-sym) — a bare mtype constant passed as an
     // inline argument renders by its NUMBER after substitution (C's `ismtyp=0` on
@@ -39,13 +41,14 @@ pub fn expand_inlines(prog: &mut Program) {
     let mut reads = std::collections::HashSet::new();
     for unit in &mut prog.0 {
         match unit {
-            Unit::Proc(p) => expand_seq(&mut p.body, &defs, &mtypes, 0, &mut reads),
-            Unit::Init(i) => expand_seq(&mut i.body, &defs, &mtypes, 0, &mut reads),
-            Unit::Never(n) => expand_seq(&mut n.body, &defs, &mtypes, 0, &mut reads),
+            Unit::Proc(p) => expand_seq(&mut p.body, &defs, &mtypes, 0, &mut reads)?,
+            Unit::Init(i) => expand_seq(&mut i.body, &defs, &mtypes, 0, &mut reads)?,
+            Unit::Never(n) => expand_seq(&mut n.body, &defs, &mtypes, 0, &mut reads)?,
             _ => {}
         }
     }
     prog.1 = reads;
+    Ok(())
 }
 
 /// Collect every variable name referenced anywhere in an inline actual-argument
@@ -109,12 +112,12 @@ fn expand_seq(
     mtypes: &MtypeTable,
     depth: u32,
     reads: &mut std::collections::HashSet<String>,
-) {
+) -> Result<(), String> {
     let mut out: Vec<Step> = Vec::new();
     for step in seq.0.drain(..) {
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
-                match expand_inline_call(&name, &args, defs, mtypes, depth, reads) {
+                match expand_inline_call(&name, &args, defs, mtypes, depth, reads)? {
                     // The wrapper's STATE line/file is the inline's opening `{` (C's
                     // `prep_inline` `#line dln`, at the DEFINITION), but its HEAD line/file
                     // — what a preceding if/do join looks ahead to — is the CALL SITE (C's
@@ -146,7 +149,7 @@ fn expand_seq(
                 }
             }
             StepKind::Stmt(mut s) => {
-                expand_stmt(&mut s, defs, mtypes, depth, reads);
+                expand_stmt(&mut s, defs, mtypes, depth, reads)?;
                 out.push(Step {
                     line: step.line,
                     head_line: step.head_line,
@@ -167,6 +170,7 @@ fn expand_seq(
         }
     }
     seq.0 = out;
+    Ok(())
 }
 
 /// Recurse into a statement's nested sequences/sub-statements to expand inlines.
@@ -176,20 +180,20 @@ fn expand_stmt(
     mtypes: &MtypeTable,
     depth: u32,
     reads: &mut std::collections::HashSet<String>,
-) {
+) -> Result<(), String> {
     match s {
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             for o in opts {
-                expand_seq(o, defs, mtypes, depth, reads);
+                expand_seq(o, defs, mtypes, depth, reads)?;
             }
         }
         Stmt::Atomic(b, _, _)
         | Stmt::DStep(b, _, _)
         | Stmt::Block(b, _, _)
-        | Stmt::For { body: b, .. } => expand_seq(b, defs, mtypes, depth, reads),
+        | Stmt::For { body: b, .. } => expand_seq(b, defs, mtypes, depth, reads)?,
         Stmt::Unless { body, escape } => {
-            expand_stmt(body, defs, mtypes, depth, reads);
-            expand_stmt(escape, defs, mtypes, depth, reads);
+            expand_stmt(body, defs, mtypes, depth, reads)?;
+            expand_stmt(escape, defs, mtypes, depth, reads)?;
         }
         Stmt::Label {
             body: Some(inner),
@@ -204,18 +208,19 @@ fn expand_stmt(
             // takes the inline's start line AND file, not the call site (diskhead's
             // `progress_N: Serve_client(N)` wrappers are the inline's `{` at line 14).
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
-                if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth, reads) {
+                if let Some(block) = expand_inline_call(name, args, defs, mtypes, depth, reads)? {
                     let def = &defs[name];
                     *body_line = def.start_line;
                     *body_file = def.start_file.clone();
                     **inner = block;
-                    return;
+                    return Ok(());
                 }
             }
-            expand_stmt(inner, defs, mtypes, depth, reads)
+            expand_stmt(inner, defs, mtypes, depth, reads)?
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Expand one inline call to its `{ body }` block: clone the definition body,
@@ -231,10 +236,18 @@ fn expand_inline_call(
     mtypes: &MtypeTable,
     depth: u32,
     reads: &mut std::collections::HashSet<String>,
-) -> Option<Stmt> {
-    let def = defs.get(name)?;
+) -> Result<Option<Stmt>, String> {
+    let Some(def) = defs.get(name) else {
+        return Ok(None); // unknown inline: leave the call untouched
+    };
     if depth >= 200 {
-        return None;
+        return Ok(None); // recursion cap
+    }
+    // An EMPTY inline body is legal at the definition (warned) but a syntax error
+    // when EXPANDED: C splices the `{ }` and the re-parse rejects the empty sequence
+    // (spinlex.c, `saw '}'`). Reject here, matching the oracle (which emits no pan.*).
+    if def.body.0.is_empty() {
+        return Err("syntax error\tsaw ''}' = 125'".to_string());
     }
     // Mark every variable in each actual argument accessed (finding 017). Done here,
     // AFTER outer substitution has run (the args of a nested call already carry the
@@ -256,8 +269,9 @@ fn expand_inline_call(
         )
         .collect();
     subst_seq(&mut body, &map);
-    expand_seq(&mut body, defs, mtypes, depth + 1, reads);
-    Some(Stmt::Block(body, def.end_line, def.end_file.clone()))
+    let (end_line, end_file) = (def.end_line, def.end_file.clone());
+    expand_seq(&mut body, defs, mtypes, depth + 1, reads)?;
+    Ok(Some(Stmt::Block(body, end_line, end_file)))
 }
 
 // ---- parameter substitution ------------------------------------------------

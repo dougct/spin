@@ -42,6 +42,34 @@ fn undefined_label_goto_fatal() {
     assert_eq!(out, "spin: t.pml:2, Error: undefined label nowhere\n");
 }
 
+/// M7.5d — parse-time diagnostics print during BOTH `spin -a` and `spin -n`, before
+/// any simulation output. An `else` combined with channel i/o is a `non_fatal`
+/// (if_seq, flow.c:433); C's yychar/lineno here are the lookahead past `fi` (the
+/// closing `}` on line 2). Ground truth: `spin -n1 -u200` prints the warning, then
+/// runs (the else branch is taken, so the process ends immediately).
+#[test]
+fn else_io_warning_in_sim() {
+    let out = run(
+        "t.pml",
+        "chan c=[1] of {int};\nactive proctype P(){ int x; if :: c?x :: else -> skip fi }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: t.pml:2, Error: dubious use of 'else' combined with i/o,\tsaw ''}' = 125'\n1 process created\n"
+    );
+}
+
+/// M7.5d — an UNUSED empty inline definition warns (spinlex.c:1267) at both `spin -a`
+/// and `spin -n`; the `%3d` line field is right-justified. Ground truth: `spin -n1`.
+#[test]
+fn empty_inline_warning_in_sim() {
+    let out = run("t.pml", "inline foo() { }\nactive proctype P() { skip }\n");
+    assert_eq!(
+        out,
+        "  1: t.pml, warning: empty inline definition (foo)\n1 process created\n"
+    );
+}
+
 #[test]
 fn buffered_channel_fifo() {
     let out = run(

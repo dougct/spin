@@ -50,7 +50,7 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     p.finish()?;
     // Expand `inline` calls (textual macro substitution in C) before any other
     // consumer sees the program.
-    crate::inline::expand_inlines(&mut prog);
+    crate::inline::expand_inlines(&mut prog)?;
     Ok(prog)
 }
 
@@ -91,7 +91,7 @@ pub fn parse_program_with_origin_seeded(
     }
     let mut prog = p.program()?;
     p.finish()?;
-    crate::inline::expand_inlines(&mut prog);
+    crate::inline::expand_inlines(&mut prog)?;
     Ok(prog)
 }
 
@@ -117,7 +117,13 @@ impl Parser {
             units.push(self.unit()?);
         }
         // `.1` (inline-actual reads) is filled by `expand_inlines`; empty until then.
-        Ok(Program(units, Default::default()))
+        // `.2` carries the parse-time diagnostics recorded as each construct reduced,
+        // in source order (M7.5d); `spin_pangen::generate` renders them into gen.txt.
+        Ok(Program(
+            units,
+            Default::default(),
+            std::mem::take(&mut self.diags),
+        ))
     }
 
     /// `unit` — dispatch on the leading token.
@@ -258,7 +264,18 @@ impl Parser {
         self.expect_char(')')?;
         let start_line = self.peek_line();
         let start_file = self.peek_file();
-        let (body, end_line, end_file) = self.body_end_loc()?;
+        // An inline body is captured (not parsed) by C, so an empty `{ }` body is
+        // legal at the definition — it only warns (M7.5d) and is rejected on use.
+        let (body, end_line, end_file, empty) = self.inline_body_end_loc()?;
+        if empty {
+            // C's `printf("%3d: %s, warning: empty inline definition (%s)\n", dln, ...)`
+            // (spinlex.c:1267): `dln` is the definition line — the inline body's start.
+            self.diags.push(spin_ast::Diagnostic::EmptyInline {
+                line: start_line,
+                file: start_file.clone(),
+                name: name.clone(),
+            });
+        }
         Ok(InlineDef {
             name,
             params,

@@ -243,9 +243,35 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // (plan §1.6). C: a single `ntimes(fd_th, 0, 1, pan_par)` (Src/pangen2.c:761).
     emit::ntimes(&mut bufs.tp, 0, 1, templates::PAN_PAR);
 
-    // gen.txt — captured stdout: empty for the 61 claim-free models; the 17
-    // claim-bearing echoes land at 8.I0 (they need the comment() renderer).
-    let gen_txt = gentxt::build_gen_txt(program, model_path);
+    // Collect the gensrc-time diagnostics (M7.5d) in the port's emission order: the
+    // transition-walk `cannot use an array list initializer here` warnings (putstmnt,
+    // pangen2.c:3170 — an array `= {list}` inline element, collected by the flow
+    // builder in source order), then the c_state array-init error from globinit
+    // (spinlex.c:484). The `unless` in d_step warning (flow.c:1128 walk_atomic +
+    // dstep.c:214 put_dstep) is a documented residual — pan.* is already byte-exact
+    // (M7.5f), but the put_dstep message's line is C's gensrc EOF `lineno`, a lexer-
+    // position artifact not carried by the AST; no corpus/fuzzer model emits it.
+    // The array-list warnings come out in source order WITHIN a proctype (verified:
+    // two `= {list}` decls in one proctype warn top-down). C's cross-proctype order is
+    // ready-list LIFO (proctypes reversed, elements forward within each); the flow
+    // builder collects them proctype-by-proctype in source order, so a single-proctype
+    // or single-occurrence model (the common case) matches exactly. The cross-proctype
+    // multi-occurrence grouping is a documented residual (no corpus/fuzzer exposure).
+    let mut gensrc_diags: Vec<spin_ast::Diagnostic> = flow.warnings.clone();
+    gensrc_diags.extend(cstate::array_init_diags(&facts));
+
+    // gen.txt — captured stdout. `build_gen_txt` emits the PARSE-time diagnostics
+    // (program.2: else+i/o, empty inline, c_expr) first, then the `ltl` echoes and
+    // the multi-claim block. The GENSRC-time diagnostics (M7.5d) — c_state array-init
+    // (globinit) and `unless` in d_step (walk_atomic/put_dstep) — print later in C's
+    // pipeline, so they are appended here. No corpus model emits any diagnostic; the
+    // rare ltl-echo/gensrc-diagnostic interleaving (C re-reads _spin_nvr.tmp mid-
+    // gensrc) is a documented residual that no gate exercises.
+    let mut gen_txt = gentxt::build_gen_txt(program, model_path);
+    for d in gensrc_diags {
+        gen_txt.extend_from_slice(d.render(model_path).as_bytes());
+        gen_txt.push(b'\n');
+    }
 
     // Move each fd buffer into its artifact, in the C fd order. The other five
     // are still empty; their emitters land in later steps.
@@ -266,7 +292,7 @@ mod smoke {
 
     #[test]
     fn emits_pan_p_and_the_pan_h_pan_c_heads() {
-        let prog = spin_ast::Program(Vec::new(), Default::default());
+        let prog = spin_ast::Program(Vec::new(), Default::default(), Vec::new());
         let pan = generate(&prog, "/tmp/model.pml").expect("generate");
         // pan.p is the model-invariant boilerplate.
         assert!(pan.pan_p.starts_with(b"#include <sys/ipc.h>\n"));

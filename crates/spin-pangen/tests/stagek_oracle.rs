@@ -73,6 +73,64 @@ fn run_both(name: &str, src: &str) -> Result<(Artifacts, Artifacts), String> {
     Ok((oracle_arts, rust_arts))
 }
 
+/// Assert each probe is byte-exact on BOTH the six compilable artifacts AND `gen.txt`
+/// — the oracle's stdout (its `spin -a` diagnostics + `ltl` echoes) vs the port's
+/// `pan.gen_txt`. For the M7.5d diagnostics (else+i/o, empty inline, c_state array-
+/// init, c_expr side-effects), which land in gen.txt while pan.* stays byte-exact.
+/// The M7.5d diagnostics all `printf` to stdout (never stderr), so the captured
+/// stdout equals the `2>&1` gen.txt the corpus goldens use.
+fn assert_gen_txt(feature: &str, cases: &[(&str, &str)]) {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+        return;
+    }
+    for (name, src) in cases {
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp =
+            std::env::temp_dir().join(format!("spinrs-stagek-{}-{seq}-{name}", std::process::id()));
+        let odir = tmp.join("oracle");
+        std::fs::create_dir_all(&odir).unwrap();
+        let model = tmp.join(format!("{name}.pml"));
+        std::fs::write(&model, src).unwrap();
+        let abs = std::fs::canonicalize(&model).unwrap();
+
+        let out = Command::new(&oracle)
+            .current_dir(&odir)
+            .arg("-a")
+            .arg(&abs)
+            .output()
+            .unwrap();
+        let oracle_gen = out.stdout;
+        let oracle_arts = ARTIFACTS.map(|n| std::fs::read(odir.join(n)).unwrap_or_default());
+
+        let pre = spin_lexer::preprocess(&abs, &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let pan = spin_pangen::generate(&prog, &abs.to_string_lossy()).expect("generate");
+        let rust_arts = [
+            &pan.pan_c, &pan.pan_h, &pan.pan_t, &pan.pan_m, &pan.pan_b, &pan.pan_p,
+        ];
+        for (n, (o, r)) in ARTIFACTS.iter().zip(oracle_arts.iter().zip(rust_arts)) {
+            assert!(
+                o == r,
+                "{feature}/{name}: pan artifact {n} differs from oracle"
+            );
+        }
+        assert!(
+            oracle_gen == pan.gen_txt,
+            "{feature}/{name}: gen.txt differs\n oracle: {:?}\n port:   {:?}",
+            String::from_utf8_lossy(&oracle_gen),
+            String::from_utf8_lossy(&pan.gen_txt),
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    eprintln!(
+        "stagek {feature}: {} probes byte-exact (pan.* + gen.txt) vs oracle",
+        cases.len()
+    );
+}
+
 /// Like [`run_both`] but for INVALID input (M7.5c): instead of diffing artifacts,
 /// report whether each side REJECTS the model. Returns `(oracle_rejected,
 /// port_error)`: `oracle_rejected` is true when the oracle wrote no `pan.c` (it
@@ -675,6 +733,15 @@ fn invalid_input_fatals_match_oracle() {
             ("empty_atomic", "active proctype P() { atomic { } }\n", "syntax error"),
             ("empty_dstep", "active proctype P() { d_step { } }\n", "syntax error"),
             ("empty_init", "init { }\n", "syntax error"),
+            // 2b. an EMPTY inline is legal at the DEFINITION (only warned, M7.5d) but a
+            //     syntax error when USED — C splices the `{ }` body, which re-parses to
+            //     an empty sequence. (The unused-definition warning case is a gen.txt
+            //     probe in `missing_diagnostics_match_oracle`.)
+            (
+                "empty_inline_used",
+                "inline foo() { }\nactive proctype P() { foo() }\n",
+                "syntax error",
+            ),
             // 3. hidden channel (global) and hidden non-global (a local, any type —
             //    the non-global rule is checked before the channel rule).
             (
@@ -1257,6 +1324,134 @@ fn c_expr_matches_oracle() {
             (
                 "local",
                 "byte g;\nactive proctype P() {\n  atomic { c_expr { 1 }; g = 1 }\n}\n",
+            ),
+        ],
+    );
+}
+
+/// M7.5d — the parse/gensrc DIAGNOSTICS the port drops into `gen.txt` while pan.*
+/// stays byte-exact. Each shape is byte-exact on ALL SIX artifacts AND gen.txt
+/// (`assert_gen_txt`). Covers: `else`+i/o (`if_seq` non_fatal, flow.c:433, whose
+/// suffix is the parser lookahead — `}`/`;`/`od`); empty inline definition
+/// (spinlex.c:1267, only when UNUSED — a used empty inline is a reject, in
+/// `invalid_input_fatals_match_oracle`); c_state array-init (spinlex.c:484, reverse
+/// declaration order, Global+Hidden, only with an initializer); c_expr side-effects
+/// (`no_side_effects`, spinlex.c:1056). The no-warning controls (poll guard, brace
+/// init, `==`) guard against over-firing.
+#[test]
+fn missing_diagnostics_match_oracle() {
+    assert_gen_txt(
+        "diag-else-io",
+        &[
+            (
+                "brace",
+                "chan c=[1] of {int};\nactive proctype P(){ int x; if :: c?x :: else -> skip fi }\n",
+            ),
+            (
+                "semi",
+                "chan c=[1] of {int};\nactive proctype P(){ int x; if :: c?x :: else -> skip fi; x=1 }\n",
+            ),
+            (
+                "do-od",
+                "chan c=[1] of {int};\nactive proctype P(){ int x;\n do :: if :: c?x :: else -> skip fi od }\n",
+            ),
+            (
+                "full-probe",
+                "chan c=[1] of {int};\nactive proctype P(){ if :: full(c) -> skip :: else fi }\n",
+            ),
+            // controls: a poll guard (`?[…]`) and a non-channel guard do NOT warn.
+            (
+                "poll-noguard",
+                "chan c=[1] of {int};\nactive proctype P(){ int x; if :: c?[x] :: else -> skip fi }\n",
+            ),
+            (
+                "plain-nowarn",
+                "active proctype P(){ int x; if :: x>0 :: else -> skip fi }\n",
+            ),
+        ],
+    );
+    assert_gen_txt(
+        "diag-empty-inline",
+        &[
+            ("unused", "inline foo() { }\nactive proctype P() { skip }\n"),
+            (
+                "multiline",
+                "byte g;\n\ninline foo() {\n\n}\nactive proctype P() { g=1 }\n",
+            ),
+            // control: a non-empty inline does not warn.
+            (
+                "nonempty",
+                "inline foo() { skip }\nactive proctype P() { foo() }\n",
+            ),
+        ],
+    );
+    assert_gen_txt(
+        "diag-c_state",
+        &[
+            (
+                "bad",
+                "c_state \"int arr[5]\" \"Global\" \"0\"\nactive proctype P() { skip }\n",
+            ),
+            (
+                "two-reverse",
+                "c_state \"int a[2]\" \"Global\" \"0\"\nc_state \"int b[2]\" \"Global\" \"0\"\nactive proctype P() { skip }\n",
+            ),
+            (
+                "hidden",
+                "c_state \"int arr[5]\" \"Hidden\" \"0\"\nactive proctype P() { skip }\n",
+            ),
+            // (Local c_state array-init also warns in C via locinit, but its pan.* is a
+            // pre-existing embedded-C gap — out of the "pan.* already match" premise —
+            // so it is a documented residual, not gated here.)
+            // controls: a brace initializer and a no-initializer array do NOT warn.
+            (
+                "brace-nowarn",
+                "c_state \"int arr[5]\" \"Global\" \"{0,0,0,0,0}\"\nactive proctype P() { skip }\n",
+            ),
+            (
+                "noival-nowarn",
+                "c_state \"int arr[5]\" \"Global\"\nactive proctype P() { skip }\n",
+            ),
+        ],
+    );
+    assert_gen_txt(
+        "diag-array-list",
+        &[
+            // A single array `= {list}` declared at a non-init_ok point (after a
+            // statement) is emitted as an inline element AND warns (pangen2.c:3170).
+            // The line is the decl's own. (Multi-occurrence count/LIFO order is a
+            // documented codegen-emission residual — see gen_fuzz.sh.)
+            (
+                "single",
+                "active proctype P() {\n  byte g;\n  g = 1;\n  int arr[3] = {7,8,9};\n  g = arr[0]\n}\n",
+            ),
+            // TWO in one proctype: the warnings come out in SOURCE order (top-down).
+            (
+                "two-same-proc",
+                "active proctype P() {\n  byte g;\n  g = 1;\n  int a[2] = {1,2};\n  int b[2] = {3,4};\n  g = a[0] + b[0]\n}\n",
+            ),
+            // control: a single-element `{c}` is a scalar CONST, no `,`-node, no warning.
+            (
+                "single-elem-nowarn",
+                "active proctype P() {\n  byte g;\n  g = 1;\n  int arr[3] = {7};\n  g = arr[0]\n}\n",
+            ),
+        ],
+    );
+    assert_gen_txt(
+        "diag-c_expr",
+        &[
+            ("incr", "active proctype P() { c_expr { x++ }; }\n"),
+            ("assign", "active proctype P() { c_expr { x = 5 }; }\n"),
+            ("fct", "active proctype P() { c_expr { foo() }; }\n"),
+            ("semi", "active proctype P() { c_expr { x; y }; }\n"),
+            // controls: a side-effect-free body (relational, `==`) does NOT warn.
+            (
+                "clean-nowarn",
+                "int y;\nactive proctype P() { c_expr { now.y > 0 }; }\n",
+            ),
+            (
+                "eq-nowarn",
+                "int y;\nactive proctype P() { c_expr { now.y == 5 }; }\n",
             ),
         ],
     );

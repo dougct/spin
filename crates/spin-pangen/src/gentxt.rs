@@ -19,6 +19,15 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
     let mut names: Vec<String> = Vec::new(); // claim names in declaration order
     let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
 
+    // Parse-time diagnostics (M7.5d) print during C's FIRST parse, before the `ltl`
+    // echoes (which fire late, when C re-reads `_spin_nvr.tmp` — sched.c). Emit them
+    // first, in the source order the parser recorded them on `program.2`. Empty on
+    // every corpus/valid model.
+    for d in &program.2 {
+        out.extend_from_slice(d.render(model_path).as_bytes());
+        out.push(b'\n');
+    }
+
     // An mtype constant leaf renders via the global list (comwork's CONST case), so
     // the echo needs the model's mtype table (main.c keeps it across the re-read).
     let mtypes = MtypeTable::from_program(program);
@@ -144,7 +153,7 @@ mod tests {
 
     #[test]
     fn no_ltl_yields_empty_gen_txt() {
-        let prog = Program(Vec::new(), Default::default());
+        let prog = Program(Vec::new(), Default::default(), Vec::new());
         assert!(build_gen_txt(&prog, "/tmp/m.pml").is_empty());
     }
 }

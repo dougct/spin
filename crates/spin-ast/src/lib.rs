@@ -10,14 +10,18 @@
 #![allow(dead_code)]
 
 mod decl;
+mod diag;
 mod expr;
 mod ltl;
 mod mtype;
+mod query;
 mod stmt;
 mod unit;
 pub use decl::*;
+pub use diag::*;
 pub use expr::*;
 pub use ltl::*;
 pub use mtype::*;
+pub use query::*;
 pub use stmt::*;
 pub use unit::*;

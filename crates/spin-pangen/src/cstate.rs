@@ -86,6 +86,19 @@ fn is_stack(c: &CState) -> bool {
 /// decl or an unsupported array initializer. Used to build the `now.<name>` /
 /// `((P*)_this)-><name>` target in globinit/locinit.
 fn jump_etc(c: &CState) -> Option<String> {
+    let name = jump_etc_name(c)?;
+    // An array target needs a brace initializer, else c_state errors (spinlex.c:480).
+    if name.contains('[') && c.ival.as_deref().is_none_or(|v| !v.contains('{')) {
+        return None;
+    }
+    Some(name)
+}
+
+/// The `p` slice C's `jump_etc` computes BEFORE its array-init check: the declaration
+/// with the type name, `enum`/`unsigned` prefix, and `*` decorations skipped (` int
+/// **q ` -> `q `). `None` on a malformed decl. Shared by [`jump_etc`] and
+/// [`array_init_error`] so the M7.5d diagnostic sees the exact `%s` C prints.
+fn jump_etc_name(c: &CState) -> Option<String> {
     let s = stripped(&c.obj);
     let b = s.as_bytes();
     let mut p = 0usize;
@@ -122,12 +135,21 @@ fn jump_etc(c: &CState) -> Option<String> {
         // whitespace ended; else a malformed decl.
         p = q?;
     }
-    let name = &s[p..];
-    // An array target needs a brace initializer, else c_state errors (spinlex.c:480).
+    Some(s[p..].to_string())
+}
+
+/// The `%s` C passes to `non_fatal("array initialization error, c_state (%s)")`
+/// (spinlex.c:484) when this c_state declares an ARRAY target with no brace
+/// initializer — the M7.5d diagnostic. `None` when it is well-formed (or not an
+/// array). Mirrors [`jump_etc`]'s array check on the same name slice, so the
+/// diagnostic fires exactly when `jump_etc` bails.
+pub(crate) fn array_init_error(c: &CState) -> Option<String> {
+    let name = jump_etc_name(c)?;
     if name.contains('[') && c.ival.as_deref().is_none_or(|v| !v.contains('{')) {
-        return None;
+        Some(name)
+    } else {
+        None
     }
-    Some(name.to_string())
 }
 
 // ---- pan.h (state vector / proc struct / stack) ----------------------------
@@ -311,6 +333,30 @@ fn copy_from(b: &mut Vec<u8>, c: &CState) {
 /// c_unstack uses the same body as c_revert (no memset).
 fn copy_from_nomemset(b: &mut Vec<u8>, c: &CState) {
     copy_from(b, c);
+}
+
+/// The M7.5d `array initialization error, c_state (%s)` diagnostics (spinlex.c:484):
+/// C's `jump_etc` fires the `non_fatal` inside `c_add_globinit` for each Global/Hidden
+/// c_state that has an initializer but declares an array with no brace init. Mirror
+/// that iteration EXACTLY — reverse declaration order, `ival.is_some()`, non-track,
+/// scope Global or Hidden — so the diagnostic count/order matches (a no-ival array
+/// c_state is skipped by the `ival.is_some()` filter, hence never warned). A LOCAL
+/// c_state warns from `c_add_locinit`, but a Local c_state with a bad array init also
+/// diverges in pan.* (a pre-existing embedded-C gap, OUTSIDE M7.5d's "pan.* already
+/// match" premise), so it is left as a documented residual — no corpus/fuzzer hits.
+pub(crate) fn array_init_diags(f: &ModelFacts) -> Vec<spin_ast::Diagnostic> {
+    f.c_states
+        .iter()
+        .rev()
+        .filter(|c| !c.track && c.ival.is_some() && (c.scope == "Global" || c.scope == "Hidden"))
+        .filter_map(|c| {
+            array_init_error(c).map(|p| spin_ast::Diagnostic::NonFatal {
+                line: c.line,
+                file: c.file.clone(),
+                msg: format!("array initialization error, c_state ({p})"),
+            })
+        })
+        .collect()
 }
 
 /// `c_add_globinit` (spinlex.c:494): the `globinit()` body — `now.<name> = <ival>;`

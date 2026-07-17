@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod decl;
+mod diag;
 mod expr;
 mod inline;
 mod stmt;
@@ -128,6 +129,10 @@ struct Parser {
     /// expression) is named `c_code<N>` in parse order, from a single shared
     /// counter. Read by [`Parser::next_c_code_name`].
     c_code_count: u32,
+    /// Parse-time diagnostics (`spin -a` stdout warnings/errors, M7.5d), recorded in
+    /// source order as each offending construct reduces, then moved onto `Program.2`
+    /// by [`Parser::program`]. Empty on every corpus/valid model.
+    diags: Vec<spin_ast::Diagnostic>,
 }
 
 impl Parser {
@@ -156,6 +161,7 @@ impl Parser {
             scope_level: 0,
             scope_frames: Vec::new(),
             c_code_count: 1,
+            diags: Vec::new(),
         }
     }
 
@@ -308,6 +314,18 @@ impl Parser {
     fn peek_at(&mut self, n: usize) -> &Tok {
         self.ensure(n + 1);
         &self.buf[n].tok
+    }
+
+    /// The source line of the token `n` positions ahead (0 past the end).
+    fn peek_at_line(&mut self, n: usize) -> u32 {
+        self.ensure(n + 1);
+        self.buf[n].line
+    }
+
+    /// The source file of the token `n` positions ahead.
+    fn peek_at_file(&mut self, n: usize) -> Option<String> {
+        self.ensure(n + 1);
+        self.buf[n].file.clone()
     }
 
     /// Advance, returning the consumed token, and update ASI state.

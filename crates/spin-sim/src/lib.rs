@@ -50,6 +50,16 @@ pub fn simulate_bytes(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &
     //  - each `ltl { }` property is echoed at parse time (`ltl_to_string`);
     //  - `never`/`trace` declarations draw a "not used in random simulation"
     //    warning at the start of `sched`.
+    // Parse-time diagnostics the parser recorded on `program.2` (M7.5d): `else`+i/o,
+    // empty inline definition, c_expr side-effects. C prints these to stdout during the
+    // parse for BOTH `spin -a` and `spin -n`, before any simulation output. (The
+    // gensrc-only c_state array-init lives in `spin_pangen`, not here.) None of the M6
+    // warnings and these co-occur in any gate, so the two groups are emitted in
+    // sequence rather than line-merged.
+    for d in &prog.2 {
+        s.out.extend_from_slice(d.render(fname).as_bytes());
+        s.out.push(b'\n');
+    }
     s.out
         .extend_from_slice(parse_time_warnings(prog, fname).as_bytes());
     ltl::reset_counter();

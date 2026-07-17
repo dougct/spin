@@ -55,16 +55,9 @@ fn stmt_visit_stmts(s: &Stmt, visit: &mut impl FnMut(&Stmt)) {
 /// `Expr::Recv`/`Expr::Len` do NOT count. Used for the "bad else" analysis (an `else`
 /// combined with channel i/o, `if_seq` flow.c:424).
 pub(crate) fn stmt_has_chanref(s: &Stmt) -> bool {
-    if matches!(s, Stmt::Send { .. } | Stmt::Recv { .. }) {
-        return true;
-    }
-    let mut found = false;
-    stmt_visit(s, &mut |e| {
-        if matches!(e, Expr::Probe(..)) {
-            found = true;
-        }
-    });
-    found
+    // Delegate to the shared AST query so the `has_badelse` (`n->val = 1`, pan.*)
+    // effect and the parser's M7.5d `else`+i/o diagnostic key off one implementation.
+    spin_ast::has_chanref(s)
 }
 
 fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {

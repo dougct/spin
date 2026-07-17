@@ -196,6 +196,12 @@ pub struct FlowGraph {
     /// matching the oracle (which aborts before any artifact / process output). `None`
     /// on every valid model.
     pub fatal: Option<(u32, String)>,
+    /// Gensrc-time `non_fatal` diagnostics the flow builder detects (M7.5d), rendered
+    /// into `gen.txt` by `spin_pangen::generate` while pan.* stays byte-exact.
+    /// Currently the `cannot use an array list initializer here` warning (pangen2.c:
+    /// 3170) — an array `= {list}` used as an inline element (declared at a non-
+    /// `init_ok` point), recorded in flow-build (source) order. Empty on the corpus.
+    pub warnings: Vec<spin_ast::Diagnostic>,
 }
 
 impl FlowGraph {

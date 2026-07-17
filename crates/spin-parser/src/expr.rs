@@ -192,6 +192,18 @@ impl Parser {
                     _ => unreachable!(),
                 };
                 let name = self.next_c_code_name();
+                // c_expr side-effect check (`no_side_effects`, spin.y:347, M7.5d): a
+                // side-effecting body is a `non_fatal` "c_expr <name> has side-effects".
+                // C's yychar<=0 / yytext="c_expr" here, so the suffix is the fixed
+                // ` near 'c_expr'` (not a lookahead). Line = the c_expr's own line.
+                if crate::diag::c_expr_has_side_effects(&cb.body) {
+                    let file = self.peek_file();
+                    self.diags.push(spin_ast::Diagnostic::NonFatal {
+                        line,
+                        file,
+                        msg: format!("c_expr {name} has side-effects near 'c_expr'"),
+                    });
+                }
                 Ok(Expr::CExpr {
                     name,
                     body: cb.body,

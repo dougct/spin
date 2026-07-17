@@ -75,14 +75,24 @@ for seed in $SEEDS; do
       continue
     fi
 
-    # gen.txt is the oracle's stdout: LTL echoes + the multi-claim summary (both
-    # reproduced by the port) INTERLEAVED with C-frontend DIAGNOSTICS (`spin: ...
-    # Error:`, `... warning:`) that the port deliberately does not emit and that the
-    # 78-model corpus never exercises. Strip only those diagnostic lines from BOTH
-    # sides so the SEMANTIC gen.txt is compared; the diagnostics never contain the
-    # `ltl x:` / `the model contains` echo text, so nothing semantic is masked.
-    grep -avE 'warning:|Error:|^spin:' "$od/gen.txt" > "$od/gen.txt.norm" 2>/dev/null || : > "$od/gen.txt.norm"
-    grep -avE 'warning:|Error:|^spin:' "$rd/gen.txt" > "$rd/gen.txt.norm" 2>/dev/null || : > "$rd/gen.txt.norm"
+    # gen.txt is the oracle's stdout: LTL echoes + the multi-claim summary PLUS the
+    # C-frontend DIAGNOSTICS. M7.5d ported the port's diagnostic channel, so gen.txt is
+    # now compared IN FULL except for TWO messages whose exact bytes are irreducible
+    # codegen-emission / yacc-lookahead artifacts (documented residuals — the port
+    # emits a faithful BEST-EFFORT, byte-exact for the isolated stagek probes):
+    #   - "cannot use an array list initializer here" (pangen2.c:3170): the `non_fatal`
+    #     fires per `putstmnt` emission of the array-list element, so its COUNT (an
+    #     element re-emitted across pan.m/pan.b) and LIFO walk ORDER are set by the
+    #     transition walk, not the flow builder;
+    #   - "dubious use of 'else' combined with i/o" (flow.c:433): the trailing
+    #     yychar/yytext suffix follows C's yacc reduction lookahead, which diverges from
+    #     the port's recursive-descent `peek` for a `;`-separated `::`/`for`/`skip`.
+    # Both are gated deterministically by stagek_oracle's `missing_diagnostics_match_
+    # oracle`. All OTHER gen.txt content (ltl echoes, multi-claim, empty inline, c_expr
+    # side-effects, c_state array-init) is compared in full.
+    strip='cannot use an array list initializer here|dubious use of .else. combined with i/o'
+    grep -avE "$strip" "$od/gen.txt" > "$od/gen.txt.norm" 2>/dev/null || : > "$od/gen.txt.norm"
+    grep -avE "$strip" "$rd/gen.txt" > "$rd/gen.txt.norm" 2>/dev/null || : > "$rd/gen.txt.norm"
     cp "$od/gen.txt.norm" "$od/gen.txt"; cp "$rd/gen.txt.norm" "$rd/gen.txt"
 
     # diff all seven artifacts

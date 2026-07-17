@@ -740,24 +740,36 @@ impl Builder {
                     // (`index: None`); the startup list-init is ALSO kept (spin.y:447
                     // does not clear `sym->ini`). `CommaList` renders `','` in the merge
                     // comment and the first element in code — C's `,`-node duality.
-                    (Some(Init::Array(vals)), true) => (
-                        VarRef {
-                            name: v.name.clone(),
-                            index: None,
-                            field: None,
-                        },
+                    (Some(Init::Array(vals)), true) => {
                         // C's `c_list` is a bare `CONST` for a SINGLE element
                         // (spin.y:430) and a `,`-chain only for 2+ (spin.y:431). Match
                         // that shape: a 1-element `{c}` is a scalar CONST — the comment
                         // renders the value `c` (not `','`) and codegen takes the
                         // non-`,` ASGN path (no `non_fatal`); 2+ is a `,`-node
                         // (`CommaList`: comment `','`, first element in code).
-                        if vals.len() == 1 {
+                        let rhs = if vals.len() == 1 {
                             Expr::Const(vals[0])
                         } else {
+                            // The `,`-node ASGN hits C's `now->rgt->ntyp == ','` arm in
+                            // putstmnt, which `non_fatal`s "cannot use an array list
+                            // initializer here" (pangen2.c:3170) — diagnostic-only, at
+                            // the decl's line (M7.5d). pan.* stays byte-exact.
+                            self.g.warnings.push(spin_ast::Diagnostic::NonFatal {
+                                line: decl_line,
+                                file: decl_file.clone(),
+                                msg: "cannot use an array list initializer here".to_string(),
+                            });
                             Expr::CommaList(vals.clone())
-                        },
-                    ),
+                        };
+                        (
+                            VarRef {
+                                name: v.name.clone(),
+                                index: None,
+                                field: None,
+                            },
+                            rhs,
+                        )
+                    }
                     (Some(_), _) => continue,
                 }
             };

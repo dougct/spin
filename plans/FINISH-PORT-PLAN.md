@@ -796,12 +796,42 @@ incorrectly, §3.15 nested `={list}`) stays documented lenience — distinct mec
 out of M7.5c's named scope. The §6.B fuzzer skips all oracle-rejects (checks only the
 oracle's pan.c) so it does not gate port-lenience; the stagek probe is the net.
 
-### M7.5d — missing diagnostics
-Port the gen.txt/stderr diagnostics the port drops while pan.* already match: D4
-`else` combined with i/o "dubious use of 'else' combined with i/o" (flow.c:433 —
-needs the parser `saw` i/o-suffix lookahead), and the parse-time warnings ("empty
-inline definition" spinlex.c:1267, c_state array-init non_fatal spinlex.c:480,
-c_expr `no_side_effects`). Diagnostic-only; keep pan.* byte-exact.
+### M7.5d — missing diagnostics — DONE (2026-07-17)
+Port the gen.txt/stderr diagnostics the port drops while pan.* already match. New
+`Program.2` parse-diagnostic side-table (`spin_ast::Diagnostic`, `render`) filled by
+the parser and rendered into gen.txt by `generate`; the sim emits the parse ones too
+(C prints them in both `spin -a` and `spin -n`).
+
+**STATUS (DONE):** five diagnostics ported byte-exact (probe `stagek_oracle::
+missing_diagnostics_match_oracle`, 22 shapes incl. no-warn controls; sim
+`else_io_warning_in_sim` / `empty_inline_warning_in_sim`):
+- **D4 `else` combined with i/o** (`if_seq` non_fatal, flow.c:433) — detected in the
+  parser (`spin_ast::has_chanref`, shared with `has_badelse` via `walk`), suffix from
+  the parser lookahead (`diag::explain`/`nn_suffix`, a port of `explain` main.c:1469 +
+  `non_fatal`'s yychar/yytext logic). Byte-exact for `}`/`;`/`od`/`break`; the yacc-
+  lookahead suffix for a `;`-separated `::`/`for`/`skip` is a documented residual.
+- **empty inline definition** (spinlex.c:1267) — inline bodies are now captured
+  empty-tolerant (`inline_body_end_loc`), warned when UNUSED, and REJECTED when USED
+  (`expand_inlines` made fallible — the spliced `{ }` re-parses to a syntax error).
+  Fixes a prior PANIC on the valid unused case.
+- **c_state array-init** (spinlex.c:484) — `cstate::array_init_diags` mirrors
+  globinit's Global+Hidden, `ival.is_some()`, reverse-declaration iteration.
+- **c_expr side-effects** (spinlex.c:1056) — `diag::c_expr_has_side_effects` ports
+  `no_side_effects`/`side_scan`; message + fixed ` near 'c_expr'` suffix.
+- **array `= {list}` at non-init_ok** (`cannot use an array list initializer here`,
+  pangen2.c:3170, the M7.5a-deferred non_fatal) — recorded by the flow builder
+  (`FlowGraph::warnings`), single-occurrence byte-exact. Multi-occurrence COUNT (an
+  element re-emitted across pan.m/pan.b) and LIFO walk ORDER are codegen-emission
+  artifacts left as a documented residual.
+
+§6.B gen_fuzz un-stripped to compare gen.txt IN FULL except the two residual messages
+(array-list, else+i/o) — 275/275 0 MISMATCH; it now gates empty-inline/c_expr/c_state
+diagnostics too. Corpus 78/78×7 + sim 78/78 unchanged. **Residuals (documented, no
+corpus/fuzzer exposure):** the else+i/o `;`-separated-`::`/`for` suffix, array-list
+multi-occurrence count/order, `unless` in d_step (flow.c:1128 + dstep.c:214 — the
+put_dstep message's line is C's gensrc EOF `lineno`, a lexer-position artifact), and
+too-many-pars-in-send (an invalid-input reject, M7.5c family; per-channel arity
+resolution carries a false-reject risk for a zero-exposure case).
 
 ### M7.5e — remote label in a `for` bound (§3.9)
 `for (i : 1 .. (Q[0]@L))` bails because `remote::decompose` skips `ForRange::Range`

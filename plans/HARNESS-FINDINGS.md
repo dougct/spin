@@ -1110,9 +1110,10 @@ shapes; corpus 78/78×7 + sim + gen_fuzz 0 MISMATCH held):
    (a partial bail) with a faithful reject.
 
 **Scope discipline:** M7.5c closes exactly its named corners. OTHER invalid-input
-lenience (jump-into-d_step, no-runable-process, `else`+i/o [M7.5d], multiple-msg-fields,
-label-placed-incorrectly, §3.15 nested `={list}`, const inline-actual write) remain
-documented lenience — distinct mechanisms, out of scope. The §6.B fuzzer skips ALL
+lenience (jump-into-d_step, no-runable-process, multiple-msg-fields, label-placed-
+incorrectly, §3.15 nested `={list}`, const inline-actual write) remain documented
+lenience — distinct mechanisms, out of scope. (`else`+i/o is a DIAGNOSTIC, not a
+reject — ported in M7.5d; too-many-pars-in-send is an M7.5d-documented residual.) The §6.B fuzzer skips ALL
 oracle-rejects (checks only the oracle's pan.c), so it does not gate port-lenience; the
 stagek probe is the targeted regression net for the closed corners.
 
@@ -1166,3 +1167,70 @@ Confirmed all five codex fixes correct. Found ONE substantive new finding + mino
   residual-lenience list; a clean follow-up if the break/goto precedence is threaded.
 - **O5 (doc, FIXED): the param loop is in `put_pinit` (called by `genaddproc`)**, not
   `genaddproc` directly (line range 1170-1185 correct). Comment corrected.
+
+## M7.5d — missing diagnostics (2026-07-17)
+
+The gen.txt/stderr diagnostics `spin -a` (and `spin -n`) print while pan.* already
+match. New `spin_ast::Diagnostic` + `Program.2` parse-diagnostic side-table (filled by
+the parser, rendered into gen.txt by `generate`; the sim emits the parse ones too).
+Five ported byte-exact (probe `missing_diagnostics_match_oracle`, 22 shapes):
+
+1. **D4 `else` combined with i/o** (`if_seq` non_fatal, flow.c:433). Detected in the
+   parser's `if_do` via the shared `spin_ast::has_chanref` (now the single impl —
+   `walk::stmt_has_chanref` delegates to it, so the diagnostic and the `has_badelse`
+   `n->val=1` pan.* effect key off ONE predicate). The trailing suffix is a port of
+   `explain` (main.c:1469) + `non_fatal`'s yychar/yytext logic (`diag::nn_suffix`):
+   yychar (parser lookahead) drives ` statement separator`/`\tsaw '…'`, yytext (the
+   token the lexer scanned) drives ` near '…'`. When a `;` separates the if/do from the
+   next statement, yychar=SEMI but yytext/lineno come from the token AFTER it (the lexer
+   read ahead to reduce) — handled by looking past a `Semi` lookahead. Byte-exact for
+   `}`/`;`/`od`/`break`. **Residual:** a `;`-separated `::`/`for`/`skip` diverges — C's
+   yacc reduction lookahead there differs from the port's recursive-descent `peek`.
+2. **empty inline definition** (spinlex.c:1267). Inline bodies now parse empty-tolerant
+   (`inline_body_end_loc`, since C captures them as raw text) — UNUSED warns, USED
+   rejects (`expand_inlines` made fallible: the spliced `{ }` re-parses to a syntax
+   error). **Fixes a prior PANIC** on the valid unused case (M7.5c's empty-block reject
+   wrongly fired on inline bodies).
+3. **c_state array-init** (spinlex.c:484). `cstate::array_init_diags` mirrors globinit's
+   iteration exactly — Global+Hidden, `ival.is_some()`, reverse declaration order; a
+   no-ival array is skipped (never warned), matching C.
+4. **c_expr side-effects** (spinlex.c:1056). `diag::c_expr_has_side_effects` ports
+   `no_side_effects`/`side_scan` (fct call / `;` / `++` / `--` / plain `=`); the suffix
+   is the fixed ` near 'c_expr'` (C's yytext there).
+5. **array `= {list}` at non-init_ok** (`cannot use an array list initializer here`,
+   pangen2.c:3170 — the M7.5a-deferred non_fatal). Recorded by the flow builder
+   (`FlowGraph::warnings`) when it emits the `,`-node inline element. Single-occurrence
+   byte-exact. **Residual:** multi-occurrence COUNT (the element re-emitted across
+   pan.m/pan.b — the non_fatal fires per `putstmnt`) and LIFO walk ORDER are codegen-
+   emission artifacts; faithfully matching them needs a diagnostic collector threaded
+   through the codegen walk, out of scope for diagnostic-only output.
+
+**§6.B fuzzer:** the blanket diagnostic strip is REPLACED by a 2-message strip
+(`cannot use an array list initializer here`, `dubious use of 'else' combined with
+i/o`) — the two documented residuals — so gen.txt is now compared IN FULL otherwise
+(empty-inline/c_expr/c_state diagnostics are gated). 275/275 0 MISMATCH; corpus
+78/78×7 + sim 78/78 unchanged.
+
+**empty-inline detection — `firstchar` vs parsed-sequence-emptiness (review lead).**
+C's warning fires on `firstchar` (the body had NO non-whitespace char). The port keys
+the warning on the PARSED body being an empty `Sequence`, which matches `firstchar` for
+every body that PARSES: `{ }` / `{ /* comment */ }` / `{ whitespace }` warn (empty seq
+= firstchar), `{ skip; }` does not (non-empty seq = firstchar=0) — all verified byte-
+exact. The ONE divergence is a bare-separator body `{ ; }`: C captures it as raw non-
+empty text (`firstchar=0`, accepts silently), but the port parses inline bodies eagerly
+so `sequence()` rejects the leading `;` — a PRE-EXISTING over-rejection (the port always
+rejected `{ ; }`; M7.5d only newly ACCEPTS the truly-empty `{ }`), degenerate, zero
+corpus/fuzzer exposure. Fixing it would need `sequence` to accept leading separators AND
+the warning to switch to `firstchar` semantics — out of scope.
+
+**Documented residuals (no corpus/fuzzer exposure):** the else+i/o `;`-separated
+`::`/`for`/`skip` suffix; array-list cross-proctype multi-occurrence count/order (LIFO
+walk); a **Local c_state array-init** (warns via C's `c_add_locinit`, but a Local
+c_state with a bad array init also diverges in pan.* — a pre-existing embedded-C gap
+outside the "pan.* already match" premise, so its gen.txt diagnostic is moot); **`unless` in
+d_step** (flow.c:1128 walk_atomic + dstep.c:214 put_dstep — pan.* already byte-exact
+via M7.5f, but the put_dstep message's line is C's gensrc EOF `lineno`, a lexer-
+position artifact not carried by the AST); **too-many-pars-in-send** (`too many pars in
+send`, pangen2.c:2648 — an invalid-input reject, M7.5c family; per-channel arity
+resolution across arrays/struct-fields/locals carries a false-reject risk that would
+threaten the corpus for a zero-exposure invalid case).

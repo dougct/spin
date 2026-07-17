@@ -8,21 +8,30 @@
 
 use std::collections::HashSet;
 
-use crate::{Decl, Expr, Sequence};
+use crate::{Decl, Diagnostic, Expr, Sequence};
 
-/// A whole ProMeLa program: a sequence of top-level units (`.0`), plus the set of
+/// A whole ProMeLa program: a sequence of top-level units (`.0`), the set of
 /// GLOBAL-or-any variable names referenced in an INLINE CALL's actual arguments
-/// (`.1`). C marks each such actual accessed at the call site (`trapwonly`,
+/// (`.1`), and the parse-time diagnostics `spin -a` prints to stdout (`.2`, M7.5d).
+///
+/// `.1`: C marks each such actual accessed at the call site (`trapwonly`,
 /// `hidden|=128`, main.c:1306-1313) — an access that survives even when the inline
 /// body ignores the parameter. The port expands inlines textually before codegen, so
 /// the call sites are gone by then; the parser captures the referenced names here so
 /// the dead-var auto-hide (`hidden_globals`) does not over-hide a write-only global
-/// merely passed to an inline (finding 017). Empty on any transformed/rebuilt program.
+/// merely passed to an inline (finding 017).
+///
+/// `.2`: the parser records each [`Diagnostic`] as it reduces the offending construct
+/// (else+i/o, empty inline, c_state/c_expr); `spin_pangen::generate` renders them into
+/// `gen.txt`. Empty on every corpus/valid model — no corpus model emits a diagnostic.
+///
+/// Both side-tables are empty on any transformed/rebuilt program (transforms carry
+/// only `.0`); `generate` reads them from the original parsed program.
 #[derive(Debug, Clone)]
-pub struct Program(pub Vec<Unit>, pub HashSet<String>);
+pub struct Program(pub Vec<Unit>, pub HashSet<String>, pub Vec<Diagnostic>);
 
-// Equality ignores the inline-actual read set (a derived side-table, not source
-// structure), so structural comparisons and tests are unaffected by it.
+// Equality ignores the derived side-tables (`.1` inline-actual reads, `.2` parse
+// diagnostics), so structural comparisons and tests are unaffected by them.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

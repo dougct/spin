@@ -363,9 +363,12 @@ Probes: `stagek_oracle.rs` `atomic_direct_unless` / `labeled_wrapper_unless` /
 (`no_dstep` removed) → 2265/2265, 0 MISMATCH. **Still bailed (`dstep_unless_interaction`,
 narrowed):** a d_step whose `unless` is NOT its sole first element (mid-stream / nested /
 second `unless` → C's `putCode` `e->sub` fan-out, dstep.c:397) — a degenerate corner no
-corpus/gap needs; clean bail, never wrong bytes. **Diagnostic residual (→ M7.5d):** the
-parse-time "unless in d_step (ignored)" warning (flow.c:1128) is not emitted (the
-generator has no diagnostic channel); pan.* are byte-exact.
+corpus/gap needs; clean bail, never wrong bytes. **Diagnostic residual (M7.5d — still
+DOCUMENTED):** the "unless in d_step (ignored)" warning (flow.c:1128 walk_atomic +
+dstep.c:214 put_dstep) is still not emitted — a diagnostic channel now EXISTS (M7.5d),
+but the put_dstep message's line is C's gensrc EOF `lineno` (a lexer-position artifact
+not carried by the AST) and it never co-occurs with any corpus/fuzzer model; pan.* are
+byte-exact. See HARNESS-FINDINGS.md M7.5d.
 
 Original notes: `unless` is parsed and represented in flow; the pangen table walker
 bailed.

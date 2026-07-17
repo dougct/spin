@@ -66,6 +66,24 @@ impl Parser {
         Ok((seq, end, file))
     }
 
+    /// Inline-definition body: C captures it as RAW TEXT (`prep_inline`, spinlex.c),
+    /// so unlike a proctype/block body an EMPTY inline body `{ }` is NOT a syntax error
+    /// at the definition — C warns ("empty inline definition", spinlex.c:1267) and only
+    /// rejects it when the inline is EXPANDED (the spliced `{ }` re-parses to an empty
+    /// sequence). Returns the (possibly empty) body, the closing-`}` line/file, and
+    /// whether the body was empty (so [`Parser::inline_def`] can record the warning).
+    pub(crate) fn inline_body_end_loc(
+        &mut self,
+    ) -> Result<(Sequence, u32, Option<String>, bool), String> {
+        self.expect_char('{')?;
+        let seq = self.sequence()?;
+        let empty = seq.0.is_empty();
+        let end = self.peek_line();
+        let file = self.peek_file();
+        self.expect_char('}')?;
+        Ok((seq, end, file, empty))
+    }
+
     /// `sequence : step (MS step)*` with an optional trailing separator (`OS`).
     /// `MS`/`OS` are `;` or `->`. Raises `in_seq` so automatic-semicolon
     /// insertion is active for the steps (a newline becomes a step separator).
@@ -331,11 +349,64 @@ impl Parser {
         let end_line = self.peek_line();
         let end_file = self.peek_file();
         self.bump();
+        // `else`+i/o diagnostic (`if_seq`, flow.c:424, M7.5d): an `if`/`do` with an
+        // `else` option AND some non-else option whose first (guard) statement
+        // references a channel is a `non_fatal` "dubious use of 'else' combined with
+        // i/o,". C's `lineno`/`yychar`/`yytext` at that reduction are the LOOKAHEAD
+        // just consumed past `fi`/`od` — here `peek()` — so the suffix and line match
+        // for the common followers (`}`, `;`, `od`/`fi`, `::` via ASI). pan.* is
+        // unchanged (the sibling `n->val = 1` is applied downstream by `has_badelse`).
+        self.check_else_io(&opts);
         Ok(if is_if {
             Stmt::If(opts, end_line, end_file)
         } else {
             Stmt::Do(opts, end_line, end_file)
         })
+    }
+
+    /// Port of `if_seq`'s bad-else check (flow.c:424): record the M7.5d `else`+i/o
+    /// diagnostic when `opts` has an `else` option and some other option's first
+    /// statement references a channel. Mirrors `spin_pangen`'s `opts_are_bad_else`
+    /// (both call the shared `spin_ast::has_chanref`), so the diagnostic fires exactly
+    /// when the `n->val = 1` (pan.*) effect does.
+    fn check_else_io(&mut self, opts: &[Sequence]) {
+        let mut has_else = false;
+        let mut ref_chans = false;
+        for opt in opts {
+            match opt.0.first().and_then(|st| match &st.kind {
+                StepKind::Stmt(s) => Some(s),
+                _ => None,
+            }) {
+                Some(Stmt::Else) => has_else = true,
+                Some(s) => ref_chans |= spin_ast::has_chanref(s),
+                None => {}
+            }
+        }
+        if !(has_else && ref_chans) {
+            return;
+        }
+        // C's `non_fatal` uses `yychar` (the parser lookahead) for the ` statement
+        // separator` / `\tsaw '…'` part and `yytext`/`lineno` (the last token the LEXER
+        // scanned) for the ` near '…'` part and the reported line. When a `;` (real or
+        // ASI) separates the if/do from the next statement, `yychar` is the SEMI but the
+        // lexer has already read the token AFTER it — so `yytext`/`lineno` come from
+        // there. Otherwise both are the immediate lookahead (`}`/`od`/`fi`).
+        let yychar = self.peek().clone();
+        let (yytext, line, file) = if yychar == Tok::Semi {
+            (
+                self.peek_at(1).clone(),
+                self.peek_at_line(1),
+                self.peek_at_file(1),
+            )
+        } else {
+            (yychar.clone(), self.peek_line(), self.peek_file())
+        };
+        let suffix = crate::diag::nn_suffix(&yychar, &yytext);
+        self.diags.push(spin_ast::Diagnostic::NonFatal {
+            line,
+            file,
+            msg: format!("dubious use of 'else' combined with i/o,{suffix}"),
+        });
     }
 
     /// `options : (SEP sequence)+` — one or more `:: ...` option sequences.

@@ -86,15 +86,6 @@ pub fn emit_tables(
             return None;
         }
     }
-    // A STRUCT-typed ARRAY (a var `m foo[2]`, or a struct field that is a struct array)
-    // needs C's per-element `walk_struct`/`c_struct` loop (`for ix in 0..nel`, inserting
-    // `[ix]` into the prefix, structs.c:444) — and per-element channel-field Nids
-    // (`ini_struct`'s `for i`). The `(path, type)` walkers here do not model the enclosing
-    // `nel`, so they would emit `foo.b` for `foo[2]` (invalid C). Bail rather than emit
-    // wrong/uncompilable bytes (codex review). No corpus model has a struct array.
-    if has_struct_array(syms) {
-        return None;
-    }
     // A `d_step` that INTERACTS with an `unless` in a still-unported way (see
     // `dstep_unless_interaction`): shape 2 (`d_step {…} unless …`, escape on the head —
     // needs `put_escp` on the d_step head), or a mid-stream / nested / second `unless`
@@ -1723,30 +1714,6 @@ fn sub_seqs(node: &ElNode) -> Vec<SeqId> {
 ///
 /// Bailing (empty pan.t/m/b, truncated pan.h) is always correct — never wrong bytes. No
 /// corpus model reaches any of these.
-/// Does the model declare a STRUCT array shape the pan.c struct walkers cannot yet emit
-/// correctly? [`do_var_iniv`]/[`do_var_logv`]/[`c_var`] loop `ix = 0..nel` with the
-/// `foo[ix].` (INIV/LOGV) / `foo[ ix ].` (state dump) element prefix (C's `walk_struct`/
-/// `c_struct`, structs.c:442-472), so a struct array of scalar fields — including scalar
-/// array fields (`byte a[3]`) and nested scalar structs — is byte-exact. A struct-array
-/// VARIABLE whose (nested) structure contains a CHANNEL field is now also handled (§3.13):
-/// the chan-facts pass (`scan_decl_struct_chans`) registers a per-element queue set, and
-/// `struct_field_chan_nids`/`walk2_struct` (the `q_cond` path) loop `nel` for the
-/// per-instance Nids (`ini_struct`/`cpnn`, structs.c:313/342).
-///
-/// One shape remains unported and still bails: a `typedef` FIELD that is itself a struct
-/// array (`typedef T { In inr[2] }`) — the `(path, type)` walkers recurse a nested struct
-/// field WITHOUT looping its own `nel`, so `foo.inr[ix]` would be missed. No corpus model
-/// hits it (ltl_gen's `Node nodes[31]` has only scalar fields). Verified byte-exact vs
-/// `./Src/spin -a` on scalar / mtype / local / scalar-array-field / nested-scalar-struct /
-/// struct-array-chan-field probes, and still bailing on the nested-struct-array-field probe.
-fn has_struct_array(syms: &SymbolTable) -> bool {
-    // A `typedef` field that is itself a struct array (recursion would miss its `[ix]`).
-    syms.structs
-        .iter()
-        .flat_map(|sd| sd.fields.iter())
-        .any(|f| f.type_code == STRUCT && (f.nel > 1 || f.is_array))
-}
-
 fn seq_has_struct_chan_arg(
     g: &FlowGraph,
     syms: &SymbolTable,

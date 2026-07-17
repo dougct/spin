@@ -21,8 +21,9 @@ Feature set
 -----------
 By default it combines features the port is BYTE-EXACT on (see
 `crates/spin-pangen/tests/stagek_oracle.rs` + plan §4): scalars incl. unsigned
-bitfields / bool, mtype, typedef structs (+ nested + scalar-array fields) +
-struct arrays, channels (async/rendezvous) + channel arrays + chan params,
+bitfields / bool, mtype, typedef structs (+ nested + scalar-array fields +
+nested struct-ARRAY fields, §3.13-tail/M7.5b) + struct arrays, channels
+(async/rendezvous) + channel arrays + chan params,
 send/recv (store/const/eval/sink), random `??` recv, `unless`, atomic/d_step,
 if/do/for-range/select, remote refs (`P[i]@L` / `P[i]:v`), priorities,
 `provided`, xr/xs, hidden vars, and LTL / never / trace claims incl.
@@ -38,9 +39,10 @@ ALWAYS a real bug — with opt-in knobs to re-enable them (non-vacuity levers):
                            #001 (array not auto-hidden) makes it diverge.
 
 It always avoids constructs that are documented clean-bail deferrals or invalid
-input: `d_step` interacting with `unless` (§3.4), struct-array-with-chan-field
-(§3.6/3.13), `run` of a struct param with an array field (invalid), and
-remote-ref loop bounds (§3.9).
+input: `d_step` interacting with `unless` (§3.4), chan fields inside typedefs
+(the fuzzer's typedefs are chan-free — struct-field channels are covered by the
+stagek probes, not here), `run` of a struct param with an array field (invalid),
+and remote-ref loop bounds (§3.9).
 """
 import os
 import random
@@ -162,7 +164,7 @@ class Gen:
                 lines.append(f"\t{t} {f}[{nel}];")
                 has_arr = True
                 li.append(f".{f}[0]")
-            elif k < 0.35 and depth == 0 and self.typedefs:
+            elif k < 0.30 and depth == 0 and self.typedefs:
                 plain = [t for t in self.typedefs if not t["has_array"]]
                 if plain:
                     td = self.r.choice(plain)
@@ -173,7 +175,24 @@ class Gen:
                 t = self.r.choice(INT_TYPES)
                 lines.append(f"\t{t} {f};")
                 li.append(f".{f}")
-            elif self.has_mtypes and k < 0.5:
+            elif k < 0.40 and depth == 0 and self.typedefs:
+                # M7.5b: a nested struct-ARRAY field (`In inr[2]`). C's
+                # `walk_struct`/`c_struct`/`ini_struct` loop the field's own `nel` at each
+                # nesting level; each element's leaves are addressed `.inr[i]<leaf>`.
+                plain = [t for t in self.typedefs if not t["has_array"]]
+                if plain:
+                    td = self.r.choice(plain)
+                    nel = self.r.randint(2, 3)
+                    lines.append(f"\t{td['name']} {f}[{nel}];")
+                    has_arr = True
+                    for i in range(nel):
+                        li += [f".{f}[{i}]{s}" for s in td["leaves_int"]]
+                        lm += [f".{f}[{i}]{s}" for s in td["leaves_mt"]]
+                    continue
+                t = self.r.choice(INT_TYPES)
+                lines.append(f"\t{t} {f};")
+                li.append(f".{f}")
+            elif self.has_mtypes and k < 0.55:
                 lines.append(f"\tmtype {f};")
                 lm.append(f".{f}")
             else:

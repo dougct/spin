@@ -62,6 +62,14 @@ pub struct Sim<'a> {
     pub ltl_labels: Vec<String>,
     stdin_blocked: bool,
     suppress_wrapup: bool,
+    /// Struct variables whose channel fields have been materialized (C's `ini_struct`,
+    /// structs.c:304). The FIRST access to any field of a struct instance creates ALL of
+    /// its chan-field queues at once, in declaration order (depth-first, array-expanded) —
+    /// unlike a top-level `chan`, whose queue is created lazily per-variable on first send.
+    /// So a never-touched sibling field still gets a queue (dumped empty), and the qids
+    /// follow declaration order regardless of which field is accessed first. Keyed by
+    /// `(Some(pid) for a proctype-local struct, None for a global)` and the root var name.
+    materialized_structs: std::collections::HashSet<(Option<usize>, String)>,
     /// A C `fatal()` (main.c:1260 -> `alldone(1)`) was raised mid-step: the enclosing
     /// statement must produce no further stdout (C aborts immediately, so e.g. a
     /// `printf(..., enabled(_pid))` never prints its line). Paired with `err` (the
@@ -88,6 +96,7 @@ impl<'a> Sim<'a> {
             ltl_labels: Vec::new(),
             stdin_blocked: false,
             suppress_wrapup: false,
+            materialized_structs: std::collections::HashSet::new(),
             fatal: false,
         }
     }
@@ -497,7 +506,81 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// C's `ini_struct` (structs.c:304) for the ROOT struct variable of `vr`: on the
+    /// first touch of *any* field, create a queue for *every* channel field of the whole
+    /// instance, in declaration order — depth-first through nested structs, expanded over
+    /// each struct array's `nel`. Top-level `chan`s stay lazy (created per-variable on
+    /// first send); only struct fields are eager, matching spin's simulator. So a
+    /// never-accessed sibling field still gets a queue (dumped empty) and the qids follow
+    /// declaration order regardless of which field is accessed first.
+    fn ensure_struct_materialized(&mut self, pid: usize, vr: &VarRef) {
+        let ctx = self.rt.procs[pid].context.clone();
+        // Root facts (nel/is_array/user_type) come from the base symbol; a local shadows
+        // a global of the same name (`lookup` honors context).
+        let (user, nel, is_arr) = match self.sym.lookup(Some(&ctx), &vr.name) {
+            Some(s) if s.type_code == spin_sym::STRUCT => match &s.user_type {
+                Some(u) => (u.clone(), s.nel.max(1), s.is_array || s.nel > 1),
+                None => return,
+            },
+            _ => return,
+        };
+        let is_local = self.rt.procs[pid].locals.contains_key(&vr.name);
+        let key = (is_local.then_some(pid), vr.name.clone());
+        if !self.materialized_structs.insert(key) {
+            return;
+        }
+        for ix in 0..nel {
+            let prefix = if is_arr {
+                format!("{}[{ix}]", vr.name)
+            } else {
+                vr.name.clone()
+            };
+            self.materialize_struct_chans(pid, &prefix, &user, is_local);
+        }
+    }
+
+    /// Recurse struct `user` at instance path `prefix`, creating each channel field's
+    /// queue+cell in declaration order (C's `ini_struct` field walk, structs.c:316). A
+    /// nested struct-array field expands per element; a chan-array field is one queue per
+    /// element. Non-chan leaves stay lazy (default 0 on read).
+    fn materialize_struct_chans(&mut self, pid: usize, prefix: &str, user: &str, is_local: bool) {
+        let Some(sd) = self.sym.struct_def(user).cloned() else {
+            return;
+        };
+        for f in &sd.fields {
+            let is_arr = f.is_array || f.nel > 1;
+            for ix in 0..f.nel.max(1) {
+                let elem = if is_arr {
+                    format!("{prefix}.{}[{ix}]", f.name)
+                } else {
+                    format!("{prefix}.{}", f.name)
+                };
+                if f.type_code == spin_sym::STRUCT {
+                    if let Some(u) = &f.user_type {
+                        self.materialize_struct_chans(pid, &elem, u, is_local);
+                    }
+                } else if f.type_code == spin_sym::CHAN {
+                    if let Some(ci) = &f.chan_init {
+                        let qid = self.rt.make_channel(ci);
+                        let mut cell = crate::Cell::new(spin_sym::CHAN, f.nbits, 1);
+                        cell.chan_init = Some(ci.clone());
+                        cell.set(0, qid);
+                        if is_local {
+                            self.rt.procs[pid].locals.insert(elem, cell);
+                        } else {
+                            self.rt.globals.insert(elem, cell);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn ensure_field_cell(&mut self, pid: usize, vr: &VarRef) {
+        // C's `ini_struct` (structs.c:304) materializes a struct instance's channel
+        // fields as a group on first touch — before this single field's cell is created —
+        // so their qids follow declaration order and untouched siblings still get a queue.
+        self.ensure_struct_materialized(pid, vr);
         let key = self.dotted_key(pid, vr);
         if self.rt.procs[pid].locals.contains_key(&key) || self.rt.globals.contains_key(&key) {
             return;
@@ -2052,9 +2135,14 @@ impl<'a> Sim<'a> {
                         };
                         self.collect_struct_leaves(&prefix, &user, &mut leaves);
                     }
-                    for (dotted, tc, mt, v) in leaves {
-                        let val = self.value_text(tc, mt.as_deref(), v);
-                        self.emit(&format!("\t\t{dotted} = {val}\n"));
+                    for item in leaves {
+                        match item {
+                            StructDump::Scalar { dotted, tc, mt, v } => {
+                                let val = self.value_text(tc, mt.as_deref(), v);
+                                self.emit(&format!("\t\t{dotted} = {val}\n"));
+                            }
+                            StructDump::Queue { qid, disp } => self.dump_queue(qid, &disp),
+                        }
                     }
                 }
                 continue;
@@ -2098,23 +2186,19 @@ impl<'a> Sim<'a> {
         }
     }
 
-    /// Collect the dumpable leaves of a struct instance rooted at `prefix` with
-    /// typedef `user`, in field/element order, as
-    /// `(dotted_name, type_code, mtype_name, value)`. Mirrors C `dump_struct`:
-    /// a struct field recurses, an array field (scalar or struct) expands per
-    /// element, and an unassigned leaf cell reads as 0.
-    fn collect_struct_leaves(
-        &self,
-        prefix: &str,
-        user: &str,
-        out: &mut Vec<(String, i32, Option<String>, i32)>,
-    ) {
+    /// Collect the dumpable items of a struct instance rooted at `prefix` with typedef
+    /// `user`, in field/element order (C `dump_struct`, structs.c:483): a nested struct
+    /// field recurses, an array field (scalar or struct) expands per element, a scalar
+    /// leaf reads its cell (unassigned = 0), and a CHANNEL field becomes a queue dump
+    /// (`doq`) interleaved at its declaration position — never a scalar.
+    fn collect_struct_leaves(&self, prefix: &str, user: &str, out: &mut Vec<StructDump>) {
         let Some(sd) = self.sym.struct_def(user) else {
             return;
         };
         for f in &sd.fields {
             for ix in 0..f.nel.max(1) {
-                let elem = if f.is_array || f.nel > 1 {
+                let is_arr = f.is_array || f.nel > 1;
+                let elem = if is_arr {
                     format!("{prefix}.{}[{ix}]", f.name)
                 } else {
                     format!("{prefix}.{}", f.name)
@@ -2123,9 +2207,27 @@ impl<'a> Sim<'a> {
                     if let Some(u) = &f.user_type {
                         self.collect_struct_leaves(&elem, u, out);
                     }
+                } else if f.type_code == spin_sym::CHAN {
+                    // C's `dump_struct` dumps a chan field via `doq` (the queue itself),
+                    // in-line in declaration order — NOT as a scalar (structs.c:507). The
+                    // display name is the leaf FIELD name (`c`, + `[ix]` for a chan-array
+                    // field), never the full dotted path (`doq`, mesg.c:760-764). The field
+                    // cell holds the qid (the `addqueue` return value).
+                    let qid = self.rt.globals.get(&elem).map(|c| c.get(0)).unwrap_or(0);
+                    let disp = if is_arr {
+                        format!("{}[{ix}]", f.name)
+                    } else {
+                        f.name.clone()
+                    };
+                    out.push(StructDump::Queue { qid, disp });
                 } else {
                     let v = self.rt.globals.get(&elem).map(|c| c.get(0)).unwrap_or(0);
-                    out.push((elem, f.type_code, f.mtype_name.clone(), v));
+                    out.push(StructDump::Scalar {
+                        dotted: elem,
+                        tc: f.type_code,
+                        mt: f.mtype_name.clone(),
+                        v,
+                    });
                 }
             }
         }
@@ -2179,6 +2281,22 @@ impl<'a> Sim<'a> {
         }
         v.to_string()
     }
+}
+
+/// One dumpable item of a struct global (C `dump_struct`, structs.c:483): a scalar
+/// leaf `foo.x = v`, or a channel field dumped as its queue (`doq`, mesg.c:738). Kept
+/// in declaration order so scalars and queue dumps interleave exactly as C emits them.
+enum StructDump {
+    Scalar {
+        dotted: String,
+        tc: i32,
+        mt: Option<String>,
+        v: i32,
+    },
+    Queue {
+        qid: i32,
+        disp: String,
+    },
 }
 
 /// Render an expression as `comment()` does for the failed-assertion text:

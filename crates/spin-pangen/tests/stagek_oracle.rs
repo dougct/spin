@@ -1585,6 +1585,69 @@ fn struct_array_chan_field_matches_oracle() {
     );
 }
 
+/// §3.13-tail (M7.5b): a `typedef` FIELD that is itself a struct ARRAY
+/// (`typedef T { In inr[2] }`). C's `walk_struct`/`c_struct`/`walk2_struct`/`ini_struct`
+/// loop `ix = 0..nel` at EACH nesting level (structs.c:313/422/444/464), so the walkers
+/// recurse a struct-array field per element — `foo.inr[0].p`, `foo.inr[1].p`. Previously a
+/// clean bail (`has_struct_array`); now ported by looping the field's own `nel` in the
+/// INIV/LOGV/state-dump prefix walkers, the qid pass (`push_struct_chan_queues`), and the
+/// Nid pass (`struct_field_chan_nids`)/`walk2_struct`. The Nid pass also became TWO-PHASE
+/// (all direct chan fields first, then nested structs — C's `cpnn` over `s->Slst` before
+/// the recursive `ini_struct`), which the `mixed`/`multichan` cases pin. Byte-exact on all
+/// six artifacts (verified across scalar / chan / 3-level / struct-array-of-array / local /
+/// scalar-array-inside shapes).
+#[test]
+fn nested_struct_array_field_matches_oracle() {
+    assert_all(
+        "nested_struct_array_field",
+        &[
+            // scalar leaves: `In inr[2]` inside `T`, plus a trailing scalar field
+            (
+                "scalar",
+                "typedef In { byte p; short q };\ntypedef T { In inr[2]; byte tag };\nT foo;\ninit { foo.inr[0].p = 1; foo.tag = 3 }\n",
+            ),
+            // chan leaves with DIRECT chans on both sides of the nested array — pins the
+            // two-phase Nid order (d, e before inr[*].c) vs the walk-order qid (d,
+            // inr[0].c, inr[1].c, e).
+            (
+                "chan",
+                "typedef In { chan c = [1] of {byte}; byte p };\ntypedef T { chan d = [1] of {byte}; In inr[2]; chan e = [1] of {byte} };\nT foo;\ninit { foo.inr[0].c!1; foo.d!2; foo.e!3 }\n",
+            ),
+            // the NON-array mixed case the two-phase order also fixes (direct d,e before
+            // nested inr.c) — a previously-latent divergence outside the old bail.
+            (
+                "mixed_noarr",
+                "typedef In { chan c = [1] of {byte} };\ntypedef T { chan d = [1] of {byte}; In inr; chan e = [1] of {byte} };\nT foo;\ninit { foo.d!1; foo.e!2; foo.inr.c!3 }\n",
+            ),
+            // two chan fields per nested element + surrounding direct chans
+            (
+                "multichan",
+                "typedef In { chan c = [1] of {byte}; chan f = [1] of {byte} };\ntypedef T { chan pre = [1] of {byte}; In inr[2]; chan post = [1] of {byte} };\nT foo;\ninit { foo.pre!1; foo.inr[0].c!2; foo.inr[1].f!3; foo.post!4 }\n",
+            ),
+            // three levels of nesting, innermost has an array + a chan
+            (
+                "deep",
+                "typedef A { byte x; chan k = [1] of {byte} };\ntypedef B { A aa[2]; byte y };\ntypedef C { B bb[2]; chan z = [2] of {int} };\nC foo;\ninit { foo.bb[0].aa[1].x = 5; foo.bb[1].aa[0].k!7; foo.z!9 }\n",
+            ),
+            // a struct-ARRAY variable whose element type has a nested struct-array field
+            (
+                "arr_of_arr",
+                "typedef In { byte p; chan c = [1] of {byte} };\ntypedef T { In inr[2] };\nT foo[2];\ninit { foo[0].inr[1].p = 1; foo[1].inr[0].c!2 }\n",
+            ),
+            // proctype-LOCAL nested struct-array
+            (
+                "local",
+                "typedef In { short p };\ntypedef T { In inr[3]; byte tag };\nproctype P() { T loc; loc.inr[2].p = 9; loc.tag = 1 }\ninit { run P() }\n",
+            ),
+            // a scalar-ARRAY field inside the nested struct-array element
+            (
+                "scalar_array_inside",
+                "typedef In { byte a[2]; short q };\ntypedef T { In inr[2] };\nT foo;\ninit { foo.inr[0].a[1] = 3; foo.inr[1].q = 7 }\n",
+            ),
+        ],
+    );
+}
+
 /// finding 019: a struct/typedef FIELD with a scalar/array default
 /// (`typedef T { byte x = 3 }`) is copied into each instance at startup (C's
 /// `ini_struct` copies the field template, structs.c). The port had dropped every

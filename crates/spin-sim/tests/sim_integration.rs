@@ -1014,6 +1014,45 @@ fn struct_global_nested_array_dump() {
     );
 }
 
+// M7.5b: a struct's CHANNEL field is dumped as its QUEUE (`doq`, mesg.c:738), in-line
+// in declaration order — NOT as a scalar. A nested struct-ARRAY field expands per
+// element (`foo.inr[0].c`, `foo.inr[1].c`), each its own per-instance queue, and the
+// queue's display name is the leaf FIELD name (`c`), not the dotted path.
+#[test]
+fn nested_struct_array_chan_field_dumps_as_queues() {
+    let out = run(
+        "simchan.pml",
+        "typedef In { chan c = [2] of {byte} };\ntypedef T { In inr[2]; byte tag };\nT foo;\n\
+         init { foo.inr[0].c!5; foo.inr[1].c!9; foo.tag = 3; (false) }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\
+         \t\tqueue 1 (c): [5]\n\t\tqueue 2 (c): [9]\n\t\tfoo.tag = 3\n\
+         \x20\x203:\tproc  0 (:init::1) simchan.pml:4 (state 4)\n\
+         1 process created\n"
+    );
+}
+
+// M7.5b: C's `ini_struct` (structs.c:304) materializes ALL of a struct's chan fields on
+// first touch, in declaration order — so a NEVER-accessed field (`b`) still gets a queue
+// (dumped empty) with a declaration-order qid, unlike a lazy top-level chan.
+#[test]
+fn struct_chan_field_never_accessed_dumps_empty_in_decl_order() {
+    let out = run(
+        "s_never.pml",
+        "typedef T { chan a = [2] of {byte}; chan b = [1] of {byte}; byte x };\nT foo;\n\
+         init { foo.a!7; foo.x = 4; (false) }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\
+         \t\tqueue 1 (a): [7]\n\t\tqueue 2 (b): \n\t\tfoo.x = 4\n\
+         \x20\x202:\tproc  0 (:init::1) s_never.pml:3 (state 3)\n\
+         1 process created\n"
+    );
+}
+
 // ===========================================================================
 // C-edge byte-exact pins (formerly sim_c_edge_extra2.rs): random-recv eval,
 // provided clause, get/set_priority, large select rewrite.

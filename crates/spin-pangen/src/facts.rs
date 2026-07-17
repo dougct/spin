@@ -524,7 +524,18 @@ impl ModelFacts {
             let full = format!("{path}.{}", fld.name);
             if fld.type_code == STRUCT {
                 if let Some(ut) = &fld.user_type {
-                    self.push_struct_chan_queues(ut, &full, context);
+                    // A nested struct-ARRAY field (`In inr[2]`) materializes one instance
+                    // per element, in element order (C's `ini_struct` for-i, structs.c:313).
+                    // Queue ids follow this WALK order (declaration order, depth-first,
+                    // array-expanded — matching `do_var` INIV's `addqueue` sequence, unlike
+                    // the two-phase Nid), so a plain per-element recursion is correct here.
+                    if fld.nel > 1 || fld.is_array {
+                        for ix in 0..fld.nel {
+                            self.push_struct_chan_queues(ut, &format!("{full}[{ix}]"), context);
+                        }
+                    } else {
+                        self.push_struct_chan_queues(ut, &full, context);
+                    }
                 }
             } else if let Some(ci) = &fld.chan_init {
                 let nslots = const_eval(&ci.len).unwrap_or(0) as i32;

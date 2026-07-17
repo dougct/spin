@@ -823,15 +823,36 @@ fn struct_field_chan_nids(
         let Some(sd) = syms.struct_def(struct_type).cloned() else {
             return;
         };
+        // C's `ini_struct`/`cpnn` is TWO-PHASE per struct instance (structs.c:313-318):
+        // `cpnn(s->Slst)` first walks the field list assigning a fresh Nid to every
+        // DIRECT chan field, THEN the for-loop recurses `ini_struct` into each field —
+        // so a nested struct's chan Nids come AFTER all of the enclosing struct's own
+        // chan fields, even a direct chan declared *after* the nested struct. (The qid
+        // order is different — plain walk order — see `push_struct_chan_queues`.)
+        // Phase 1: this struct's direct chan fields, in declaration order.
         for f in &sd.fields {
-            let full = format!("{path}.{}", f.name);
+            if f.type_code == CHAN {
+                *nid += 1;
+                map.insert(
+                    (ctx.map(str::to_string), format!("{path}.{}", f.name)),
+                    *nid,
+                );
+            }
+        }
+        // Phase 2: recurse into struct fields. A struct-ARRAY field materializes one
+        // instance per element (`ini_struct` for-i, structs.c:313), each running its own
+        // two-phase pass in element order.
+        for f in &sd.fields {
             if f.type_code == STRUCT {
                 if let Some(ut) = &f.user_type {
-                    assign(syms, &full, ut, ctx, nid, map);
+                    if f.nel > 1 || f.is_array {
+                        for ix in 0..f.nel {
+                            assign(syms, &format!("{path}.{}[{ix}]", f.name), ut, ctx, nid, map);
+                        }
+                    } else {
+                        assign(syms, &format!("{path}.{}", f.name), ut, ctx, nid, map);
+                    }
                 }
-            } else if f.type_code == CHAN {
-                *nid += 1;
-                map.insert((ctx.map(str::to_string), full), *nid);
             }
         }
     }
@@ -890,7 +911,25 @@ fn walk2_struct(
         let full = format!("{path}.{}", f.name);
         if f.type_code == STRUCT {
             if let Some(ut) = &f.user_type {
-                walk2_struct(b, syms, nids, pref, &full, ut, ctx, has_unless);
+                // A nested struct-ARRAY field emits one arm set per element, in element
+                // order (C's `walk2_struct` `for ix` over `z->nel`, structs.c:422); each
+                // element's arm uses its own two-phase Nid from [`struct_field_chan_nids`].
+                if f.nel > 1 || f.is_array {
+                    for ix in 0..f.nel {
+                        walk2_struct(
+                            b,
+                            syms,
+                            nids,
+                            pref,
+                            &format!("{full}[{ix}]"),
+                            ut,
+                            ctx,
+                            has_unless,
+                        );
+                    }
+                } else {
+                    walk2_struct(b, syms, nids, pref, &full, ut, ctx, has_unless);
+                }
             }
         } else if f.type_code == CHAN {
             if let Some(&nid) = nids.get(&(ctx.map(str::to_string), full.clone())) {
@@ -1513,7 +1552,16 @@ fn walk_struct_iniv(
         let full = format!("{path}.{}", field.name);
         if field.type_code == STRUCT {
             if let Some(ut) = &field.user_type {
-                walk_struct_iniv(b, ctx, chans, dcx, &full, ut, pref);
+                // A nested struct-ARRAY field initializes each element (C's `walk_struct`
+                // `for ix` over `z->nel` with the `foo.inr[ix].` prefix, structs.c:444);
+                // a scalar nested struct keeps the bare `foo.inr.` prefix.
+                if field.nel > 1 || field.is_array {
+                    for ix in 0..field.nel {
+                        walk_struct_iniv(b, ctx, chans, dcx, &format!("{full}[{ix}]"), ut, pref);
+                    }
+                } else {
+                    walk_struct_iniv(b, ctx, chans, dcx, &full, ut, pref);
+                }
             }
         } else {
             let synth = field_symbol(field, full, dcx);
@@ -1549,7 +1597,15 @@ fn walk_struct_logv(
         let full = format!("{path}.{}", field.name);
         if field.type_code == STRUCT {
             if let Some(ut) = &field.user_type {
-                walk_struct_logv(b, syms, &full, ut, pre, sep);
+                // A nested struct-ARRAY field logs each element (C's `walk_struct` LOGV
+                // `for ix`, structs.c:444, with the `foo.inr[ix].` prefix).
+                if field.nel > 1 || field.is_array {
+                    for ix in 0..field.nel {
+                        walk_struct_logv(b, syms, &format!("{full}[{ix}]"), ut, pre, sep);
+                    }
+                } else {
+                    walk_struct_logv(b, syms, &full, ut, pre, sep);
+                }
             }
         } else if field.chan_init.is_some() && (field.nel > 1 || field.is_array) {
             // A queued chan-ARRAY field logs per element (`sp->ini->ntyp == CHAN`,
@@ -2172,7 +2228,16 @@ fn c_struct(b: &mut Vec<u8>, syms: &SymbolTable, pref: &str, struct_type: &str) 
     for field in &sd.fields {
         if field.type_code == STRUCT {
             if let Some(ut) = &field.user_type {
-                c_struct(b, syms, &format!("{pref}{}.", field.name), ut);
+                // A nested struct-ARRAY field dumps each element (C's `c_struct` `for ix`,
+                // structs.c:464), inserting `[ ix ]` (note the spaces) before the trailing
+                // `.` of the element prefix — `now.foo.inr[ 0 ].p`.
+                if field.nel > 1 || field.is_array {
+                    for ix in 0..field.nel {
+                        c_struct(b, syms, &format!("{pref}{}[ {ix} ].", field.name), ut);
+                    }
+                } else {
+                    c_struct(b, syms, &format!("{pref}{}.", field.name), ut);
+                }
             }
         } else {
             let synth = field_symbol(field, field.name.clone(), None);

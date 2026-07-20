@@ -63,16 +63,15 @@ exactly like the oracle. Infra exists: `pang::check_fatals` + `Error::Fatal`
 `sim_integration` probe families (M7.5c). Corpus 78/78 must hold (these are all
 invalid input; a valid model must never trip the new reject).
 
-| ID | Item | Oracle fatal (C ref) | Code site (no check today) | Risk |
-|----|------|----------------------|----------------------------|------|
-| **W1** | `break` outside any loop | `misplaced break statement` (`break_dest`, flow.c:830) | `spin-flow/src/build.rs` break resolution | small; watch the F2 goto-LIFO ordering in `resolve_gotos` (O4) |
-| **W2** | `const` inline-actual written by body (`inline f(a){a=1} f(3)`→`3=1`) | `syntax error … saw 'operator: ='` | `spin-parser/src/inline.rs` (no lvalue check on splice) | small |
-| **W3** | no runable process (no `active`/`run`/`init`) | `no runable process` | no check | small |
-| **W4** | same `var` in >1 msg field of one send/recv | `cannot use var in multiple msg fields` | no check | small |
-| **W5** | `goto` into a `d_step` sequence | `cross_dsteps` fatal (flow.c:87/94) | `spin-pangen/src/pant.rs:265,1076` (comments note not-called) | small-med (port `cross_dsteps`) |
-| **W6** | label inside atomic/block referenced from outside | flow-time fatal (`chanaccess`/label scope) | no check | med (flow-time analysis) |
-| **W7** | remote ref (`Q[i]@L`) inside a `d_step` — `assert`/`expr`/`send`/`for`-bound/`select`-bound (whole family) | `remote reference in d_step` (`filterbad`) | `filterbad` unported (grep 0 hits) | med; must not false-reject valid remote refs |
-| **W8** | array-of-struct as a message field (A2 invalid sub-case) | `Cnt_flds` fatal (structs.c:258) | `spin-pangen/src/pant.rs:1717` `seq_has_struct_chan_arg` (currently a clean bail) | small (turn the bail into `Error::Fatal`) |
+| ID | Item | Oracle fatal (C ref) | Status |
+|----|------|----------------------|--------|
+| **W1** | `break` outside any loop | `misplaced break statement near 'break'` (`break_dest`, flow.c:830) | **CLOSED** — `spin-flow/src/build.rs` `break_fatal`; rejects `-a` (`Err`) + `-n` (byte-exact, ` near 'break'` = deterministic yytext, main.c:1253); `break_fatal` outranks the goto-LIFO fatal in `resolve_gotos` (O4). |
+| **W2** | `const` inline-actual written by body (`inline f(a){a=1} f(3)`→`3=1`) | `syntax error … saw 'operator: ='` | OPEN — Tier-1 remainder (parser `inline.rs`, two-message fatal). |
+| **W3** | no runable process (no `active`/`init`) | `no runable process` (pangen2.c:675) | **CLOSED** — `pang::no_runable_fatal` (`-a` only; `-n` reports `0 processes created`, matching the oracle). |
+| **W4** | same scalar `var` in >1 RECV field (`c?v,v`) | `cannot use var (…) in multiple msg fields` (pangen2.c:2923) | **CLOSED** — `pang::recv_dup_fatal`; RECV-only, scalar-only (send/array/struct/`_` stay valid). |
+| **W5/W6** | label on the FIRST element of a `d_step`/`atomic`/`{}`/unless (unified: "label placed incorrectly") | `label … placed incorrectly` (`close_seq`, flow.c:161) | OPEN — Tier-1 remainder; SHARED flow-builder change with false-reject risk (see assessment note). |
+| **W7** | remote LABEL ref (`Q[i]@L`) inside a `d_step` — assert/print/assign + the §3.9 `for`/`select` BOUND | `remote reference in d_step` (`filterbad`, dstep.c:130) | **CLOSED** — `pang::remote_in_dstep_fatal` (remote VAR `:v` and refs OUTSIDE a d_step stay valid). **Closes the §3.9 residual + the whole family.** |
+| **W8** | array-of-struct as a message field | — | **NOT A GAP** — the oracle ACCEPTS it (exit 0, artifacts). `seq_has_struct_chan_arg` is dead defensive code (removed from scope). |
 
 ### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps)
 

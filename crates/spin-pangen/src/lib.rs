@@ -292,7 +292,9 @@ mod smoke {
 
     #[test]
     fn emits_pan_p_and_the_pan_h_pan_c_heads() {
-        let prog = spin_ast::Program(Vec::new(), Default::default(), Vec::new());
+        // A minimal RUNNABLE program: an empty/decl-only model is rejected by both
+        // the oracle and the port (`no runable process`, W3), so use `init { skip }`.
+        let prog = spin_parser::parse_program("init { skip }\n").expect("parse");
         let pan = generate(&prog, "/tmp/model.pml").expect("generate");
         // pan.p is the model-invariant boilerplate.
         assert!(pan.pan_p.starts_with(b"#include <sys/ipc.h>\n"));

@@ -884,11 +884,17 @@ STILL documented lenience (out of M7.5c's named scope — distinct mechanisms):
   surfaced by the §6.B fuzzer's oracle-rejected models / the M7.5c reviews; each is a
   distinct invalid-input corner, not one of M7.5c's four named cases.
 
-> **These are now tracked as Tier-1 work items W1–W8 in
-> [`PENDING-WORK.md`](PENDING-WORK.md)** (break, const inline-actual, no-runable,
-> var-in-multiple-fields, goto-into-d_step, label-scope, filterbad remote-in-d_step,
-> array-of-struct msg). The single-occurrence array `={list}` warning is byte-exact
-> (M7.5a/M7.5d); only the multi-occurrence count/order remains (W16).
+> **These are tracked as Tier-1 work items W1–W8 in
+> [`PENDING-WORK.md`](PENDING-WORK.md)**. **CLOSED (2026-07-20):** W1 `break`
+> outside a loop (`break_dest`, flow.c:830 — `spin-flow` `break_fatal`, rejects `-a`
+> + `-n` byte-exact), W3 no-runable (`pang::no_runable_fatal`, pangen2.c:675), W4
+> recv double-scalar-store (`pang::recv_dup_fatal`, pangen2.c:2923), W7 remote LABEL
+> ref inside a d_step (`pang::remote_in_dstep_fatal`, `filterbad` dstep.c:130 — also
+> **closes the §3.9 residual** and the whole for/select/assert/print family). W8 is
+> NOT a gap (the oracle accepts array-of-struct messages). Still OPEN: W2 const
+> inline-actual, W5/W6 "label placed incorrectly". The single-occurrence array
+> `={list}` warning is byte-exact (M7.5a/M7.5d); only the multi-occurrence
+> count/order remains (W16).
 
 ### 018 — `unless` escape-clause I_GLOB via walk-time `mark` instead of persistent `mark_seq`
 

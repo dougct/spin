@@ -339,6 +339,13 @@ struct Builder {
     break_id: i32,
     /// Active break-target labels (innermost loop last).
     breaks: Vec<String>,
+    /// Set once a `break` outside any loop has recorded the `misplaced break
+    /// statement` fatal (C's `break_dest`, flow.c:830). C `fatal()`s at the FIRST
+    /// such break during parse — which precedes the codegen-time undefined-label
+    /// `get_lab` fatal — so this flag makes the break fatal win over (and not be
+    /// clobbered by) `resolve_gotos`' undefined-goto fatal, while the first break in
+    /// source order wins. W1 in plans/PENDING-WORK.md.
+    break_fatal: bool,
     /// Label name → element, for the current proctype.
     labels: HashMap<String, ElId>,
     /// Source line of the step currently being built (stamped onto new elements).
@@ -838,6 +845,22 @@ impl Builder {
             }
 
             Stmt::Break => {
+                // C's `break_dest()` (flow.c:830) `fatal`s when the break stack is
+                // empty — a `break` with no enclosing `do`/`for`. Record it (first
+                // one wins) so both `spin -a` (Err) and `spin -n` (stderr + stop)
+                // reject, exactly like the oracle. W1.
+                if self.breaks.is_empty() && !self.break_fatal {
+                    self.break_fatal = true;
+                    // C's `non_fatal` (main.c:1253) appends ` near '<yytext>'` when
+                    // `strlen(yytext) > 1`. At `break_dest` time `yytext` is still the
+                    // just-reduced `break` keyword (no further token lexed), so the
+                    // suffix is deterministically ` near 'break'` in every context
+                    // (verified vs the oracle) — rendered here so `spin -n` byte-matches.
+                    self.g.fatal = Some((
+                        self.cur_line,
+                        "misplaced break statement near 'break'".to_string(),
+                    ));
+                }
                 let label = self.breaks.last().cloned().unwrap_or_default();
                 let e = self.new_el(ElNode::Goto {
                     label,
@@ -1818,6 +1841,11 @@ impl Builder {
         // body's first bad goto — the LAST-declared body with one wins, matching C's
         // "last-declared reported first". `generate` → `Err(Error::Fatal)`, the
         // simulator → `spin: <file>:<line>, Error: undefined label X`. §3.10 / M7.5c.
+        // A parse-time `misplaced break` fatal (W1) outranks the codegen-time
+        // undefined-goto fatal in C's pipeline, so never let a goto clobber it.
+        if self.break_fatal {
+            return;
+        }
         for el in self.g.els.iter().skip(start) {
             if let ElNode::Goto {
                 label,

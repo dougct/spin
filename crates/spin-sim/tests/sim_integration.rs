@@ -42,6 +42,20 @@ fn undefined_label_goto_fatal() {
     assert_eq!(out, "spin: t.pml:2, Error: undefined label nowhere\n");
 }
 
+/// W1 (plans/PENDING-WORK.md) — a `break` with no enclosing `do`/`for` is C's
+/// `break_dest` fatal (flow.c:830), raised at flow-build time so it stops BOTH
+/// `spin -a` and `spin -n` before any process is scheduled. The ` near 'break'`
+/// suffix is `non_fatal`'s `yytext` (main.c:1253), deterministic here. Ground truth:
+/// `spin -n1 -u200` prints just the fatal line (no "processes created").
+#[test]
+fn break_outside_loop_fatal() {
+    let out = run("t.pml", "init { break }\n");
+    assert_eq!(
+        out,
+        "spin: t.pml:1, Error: misplaced break statement near 'break'\n"
+    );
+}
+
 /// M7.5d — parse-time diagnostics print during BOTH `spin -a` and `spin -n`, before
 /// any simulation output. An `else` combined with channel i/o is a `non_fatal`
 /// (if_seq, flow.c:433); C's yychar/lineno here are the lookahead past `fi` (the

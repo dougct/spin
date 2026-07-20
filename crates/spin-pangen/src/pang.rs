@@ -1870,8 +1870,165 @@ pub(crate) fn struct_leaf_names(
 /// and the empty-block syntax error (shared parser) are rejected upstream; this
 /// covers the two `spin -a`-only fatals. No valid model (corpus/fuzzer) trips these.
 pub(crate) fn check_fatals(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+    // Roughly C's pipeline order: `gensrc`/`putproc` fatals (filterbad remote-in-
+    // d_step W7, recv double-store W4) precede the `genheader` fatals (dohidden,
+    // put_pinit, and the no-runable tail). Each probe exercises one in isolation, so
+    // cross-fatal precedence is not gated; this order just mirrors C.
+    remote_in_dstep_fatal(prog)?;
+    recv_dup_fatal(prog, syms)?;
     hidden_fatal(syms)?;
     param_fatal(prog, syms)?;
+    no_runable_fatal(prog)?;
+    Ok(())
+}
+
+/// C's `filterbad` (dstep.c:110-130): a remote LABEL reference (`proc@label` — the
+/// `_p`/'p' operator) anywhere inside a `d_step` cannot be interpreted consistently
+/// by the simulator and verifier, so `spin -a` rejects it
+/// (`fatal("'%s'", "remote reference in d_step")`). A remote *variable* ref
+/// (`proc:var`) IS allowed — see [`spin_ast::has_remote_label`]. Closes the §3.9
+/// residual (a remote label in a `for`/`select` bound inside a d_step) and the whole
+/// assert/print/expr/send family uniformly. No valid model / corpus model has a
+/// remote label in a d_step (verified), so this never false-rejects. W7.
+fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
+    use spin_ast::{StepKind, Stmt};
+    // Is `s` (or a nested container reachable without entering a d_step) a `d_step`
+    // whose subtree carries a remote-label ref? A `d_step`'s whole extent is scanned
+    // by `has_remote_label` (which recurses nested sequences, so a nested d_step is
+    // covered too); other containers are descended to find a d_step.
+    fn bad(s: &Stmt) -> bool {
+        match s {
+            Stmt::DStep(..) => spin_ast::has_remote_label(s),
+            Stmt::Atomic(seq, ..) | Stmt::Block(seq, ..) => seq.0.iter().any(step_bad),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().any(|o| o.0.iter().any(step_bad))
+            }
+            Stmt::For { body, .. } => body.0.iter().any(step_bad),
+            Stmt::Unless { body, escape } => bad(body) || bad(escape),
+            Stmt::Label { body: Some(b), .. } => bad(b),
+            _ => false,
+        }
+    }
+    fn step_bad(st: &spin_ast::Step) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if bad(s))
+    }
+    for u in &prog.0 {
+        let body = match u {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Never(n) => &n.body,
+            Unit::Trace(t) => &t.body,
+            _ => continue,
+        };
+        if body.0.iter().any(step_bad) {
+            return Err(crate::Error::Fatal(
+                "'remote reference in d_step'".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// C's receive double-store check (pangen2.c:2917-2927): a receive that stores into
+/// the SAME scalar variable in two message fields (`c?v,v`, even non-adjacent
+/// `c?v,w,v`) is fatal. C excludes `CONST`/`EVAL` match args, `STRUCT` vars, array
+/// elements (`sym->nel==1 && !isarray`), and `_`. A *send* (`c!v,v`) is allowed, as
+/// is a bare array recv (`c?arr,arr`, a different "missing array index" corner). W4.
+fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+    use spin_ast::{RecvArg, StepKind, Stmt};
+    fn check_recv(
+        args: &[RecvArg],
+        ctx: Option<&str>,
+        syms: &SymbolTable,
+    ) -> Result<(), crate::Error> {
+        let mut seen: Vec<&str> = Vec::new();
+        for a in args {
+            // Skip const/eval MATCH args; only stores (`Var`) can collide.
+            let RecvArg::Var(vr) = a else { continue };
+            // A store into a plain scalar: no index (not an array element), no field
+            // (not a struct member — C keys off the top `sym`, a STRUCT), not `_`.
+            if vr.index.is_some() || vr.field.is_some() || vr.name == "_" {
+                continue;
+            }
+            // Exclude a bare ARRAY name (C's `nel==1 && !isarray`); `syms.lookup`
+            // carries `is_array`/`nel` that `resolve`'s `RefInfo` does not.
+            let is_scalar = syms
+                .lookup(ctx, &vr.name)
+                .is_some_and(|s| s.type_code != STRUCT && s.nel == 1 && !s.is_array);
+            if !is_scalar {
+                continue;
+            }
+            if seen.contains(&vr.name.as_str()) {
+                return Err(crate::Error::Fatal(format!(
+                    "cannot use var ('{}') in multiple msg fields",
+                    vr.name
+                )));
+            }
+            seen.push(&vr.name);
+        }
+        Ok(())
+    }
+    fn walk(s: &Stmt, ctx: Option<&str>, syms: &SymbolTable) -> Result<(), crate::Error> {
+        match s {
+            Stmt::Recv { args, .. } => check_recv(args, ctx, syms)?,
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                for o in opts {
+                    walk_seq(&o.0, ctx, syms)?;
+                }
+            }
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                walk_seq(&seq.0, ctx, syms)?
+            }
+            Stmt::For { body, .. } => walk_seq(&body.0, ctx, syms)?,
+            Stmt::Unless { body, escape } => {
+                walk(body, ctx, syms)?;
+                walk(escape, ctx, syms)?;
+            }
+            Stmt::Label { body: Some(b), .. } => walk(b, ctx, syms)?,
+            _ => {}
+        }
+        Ok(())
+    }
+    fn walk_seq(
+        steps: &[spin_ast::Step],
+        ctx: Option<&str>,
+        syms: &SymbolTable,
+    ) -> Result<(), crate::Error> {
+        for st in steps {
+            if let StepKind::Stmt(s) = &st.kind {
+                walk(s, ctx, syms)?;
+            }
+        }
+        Ok(())
+    }
+    for u in &prog.0 {
+        // Trace/notrace bodies register no locals in `syms` (and hold no scalar
+        // recv-dup shape), so they are skipped — resolution would fail anyway.
+        let (body, ctx) = match u {
+            Unit::Proc(p) => (&p.body, p.name.as_str()),
+            Unit::Init(i) => (&i.body, ":init:"),
+            Unit::Never(n) => (&n.body, n.name.as_str()),
+            _ => continue,
+        };
+        walk_seq(&body.0, Some(ctx), syms)?;
+    }
+    Ok(())
+}
+
+/// C's `if (!run_lst) fatal("no runable process")` (pangen2.c:675): `spin -a`
+/// rejects a model with no startup process — no `active` proctype AND no `init`. A
+/// `run` inside a non-startup proctype does NOT help (it is never reached), and a
+/// `never`/`ltl`/`trace` claim is not runnable. (The simulator, by contrast, just
+/// reports `0 processes created`, so this is a `-a`-only reject.) W3.
+fn no_runable_fatal(prog: &Program) -> Result<(), crate::Error> {
+    let runnable = prog.0.iter().any(|u| match u {
+        Unit::Proc(p) => p.active.is_some(),
+        Unit::Init(_) => true,
+        _ => false,
+    });
+    if !runnable {
+        return Err(crate::Error::Fatal("no runable process".to_string()));
+    }
     Ok(())
 }
 

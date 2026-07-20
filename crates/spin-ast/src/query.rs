@@ -22,6 +22,26 @@ pub fn has_chanref(s: &Stmt) -> bool {
     found
 }
 
+/// Does the statement subtree contain a remote-LABEL reference (`proc@label`)? That
+/// is C's `'p'`/`_p` operator — the raw `RemoteLabel`, or its decomposed
+/// `RemotePc`/`RemoteLabelNum` form (`proc[i]._p == seqno`). A remote *variable*
+/// reference (`proc:var` → `RemoteVar`) is deliberately NOT matched: C's `filterbad`
+/// (dstep.c:130) rejects only a remote LABEL ref inside a `d_step`
+/// (`any_oper(.., 'p')`); a remote var in a d_step is allowed. Used by the
+/// remote-ref-in-d_step reject (W7 in plans/PENDING-WORK.md).
+pub fn has_remote_label(s: &Stmt) -> bool {
+    let mut found = false;
+    stmt_scan_exprs(s, &mut |e| {
+        if matches!(
+            e,
+            Expr::RemoteLabel { .. } | Expr::RemotePc { .. } | Expr::RemoteLabelNum { .. }
+        ) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Visit every expression reachable from `s` (recursing into nested sequences and
 /// sub-statements), calling `f` on each. Mirrors `spin_pangen::walk::stmt_visit`'s
 /// expression coverage so `has_chanref` sees the same tree C's recursion does.

@@ -821,6 +821,59 @@ fn invalid_input_fatals_match_oracle() {
                 "proctype Z(byte a[2]){ skip }\nactive proctype Q(){ L: skip }\nactive proctype P(){ do :: (Q[0]@BADLABEL) -> skip od }\n",
                 "unknown labelname: BADLABEL",
             ),
+            // W1 (plans/PENDING-WORK.md): a `break` with no enclosing `do`/`for`
+            // (C's `break_dest`, flow.c:830). A parse/flow-time fatal, so it rejects
+            // in both `spin -a` and `spin -n` (see `sim_integration`).
+            ("break_outside_loop", "init { break }\n", "misplaced break statement"),
+            // W3: no startup process — no `active` proctype and no `init` (C's
+            // `if (!run_lst)`, pangen2.c:675). A `run` in a non-startup proctype, or a
+            // `never` claim, does not make it runnable. (`spin -n` instead reports
+            // `0 processes created` — a `-a`-only reject.)
+            ("no_runable_passive", "byte x;\nproctype P() { x = 1 }\n", "no runable process"),
+            ("no_runable_run_only", "proctype P() { run P() }\n", "no runable process"),
+            (
+                "no_runable_never",
+                "proctype P() { skip }\nnever { skip }\n",
+                "no runable process",
+            ),
+            // W4: a receive storing into the SAME scalar var twice (pangen2.c:2923),
+            // adjacent or not. A send (`c!v,v`), an array element (`c?a[0],a[0]`), a
+            // struct, and `_` are all allowed (covered by the ACCEPT corpus/probes).
+            (
+                "recv_dup_scalar",
+                "chan c = [2] of { byte, byte };\ninit { byte v; c?v,v }\n",
+                "cannot use var ('v') in multiple msg fields",
+            ),
+            (
+                "recv_dup_nonadjacent",
+                "chan c = [3] of { byte, byte, byte };\ninit { byte v, w; c?v,w,v }\n",
+                "cannot use var ('v') in multiple msg fields",
+            ),
+            // W7: a remote LABEL ref (`proc@label`) inside a `d_step` — C's `filterbad`
+            // (dstep.c:130). Uniformly rejected across assert / printf / assignment and
+            // the §3.9 `for`/`select` loop BOUND (the previously-documented residual),
+            // while a remote label OUTSIDE a d_step and a remote VAR (`proc:var`) inside
+            // one stay valid (ACCEPT — verified vs the oracle).
+            (
+                "remote_label_assert_dstep",
+                "proctype Q() { L: skip }\ninit { d_step { assert(Q[0]@L) } }\n",
+                "remote reference in d_step",
+            ),
+            (
+                "remote_label_assign_dstep",
+                "proctype Q() { L: skip }\ninit { int x; d_step { x = Q[0]@L } }\n",
+                "remote reference in d_step",
+            ),
+            (
+                "remote_label_for_bound_dstep",
+                "proctype Q() { L: skip }\ninit { int i; d_step { for (i : 1 .. (Q[0]@L)) { skip } } }\n",
+                "remote reference in d_step",
+            ),
+            (
+                "remote_label_select_bound_dstep",
+                "proctype Q() { L: skip }\ninit { int i; d_step { select (i : 1 .. (Q[0]@L)) } }\n",
+                "remote reference in d_step",
+            ),
         ],
     );
 }

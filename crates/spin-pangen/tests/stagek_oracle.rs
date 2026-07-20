@@ -922,6 +922,21 @@ fn invalid_input_fatals_match_oracle() {
                 "active proctype P() { { L: skip; skip } }\n",
                 "placed incorrectly",
             ),
+            // W2: writing to a non-lvalue inline actual — `inline f(a){a=1} f(3)`
+            // splices `3 = 1`, a syntax error (`ana_stmnt`). Also `a++`/`a--`. A
+            // variable actual (`f(y)`, `f(arr[0])`) and a READ of a const actual are
+            // valid; a recv MATCH on a const actual (`c?a` with `a=msg`) is valid too
+            // (abp.pml) — so only assignment/increment write-targets are rejected.
+            (
+                "inline_write_const_actual",
+                "inline f(a) { a = 1 }\ninit { f(3) }\n",
+                "syntax error",
+            ),
+            (
+                "inline_incr_const_actual",
+                "inline f(a) { a++ }\ninit { f(3) }\n",
+                "syntax error",
+            ),
         ],
     );
 }

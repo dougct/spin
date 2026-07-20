@@ -268,10 +268,54 @@ fn expand_inline_call(
                 .map(|a| declassify_mtype_arg(a, mtypes)),
         )
         .collect();
+    // C rejects WRITING to a non-lvalue inline actual (W2, plans/PENDING-WORK.md):
+    // `inline f(a){ a = 1 } f(3)` splices `3 = 1`, a syntax error (`ana_stmnt`). A
+    // formal used as an lvalue-WRITE target (assignment LHS, `++`/`--`, or a recv
+    // store) bound to a non-variable actual (a const/expr, not an lvalue) is that
+    // error. An actual that is itself a variable — including `arr[i]` / `s.field` —
+    // is a valid lvalue and stays accepted. Checked on the pre-substitution body.
+    if body_writes_const_actual(&def.body, &map) {
+        return Err("syntax error\tsaw 'operator: ='".to_string());
+    }
     subst_seq(&mut body, &map);
     let (end_line, end_file) = (def.end_line, def.end_file.clone());
     expand_seq(&mut body, defs, mtypes, depth + 1, reads)?;
     Ok(Some(Stmt::Block(body, end_line, end_file)))
+}
+
+/// Does the inline body write (assign / `++` / `--` / recv-store) to a bare formal
+/// whose actual is NOT a variable (so the textual splice yields e.g. `3 = 1`)? W2.
+fn body_writes_const_actual(body: &Sequence, map: &HashMap<String, Expr>) -> bool {
+    // A write TARGET is illegal when it is a bare formal (no index/field) whose
+    // actual is a non-`Expr::Var` (a const/expr). An `Expr::Var` actual — incl.
+    // `arr[i]` / `s.field` — is a valid lvalue.
+    let bad = |vr: &VarRef| {
+        vr.index.is_none()
+            && vr.field.is_none()
+            && matches!(map.get(&vr.name), Some(a) if !matches!(a, Expr::Var(_)))
+    };
+    fn scan(s: &Stmt, bad: &dyn Fn(&VarRef) -> bool) -> bool {
+        match s {
+            Stmt::Assign(vr, _) | Stmt::Incr(vr) | Stmt::Decr(vr) => bad(vr),
+            // NB a recv arg bound to a const is NOT a write — it is a valid const
+            // MATCH (`c?cur_msg` with `cur_msg=msg1` → `c?msg1`, abp.pml). So a recv
+            // store is deliberately NOT checked here.
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().any(|o| o.0.iter().any(|st| step(st, bad)))
+            }
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                seq.0.iter().any(|st| step(st, bad))
+            }
+            Stmt::For { body, .. } => body.0.iter().any(|st| step(st, bad)),
+            Stmt::Unless { body, escape } => scan(body, bad) || scan(escape, bad),
+            Stmt::Label { body: Some(b), .. } => scan(b, bad),
+            _ => false,
+        }
+    }
+    fn step(st: &Step, bad: &dyn Fn(&VarRef) -> bool) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if scan(s, bad))
+    }
+    body.0.iter().any(|st| step(st, &bad))
 }
 
 // ---- parameter substitution ------------------------------------------------

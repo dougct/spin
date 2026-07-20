@@ -54,7 +54,14 @@ Legend — **Validity**: VALID (oracle accepts) / INVALID (oracle fatals) / SIM-
 (sim error-case only). **Status**: OPEN / IN-PROGRESS / CLOSED / SCOPED (kept with
 a concrete written reason).
 
-### Tier 1 — INVALID-input fatals the port doesn't mirror (faithful reject; continues the M7.5c pattern)
+### Tier 1 — INVALID-input fatals the port doesn't mirror (faithful reject; continues the M7.5c pattern) — ✅ COMPLETE (2026-07-20)
+
+> All of W1–W8 resolved: W1/W2/W3/W4/W5/W6/W7 ported as faithful rejects (commits
+> 9a52075, 739d30c, + W2), W8 is not-a-gap. `invalid_input_fatals_match_oracle` = 40
+> rejection-parity probes; corpus 78/78 gen+sim held throughout; §6.B fuzzer 0
+> MISMATCH; adversarial review found+fixed active[0] (W3) and remote-var-in-condition
+> (W7) with no false-rejects of valid input. Residual: W18 (label-placement exact
+> `-n` diagnostic text, Tier-4-class).
 
 Faithful close for each = port C's `fatal`/`non_fatal` so `spin -a` returns
 `Err(Error::Fatal)` (no artifacts) and `spin -n` prints the stderr fatal + stops,
@@ -66,7 +73,7 @@ invalid input; a valid model must never trip the new reject).
 | ID | Item | Oracle fatal (C ref) | Status |
 |----|------|----------------------|--------|
 | **W1** | `break` outside any loop | `misplaced break statement near 'break'` (`break_dest`, flow.c:830) | **CLOSED** — `spin-flow/src/build.rs` `break_fatal`; rejects `-a` (`Err`) + `-n` (byte-exact, ` near 'break'` = deterministic yytext, main.c:1253); `break_fatal` outranks the goto-LIFO fatal in `resolve_gotos` (O4). |
-| **W2** | `const` inline-actual written by body (`inline f(a){a=1} f(3)`→`3=1`) | `syntax error … saw 'operator: ='` | OPEN — Tier-1 remainder (parser `inline.rs`, two-message fatal). |
+| **W2** | `const` inline-actual written by body (`inline f(a){a=1} f(3)`→`3=1`) | `syntax error … saw 'operator: ='` | **CLOSED** — `inline.rs` `body_writes_const_actual`: a formal used as an assignment LHS / `++` / `--` bound to a non-variable actual rejects. A variable actual (`arr[i]`/`s.f`), a const READ, and a recv const-MATCH (`c?a` with `a=msg`, abp.pml) stay valid. |
 | **W3** | no runable process (no `active`/`init`) | `no runable process` (pangen2.c:675) | **CLOSED** — `pang::no_runable_fatal` (`-a` only; `-n` reports `0 processes created`, matching the oracle). |
 | **W4** | same scalar `var` in >1 RECV field (`c?v,v`) | `cannot use var (…) in multiple msg fields` (pangen2.c:2923) | **CLOSED** — `pang::recv_dup_fatal`; RECV-only, scalar-only (send/array/struct/`_` stay valid). |
 | **W5/W6** | label on the FIRST element of a `d_step`/`atomic`/`{}` (unified: "label placed incorrectly") | `label … placed incorrectly` (`close_seq`, flow.c:161) | **CLOSED** — `spin-flow` `build_wrapper_body` rejects a first-step `Stmt::Label` (a leading decl/non-first label stays valid; `Label: atomic{…}` valid). Rejects `-a` + `-n`. **Residual:** the exact multi-line `error: (…) =====>` diagnostic TEXT isn't reproduced (`-n` says `spin: … Error: label … placed incorrectly`) — Tier-4-class, tracked as W18. |

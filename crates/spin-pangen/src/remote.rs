@@ -12,7 +12,7 @@
 //! index — absurd for a pid) is not a correctness hazard: `expr_supported` gates it
 //! out, so the model bails rather than emitting wrong bytes.
 
-use spin_ast::{BinOp, Expr, Program, RecvArg, Sequence, StepKind, Stmt, Unit};
+use spin_ast::{BinOp, Expr, ForRange, Program, RecvArg, Sequence, StepKind, Stmt, Unit};
 
 /// Scan the lowered program for the `proc@label` remote reference whose label does
 /// not resolve — C's `remotelab` "unknown labelname" fatal (sched.c:1133), the
@@ -102,7 +102,15 @@ fn decompose_stmt(s: &mut Stmt) {
             decompose_stmt(body);
             decompose_stmt(escape);
         }
-        Stmt::For { body, .. } => decompose_seq(body),
+        Stmt::For { range, body, .. } => {
+            // A remote label can sit in a `1 .. (Q[i]@L)` bound (§3.9, M7.5e) — decompose
+            // it like the `Select` bounds below. The `In` form has no expr bound.
+            if let ForRange::Range(lo, hi) = range {
+                decompose_expr(lo);
+                decompose_expr(hi);
+            }
+            decompose_seq(body);
+        }
         Stmt::Select { from, to, .. } => {
             decompose_expr(from);
             decompose_expr(to);

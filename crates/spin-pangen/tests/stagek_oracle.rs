@@ -878,6 +878,53 @@ fn remote_label_ref_matches_oracle() {
     );
 }
 
+/// §3.9 (M7.5e) — a remote **label** as a `for`/`select` loop BOUND, e.g.
+/// `for (i : 1 .. (Q[0]@L))`. `remote::decompose` + `collect_visible_labels` now walk
+/// the `ForRange::Range` bounds (like the already-handled `Select`), and
+/// `build_for_range`/`build_select` fire `fix_dest` for the bound expressions BEFORE
+/// building the init/guard elements — C does it at parse (spin.y:602), so a bound
+/// whose label marks a `goto` splits with its `Unique` numbered ahead of the loop
+/// scaffolding (the corner that previously made only the `for` case bail). Byte-exact
+/// on all six artifacts; the shared `spin-flow` change is sim-gated by the multi-seed
+/// sweep.
+#[test]
+fn for_select_remote_bound_matches_oracle() {
+    assert_all(
+        "for_select_remote_bound",
+        &[
+            // for-bound remote label (previously bailed with empty pan.t/m/b)
+            (
+                "for",
+                "active proctype Q() { L: skip }\nactive proctype P() { int i; for (i : 1 .. (Q[0]@L)) { skip } }\n",
+            ),
+            // select-bound remote label
+            (
+                "select",
+                "active proctype Q() { L: skip }\nactive proctype P() { int i; select (i : 1 .. (Q[0]@L)) }\n",
+            ),
+            // fix_dest timing: the bound's label sits on a `goto` (splits mid-numbering)
+            (
+                "for_goto",
+                "active proctype Q() { L: goto e; e: skip }\nactive proctype P() { int i; for (i : 1 .. (Q[0]@L)) { skip } }\n",
+            ),
+            (
+                "select_goto",
+                "active proctype Q() { L: goto e; e: skip }\nactive proctype P() { int i; select (i : 1 .. (Q[0]@L)) }\n",
+            ),
+            // both bounds remote labels, lo's on a goto
+            (
+                "both_bounds",
+                "active proctype Q() { A: goto z; z: skip; B: skip }\nactive proctype P() { int i; for (i : (Q[0]@A) .. (Q[0]@B)) { skip } }\n",
+            ),
+            // for with a real body statement (exercises body numbering after the split)
+            (
+                "for_body",
+                "active proctype Q() { L: skip }\nactive proctype P() { int i; int s=0; for (i : 1 .. (Q[0]@L)) { s = s + i } }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.3 remote variable in an `ltl {}` formula — `P[i]:v`. The parse is seeded with
 /// the model's proctype names so `P` classifies as a PNAME (else the `:` is a ternary
 /// else-branch); comwork's `ltl_mode` renders the echo/claim-text form `P[i]:v`

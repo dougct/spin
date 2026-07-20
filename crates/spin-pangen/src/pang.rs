@@ -2429,7 +2429,15 @@ fn collect_visible_labels(prog: &Program) -> HashSet<(String, String)> {
                 stmt(body, out);
                 stmt(escape, out);
             }
-            Stmt::For { body, .. } => seq(body, out),
+            Stmt::For { range, body, .. } => {
+                // A remote label in a `1 .. (Q[i]@L)` bound marks Q's L visible too
+                // (§3.9, M7.5e), like the `Select` bounds below.
+                if let spin_ast::ForRange::Range(lo, hi) = range {
+                    expr(lo, out);
+                    expr(hi, out);
+                }
+                seq(body, out);
+            }
             Stmt::Select { from, to, .. } => {
                 expr(from, out);
                 expr(to, out);

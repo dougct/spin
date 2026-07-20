@@ -456,6 +456,18 @@ impl Builder {
         self.split_goto(elid, y_seqno);
     }
 
+    /// Fire [`Builder::fix_dest`] for every remote-label ref in a `for`/`select` BOUND
+    /// expression, in traversal order — C does this as the bound parses (spin.y:602),
+    /// before `for_body`/`sel_index` build any loop element (§3.9, M7.5e). Idempotent,
+    /// so a later re-scan of the guard/init leaf that also contains the ref is a no-op.
+    fn fire_bound_fix_dest(&mut self, e: &Expr) {
+        let mut refs = Vec::new();
+        expr_remote_refs(e, &mut refs);
+        for (proc, label) in refs {
+            self.fix_dest(&proc, &label);
+        }
+    }
+
     /// Perform C's `fix_dest` goto rewrite on element `elid` (flow.c:750-767): turn the
     /// `goto` into a `(1)` skip (keeping its `seqno`/`Seqno`) and append a fresh goto with
     /// local seqno `y_seqno` and a LATE `Unique++` global Seqno, inheriting the original
@@ -1419,6 +1431,15 @@ impl Builder {
         // `for` HEAD line (`self.cur_line`); the `for_body` structural nodes (`do` head,
         // join, `else`, `goto :b`, break-target) take `lineno` at `for_body` — the for-body
         // CLOSING `}` (`end_line`). The BODY keeps its own lines.
+        // C fires `rem_lab`/`fix_dest` for the bound expressions as they PARSE (spin.y:
+        // 602, main.c:1425) — BEFORE `for_index`/`for_body` build any element. So a remote
+        // label in `lo`/`hi` that marks a `goto` is split with its LATE `Unique` numbered
+        // ahead of the init/guard, not after (§3.9 fix_dest timing, M7.5e). Fire it here
+        // first, in parse order (lo then hi); `fix_dest` is idempotent (it turns the goto
+        // into a skip), so the init/guard leaves re-firing it below is a harmless no-op.
+        self.fire_bound_fix_dest(lo);
+        self.fire_bound_fix_dest(hi);
+
         let head = self.cur_line;
         let head_file = self.cur_file.clone();
         let at_head = |k: Stmt| Step::new_at(head, head_file.clone(), StepKind::Stmt(k));
@@ -1558,6 +1579,11 @@ impl Builder {
         // otherwise be 0 / the following statement's line).
         let line = self.cur_line;
         let file = self.cur_file.clone();
+
+        // Bound `rem_lab`/`fix_dest` fires at parse, before any element (§3.9, M7.5e) —
+        // see `build_for_range`. Fire it here (from then to), idempotent vs the re-scan.
+        self.fire_bound_fix_dest(from);
+        self.fire_bound_fix_dest(to);
 
         let init = Stmt::Assign(var.clone(), Box::new(from.clone()));
         let entry = self.build_stmt(&init, seq).unwrap();

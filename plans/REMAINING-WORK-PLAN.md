@@ -133,8 +133,8 @@ tail-gate), §3.2 random `??` recv (CLOSED, commit d296249), §3.3 remote var in
 byte-exact vs the frozen oracle via `tests/stagek_oracle.rs` synthetic probes. §3.6
 struct-field channels (CLOSED, commit 42080e4 — generator + simulator, per-instance
 `qmake`/`addqueue`, send/recv on `foo.c`; struct-array-with-chan-field still bails).
-**Classified (no code needed):** §3.9 for/select remote bounds — SAFE (`select` bound
-byte-exact, `for` bound bails cleanly); §3.12 deadvar-mtype — NON-ISSUE (c_globals
+**Classified (no code needed):** §3.9 for/select remote bounds — now CLOSED (M7.5e:
+`for` + `select` bounds byte-exact incl. label-on-goto); §3.12 deadvar-mtype — NON-ISSUE (c_globals
 skips only `hidden&1`, so both always dump mtype consts); §3.10/§3.11 — invalid
 input / sim error-only deferrals (§3.8's mutual-ref probe demonstrated §3.10: C fatals
 `saw '@'`, Rust lenient). §3.5 embedded C — the largest feature — is now **CLOSED**
@@ -513,25 +513,33 @@ label symbol), scanned via `walk::seq_visit`. `c_splurge` needs no change (LABEL
 - **Note:** a *mutual* remote ref is invalid input (the second-declared proctype's
   name is a forward PNAME → C's parser fatals `saw '@'`) — that is §3.10.
 
-### 3.9 Remote refs in `for`/`select` bounds — DOCUMENTED DEFERRAL (classified SAFE, 2026-07-09)
+### 3.9 Remote refs in `for`/`select` bounds — CLOSED (M7.5e, 2026-07-20)
 
 A remote **label** as a loop bound (`for (i : 1 .. (Q[0]@L))`). Absurd input, no
-corpus. **Classified via synthetic probes (both oracle-accepted, valid input):**
-- **`select (i : 1 .. (Q[0]@L))` — already byte-exact** on all six artifacts:
-  `remote::decompose` handles `Stmt::Select { from, to }`, so the bound's `RemoteLabel`
-  is decomposed and renders correctly.
-- **`for (i : 1 .. (Q[0]@L))` — bails cleanly** (empty pan.t/m/b, no wrong bytes):
-  `remote::decompose` skips `ForRange::Range(lo,hi)`, so the undecomposed `RemoteLabel`
-  in the `hi` bound trips `expr_supported` → the walker bails. SAFE.
-- **Not closed on purpose:** the `for` case needs (1) `ForRange::Range` decomposition
-  and (2) the `fix_dest` timing fix (`build_for_range` builds `init` before scanning
-  `hi`, so a bound whose label sits on a `goto` would split at the wrong Unique — corner
-  from the p123 review). Both touch the SHARED `decompose`/`spin-flow::build` used by the
-  sim; the payoff (a remote label as a loop bound) is not worth the corpus/sim risk while
-  the current behavior is already safe.
-- **C refs:** `Src/spin.y:602-608`, `Src/flow.c:966-1090` (`for_index`/`for_body`).
-- **Rust refs:** `crates/spin-pangen/src/remote.rs` (`decompose` skips `ForRange::Range`;
-  handles `Select`), `crates/spin-flow/src/build.rs` (`build_for_range`).
+corpus, but now byte-exact on all six artifacts (both `for` and `select`):
+- **`remote::decompose`** now decomposes the `ForRange::Range(lo,hi)` bounds (it only
+  recursed the body before), like the `Select` arm — so the `for` case no longer bails.
+- **`collect_visible_labels`** (pang.rs) walks the `ForRange::Range` bounds too, so the
+  referenced label gets its `visstate[..]=1` marker.
+- **fix_dest timing** (`spin-flow::build_for_range`/`build_select`): fire `fix_dest` for
+  the bound expressions UP FRONT (before the init/guard elements). C fires `rem_lab`/
+  `fix_dest` as the bound parses (spin.y:602), so a bound whose label marks a `goto`
+  splits with its late `Unique` ahead of the loop scaffolding. `fix_dest` is idempotent
+  (turns the goto into a skip), so the init/guard leaf re-scan no-ops. This corner (the
+  p123 review note) ALSO fixed the `select` bound, whose earlier byte-exactness was only
+  verified for a SIMPLE (non-goto) label.
+- **Probe:** `stagek_oracle::for_select_remote_bound_matches_oracle` (6 shapes); sim
+  `for_remote_bound_in_sim`. Shared change → corpus 78/78×7 + sim 78/78 + gen_fuzz 0
+  MISMATCH + multi-seed sim sweep (SIM_SEEDS 1-8).
+- **C refs:** `Src/spin.y:602-608`, `Src/flow.c:966-1090` (`for_index`/`for_body`),
+  `Src/flow.c:726` (`fix_dest`). **Rust:** `remote.rs`, `pang.rs`
+  (`collect_visible_labels`), `spin-flow/src/build.rs` (`fire_bound_fix_dest`).
+- **Residual (review):** `d_step { for (i : 1 .. (Q[0]@L)) … }` — the oracle fatals
+  (`'remote reference in d_step'`, `filterbad`); the port emits a model. SAME family-wide
+  deferral as `assert`/`expr`/`send`/`select`-bound in a d_step (all leak identically —
+  the port does not reproduce the remote-ref-in-d_step fatal; phase8-remote-review.md:149).
+  M7.5e made `for` consistent with the already-leaky `select`; the clean close is porting
+  `filterbad`'s remote-ref-in-d_step reject for the whole family (an M7.5c-style fatal).
 
 ### 3.10 Unknown / forward / undefined label — CLOSED (M7.5c, 2026-07-17)
 

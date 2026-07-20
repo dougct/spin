@@ -833,10 +833,38 @@ put_dstep message's line is C's gensrc EOF `lineno`, a lexer-position artifact),
 too-many-pars-in-send (an invalid-input reject, M7.5c family; per-channel arity
 resolution carries a false-reject risk for a zero-exposure case).
 
-### M7.5e — remote label in a `for` bound (§3.9)
-`for (i : 1 .. (Q[0]@L))` bails because `remote::decompose` skips `ForRange::Range`
-and `build_for_range` builds `init` before scanning `hi` (fix_dest timing). Port both.
-**Shared decompose / spin-flow build → REQUIRES the multi-seed sim sweep** + corpus.
+### M7.5e — remote label in a `for` bound (§3.9) — DONE (2026-07-20)
+`for (i : 1 .. (Q[0]@L))` bailed (empty pan.t/m/b) because the remote label in the
+bound was never decomposed. Closed with three small mirror-fixes so the `for` bound
+behaves like the already-handled `select` bound:
+- **`remote::decompose`** — `Stmt::For` now decomposes the `ForRange::Range(lo, hi)`
+  bounds (it only recursed the body before), like `Select`.
+- **`collect_visible_labels`** (pang.rs) — same fix: walk the `ForRange::Range` bounds
+  so `Q`'s referenced label `L` gets its `visstate[..]=1` marker.
+- **fix_dest timing** (`spin-flow::build`) — `build_for_range`/`build_select` fire
+  `fix_dest` for the bound expressions (lo/hi) UP FRONT, before building the init/guard
+  elements. C fires `rem_lab`/`fix_dest` as the bound parses (spin.y:602), so a bound
+  whose label marks a `goto` splits with its late `Unique` numbered ahead of the loop
+  scaffolding. `fix_dest` is idempotent (turns the goto into a skip), so the later
+  init/guard leaf re-scan is a harmless no-op. This corner (the "p123 review" note) also
+  fixed the `select` bound, whose byte-exactness had only been established for a SIMPLE
+  (non-goto) label.
+
+Probe `stagek_oracle::for_select_remote_bound_matches_oracle` (6 shapes: for/select ×
+simple + label-on-goto, both-bounds, real-body) — all six artifacts byte-exact; sim
+probe `for_remote_bound_in_sim`. Shared spin-flow change → gated by corpus 78/78×7 +
+sim 78/78 + gen_fuzz 0 MISMATCH + the multi-seed sim sweep (SIM_SEEDS 1-8).
+
+**Residual (review, documented):** `d_step { for (i : 1 .. (Q[0]@L)) … }` — the oracle
+FATALS (`'remote reference in d_step'`, flow.c `filterbad`, no pan.c); the port emits a
+full model. This is the SAME already-documented family-wide deferral (the port does not
+reproduce the remote-ref-in-d_step fatal for `assert`/`expr`/`send`/`select`-bound-in-
+d_step either — verified all leak identically; phase8-remote-review.md:149). M7.5e's
+for-bound decompose merely made the `for` case consistent with the already-leaky
+`select` case (it lost its accidental undecomposed-RemoteLabel bail). Invalid input, no
+corpus; the faithful close is to port `filterbad`'s remote-ref-in-d_step reject for the
+WHOLE family (an M7.5c-style fatal) — a distinct future item, NOT a for-specific gate
+(which would leave `select`/`assert` inconsistent).
 
 ### M7.5f — `atomic`/`d_step` × `unless` normal body (§3.4-tail) — DONE (2026-07-16)
 The flagged shared-builder restructure. C's `do_unless` (flow.c:244-266) numbers an

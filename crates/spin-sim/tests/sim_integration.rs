@@ -70,6 +70,22 @@ fn empty_inline_warning_in_sim() {
     );
 }
 
+/// M7.5e — a remote label as a `for` loop BOUND (`for (i : 1 .. (Q[0]@L))`). The
+/// shared `spin-flow` build (bound `fix_dest` firing) must run identically under the
+/// simulator. Q blocks at L (`L: (false)`) so `Q[0]@L` stays 1: the loop runs exactly
+/// once (i=1), then P ends and Q is stuck → timeout. Ground truth: `spin -n1 -u200`.
+#[test]
+fn for_remote_bound_in_sim() {
+    let out = run(
+        "t.pml",
+        "active proctype Q() { L: (false) }\nactive proctype P() { int i; for (i : 1 .. (Q[0]@L)) { printf(\"i=%d\\n\", i) } }\n",
+    );
+    assert_eq!(
+        out,
+        "          i=1\n      timeout\n#processes: 1\n  8:\tproc  0 (Q:1) t.pml:1 (state 1)\n2 processes created\n"
+    );
+}
+
 #[test]
 fn buffered_channel_fifo() {
     let out = run(

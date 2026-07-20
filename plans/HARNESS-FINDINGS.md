@@ -9,12 +9,14 @@ here is a *shape the corpus does not cover*.
 
 ## Source: third-party HSF-SPIN corpus (`tests/thirdparty/albl`)
 
-Baseline (`manifest.tsv`, vs the frozen 6.5.2 oracle): **18 MATCH, 8 MISMATCH,
-1 RUST-BAIL, 8 ORACLE-REJECT** (the 8 ORACLE-REJECTs are genuinely invalid vanilla
+Baseline (`manifest.tsv`, vs the frozen 6.5.2 oracle): **27 MATCH, 0 MISMATCH,
+0 RUST-BAIL, 8 ORACLE-REJECT** (the 8 ORACLE-REJECTs are genuinely invalid vanilla
 Spin 6.5.2 input — uncommented prose headers, `atomic` inside `atomic`, `var in
 multiple msg fields`, HSF-SPIN-specific syntax — so they are excluded, not bugs).
-Reproduce any one with `tools/oracle/thirdparty_diff.sh <model> [-DN=.. -DM=..]`;
-the ratchet gate is `THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen`.
+Every runnable albl model now MATCHes: bug classes A–F below are all FIXED (the
+original baseline was 18 MATCH / 8 MISMATCH / 1 RUST-BAIL). Reproduce any one with
+`tools/oracle/thirdparty_diff.sh <model> [-DN=.. -DM=..]`; the ratchet gate is
+`THIRDPARTY_GEN=1 cargo test -p spin-pangen --test thirdparty_gen`.
 
 ### Bug A — `merge_in` (FSM incoming-edge count) wrong on a receive
 - **Status:** FIXED 2026-07-13 (`crates/spin-pangen/src/fsm.rs` — the post-merger
@@ -616,7 +618,7 @@ tools/oracle/gen_fuzz.sh 25 1 2 3 4 5 6`.
   pangen4.c:68). Moved the condition from `any_undo` (dropped the whole case) to
   `undostmnt` (empty body, case kept). Probe `copy_poll_backup_case_matches_oracle`.
 
-### 010 (δ) — d_step as an atomic-`if` option over-merges the convergence join — MINIMAL REPRO FIXED; a residual sub-cause remains
+### 010 (δ) — d_step as an atomic-`if` option over-merges the convergence join — FULLY RESOLVED (M1+M2)
 
 - **UPDATE 2026-07-14 (commit 3146b8c):** the documented minimal repro below (and the
   shapes around it) are now **FIXED** — 4 byte-exact probes
@@ -882,6 +884,12 @@ STILL documented lenience (out of M7.5c's named scope — distinct mechanisms):
   surfaced by the §6.B fuzzer's oracle-rejected models / the M7.5c reviews; each is a
   distinct invalid-input corner, not one of M7.5c's four named cases.
 
+> **These are now tracked as Tier-1 work items W1–W8 in
+> [`PENDING-WORK.md`](PENDING-WORK.md)** (break, const inline-actual, no-runable,
+> var-in-multiple-fields, goto-into-d_step, label-scope, filterbad remote-in-d_step,
+> array-of-struct msg). The single-occurrence array `={list}` warning is byte-exact
+> (M7.5a/M7.5d); only the multi-occurrence count/order remains (W16).
+
 ### 018 — `unless` escape-clause I_GLOB via walk-time `mark` instead of persistent `mark_seq`
 
 - **Status:** FIXED 2026-07-14 (`crates/spin-pangen/src/{pant,putstmnt}.rs`, commit
@@ -952,9 +960,11 @@ I_GLOB) and steered the generator around the d_step×unless documented bail → 
 (Drepper/Gustedt mutexes, condition variables, a shared `futex.pml` spec). Copied to
 `tests/thirdparty/futexes/` (all `#include` fragments co-located so cpp resolves them
 relative to the model dir) and wired into the same ratchet (`thirdparty_gen` now
-auto-discovers every `tests/thirdparty/<corpus>/manifest.tsv`). Baseline
-(`-DNUM_THREADS=2`): **6 MISMATCH, 4 RUST-BAIL, 6 ORACLE-REJECT** (the 6 ORACLE-REJECTs
-are the `#include` fragments — no proctype/init, so no pan.c standalone). Repro:
+auto-discovers every `tests/thirdparty/<corpus>/manifest.tsv`). Current
+(`-DNUM_THREADS=2`): **10 MATCH, 0 MISMATCH, 0 RUST-BAIL, 6 ORACLE-REJECT** (the 6
+ORACLE-REJECTs are the `#include` fragments — no proctype/init, so no pan.c standalone).
+Every runnable futex model now MATCHes (original baseline was 6 MISMATCH / 4 RUST-BAIL:
+findings 013/013c/014 + the 005#2 residual all FIXED, M1–M3). Repro:
 `tools/oracle/thirdparty_diff.sh tests/thirdparty/futexes/<model>.pml -DNUM_THREADS=2`.
 
 ### 013 — inline `#line` compaction + missing `ELSE_IN_GUARD` (MISMATCH)

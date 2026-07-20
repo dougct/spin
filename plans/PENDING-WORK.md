@@ -1,0 +1,124 @@
+# Pending Work — the single source of truth for what remains
+
+> **Purpose.** ONE doc listing every item that is **not** a genuine
+> closed-with-faithful-port, so we can work through them. Supersedes the
+> scattered "residual"/"deferred"/"scoped"/"bail" notes in
+> `FINISH-PORT-PLAN.md`, `REMAINING-WORK-PLAN.md`, `HARNESS-FINDINGS.md`, and the
+> `FOUND_DIVERGENCES*.md` files. When an item here is closed, mark it CLOSED with
+> the commit and move its detail to `HARNESS-FINDINGS.md` for regression history.
+>
+> **Discipline (unchanged).** Four pillars in order — Correctness, Simplicity,
+> Elegance, NO HACKS. Port C's real mechanism (cite `Src/file:line`), prove it
+> with a synthetic-oracle probe (`./Src/spin -a` / `-n` on a hand-written model),
+> never corpus-fit. NEVER modify `Src/`. `./run-tests.sh` after every item; floor
+> ratchets in a separate commit; DCO sign-off. See
+> [[no-hacks-faithful-solutions]] and [[post-stage-adversarial-review]].
+
+## Green baseline (verified 2026-07-20, `VERIFY_PAN=1 THIRDPARTY_GEN=1 SIM_SEEDS=1,2,3,4,5,17,99 GEN_FUZZ_N=25 ./run-tests.sh` → ALL CHECKS PASSED)
+
+- Generator byte-exact **78/78 on all 7 artifacts** (`pan.{c,h,t,m,b,p}` + gen.txt); every `FLOOR_*` = 78.
+- Simulator 78/78 (seed 1) + multi-seed **546/546** (seeds 1,2,3,4,5,17,99).
+- Stage J verifier verdict-equivalence **78/78**.
+- Third-party (albl + futexes): **37 MATCH / 0 MISMATCH / 14 ORACLE-REJECT**.
+- §6.B generator fuzzer (all knobs ON, N=25 × seeds 1-3): **64/64, 0 MISMATCH**.
+- LTL fuzz 2498/2498, echo fuzz 2500/2500, synthetic corpus 9/9, fmt+clippy clean.
+
+**The port is byte-/verdict-faithful on every piece of VALID input we can
+generate or find.** Everything below is a shape no gate currently exercises: an
+invalid-input reject the port doesn't yet mirror, one valid-input feature that
+still clean-bails, a degenerate valid corner, or a stderr/gen.txt diagnostic line
+(pan.* already byte-exact). None produces wrong bytes on covered valid input.
+
+## Doc-staleness already corrected (do NOT chase — CLOSED, verified in code)
+
+- **§3.1 patterns/pc10** — `REMAINING-WORK-PLAN.md:180` still headed "LIVE CORPUS
+  BLOCKER"; actually CLOSED (all `FLOOR_*`=78 "+patterns pc10", and the hardcoded
+  `337` hack is gone — `crates/spin-sim/src/ltl.rs:31` is the generic
+  `Err(_) => prop.formula.clone()`).
+- **`has_struct_array` bail** — REMAINING-WORK-PLAN.md §3.6/§3.13 and
+  `crates/spin-pangen/src/pang.rs:1537-1538` comments claim a live clean bail for
+  nested-struct-array chan fields; the gate was REMOVED in M7.5b (no live
+  identifier; probe `struct_field_chan_array_matches_oracle`). Comments are stale.
+- **Finding 010δ** header (HARNESS-FINDINGS.md:621) says "residual remains"; the
+  body + M1/M2 tracker show it RESOLVED.
+- **third-party headers** — albl + futexes headers updated this session to the
+  current 0-MISMATCH manifests.
+
+*(These stale lines are fixed as part of the M8 consolidation commit.)*
+
+---
+
+## Worklist (priority order)
+
+Legend — **Validity**: VALID (oracle accepts) / INVALID (oracle fatals) / SIM-ERR
+(sim error-case only). **Status**: OPEN / IN-PROGRESS / CLOSED / SCOPED (kept with
+a concrete written reason).
+
+### Tier 1 — INVALID-input fatals the port doesn't mirror (faithful reject; continues the M7.5c pattern)
+
+Faithful close for each = port C's `fatal`/`non_fatal` so `spin -a` returns
+`Err(Error::Fatal)` (no artifacts) and `spin -n` prints the stderr fatal + stops,
+exactly like the oracle. Infra exists: `pang::check_fatals` + `Error::Fatal`
+(gen), the sim fatal path, and the `invalid_input_fatals_match_oracle` /
+`sim_integration` probe families (M7.5c). Corpus 78/78 must hold (these are all
+invalid input; a valid model must never trip the new reject).
+
+| ID | Item | Oracle fatal (C ref) | Code site (no check today) | Risk |
+|----|------|----------------------|----------------------------|------|
+| **W1** | `break` outside any loop | `misplaced break statement` (`break_dest`, flow.c:830) | `spin-flow/src/build.rs` break resolution | small; watch the F2 goto-LIFO ordering in `resolve_gotos` (O4) |
+| **W2** | `const` inline-actual written by body (`inline f(a){a=1} f(3)`→`3=1`) | `syntax error … saw 'operator: ='` | `spin-parser/src/inline.rs` (no lvalue check on splice) | small |
+| **W3** | no runable process (no `active`/`run`/`init`) | `no runable process` | no check | small |
+| **W4** | same `var` in >1 msg field of one send/recv | `cannot use var in multiple msg fields` | no check | small |
+| **W5** | `goto` into a `d_step` sequence | `cross_dsteps` fatal (flow.c:87/94) | `spin-pangen/src/pant.rs:265,1076` (comments note not-called) | small-med (port `cross_dsteps`) |
+| **W6** | label inside atomic/block referenced from outside | flow-time fatal (`chanaccess`/label scope) | no check | med (flow-time analysis) |
+| **W7** | remote ref (`Q[i]@L`) inside a `d_step` — `assert`/`expr`/`send`/`for`-bound/`select`-bound (whole family) | `remote reference in d_step` (`filterbad`) | `filterbad` unported (grep 0 hits) | med; must not false-reject valid remote refs |
+| **W8** | array-of-struct as a message field (A2 invalid sub-case) | `Cnt_flds` fatal (structs.c:258) | `spin-pangen/src/pant.rs:1717` `seq_has_struct_chan_arg` (currently a clean bail) | small (turn the bail into `Error::Fatal`) |
+
+### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps)
+
+| ID | Item | What / oracle | Code site | Difficulty |
+|----|------|---------------|-----------|------------|
+| **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port **clean-bails** (empty pan.t/m/b) | `spin-pangen/src/pant.rs:96` (`dstep_unless_interaction`), C's `putCode` `e->sub` fan-out dstep.c:397 | medium — extends the M7.5f `dstep`/`build_unless` machinery. **The one valid-input feature that still bails.** |
+| **W10** | `{ ; }` empty inline body (lone separator) | oracle ACCEPTS (raw-text capture, `firstchar=0`); port **over-rejects** (`sequence()` refuses leading `;`) | `spin-parser/src/{stmt.rs:70,inline.rs:246}` | medium — `sequence` accept leading separators + empty-inline `firstchar` semantics |
+| **W11** | array-element `xr`/`xs` exclusivity (latent) | oracle emits exclusivity handling; port unverified | channel-array walk (not isolated); no probe | verify-first: write a probe; fix only if it diverges |
+
+### Tier 3 — SIM invalid-input / error-case handling
+
+| ID | Item | Port vs oracle | Code site | Difficulty |
+|----|------|----------------|-----------|------------|
+| **W12** | send-arity truncation in the **simulator** (`m2=[2] of {int}; m2!3,4`) | port keeps `[3,4]`; oracle sim truncates to field count `[3]` | `spin-sim/src/sim.rs` send (~:857) | small-med (truncate vs `q_flds`) — INVALID input |
+| **W13** | §3.11 sim `proc[i]@label` **wrong-proctype** runtime diagnostic | port pid-keyed lookup → silent 0; oracle prints `remote reference error … refers to wrong proctype` (non_fatal) then returns the wrong proctype's seqno (sched.c:1169-1176) | `spin-sim/src/sim.rs:272-298` (`remote_pc`) | med — rewrites `remote_pc` to C's live-slot-order `remotelab` walk for pure error-case value; SIM-ERR only, valid refs already 78/78 |
+
+### Tier 4 — DIAGNOSTIC-ONLY (pan.* already byte-exact; only a gen.txt/stderr line differs)
+
+| ID | Item | Gap | Code site | Difficulty / note |
+|----|------|-----|-----------|-------------------|
+| **W14** | "unless in d_step (ignored)" warning | not emitted (pan.* exact) | generator diag; `put_dstep` msg line = C gensrc EOF `lineno` (lexer artifact not in AST) | med — needs lexer EOF-line threading; never co-occurs with any corpus/fuzzer model |
+| **W15** | D4 `else`+i/o suffix for `;`-separated `::`/`for`/`skip` | base diag byte-exact; the trailing `saw '…'`/`near '…'` suffix diverges only for those separators | `spin-parser/src/diag.rs` (`explain`/`nn_suffix`) | **hard** — recursive-descent `peek` ≠ bison's exact reduction lookahead |
+| **W16** | array `= {list}` at non-`init_ok`: multi-occurrence **count** + LIFO **order** | single occurrence byte-exact; per-`putstmnt` re-emit count / walk order diverge across pan.m/pan.b | `spin-flow/src/build.rs` (`FlowGraph::warnings`) | med — diagnostic collector threaded through codegen walk |
+| **W17** | Local `c_state` array-init warning | moot — the underlying **pan.* for a Local c_state array-init also diverges** (pre-existing embedded-C Local-member gap) | `spin-pangen/src/cstate.rs` (`array_init_diags` = Global+Hidden; Local reverted) | med — must close the Local c_state pan.* gap FIRST |
+
+### Tier 5 — OUT OF SCOPE by design (needs a CLI/API flag that does not exist)
+
+Do NOT chase without an explicit decision to add the flag surface. Source:
+`REMAINING-WORK-PLAN.md:91-102`, `FINISH-PORT-PLAN.md:97-101`.
+
+- **D1** `separate` / `-S1` / `-S2` separate compilation (`pan_s.*`/`pan_t.*`; `Src/main.c` separate branches).
+- **D2** `-m` message-loss generation (`pangen2.c:2612`).
+- **D3** `-r` rendezvous optimization (`pangen2.c:2622`).
+- **D4** `-o*` optimizer toggles.
+- **D5** verifier compile variants `-DSAFETY`/`-DBFS`/`-DBITSTATE` — non-gating M7.3 harness exists (`compile_verifier_variants.rs`, `#[ignore]`); largely tautological on the byte-exact corpus.
+- **D6** guided-trail `-t` replay + the `512` visited-marker bit (`guided.c:79`).
+
+---
+
+## Notes on faithfulness for the INVALID-input tier
+
+Porting an invalid-input `fatal` is faithful (it makes the port reject exactly
+what the oracle rejects) and matches the already-shipped M7.5c corners
+(undefined-label goto, remote bad label, empty block `{}`, hidden chan/non-global,
+array/struct proctype param). The one hard constraint: a new reject must **never**
+fire on VALID input — so every Tier-1 item is corpus-guarded (78/78) and, where
+resolution is ambiguous (e.g. per-channel send arity across arrays / struct fields
+/ locals — the reason too-many-pars generator-side was deferred), the item stays
+**SCOPED with the concrete false-reject risk** rather than shipped as a hack.

@@ -17,19 +17,34 @@ per the test-suite constraints, no failing/red test is committed for an open one
   parked `(state N)`): no longer reproduces — resolved by later step-accounting /
   `silent_moves` work. Verified byte-exact (39-line full dump match) for the D3
   minimal model during M6.x.
+- **`enabled(pid)` / `pc_value(pid)` outside a never claim** (was the separate
+  `FOUND_DIVERGENCES2.md`, now folded here and retired) — CLOSED (M6.1). The sim
+  returned 0; the oracle returns the LIVE value and prints a one-time
+  `spin: Warning, using enabled()/pc_value() outside never claim`. Ported in
+  `crates/spin-sim/src/sim.rs` (`pc_enabled`/`pc_value_of`/`live_by_index`/`enabled0`)
+  + the parse-time warning scan; 17 probes byte-exact, 7 pinned in `sim_integration.rs`.
+- **D4 base diagnostic** — the `dubious use of 'else' combined with i/o` line itself is
+  now PORTED byte-exact (M7.5d) for the `}` / `;` / `od` / `break` lookaheads, in both
+  `spin -a` (gen.txt) and `spin -n` (stderr). Only the `;`-separated `::`/`for`/`skip`
+  suffix variant remains (below).
 
 ---
 
-## D4: missing "dubious use of 'else' combined with i/o" diagnostic — DOCUMENTED DEFERRAL
+> **Note.** This file is the live append target of `tools/oracle/sim_fuzz.sh`
+> (`DIVLOG`), so it is kept even though its entries are closed. The single OPEN item
+> (D4 suffix, below) is tracked as **W15 in
+> [`plans/PENDING-WORK.md`](plans/PENDING-WORK.md)**.
+
+## D4 residual: `else`+i/o suffix for `;`-separated `::`/`for`/`skip` — see W15
 
 **Component:** `spin_parser` / semantic checks (C emits it at parse time in
 `flow.c:433`, `if_seq`).
 
-**Summary:** When an `if`/`do` option list mixes an `else` guard with a channel
-i/o guard (`c?v`, `nfull(c)`, …) the C oracle prints a `dubious use of 'else'
-combined with i/o` diagnostic (a `non_fatal`, then `nr_errs--` so it is a warning,
-not an error). The port omits this line; the simulation result is otherwise
-identical.
+**Summary:** The base diagnostic is byte-exact (see the resolved list above). What
+remains: the trailing `saw '…'` / `near '…'` suffix diverges ONLY when a `;`
+separates the `if`/`do` from a following `::`/`for`/`skip`, because the port's
+recursive-descent `peek` differs from bison's exact reduction-point lookahead. pan.*
+stay byte-exact.
 
 **Minimal repro:**
 

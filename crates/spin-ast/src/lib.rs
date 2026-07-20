@@ -1,5 +1,5 @@
 //! ProMeLa abstract syntax tree — idiomatic typed enums (architecture decision
-//! D1b in `plans/spin-rust-migration-phase4.md`).
+//! D1b in `plans/archive/spin-rust-migration-phase4.md`).
 //!
 //! Built incrementally over Phase 4. This first slice covers **expressions**
 //! (`spin.y`'s `expr`/`varref` productions). Statements, declarations, and units

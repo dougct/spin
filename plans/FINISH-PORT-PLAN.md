@@ -1,5 +1,10 @@
 # Plan: Finish the Faithful C→Rust SPIN `spin -a` + Simulator Port
 
+> **⚠️ The live pending-work tracker is now [`PENDING-WORK.md`](PENDING-WORK.md).**
+> This file is retained as REFERENCE: the milestone execution history (M0–M8) with
+> per-milestone C-mechanism notes and exit criteria. Remaining work is tracked in
+> `PENDING-WORK.md`.
+
 **Goal**: Reach true completion of the SPIN 6.5.2 C→Rust port — the generator and
 simulator are byte-/verdict-faithful to the frozen C oracle not only on the
 78-model corpus (already met) but on **all valid Promela input**, with every

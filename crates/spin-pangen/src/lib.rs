@@ -5,7 +5,7 @@
 //! `pan.b`, `pan.p` — plus the captured stdout/stderr (`gen.txt`). The crate's
 //! **goal** is to reproduce all seven **byte-for-byte** against the frozen oracle
 //! goldens in `tests/golden/<model>/`, built up incrementally (see
-//! `plans/spin-rust-migration-phase8.md` for the section map and staged TDD
+//! `plans/archive/spin-rust-migration-phase8.md` for the section map and staged TDD
 //! sequence). **Current coverage:** `pan.p` 78/78 and the empty-`gen.txt` case
 //! 61/78 are byte-exact end-to-end; the `pan.h` H1-H4 and `pan.c` C1-C6 *heads*
 //! are byte-exact as golden prefixes; the rest of each file is still being filled

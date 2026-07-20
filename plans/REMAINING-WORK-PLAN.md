@@ -1,8 +1,13 @@
 # Remaining Work Plan: Finish the Faithful C to Rust SPIN `spin -a` + Simulator Port
 
-> Single, self-contained, authoritative plan. Supersedes all prior plan files in
-> `plans/`. Lists EVERY remaining gap between the Rust port (`crates/`) and the
-> frozen C oracle (`Src/`, Spin 6.5.2, NEVER modified).
+> **⚠️ The live pending-work tracker is now [`PENDING-WORK.md`](PENDING-WORK.md).**
+> This file is retained as REFERENCE: the full gap inventory (§3.x), the exact C
+> mechanism references, and the closed-item regression knowledge (§4). Its per-gap
+> statuses may lag `PENDING-WORK.md`; when they disagree, `PENDING-WORK.md` and the
+> code win.
+>
+> Originally: single, self-contained gap inventory of every difference between the
+> Rust port (`crates/`) and the frozen C oracle (`Src/`, Spin 6.5.2, NEVER modified).
 
 ## 0. Pillars, Hard Rules, and Safe Oracle Usage
 
@@ -177,10 +182,16 @@ awareness). Status classes:
   or an absurd construction) intentionally postponed with a clean bail.
 - **out-of-scope** — needs a CLI/API flag that does not exist (§1).
 
-### 3.1 Malformed inline-LTL render (`patterns.pml` `pc10`) — LIVE CORPUS BLOCKER
+### 3.1 Malformed inline-LTL render (`patterns.pml` `pc10`) — CLOSED
 
-The last generator miss. `Examples/LTL/patterns.pml` has 50 inline `ltl {}`
-claims; 49 render normally, `pc10` does not. `pc10`'s body is
+**CLOSED** (the header formerly read "LIVE CORPUS BLOCKER" — stale). `patterns` is
+byte-exact on all 7 artifacts (`FLOOR_*`=78 "+patterns pc10"); the two-tier
+`recursive`+`comwork` render with the token-number leak is ported and the hardcoded
+`337`/`pc10` hack is gone (`crates/spin-sim/src/ltl.rs:31` is the generic
+`Err(_) => prop.formula.clone()`). Mechanism notes retained below for regression.
+
+The last generator miss (historical). `Examples/LTL/patterns.pml` has 50 inline
+`ltl {}` claims; 49 render normally, `pc10` did not. `pc10`'s body is
 `[](Q -> (!(S && (!R & X(!R U (T && !R))) U (R||P) || [](!(S && X<>T)))))`. The
 fragment `!R & X(...)` is the crux.
 

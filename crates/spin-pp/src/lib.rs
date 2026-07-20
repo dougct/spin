@@ -2,7 +2,7 @@
 //! `pretty_print`/`blip`/`purge`.
 //!
 //! `-pp` is a **token-level reformatter**, not an AST walk (see
-//! `plans/spin-rust-migration.md` Phase 6): it re-lexes the source in `pp_mode`
+//! `plans/archive/spin-rust-migration.md` Phase 6): it re-lexes the source in `pp_mode`
 //! (so `#` directives are preserved, not preprocessed) and re-emits text using
 //! token-adjacency spacing rules and a 3-space indent. It therefore uses only the
 //! [`spin_lexer`], not the parser or symbol table. Validated byte-for-byte

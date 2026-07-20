@@ -1,5 +1,5 @@
 //! ProMeLa parser — hand-written recursive descent + Pratt expressions
-//! (architecture decision D2 in `plans/spin-rust-migration-phase4.md`).
+//! (architecture decision D2 in `plans/archive/spin-rust-migration-phase4.md`).
 //!
 //! The parser pulls tokens from [`spin_lexer::Lexer`] on demand so it can drive
 //! the lexer ↔ parser feedback loop ("the lexer hack"):

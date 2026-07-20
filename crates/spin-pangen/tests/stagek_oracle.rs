@@ -836,6 +836,13 @@ fn invalid_input_fatals_match_oracle() {
                 "proctype P() { skip }\nnever { skip }\n",
                 "no runable process",
             ),
+            // `active [0]` starts ZERO instances, so `run_lst` stays empty — not
+            // runnable (unlike `active`/`active [n>0]`, which are valid: ACCEPT).
+            (
+                "no_runable_active_zero",
+                "active [0] proctype P() { skip }\n",
+                "no runable process",
+            ),
             // W4: a receive storing into the SAME scalar var twice (pangen2.c:2923),
             // adjacent or not. A send (`c!v,v`), an array element (`c?a[0],a[0]`), a
             // struct, and `_` are all allowed (covered by the ACCEPT corpus/probes).
@@ -852,8 +859,9 @@ fn invalid_input_fatals_match_oracle() {
             // W7: a remote LABEL ref (`proc@label`) inside a `d_step` — C's `filterbad`
             // (dstep.c:130). Uniformly rejected across assert / printf / assignment and
             // the §3.9 `for`/`select` loop BOUND (the previously-documented residual),
-            // while a remote label OUTSIDE a d_step and a remote VAR (`proc:var`) inside
-            // one stay valid (ACCEPT — verified vs the oracle).
+            // while a remote label OUTSIDE a d_step stays valid. A remote VAR (`proc:var`)
+            // is rejected in a CONDITION context (below) but valid in an assignment rhs /
+            // send arg (`remote_var_in_dstep_assign_ok` accept-guard).
             (
                 "remote_label_assert_dstep",
                 "proctype Q() { L: skip }\ninit { d_step { assert(Q[0]@L) } }\n",
@@ -873,6 +881,67 @@ fn invalid_input_fatals_match_oracle() {
                 "remote_label_select_bound_dstep",
                 "proctype Q() { L: skip }\ninit { int i; d_step { select (i : 1 .. (Q[0]@L)) } }\n",
                 "remote reference in d_step",
+            ),
+            // A remote VAR (`proc:var`) inside a d_step is `filterbad`'s 'p' operator
+            // too — rejected in a CONDITION context (assert / guard / bound), but ALLOWED
+            // in an assignment rhs / send arg (see the `remote_var_in_dstep_assign_ok`
+            // ACCEPT probe). Review-driven (the initial W7 wrongly allowed all vars).
+            (
+                "remote_var_assert_dstep",
+                "proctype Q() { byte foo; L: skip }\ninit { d_step { assert(Q[0]:foo == 0) } }\n",
+                "remote reference in d_step",
+            ),
+            (
+                "remote_var_if_guard_dstep",
+                "proctype Q() { byte foo; L: skip }\ninit { d_step { if :: Q[0]:foo -> skip :: else -> skip fi } }\n",
+                "remote reference in d_step",
+            ),
+            (
+                "remote_var_for_bound_dstep",
+                "proctype Q() { byte foo; L: skip }\ninit { int i; d_step { for (i : 1 .. (Q[0]:foo)) { skip } } }\n",
+                "remote reference in d_step",
+            ),
+            // W5/W6: a label on the FIRST element of a nested atomic/d_step/block is
+            // "placed incorrectly" (C's `close_seq`, flow.c:161) — the label must
+            // prefix the whole block (`Label: atomic {…}`, which is VALID: ACCEPT). A
+            // leading decl or a non-first label is fine (ACCEPT — covered elsewhere).
+            // (`spin -n` also rejects; its exact multi-line `error: (…) =====>` text is
+            // a documented diagnostic-text residual — the reject itself is faithful.)
+            (
+                "label_first_in_atomic",
+                "active proctype P() { atomic { L: skip; skip } }\n",
+                "placed incorrectly",
+            ),
+            (
+                "label_first_in_dstep",
+                "active proctype P() { d_step { L: skip; skip } }\n",
+                "placed incorrectly",
+            ),
+            (
+                "label_first_in_block",
+                "active proctype P() { { L: skip; skip } }\n",
+                "placed incorrectly",
+            ),
+        ],
+    );
+}
+
+/// W7 accept-guard: a remote VAR (`proc:var`) inside a `d_step` is VALID (and
+/// byte-exact) in an assignment rhs or a send arg — `filterbad`'s ntyp switch does not
+/// cover ASSGN/SEND, so C emits a full verifier. Guards against the remote-var reject
+/// (`remote_var_*_dstep`) over-reaching into these contexts.
+#[test]
+fn remote_var_in_dstep_assign_ok() {
+    assert_all(
+        "remote_var_dstep_ok",
+        &[
+            (
+                "assign_rhs",
+                "proctype Q() { byte foo; L: skip }\ninit { int x; d_step { x = Q[0]:foo } }\n",
+            ),
+            (
+                "send_arg",
+                "proctype Q() { byte foo; L: skip }\nchan c = [1] of { int };\ninit { d_step { c!Q[0]:foo } }\n",
             ),
         ],
     );

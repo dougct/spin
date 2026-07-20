@@ -1686,6 +1686,24 @@ impl Builder {
         end_file: Option<String>,
         bits: u32,
     ) -> SeqId {
+        // C's `close_seq` (flow.c:161): a label on the FIRST element of a nested
+        // atomic/d_step/block sequence is "placed incorrectly" — the label must prefix
+        // the whole block (`Label: atomic {…}`), never its first inner statement. A
+        // leading declaration creates an init element that takes the first slot, so a
+        // label after it is fine (matches the oracle). This parse-time fatal rejects
+        // BOTH `spin -a` and `spin -n`. First-set wins (parse-time precedence). W5/W6.
+        if self.g.fatal.is_none() {
+            if let Some(spin_ast::Step {
+                kind:
+                    spin_ast::StepKind::Stmt(spin_ast::Stmt::Label {
+                        name, body_line, ..
+                    }),
+                ..
+            }) = body.0.first()
+            {
+                self.g.fatal = Some((*body_line, format!("label {name} placed incorrectly")));
+            }
+        }
         let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
         // C `close_seq` (flow.c:222) freezes `extent = last` for EVERY sequence,
         // wrapper bodies included; the port only did so for proctype bodies, branch

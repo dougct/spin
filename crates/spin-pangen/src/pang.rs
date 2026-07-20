@@ -1882,23 +1882,57 @@ pub(crate) fn check_fatals(prog: &Program, syms: &SymbolTable) -> Result<(), cra
     Ok(())
 }
 
-/// C's `filterbad` (dstep.c:110-130): a remote LABEL reference (`proc@label` — the
-/// `_p`/'p' operator) anywhere inside a `d_step` cannot be interpreted consistently
-/// by the simulator and verifier, so `spin -a` rejects it
-/// (`fatal("'%s'", "remote reference in d_step")`). A remote *variable* ref
-/// (`proc:var`) IS allowed — see [`spin_ast::has_remote_label`]. Closes the §3.9
-/// residual (a remote label in a `for`/`select` bound inside a d_step) and the whole
-/// assert/print/expr/send family uniformly. No valid model / corpus model has a
-/// remote label in a d_step (verified), so this never false-rejects. W7.
+/// C's `filterbad` (dstep.c:110-130) + `remotelab`'s in-d_step check: a remote
+/// reference (the `_p`/'p' operator) inside a `d_step` cannot be interpreted
+/// consistently by the simulator and verifier, so `spin -a` rejects it. The exact
+/// coverage (verified vs the oracle) is per-statement-type:
+///  - a remote LABEL (`proc@label`) is rejected in ANY statement — assert/print/guard
+///    (filterbad) AND assignment/send (remotelab). Matched by [`spin_ast::has_remote_label`].
+///  - a remote VAR (`proc:var`) is rejected only in a CONDITION context — assert /
+///    print / a bare guard / an if-do option guard / a for-select loop BOUND — but is
+///    ALLOWED in an assignment rhs (`x = Q[0]:foo`) or a send arg (`c!Q[0]:foo`), which
+///    `filterbad`'s ntyp switch does not cover. Matched by `cond_has_remotevar`.
+///
+/// Closes the §3.9 residual (a remote label in a `for`/`select` bound in a d_step) and
+/// the whole family. No valid/corpus model has either shape, so this never false-rejects. W7.
 fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
-    use spin_ast::{StepKind, Stmt};
+    use spin_ast::{ForRange, StepKind, Stmt};
+    // A remote VAR in a CONDITION context within a d_step (recurses nested sequences,
+    // so a nested d_step's conditions are covered too). Assignment rhs / send args /
+    // recv args are NOT condition contexts, so a remote var there is left valid.
+    fn cond_has_remotevar(s: &Stmt) -> bool {
+        match s {
+            Stmt::Assert(e) | Stmt::Expr(e) => spin_ast::expr_has_remote_var(e),
+            Stmt::Print { args, .. } => args.iter().any(spin_ast::expr_has_remote_var),
+            Stmt::For { range, body, .. } => {
+                matches!(range, ForRange::Range(lo, hi)
+                    if spin_ast::expr_has_remote_var(lo) || spin_ast::expr_has_remote_var(hi))
+                    || body.0.iter().any(step_cond)
+            }
+            Stmt::Select { from, to, .. } => {
+                spin_ast::expr_has_remote_var(from) || spin_ast::expr_has_remote_var(to)
+            }
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().any(|o| o.0.iter().any(step_cond))
+            }
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                seq.0.iter().any(step_cond)
+            }
+            Stmt::Unless { body, escape } => cond_has_remotevar(body) || cond_has_remotevar(escape),
+            Stmt::Label { body: Some(b), .. } => cond_has_remotevar(b),
+            _ => false, // Assign / Send / Recv / Incr / Decr / …: remote var allowed here.
+        }
+    }
+    fn step_cond(st: &spin_ast::Step) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if cond_has_remotevar(s))
+    }
     // Is `s` (or a nested container reachable without entering a d_step) a `d_step`
-    // whose subtree carries a remote-label ref? A `d_step`'s whole extent is scanned
-    // by `has_remote_label` (which recurses nested sequences, so a nested d_step is
-    // covered too); other containers are descended to find a d_step.
+    // that must be rejected? A d_step's whole extent is scanned for a remote LABEL
+    // (`has_remote_label`, any context) and its condition contexts for a remote VAR
+    // (`cond_has_remotevar`); other containers are descended to find a d_step.
     fn bad(s: &Stmt) -> bool {
         match s {
-            Stmt::DStep(..) => spin_ast::has_remote_label(s),
+            Stmt::DStep(seq, ..) => spin_ast::has_remote_label(s) || seq.0.iter().any(step_cond),
             Stmt::Atomic(seq, ..) | Stmt::Block(seq, ..) => seq.0.iter().any(step_bad),
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
                 opts.iter().any(|o| o.0.iter().any(step_bad))
@@ -2016,13 +2050,23 @@ fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error
 }
 
 /// C's `if (!run_lst) fatal("no runable process")` (pangen2.c:675): `spin -a`
-/// rejects a model with no startup process — no `active` proctype AND no `init`. A
-/// `run` inside a non-startup proctype does NOT help (it is never reached), and a
-/// `never`/`ltl`/`trace` claim is not runnable. (The simulator, by contrast, just
-/// reports `0 processes created`, so this is a `-a`-only reject.) W3.
+/// rejects a model with no startup process — no `active` proctype with a POSITIVE
+/// instance count AND no `init`. `active [0]` adds nothing to `run_lst` (so it is NOT
+/// runnable), a `run` inside a non-startup proctype does NOT help (it is never
+/// reached), and a `never`/`ltl`/`trace` claim is not runnable. (The simulator, by
+/// contrast, just reports `0 processes created`, so this is a `-a`-only reject.) W3.
 fn no_runable_fatal(prog: &Program) -> Result<(), crate::Error> {
+    // The active-instance count, mirroring `spin_flow`'s `const_or(e, 1)`: a literal
+    // gives its value; a non-constant expression defaults to 1 (assume runnable — do
+    // not false-reject). Only `active [0]` (a `Const(0)`) is non-runnable.
+    fn active_count(e: &spin_ast::Expr) -> i64 {
+        match e {
+            spin_ast::Expr::Const(n) => *n,
+            _ => 1,
+        }
+    }
     let runnable = prog.0.iter().any(|u| match u {
-        Unit::Proc(p) => p.active.is_some(),
+        Unit::Proc(p) => p.active.as_deref().is_some_and(|e| active_count(e) > 0),
         Unit::Init(_) => true,
         _ => false,
     });

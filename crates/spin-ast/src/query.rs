@@ -42,6 +42,23 @@ pub fn has_remote_label(s: &Stmt) -> bool {
     found
 }
 
+/// Does the expression subtree contain a remote-VARIABLE reference (`proc:var` →
+/// `RemoteVar`)? In C both `rem_var` and `rem_lab` build an `ntyp=='p'` node, so
+/// `filterbad`'s `any_oper(.., 'p')` (dstep.c:130) rejects a remote var too — but only
+/// in a CONDITION context (assert / print / guard / bound), never an assignment rhs or
+/// send arg. The caller (W7's d_step reject) applies this only to condition-context
+/// exprs; a remote LABEL is matched separately by [`has_remote_label`] (rejected in
+/// any context).
+pub fn expr_has_remote_var(e: &Expr) -> bool {
+    let mut found = false;
+    expr_scan(e, &mut |x| {
+        if matches!(x, Expr::RemoteVar { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Visit every expression reachable from `s` (recursing into nested sequences and
 /// sub-statements), calling `f` on each. Mirrors `spin_pangen::walk::stmt_visit`'s
 /// expression coverage so `has_chanref` sees the same tree C's recursion does.

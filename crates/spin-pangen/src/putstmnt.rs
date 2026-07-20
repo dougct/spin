@@ -246,6 +246,18 @@ impl<'a> PutCtx<'a> {
         }
     }
 
+    /// Render a varref as C's `putname` under `terse = 1` (vars.c:234-236): plain
+    /// names (no `now.`/`((Pn *)_this)->`, `simplify_name` applied) and a terse
+    /// `[index]`. Unlike the assert source-text, `nocast` stays 0, so a scalar var
+    /// index keeps its `((int)…)` read cast — matching the oracle's `setq_claim`
+    /// name string (`ch[((int)i)]`, W11). Toggles `terse` exactly as C does.
+    pub(crate) fn terse_name(&mut self, b: &mut Vec<u8>, vr: &spin_ast::VarRef) {
+        let saved = self.terse;
+        self.terse = true;
+        self.expr(b, &spin_ast::Expr::Var(vr.clone()));
+        self.terse = saved;
+    }
+
     /// Mark this context as the event-trace monitor proctype (`Pid_nr == eventmapnr`).
     pub(crate) fn with_event(mut self, is_event: bool) -> Self {
         self.is_event = is_event;

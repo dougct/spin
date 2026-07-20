@@ -322,7 +322,7 @@ fn dumpclaims(
         b.extend_from_slice(b"\t\tsetq_claim(");
         ctx.expr(b, &spin_ast::Expr::Var(chan.clone()));
         write!(b, ", {val}, \"").unwrap();
-        terse_varref(b, &chan, &syms.mtypes);
+        ctx.terse_name(b, &chan);
         writeln!(b, "\", h, \"{name}\");").unwrap();
     }
     b.extend_from_slice(b"#endif\n");
@@ -368,31 +368,6 @@ fn collect_xu(seq: &spin_ast::Sequence, out: &mut Vec<(bool, spin_ast::VarRef)>)
             StepKind::Stmt(s) => stmt(s, out),
             StepKind::Decl(_) => {}
         }
-    }
-}
-
-/// The terse (source-form) rendering of a channel varref for the `setq_claim` name
-/// string (C `putname` with `terse=1`, vars.c:235): the name, any array `[index]`, and
-/// any `.field` path. An array-element assertion (`xr ch[0]`) renders its index in the
-/// terse `comwork` form — a const as `0`, a var as `((int)i)`, an expr as `(1+0)` —
-/// exactly matching C's terse index render (W11). The executable arg (`now.ch[0]`) is
-/// rendered separately by `ctx.expr` and already matches.
-fn terse_varref(b: &mut Vec<u8>, vr: &spin_ast::VarRef, mtypes: &spin_ast::MtypeTable) {
-    b.extend_from_slice(vr.name.as_bytes());
-    if let Some(ix) = &vr.index {
-        b.push(b'[');
-        crate::comment::comwork(b, ix, mtypes);
-        b.push(b']');
-    }
-    let mut f = vr.field.as_deref();
-    while let Some(fld) = f {
-        write!(b, ".{}", fld.name).unwrap();
-        if let Some(ix) = &fld.index {
-            b.push(b'[');
-            crate::comment::comwork(b, ix, mtypes);
-            b.push(b']');
-        }
-        f = fld.field.as_deref();
     }
 }
 
@@ -1907,54 +1882,105 @@ pub(crate) fn check_fatals(prog: &Program, syms: &SymbolTable) -> Result<(), cra
 /// the whole family. No valid/corpus model has either shape, so this never false-rejects. W7.
 fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
     use spin_ast::{ForRange, StepKind, Stmt};
-    // A remote VAR in a CONDITION context within a d_step (recurses nested sequences,
-    // so a nested d_step's conditions are covered too). Assignment rhs / send args /
-    // recv args are NOT condition contexts, so a remote var there is left valid.
-    fn cond_has_remotevar(s: &Stmt) -> bool {
+    // C `filterbad` (dstep.c:110-140) rejects, in the CONDITION contexts of a d_step
+    // (ASSERT/PRINT/'c' — a bare expression, guard, or bound; NOT an assignment rhs /
+    // send / recv arg), a `run` operator ("run operator in d_step", dstep.c:118) and a
+    // remote reference ("remote reference in d_step", dstep.c:129). Both use a
+    // per-condition predicate; `run` is checked FIRST. `matcher` selects which.
+    fn cond_matches(s: &Stmt, m: &dyn Fn(&spin_ast::Expr) -> bool) -> bool {
         match s {
-            Stmt::Assert(e) | Stmt::Expr(e) => spin_ast::expr_has_remote_var(e),
-            Stmt::Print { args, .. } => args.iter().any(spin_ast::expr_has_remote_var),
+            Stmt::Assert(e) | Stmt::Expr(e) => m(e),
+            Stmt::Print { args, .. } => args.iter().any(m),
             Stmt::For { range, body, .. } => {
-                matches!(range, ForRange::Range(lo, hi)
-                    if spin_ast::expr_has_remote_var(lo) || spin_ast::expr_has_remote_var(hi))
-                    || body.0.iter().any(step_cond)
+                matches!(range, ForRange::Range(lo, hi) if m(lo) || m(hi))
+                    || body.0.iter().any(|st| step_cond(st, m))
             }
-            Stmt::Select { from, to, .. } => {
-                spin_ast::expr_has_remote_var(from) || spin_ast::expr_has_remote_var(to)
-            }
+            Stmt::Select { from, to, .. } => m(from) || m(to),
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
-                opts.iter().any(|o| o.0.iter().any(step_cond))
+                opts.iter().any(|o| o.0.iter().any(|st| step_cond(st, m)))
             }
             Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
-                seq.0.iter().any(step_cond)
+                seq.0.iter().any(|st| step_cond(st, m))
             }
-            Stmt::Unless { body, escape } => cond_has_remotevar(body) || cond_has_remotevar(escape),
-            Stmt::Label { body: Some(b), .. } => cond_has_remotevar(b),
-            _ => false, // Assign / Send / Recv / Incr / Decr / …: remote var allowed here.
+            Stmt::Unless { body, escape } => cond_matches(body, m) || cond_matches(escape, m),
+            Stmt::Label { body: Some(b), .. } => cond_matches(b, m),
+            _ => false, // Assign / Send / Recv / Incr / Decr / …: not a condition context.
         }
     }
-    fn step_cond(st: &spin_ast::Step) -> bool {
-        matches!(&st.kind, StepKind::Stmt(s) if cond_has_remotevar(s))
+    fn step_cond(st: &spin_ast::Step, m: &dyn Fn(&spin_ast::Expr) -> bool) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if cond_matches(s, m))
     }
-    // Is `s` (or a nested container reachable without entering a d_step) a `d_step`
-    // that must be rejected? A d_step's whole extent is scanned for a remote LABEL
-    // (`has_remote_label`, any context) and its condition contexts for a remote VAR
-    // (`cond_has_remotevar`); other containers are descended to find a d_step.
-    fn bad(s: &Stmt) -> bool {
+    // A `run` operator ANYWHERE in a d_step (any context, incl. an assignment rhs /
+    // send arg), reached during d_step codegen: C's `GenCode` fatal `'run' in d_step
+    // sequence (use atomic)` (pangen2.c:2443). Broader than the `filterbad` condition
+    // check; a d_step can never legally contain a `run`, so this never false-rejects.
+    fn deep_has_run(s: &Stmt) -> bool {
+        use spin_ast::expr_has_run as run;
         match s {
-            Stmt::DStep(seq, ..) => spin_ast::has_remote_label(s) || seq.0.iter().any(step_cond),
-            Stmt::Atomic(seq, ..) | Stmt::Block(seq, ..) => seq.0.iter().any(step_bad),
-            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
-                opts.iter().any(|o| o.0.iter().any(step_bad))
+            Stmt::Assign(_, e) | Stmt::Assert(e) | Stmt::Expr(e) => run(e),
+            Stmt::Print { args, .. } | Stmt::Send { args, .. } => args.iter().any(run),
+            Stmt::For { range, body, .. } => {
+                matches!(range, ForRange::Range(lo, hi) if run(lo) || run(hi))
+                    || body.0.iter().any(step_deep_run)
             }
-            Stmt::For { body, .. } => body.0.iter().any(step_bad),
-            Stmt::Unless { body, escape } => bad(body) || bad(escape),
-            Stmt::Label { body: Some(b), .. } => bad(b),
+            Stmt::Select { from, to, .. } => run(from) || run(to),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().any(|o| o.0.iter().any(step_deep_run))
+            }
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                seq.0.iter().any(step_deep_run)
+            }
+            Stmt::Unless { body, escape } => deep_has_run(body) || deep_has_run(escape),
+            Stmt::Label { body: Some(b), .. } => deep_has_run(b),
             _ => false,
         }
     }
-    fn step_bad(st: &spin_ast::Step) -> bool {
-        matches!(&st.kind, StepKind::Stmt(s) if bad(s))
+    fn step_deep_run(st: &spin_ast::Step) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if deep_has_run(s))
+    }
+    // The fatal message for a d_step (or a container reachable without entering a
+    // d_step), respecting `filterbad`'s precedence: `run` in a condition beats a
+    // remote VAR in a condition, which (with a remote LABEL in ANY context) is the
+    // "remote reference" fatal. `None` = clean.
+    fn violation(s: &Stmt) -> Option<&'static str> {
+        match s {
+            Stmt::DStep(seq, ..) => {
+                if seq
+                    .0
+                    .iter()
+                    .any(|st| step_cond(st, &spin_ast::expr_has_run))
+                {
+                    Some("'run operator in d_step'")
+                } else if spin_ast::has_remote_label(s)
+                    || seq
+                        .0
+                        .iter()
+                        .any(|st| step_cond(st, &spin_ast::expr_has_remote_var))
+                {
+                    Some("'remote reference in d_step'")
+                } else if seq.0.iter().any(step_deep_run) {
+                    // A `run` outside a condition context (e.g. an assignment rhs) is
+                    // caught at codegen, not by `filterbad` (pangen2.c:2443).
+                    Some("'run' in d_step sequence (use atomic)")
+                } else {
+                    None
+                }
+            }
+            Stmt::Atomic(seq, ..) | Stmt::Block(seq, ..) => seq.0.iter().find_map(step_violation),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts
+                .iter()
+                .find_map(|o| o.0.iter().find_map(step_violation)),
+            Stmt::For { body, .. } => body.0.iter().find_map(step_violation),
+            Stmt::Unless { body, escape } => violation(body).or_else(|| violation(escape)),
+            Stmt::Label { body: Some(b), .. } => violation(b),
+            _ => None,
+        }
+    }
+    fn step_violation(st: &spin_ast::Step) -> Option<&'static str> {
+        match &st.kind {
+            StepKind::Stmt(s) => violation(s),
+            _ => None,
+        }
     }
     for u in &prog.0 {
         let body = match u {
@@ -1964,10 +1990,8 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
             Unit::Trace(t) => &t.body,
             _ => continue,
         };
-        if body.0.iter().any(step_bad) {
-            return Err(crate::Error::Fatal(
-                "'remote reference in d_step'".to_string(),
-            ));
+        if let Some(msg) = body.0.iter().find_map(step_violation) {
+            return Err(crate::Error::Fatal(msg.to_string()));
         }
     }
     Ok(())
@@ -2065,18 +2089,80 @@ fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error
 /// runnable), a `run` inside a non-startup proctype does NOT help (it is never
 /// reached), and a `never`/`ltl`/`trace` claim is not runnable. (The simulator, by
 /// contrast, just reports `0 processes created`, so this is a `-a`-only reject.) W3.
-fn no_runable_fatal(prog: &Program) -> Result<(), crate::Error> {
-    // The active-instance count, mirroring `spin_flow`'s `const_or(e, 1)`: a literal
-    // gives its value; a non-constant expression defaults to 1 (assume runnable — do
-    // not false-reject). Only `active [0]` (a `Const(0)`) is non-runnable.
-    fn active_count(e: &spin_ast::Expr) -> i64 {
-        match e {
-            spin_ast::Expr::Const(n) => *n,
-            _ => 1,
+/// A `d_step` whose HEAD element — recursing through if/do options and block/atomic
+/// wrappers at the head position — is an `unless` WRAPPED in a `{…}` block or
+/// `atomic`/`d_step`. C codes this via `putcode`'s NON_ATOMIC head-recursion into the
+/// unless (dstep.c:216 → 213); the port does not yet render the resulting `putCode`
+/// element chain byte-exactly (pan.m label ordering + `/* ';' */` fall-through for the
+/// unless's `.` join). A DIRECT unless head (dstep.c:213) and EVERY mid-stream /
+/// non-head unless inside a d_step ARE rendered byte-exactly (W9). This is a
+/// DETECTABLE bail (`Error::Unsupported`) for a valid model — never wrong bytes.
+/// Empirically it fires EXACTLY on the divergent shapes (`stagek_oracle`'s
+/// `dstep_head_wrapped_unless_bails` + `dstep_unless_fanout_matches_oracle`). Tracked
+/// as W9-tail in plans/PENDING-WORK.md (the byte-exact head-recursion port).
+pub(crate) fn dstep_head_wrapped_unless(prog: &Program) -> bool {
+    use spin_ast::{Sequence, StepKind, Stmt};
+    // The first element of `seq`, through block/atomic wrappers, is an `unless`.
+    fn head_is_unless(seq: &Sequence) -> bool {
+        match seq.0.first().map(|st| &st.kind) {
+            Some(StepKind::Stmt(Stmt::Unless { .. })) => true,
+            Some(StepKind::Stmt(
+                Stmt::Block(inner, ..) | Stmt::Atomic(inner, ..) | Stmt::DStep(inner, ..),
+            )) => head_is_unless(inner),
+            _ => false,
         }
     }
+    // The first element of `seq` is a block/atomic WRAPPING an unless, or an if/do
+    // whose option head is (recursively) such a wrapper.
+    fn head_wraps_unless(seq: &Sequence) -> bool {
+        match seq.0.first().map(|st| &st.kind) {
+            Some(StepKind::Stmt(
+                Stmt::Block(inner, ..) | Stmt::Atomic(inner, ..) | Stmt::DStep(inner, ..),
+            )) => head_is_unless(inner),
+            Some(StepKind::Stmt(Stmt::If(opts, ..) | Stmt::Do(opts, ..))) => {
+                opts.iter().any(head_wraps_unless)
+            }
+            _ => false,
+        }
+    }
+    fn scan(s: &Stmt) -> bool {
+        match s {
+            Stmt::DStep(body, ..) => head_wraps_unless(body) || body.0.iter().any(step_scan),
+            Stmt::Atomic(seq, ..) | Stmt::Block(seq, ..) => seq.0.iter().any(step_scan),
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().any(|o| o.0.iter().any(step_scan))
+            }
+            Stmt::For { body, .. } => body.0.iter().any(step_scan),
+            Stmt::Unless { body, escape } => scan(body) || scan(escape),
+            Stmt::Label { body: Some(b), .. } => scan(b),
+            _ => false,
+        }
+    }
+    fn step_scan(st: &spin_ast::Step) -> bool {
+        matches!(&st.kind, StepKind::Stmt(s) if scan(s))
+    }
+    prog.0.iter().any(|u| {
+        let body = match u {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Never(n) => &n.body,
+            Unit::Trace(t) => &t.body,
+            _ => return false,
+        };
+        body.0.iter().any(step_scan)
+    })
+}
+
+fn no_runable_fatal(prog: &Program) -> Result<(), crate::Error> {
+    // The active-instance count via the shared `spin_ast::active_count` (C `inst`,
+    // spin.y:171-188): a bare `active`, a folded const expression (`active [0+0]`),
+    // or a NAME's global const initializer (`active [Z]`). A count of 0 is not
+    // runnable. Shared with `spin-flow`'s Addproc count so the two never disagree.
     let runnable = prog.0.iter().any(|u| match u {
-        Unit::Proc(p) => p.active.as_deref().is_some_and(|e| active_count(e) > 0),
+        Unit::Proc(p) => p
+            .active
+            .as_deref()
+            .is_some_and(|e| spin_ast::active_count(e, prog) > 0),
         Unit::Init(_) => true,
         _ => false,
     });

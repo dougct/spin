@@ -186,6 +186,15 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // Then `dohidden` (a `hidden` channel / non-global) and `genaddproc`→`put_pinit`
     // (an array / struct-with-array proctype parameter).
     pang::check_fatals(&lowered, &syms)?;
+    // W9-tail: a VALID `d_step` whose head is a block/atomic-wrapped `unless` is not
+    // yet rendered byte-exactly (C's `putcode` NON_ATOMIC head-recursion). Detectable
+    // bail rather than wrong bytes; the mid-stream / non-head / direct-head unless
+    // shapes ARE handled (W9). See plans/PENDING-WORK.md.
+    if pang::dstep_head_wrapped_unless(&lowered) {
+        return Err(Error::Unsupported(
+            "d_step with a block/atomic-wrapped `unless` at its head".to_string(),
+        ));
+    }
     // `ELSE_IN_GUARD` (dstep.c:262-270): a d_step whose first statement is an `else`
     // guard makes C emit the pan.h define. Detected as a pre-pass (pan.h precedes the
     // transition walk that hits the arm) and emitted between the proctype state defines

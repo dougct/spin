@@ -59,6 +59,19 @@ pub fn expr_has_remote_var(e: &Expr) -> bool {
     found
 }
 
+/// True if `e` contains a `run` operator anywhere (C `any_oper(e, RUN)`,
+/// pangen4.c:226). Used by the `run operator in d_step` filter (`filterbad`,
+/// dstep.c:118): `run` cannot be undone by the d_step `sv_save`/`sv_restor`.
+pub fn expr_has_run(e: &Expr) -> bool {
+    let mut found = false;
+    expr_scan(e, &mut |x| {
+        if matches!(x, Expr::Run { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Visit every expression reachable from `s` (recursing into nested sequences and
 /// sub-statements), calling `f` on each. Mirrors `spin_pangen::walk::stmt_visit`'s
 /// expression coverage so `has_chanref` sees the same tree C's recursion does.

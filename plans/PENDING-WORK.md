@@ -80,18 +80,34 @@ invalid input; a valid model must never trip the new reject).
 | **W7** | remote ref inside a `d_step` — LABEL (`@L`) anywhere; VAR (`:v`) in a condition | `remote reference in d_step` (`filterbad` dstep.c:130 + `remotelab`) | **CLOSED** — `pang::remote_in_dstep_fatal`: LABEL rejected in any statement; VAR rejected in a CONDITION (assert/print/guard/for-select bound) but ALLOWED in an assignment rhs / send arg (byte-exact, `remote_var_in_dstep_assign_ok`); refs OUTSIDE a d_step stay valid. **Closes the §3.9 residual + the whole family.** Review found+fixed the initial "all vars valid" error. |
 | **W8** | array-of-struct as a message field | — | **NOT A GAP** — the oracle ACCEPTS it (exit 0, artifacts). `seq_has_struct_chan_arg` is dead defensive code (removed from scope). |
 
-### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps) — ✅ COMPLETE (2026-07-20)
+### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps) — W9 (mostly)/W11 CLOSED; W9-tail + W10 open (2026-07-20)
 
-> W9 (d_step×unless fan-out — the one valid-input feature bail) CLOSED byte-exact
-> (commit 6e668de). W11 (xr/xs array-element `setq_claim` name string) CLOSED byte-exact
-> (the probe caught a real terse-index gap). W10 (unused `{ ; }` inline) SCOPED with a
-> concrete architectural reason (structural inline parse vs C's raw-text capture; zero
-> exposure; used-case parity holds).
+> W9 (d_step×unless fan-out) CLOSED byte-exact for the direct/mid-stream/non-head/if-do
+> shapes (commit 6e668de + Tier-2-review follow-up). W11 (xr/xs array-element
+> `setq_claim` name string) CLOSED byte-exact. **W9-tail** (head block/atomic-wrapped
+> unless in a d_step) — the Tier-2 review found the original W9 emitted silently-wrong
+> `pan.m` there; now a DETECTABLE bail (`Error::Unsupported`), never wrong bytes.
+> **W10 (unused `{ ; }` inline) RE-OPENED — faithful raw-text re-lex** (user-chosen,
+> 2026-07-20); F2 (inline splice) folds into the same re-architecture.
+
+#### Tier-1/2 adversarial review (2026-07-20, Opus-4.8 max + codex/gpt-5.5)
+
+Two independent reviews of commits `308c5e4..3264b5d`. **No false-rejects** found
+(~90+ valid boundary models). Six confirmed findings, all fixed faithfully:
+
+| # | Finding | C ref | Fix |
+|---|---------|-------|-----|
+| **W9-tail** | d_step head block/atomic-wrapped `unless` → silently-wrong `pan.m` | putcode NON_ATOMIC head-recursion, dstep.c:216→213 | Detectable bail (`pang::dstep_head_wrapped_unless` → `Error::Unsupported`); mid-stream/non-head/direct byte-exact. Byte-exact head-recursion port = **remaining W9-tail work**. |
+| **W3** | `active[0+0]`/`[1-1]`/`[2*0]`/`[Z]` count not folded → under-reject + `Addproc` miscount | spin.y:171-188 | `spin_ast::active_count` (fold_const + NAME const-init), shared by `no_runable_fatal` + `Addproc`. |
+| **W5/W6** | label on an `unless` operand → under-reject | `do_unless` close_seq 1/2/5, flow.c:229-270 | `build_operand_seq` runs the leading-label check. |
+| **W7** | `run` in a d_step → under-reject (bare + assignment) | filterbad dstep.c:118 + GenCode pangen2.c:2443 | `remote_in_dstep_fatal` adds `run` (condition → "run operator"; any → "'run' in d_step sequence"). |
+| **W2** | inline const/non-lvalue splice with suffix/read/paren-var → under-reject | ana_stmnt / prep_inline re-lex | folds into the **W10 raw-text re-lex** re-architecture (user-chosen). |
+| **W11** | `xr ch[i]` var index → `"ch[i]"` vs `"ch[((int)i)]"` | putname terse, vars.c:234 | `PutCtx::terse_name` renders the index via terse `putstmnt`. |
 
 | ID | Item | What / oracle | Code site | Difficulty |
 |----|------|---------------|-----------|------------|
-| **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port previously **clean-bailed** | **CLOSED** — `dstep.rs` `put_code` now codes the `unless` via its `[normal, escape]` operands as a blocking d_step selection (C `putCode` `e->sub`, dstep.c:397), the SAME machinery as an if/do branch (which the port already had — `ElNode::Unless` was a no-op). Removed the `dstep_unless_interaction` bail. Byte-exact (4 shapes). The "unless in d_step (ignored)" warning is W14. |
-| **W10** | unused inline with a lone-separator body `{ ; }` | oracle ACCEPTS silently (no "empty inline" warning); port rejects at parse | `spin-parser` inline body parse | **SCOPED** — narrowed: only the UNUSED `{ ; }` diverges (the USED case already rejects on both, and empty `{ }` used/unused is byte-exact). Root cause is architectural: the port parses inline bodies STRUCTURALLY, while C captures them as RAW TEXT (`prep_inline`) and defers the parse to expansion, so a malformed-but-unused body is rejected at definition. A faithful fix = re-architect inlines to raw-text capture — disproportionate for a zero-corpus/zero-fuzzer construct (an unused inline with a `;`-only body). |
+| **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port previously **clean-bailed** | **CLOSED (mostly)** — `dstep.rs` `put_code` codes the `unless` via its `[normal, escape]` operands as a blocking d_step selection (C `putCode` `e->sub`, dstep.c:397), the SAME machinery as an if/do branch. Byte-exact for the DIRECT / mid-stream / non-head / if-do-option shapes (7 probes, `dstep_unless_fanout_matches_oracle`). **Tier-2 review (Opus) found** the one remaining shape — a block/atomic-wrapped `unless` at the d_step **head** — emitted silently-wrong `pan.m`; that shape now takes a DETECTABLE bail (**W9-tail**, below), never wrong bytes. The "unless in d_step (ignored)" warning is W14. |
+| **W10** | unused inline with a lone-separator body `{ ; }` | oracle ACCEPTS silently (no "empty inline" warning); port rejects at parse | `spin-parser` inline body parse | **OPEN (to tackle, 2026-07-20)** — only the UNUSED `{ ; }` diverges (used `{ ; }` rejects on both; empty `{ }` used/unused byte-exact). Root cause: the port parses inline bodies STRUCTURALLY at definition, while C captures them as RAW TEXT (`prep_inline`, spinlex.c) and defers the parse to expansion, so an UNUSED malformed body is never seen. **Plan:** find the minimal faithful mechanism — (a) match C's parse-at-expansion timing so an unused def with a `;`-only body is accepted without disturbing the byte-exact corpus (full of inlines), or (b) confirm raw-text capture is the only faithful route and cost it. Investigate before committing to scope; must hold corpus 78/78 + used-case reject parity. |
 | **W11** | array-element `xr`/`xs` exclusivity (`xr ch[0]`) | oracle's `setq_claim` name string = `"ch[0]"`; port dropped the index → `"ch"` | `pang.rs` `terse_varref` | **CLOSED** — render the index via the terse `comwork` form (const `0`, var `((int)i)`), matching C `putname` `terse=1` (vars.c:235). Byte-exact on const/var/send indices (`xr_xs_array_element_matches_oracle`). |
 
 ### Tier 3 — SIM invalid-input / error-case handling

@@ -207,6 +207,43 @@ fn assert_rejects(feature: &str, cases: &[(&str, &str, &str)]) {
     }
 }
 
+/// Assert every case is ACCEPTED by the oracle (emits pan.c) but taken as a DETECTABLE
+/// bail by the port (`generate` returns `Err`, whose message contains `expect` —
+/// "unsupported" for an `Error::Unsupported`). Used for a valid-but-not-yet-rendered
+/// construct (W9-tail): the port must refuse cleanly, never emit wrong bytes.
+fn assert_port_bails(feature: &str, cases: &[(&str, &str)]) {
+    let mut skipped = false;
+    for (name, src) in cases {
+        match run_reject(name, src) {
+            Ok((oracle_rejected, port_error)) => {
+                assert!(
+                    !oracle_rejected,
+                    "{feature}/{name}: oracle should ACCEPT this valid model (it is a port bail, not a fatal)"
+                );
+                let msg = port_error.unwrap_or_else(|| {
+                    panic!(
+                        "{feature}/{name}: port should BAIL (Err::Unsupported) but produced pan.c"
+                    )
+                });
+                assert!(
+                    msg.contains("unsupported"),
+                    "{feature}/{name}: port error {msg:?} should be an Unsupported bail"
+                );
+            }
+            Err(e) if e == "no oracle" => skipped = true,
+            Err(e) => panic!("{feature}/{name}: {e}"),
+        }
+    }
+    if skipped {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+    } else {
+        eprintln!(
+            "stagek {feature}: {} probes bail (oracle accepts, port refuses cleanly)",
+            cases.len()
+        );
+    }
+}
+
 /// Diff `pan.{c,h,t,m,b,p}` oracle-vs-spin-rs. `Ok(vec![])` = byte-exact;
 /// `Ok(diffs)` = the differing files; `Err("no oracle")` = skip.
 fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
@@ -587,31 +624,79 @@ fn xr_xs_array_element_matches_oracle() {
                 "xs_elem",
                 "chan ch[2] = [1] of { int };\nactive proctype P() { xs ch[1]; ch[1]!0 }\n",
             ),
+            // VARIABLE index — the setq_claim name string must render the terse
+            // `putname` form `ch[((int)i)]` (the `((int)` read cast survives because
+            // `nocast` stays 0), not the bare `ch[i]` the old comwork path emitted (W11
+            // regression caught by the Tier-2 review).
+            (
+                "xr_var_elem",
+                "chan ch[2] = [1] of { int };\nactive proctype P() { byte i = 0; xr ch[i]; ch[i]?0 }\n",
+            ),
+            // EXPRESSION index — `ch[(1+0)]` in the terse name string.
+            (
+                "xs_expr_elem",
+                "chan ch[2] = [1] of { int };\nactive proctype P() { xs ch[1 + 0]; ch[1 + 0]!0 }\n",
+            ),
         ],
     );
 }
 
-/// §3.4-tail / W9 (plans/PENDING-WORK.md) — CLOSED: a d_step whose `unless` is NOT its
-/// sole first element (mid-stream, nested in a branch, or a second `unless`). C's
-/// `putCode` codes it via the generic `e->sub` fan-out (dstep.c:397): the escape's
-/// interrupt semantics are dropped (walk_atomic warns "unless in d_step (ignored)",
-/// flow.c:1128 — W14/M7.5d, stdout-only) and the [normal, escape] operands become a
-/// blocking d_step selection (`S_NNN_k` options + a "blocking sel in d_step" `Uerror`)
-/// — the SAME machinery as an if/do branch. Byte-exact on all six artifacts.
+/// W3 (Tier-1/2 review) — the `active [n]` count is a folded constant: a NAME
+/// resolves to its global const initializer (spin.y:187), so `active [Z]` with
+/// `Z = 2` starts TWO instances (two `Addproc` calls), and a folded const
+/// expression (`active [1 + 1]`) does the same. Byte-exact across all artifacts —
+/// this guards the codegen `Addproc` count, which previously defaulted a NAME/expr
+/// count to 1 (a pre-existing valid-input divergence surfaced by the review).
+#[test]
+fn active_count_expr_matches_oracle() {
+    assert_all(
+        "active_count_expr",
+        &[
+            ("name_two", "int Z = 2;\nactive [Z] proctype P() { skip }\n"),
+            ("expr_two", "active [1 + 1] proctype P() { skip }\n"),
+        ],
+    );
+}
+
+/// §3.4-tail / W9 (plans/PENDING-WORK.md) — a d_step whose `unless` is a DIRECT element
+/// of the body (or of an if/do option), reached WITHOUT a block/atomic wrapper at the
+/// head. C's `putCode` codes it via the generic `e->sub` fan-out (dstep.c:397): the
+/// escape's interrupt semantics are dropped (walk_atomic warns "unless in d_step
+/// (ignored)", flow.c:1128 — W14/M7.5d, stdout-only) and the [normal, escape] operands
+/// become a blocking d_step selection (`S_NNN_k` options + a "blocking sel in d_step"
+/// `Uerror`) — the SAME machinery as an if/do branch. Byte-exact on all six artifacts.
+/// (The one still-diverging shape — an `unless` WRAPPED in a block/atomic AT THE HEAD of
+/// the d_step — is a detectable bail, `dstep_head_wrapped_unless_bails` below; W9-tail.)
 #[test]
 fn dstep_unless_fanout_matches_oracle() {
     assert_all(
         "dstep_unless_fanout",
         &[
+            // direct: the `unless` is the d_step body's sole element
+            (
+                "direct",
+                "active proctype P() { byte x; d_step { { x = 1 } unless (x > 5) } }\n",
+            ),
             // mid-stream: `unless` after a leading statement
             (
                 "mid",
                 "active proctype P() { byte x; d_step { x = 1; { x = 2 } unless (x > 5) } }\n",
             ),
-            // nested inside an if option
+            // a block-wrapped `unless` as a NON-head element (matches; only a HEAD
+            // block-wrapped unless bails)
+            (
+                "lead_then_block",
+                "active proctype P() { byte x; d_step { x = 1; { { x = 2 } unless (x > 5) } } }\n",
+            ),
+            // nested inside an if option (direct unless head of the option)
             (
                 "nested_if",
                 "active proctype P() { byte x; d_step { if :: { x = 1 } unless (x > 5) :: skip fi } }\n",
+            ),
+            // nested inside a do option
+            (
+                "nested_do",
+                "active proctype P() { byte x; d_step { do :: { x = 1 } unless (x > 5) :: break od } }\n",
             ),
             // two `unless` in the same d_step body
             (
@@ -622,6 +707,49 @@ fn dstep_unless_fanout_matches_oracle() {
             (
                 "seq_escape",
                 "active proctype P() { byte x; x = 0; d_step { x = 1; { x = 2 } unless { x == 2 -> x = 3 } } }\n",
+            ),
+        ],
+    );
+}
+
+/// W9-tail (plans/PENDING-WORK.md) — a d_step whose HEAD element (through if/do options
+/// and block/atomic wrappers at the head) is an `unless` WRAPPED in a `{…}` block or
+/// `atomic`. The oracle ACCEPTS these (C `putcode`'s NON_ATOMIC head-recursion into the
+/// unless, dstep.c:216→213); the port does not yet render the resulting `putCode`
+/// element chain byte-exactly (pan.m label ordering + the `.`-join `/* ';' */`
+/// fall-through), so it takes a DETECTABLE bail (`Error::Unsupported`) rather than emit
+/// wrong bytes — surfaced by the Tier-2 review. The direct-head / mid-stream / non-head
+/// shapes above ARE byte-exact. When the head-recursion is ported this becomes an
+/// `assert_all`.
+#[test]
+fn dstep_head_wrapped_unless_bails() {
+    assert_port_bails(
+        "dstep_head_wrapped_unless",
+        &[
+            // block wrapping the unless is the d_step head
+            (
+                "block_head",
+                "active proctype P() { byte x; d_step { { { x = 1 } unless (x > 5) } } }\n",
+            ),
+            // atomic wrapping the unless is the d_step head
+            (
+                "atomic_head",
+                "active proctype P() { byte x; d_step { atomic { { x = 1 } unless (x > 5) } } }\n",
+            ),
+            // block-wrapped unless is the head, followed by another statement
+            (
+                "block_head_then_stmt",
+                "active proctype P() { byte x; d_step { { { x = 1 } unless (x > 5) }; x = 2 } }\n",
+            ),
+            // if is the d_step head; an option head is a block-wrapped unless
+            (
+                "if_option_block_head",
+                "active proctype P() { byte x; d_step { if :: { { x = 1 } unless (x > 5) } :: skip fi } }\n",
+            ),
+            // double block wrap at the head
+            (
+                "deep_block_head",
+                "active proctype P() { byte x; d_step { { { { x = 1 } unless (x > 5) } } } }\n",
             ),
         ],
     );
@@ -869,6 +997,31 @@ fn invalid_input_fatals_match_oracle() {
                 "active [0] proctype P() { skip }\n",
                 "no runable process",
             ),
+            // The count is a folded CONST EXPRESSION (spin.y:173, `const_expr->val`):
+            // `0+0`, `1-1`, `2*0` all evaluate to 0 → not runnable (Tier-1/2 review).
+            (
+                "no_runable_active_zero_expr",
+                "active [0 + 0] proctype P() { skip }\n",
+                "no runable process",
+            ),
+            (
+                "no_runable_active_zero_sub",
+                "active [1 - 1] proctype P() { skip }\n",
+                "no runable process",
+            ),
+            // A NAME count resolves to its global const initializer (spin.y:187):
+            // `Z = 0` → 0 → not runnable; an uninitialized numeric global defaults to
+            // 0 (C's `CONST 0` ini) → also not runnable.
+            (
+                "no_runable_active_name_zero",
+                "int Z = 0;\nactive [Z] proctype P() { skip }\n",
+                "no runable process",
+            ),
+            (
+                "no_runable_active_name_uninit",
+                "int Z;\nactive [Z] proctype P() { skip }\n",
+                "no runable process",
+            ),
             // W4: a receive storing into the SAME scalar var twice (pangen2.c:2923),
             // adjacent or not. A send (`c!v,v`), an array element (`c?a[0],a[0]`), a
             // struct, and `_` are all allowed (covered by the ACCEPT corpus/probes).
@@ -927,6 +1080,25 @@ fn invalid_input_fatals_match_oracle() {
                 "proctype Q() { byte foo; L: skip }\ninit { int i; d_step { for (i : 1 .. (Q[0]:foo)) { skip } } }\n",
                 "remote reference in d_step",
             ),
+            // W7 review follow-up: `filterbad` also rejects a `run` operator in a d_step
+            // (dstep.c:118) — a bare `run` (a 'c' expression) or one in a guard. An
+            // assignment rhs run (`x = run Q()`) passes filterbad but is caught at
+            // codegen (`GenCode` fatal, pangen2.c:2443, distinct message). Both reject.
+            (
+                "run_op_dstep_bare",
+                "proctype Q() { skip }\ninit { d_step { run Q() } }\n",
+                "run operator in d_step",
+            ),
+            (
+                "run_op_dstep_guard",
+                "proctype Q() { skip }\ninit { d_step { if :: run Q() -> skip :: else fi } }\n",
+                "run operator in d_step",
+            ),
+            (
+                "run_assign_dstep",
+                "proctype Q() { skip }\ninit { int x; d_step { x = run Q() } }\n",
+                "run' in d_step sequence",
+            ),
             // W5/W6: a label on the FIRST element of a nested atomic/d_step/block is
             // "placed incorrectly" (C's `close_seq`, flow.c:161) — the label must
             // prefix the whole block (`Label: atomic {…}`, which is VALID: ACCEPT). A
@@ -946,6 +1118,31 @@ fn invalid_input_fatals_match_oracle() {
             (
                 "label_first_in_block",
                 "active proctype P() { { L: skip; skip } }\n",
+                "placed incorrectly",
+            ),
+            // W5/W6 review follow-up: the same `close_seq` rule for an `unless`
+            // operand (`do_unless`, flow.c:229-270) — a leading label on the bare
+            // normal (`close_seq(2)`), a `{…}` block normal/escape (`close_seq(5)`),
+            // or the bare escape (`close_seq(1)`). All rejected; the operand path
+            // (`build_operand_seq`) previously bypassed the check.
+            (
+                "label_unless_normal_bare",
+                "active proctype P() { L: skip unless { skip } }\n",
+                "placed incorrectly",
+            ),
+            (
+                "label_unless_normal_block",
+                "active proctype P() { { L: skip } unless { skip } }\n",
+                "placed incorrectly",
+            ),
+            (
+                "label_unless_escape_block",
+                "active proctype P() { { skip } unless { L: skip } }\n",
+                "placed incorrectly",
+            ),
+            (
+                "label_unless_escape_bare",
+                "active proctype P() { skip unless L: skip }\n",
                 "placed incorrectly",
             ),
             // W2: writing to a non-lvalue inline actual — `inline f(a){a=1} f(3)`

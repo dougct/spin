@@ -36,7 +36,10 @@ pub fn build(prog: &Program) -> FlowGraph {
                 let body = b.build_body(&p.name, &p.body, p.end_line, p.end_file.clone());
                 let active_start = b.start_pc(body);
                 let active = match &p.active {
-                    Some(e) => const_or(e, 1),
+                    // C `inst` (spin.y:171-188): fold the count, resolving a NAME to
+                    // its global const initializer (`active [Z]`). Shared with the
+                    // `no runable process` fatal so the Addproc count agrees.
+                    Some(e) => spin_ast::active_count(e, prog),
                     None => 0,
                 };
                 b.g.procs.push(ProcEntry {
@@ -123,11 +126,6 @@ pub fn build(prog: &Program) -> FlowGraph {
         }
     }
     b.g
-}
-
-/// Fold a constant `active`/priority expression to its value, else `dflt`.
-fn const_or(e: &spin_ast::Expr, dflt: i32) -> i32 {
-    spin_ast::fold_const(e).unwrap_or(dflt)
 }
 
 /// Canonical name of the `for (x in …)` counter temp numbered `n`.
@@ -1359,10 +1357,44 @@ impl Builder {
         })
     }
 
+    /// C `close_seq(nottop)` for an `unless` operand (`do_unless`, flow.c:229-270): a
+    /// label on the FIRST element of the normal body (`close_seq(2)`, flow.c:269) or
+    /// escape (`close_seq(1)`, flow.c:241) — or on the first element of a `{…}` block
+    /// operand, whose own `close_seq(5)` fired at parse time — is "placed incorrectly".
+    /// The label must prefix the whole `unless` (`Label: { s unless s }`), never an
+    /// operand's first statement. A leading declaration takes the first slot, so a
+    /// label after it is fine. Rejects both `spin -a` and `spin -n`; first-set wins.
+    /// (Atomic/d_step normal operands are checked by `build_wrapper_body`.) W5/W6.
+    fn check_operand_label(&mut self, s: &Stmt) {
+        if self.g.fatal.is_some() {
+            return;
+        }
+        let leading = match s {
+            Stmt::Label {
+                name, body_line, ..
+            } => Some((name.clone(), *body_line)),
+            Stmt::Block(seq, ..) => match seq.0.first() {
+                Some(spin_ast::Step {
+                    kind:
+                        spin_ast::StepKind::Stmt(Stmt::Label {
+                            name, body_line, ..
+                        }),
+                    ..
+                }) => Some((name.clone(), *body_line)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((name, line)) = leading {
+            self.g.fatal = Some((line, format!("label {name} placed incorrectly")));
+        }
+    }
+
     /// Build an `unless` operand as a sequence: a `{...}` block uses its inner
     /// sequence directly (no wrapper element, per `do_unless`); any other
     /// statement becomes a one-element sequence.
     fn build_operand_seq(&mut self, s: &Stmt) -> SeqId {
+        self.check_operand_label(s);
         let mut seq = match s {
             Stmt::Block(inner, end_line, end_file) => {
                 self.build_seq_with_next(inner, *end_line, end_file.clone())

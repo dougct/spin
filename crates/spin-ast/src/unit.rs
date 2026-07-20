@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::{Decl, Diagnostic, Expr, Sequence};
+use crate::{fold_const, Decl, Diagnostic, Expr, Init, Sequence};
 
 /// A whole ProMeLa program: a sequence of top-level units (`.0`), the set of
 /// GLOBAL-or-any variable names referenced in an INLINE CALL's actual arguments
@@ -38,6 +38,51 @@ impl PartialEq for Program {
     }
 }
 impl Eq for Program {}
+
+/// Resolve an `active [n]` process count to its constant value, mirroring C's
+/// `inst` production (spin.y:171-188): a bare `active` or a constant expression
+/// folds directly (`const_expr->val`); a NAME resolves to its GLOBAL scalar
+/// initializer's constant value (`sym->ini->val`, spin.y:187). Anything the port
+/// cannot fold defaults to 1 (assume runnable — never miscount / false-reject).
+/// C additionally `fatal`s on an undeclared / non-const-initialized NAME; those
+/// invalid-input corners are not reproduced here (documented residual — they never
+/// occur in valid input). Shared by `spin-flow`'s `Addproc` count and
+/// `spin-pangen`'s `no runable process` check so the two never disagree.
+pub fn active_count(e: &Expr, prog: &Program) -> i32 {
+    if let Some(v) = fold_const(e) {
+        return v;
+    }
+    // A bare NAME (`active [Z]`): use Z's global scalar initializer (spin.y:187).
+    if let Expr::Var(vr) = e {
+        if vr.index.is_none() && vr.field.is_none() {
+            if let Some(v) = global_scalar_init_const(prog, &vr.name) {
+                return v;
+            }
+        }
+    }
+    1
+}
+
+/// The constant value of a GLOBAL scalar variable's initializer. An `= expr`
+/// initializer folds to its constant; an uninitialized numeric global is 0 in C
+/// (`sym->ini` defaults to `CONST 0`). `None` when `name` is not a global scalar
+/// decl or its initializer is a non-scalar (array/channel) form.
+fn global_scalar_init_const(prog: &Program, name: &str) -> Option<i32> {
+    for u in &prog.0 {
+        if let Unit::Decl(d) = u {
+            for v in &d.vars {
+                if v.name == name {
+                    return match &v.init {
+                        Some(Init::Scalar(e)) => fold_const(e),
+                        None => Some(0),
+                        _ => None,
+                    };
+                }
+            }
+        }
+    }
+    None
+}
 
 /// One top-level unit.
 #[derive(Debug, Clone, PartialEq, Eq)]

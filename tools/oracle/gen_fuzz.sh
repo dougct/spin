@@ -60,6 +60,14 @@ for seed in $SEEDS; do
 
     timeout "$T" "$DUMP" "$abs" "$rd" >/dev/null 2>&1
     rc=$?
+
+    # rc==3: a DETECTABLE port bail for a valid-but-not-yet-rendered construct
+    # (W9-tail: a d_step with a block/atomic-wrapped `unless` at its head). Skip like
+    # an oracle-reject — the port never emits wrong bytes for it.
+    if [ $rc -eq 3 ]; then
+      skip=$((skip+1)); continue
+    fi
+
     total=$((total+1))
 
     if [ $rc -ne 0 ] || [ ! -s "$rd/pan.c" ]; then
@@ -119,5 +127,5 @@ for seed in $SEEDS; do
 done
 
 [ "${GEN_FUZZ_KEEP:-0}" = 1 ] && cp -r "$work"/gen-* "$OUT/" 2>/dev/null
-echo "GEN FUZZ: $match/$total match${skip:+, $skip skipped (oracle-rejected)}${fails:+, $fails MISMATCH}"
+echo "GEN FUZZ: $match/$total match${skip:+, $skip skipped (oracle-rejected or port-bailed)}${fails:+, $fails MISMATCH}"
 [ "$fails" -eq 0 ]

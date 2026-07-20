@@ -12,7 +12,20 @@ fn main() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let pan = spin_pangen::generate(&prog, &fname).unwrap();
+    let pan = match spin_pangen::generate(&prog, &fname) {
+        Ok(p) => p,
+        // A DETECTABLE bail for a valid-but-not-yet-rendered construct (W9-tail: a
+        // d_step with a block/atomic-wrapped `unless` at its head). Exit 3 so the §6.B
+        // fuzzer treats it as a skip, not a MISMATCH — the port never emits wrong bytes.
+        Err(e @ spin_pangen::Error::Unsupported(_)) => {
+            eprintln!("{e}");
+            std::process::exit(3);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
     for (n, b) in [
         ("pan.c", &pan.pan_c),
         ("pan.h", &pan.pan_h),

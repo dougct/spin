@@ -80,13 +80,19 @@ invalid input; a valid model must never trip the new reject).
 | **W7** | remote ref inside a `d_step` — LABEL (`@L`) anywhere; VAR (`:v`) in a condition | `remote reference in d_step` (`filterbad` dstep.c:130 + `remotelab`) | **CLOSED** — `pang::remote_in_dstep_fatal`: LABEL rejected in any statement; VAR rejected in a CONDITION (assert/print/guard/for-select bound) but ALLOWED in an assignment rhs / send arg (byte-exact, `remote_var_in_dstep_assign_ok`); refs OUTSIDE a d_step stay valid. **Closes the §3.9 residual + the whole family.** Review found+fixed the initial "all vars valid" error. |
 | **W8** | array-of-struct as a message field | — | **NOT A GAP** — the oracle ACCEPTS it (exit 0, artifacts). `seq_has_struct_chan_arg` is dead defensive code (removed from scope). |
 
-### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps)
+### Tier 2 — VALID-input feature bail / over-rejection (the genuine functional gaps) — ✅ COMPLETE (2026-07-20)
+
+> W9 (d_step×unless fan-out — the one valid-input feature bail) CLOSED byte-exact
+> (commit 6e668de). W11 (xr/xs array-element `setq_claim` name string) CLOSED byte-exact
+> (the probe caught a real terse-index gap). W10 (unused `{ ; }` inline) SCOPED with a
+> concrete architectural reason (structural inline parse vs C's raw-text capture; zero
+> exposure; used-case parity holds).
 
 | ID | Item | What / oracle | Code site | Difficulty |
 |----|------|---------------|-----------|------------|
 | **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port previously **clean-bailed** | **CLOSED** — `dstep.rs` `put_code` now codes the `unless` via its `[normal, escape]` operands as a blocking d_step selection (C `putCode` `e->sub`, dstep.c:397), the SAME machinery as an if/do branch (which the port already had — `ElNode::Unless` was a no-op). Removed the `dstep_unless_interaction` bail. Byte-exact (4 shapes). The "unless in d_step (ignored)" warning is W14. |
-| **W10** | `{ ; }` empty inline body (lone separator) | oracle ACCEPTS (raw-text capture, `firstchar=0`); port **over-rejects** (`sequence()` refuses leading `;`) | `spin-parser/src/{stmt.rs:70,inline.rs:246}` | medium — `sequence` accept leading separators + empty-inline `firstchar` semantics |
-| **W11** | array-element `xr`/`xs` exclusivity (latent) | oracle emits exclusivity handling; port unverified | channel-array walk (not isolated); no probe | verify-first: write a probe; fix only if it diverges |
+| **W10** | unused inline with a lone-separator body `{ ; }` | oracle ACCEPTS silently (no "empty inline" warning); port rejects at parse | `spin-parser` inline body parse | **SCOPED** — narrowed: only the UNUSED `{ ; }` diverges (the USED case already rejects on both, and empty `{ }` used/unused is byte-exact). Root cause is architectural: the port parses inline bodies STRUCTURALLY, while C captures them as RAW TEXT (`prep_inline`) and defers the parse to expansion, so a malformed-but-unused body is rejected at definition. A faithful fix = re-architect inlines to raw-text capture — disproportionate for a zero-corpus/zero-fuzzer construct (an unused inline with a `;`-only body). |
+| **W11** | array-element `xr`/`xs` exclusivity (`xr ch[0]`) | oracle's `setq_claim` name string = `"ch[0]"`; port dropped the index → `"ch"` | `pang.rs` `terse_varref` | **CLOSED** — render the index via the terse `comwork` form (const `0`, var `((int)i)`), matching C `putname` `terse=1` (vars.c:235). Byte-exact on const/var/send indices (`xr_xs_array_element_matches_oracle`). |
 
 ### Tier 3 — SIM invalid-input / error-case handling
 

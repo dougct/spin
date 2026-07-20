@@ -322,7 +322,7 @@ fn dumpclaims(
         b.extend_from_slice(b"\t\tsetq_claim(");
         ctx.expr(b, &spin_ast::Expr::Var(chan.clone()));
         write!(b, ", {val}, \"").unwrap();
-        terse_varref(b, &chan);
+        terse_varref(b, &chan, &syms.mtypes);
         writeln!(b, "\", h, \"{name}\");").unwrap();
     }
     b.extend_from_slice(b"#endif\n");
@@ -371,17 +371,27 @@ fn collect_xu(seq: &spin_ast::Sequence, out: &mut Vec<(bool, spin_ast::VarRef)>)
     }
 }
 
-/// The terse (source-form) rendering of a channel varref for `setq_claim` — the
-/// name and any `.field` path. BOUNDED GAP: an *array-element* assertion (`xr q[3]`)
-/// would render `q[3]` in this terse string (C keeps arrays under `terse`) and drop
-/// the index from the *executable* arg (C's `no_arrays`); both are unhandled here
-/// (the executable render keeps the index). No corpus model asserts `xr`/`xs` on an
-/// array element, so this is latent, not a corpus fit.
-fn terse_varref(b: &mut Vec<u8>, vr: &spin_ast::VarRef) {
+/// The terse (source-form) rendering of a channel varref for the `setq_claim` name
+/// string (C `putname` with `terse=1`, vars.c:235): the name, any array `[index]`, and
+/// any `.field` path. An array-element assertion (`xr ch[0]`) renders its index in the
+/// terse `comwork` form — a const as `0`, a var as `((int)i)`, an expr as `(1+0)` —
+/// exactly matching C's terse index render (W11). The executable arg (`now.ch[0]`) is
+/// rendered separately by `ctx.expr` and already matches.
+fn terse_varref(b: &mut Vec<u8>, vr: &spin_ast::VarRef, mtypes: &spin_ast::MtypeTable) {
     b.extend_from_slice(vr.name.as_bytes());
+    if let Some(ix) = &vr.index {
+        b.push(b'[');
+        crate::comment::comwork(b, ix, mtypes);
+        b.push(b']');
+    }
     let mut f = vr.field.as_deref();
     while let Some(fld) = f {
         write!(b, ".{}", fld.name).unwrap();
+        if let Some(ix) = &fld.index {
+            b.push(b'[');
+            crate::comment::comwork(b, ix, mtypes);
+            b.push(b']');
+        }
         f = fld.field.as_deref();
     }
 }

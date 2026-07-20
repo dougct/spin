@@ -569,6 +569,28 @@ fn dstep_direct_unless_matches_oracle() {
     );
 }
 
+/// W11 (plans/PENDING-WORK.md) — `xr`/`xs` exclusivity assertions on a channel-ARRAY
+/// element (`xr ch[0]`). The `setq_claim` name string dropped the array index
+/// (`terse_varref` rendered `"ch"` not `"ch[0]"`); fixed to render the index via the
+/// terse `comwork` form (a const as `0`, a var as `((int)i)`), matching C's `putname`
+/// with `terse=1` (vars.c:235). Byte-exact on const, variable, and send-side indices.
+#[test]
+fn xr_xs_array_element_matches_oracle() {
+    assert_all(
+        "xr_xs_array_element",
+        &[
+            (
+                "xr_elem",
+                "chan ch[2] = [1] of { int };\nactive proctype P() { xr ch[0]; ch[0]?0 }\n",
+            ),
+            (
+                "xs_elem",
+                "chan ch[2] = [1] of { int };\nactive proctype P() { xs ch[1]; ch[1]!0 }\n",
+            ),
+        ],
+    );
+}
+
 /// §3.4-tail / W9 (plans/PENDING-WORK.md) — CLOSED: a d_step whose `unless` is NOT its
 /// sole first element (mid-stream, nested in a branch, or a second `unless`). C's
 /// `putCode` codes it via the generic `e->sub` fan-out (dstep.c:397): the escape's

@@ -84,7 +84,7 @@ invalid input; a valid model must never trip the new reject).
 
 | ID | Item | What / oracle | Code site | Difficulty |
 |----|------|---------------|-----------|------------|
-| **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port **clean-bails** (empty pan.t/m/b) | `spin-pangen/src/pant.rs:96` (`dstep_unless_interaction`), C's `putCode` `e->sub` fan-out dstep.c:397 | medium — extends the M7.5f `dstep`/`build_unless` machinery. **The one valid-input feature that still bails.** |
+| **W9** | §3.4-tail `d_step` × `unless` **fan-out** — an `unless` that is NOT the d_step's sole first element (mid-stream / nested / second `unless`) | oracle emits a full verifier; port previously **clean-bailed** | **CLOSED** — `dstep.rs` `put_code` now codes the `unless` via its `[normal, escape]` operands as a blocking d_step selection (C `putCode` `e->sub`, dstep.c:397), the SAME machinery as an if/do branch (which the port already had — `ElNode::Unless` was a no-op). Removed the `dstep_unless_interaction` bail. Byte-exact (4 shapes). The "unless in d_step (ignored)" warning is W14. |
 | **W10** | `{ ; }` empty inline body (lone separator) | oracle ACCEPTS (raw-text capture, `firstchar=0`); port **over-rejects** (`sequence()` refuses leading `;`) | `spin-parser/src/{stmt.rs:70,inline.rs:246}` | medium — `sequence` accept leading separators + empty-inline `firstchar` semantics |
 | **W11** | array-element `xr`/`xs` exclusivity (latent) | oracle emits exclusivity handling; port unverified | channel-array walk (not isolated); no probe | verify-first: write a probe; fix only if it diverges |
 

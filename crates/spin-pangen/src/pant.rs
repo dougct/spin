@@ -86,16 +86,6 @@ pub fn emit_tables(
             return None;
         }
     }
-    // A `d_step` that INTERACTS with an `unless` in a still-unported way (see
-    // `dstep_unless_interaction`): shape 2 (`d_step {…} unless …`, escape on the head —
-    // needs `put_escp` on the d_step head), or a mid-stream / nested / second `unless`
-    // inside a d_step (C's `putCode` fan-out). The direct/labeled `atomic {…} unless …`
-    // shapes (1/3), the labeled `d_step` (via the shape-4 emit), and a d_step whose
-    // sole first element is an `unless` (shape 4) ARE handled. Bail to empty rather than
-    // emit wrong bytes; no corpus model hits the remaining shapes.
-    if dstep_unless_interaction(&g) {
-        return None;
-    }
     let check2 = collect_check2(program, &g);
     let badelse = collect_badelse(&g);
     let meta = ProcMeta::build(program, &g, syms, facts.has_code);
@@ -1617,63 +1607,6 @@ impl Walk<'_> {
         bup.yzcnt -= 1;
         true
     }
-}
-
-/// Gate for the last still-unported `d_step` × `unless` shape (see `emit_tables`): a
-/// d_step whose body contains an `unless` the emitter cannot render.
-///
-/// The d_step emitter handles exactly ONE `unless`-in-body shape: `putcode` (dstep.c:
-/// 213) intercepts an `unless` that is the body's FIRST element, drops its escape, and
-/// tail-recurses into the normal. Every OTHER `unless` inside a d_step body — a second
-/// one, one after the first, one nested in a branch/block, or one inside the handled
-/// normal — reaches `put_code`'s `e->sub` fan-out (dstep.c:397: normal AND escape both
-/// become d_step options + a "blocking sel" `Uerror`), which the port does not emit.
-///
-/// So an unported `unless` exists iff the body's total `unless` count exceeds the single
-/// handled first-element one. (A d_step that merely has an escape on its HEAD — shape 2,
-/// `d_step {…} unless …` — has no `unless` in its own body and is admitted; shape 4
-/// `d_step { {…} unless … }` has exactly the one handled first-element `unless`; the
-/// labeled d_step routes through shape 4's emit.) No corpus model hits the fan-out.
-fn dstep_unless_interaction(g: &FlowGraph) -> bool {
-    g.els.iter().any(|e| match &e.node {
-        ElNode::Seq {
-            kind: SeqKind::DStep,
-            body,
-        } => {
-            let handled_first = g
-                .seq(*body)
-                .frst
-                .is_some_and(|f| matches!(g.el(f).node, ElNode::Unless { .. }));
-            count_unless(g, *body) > usize::from(handled_first)
-        }
-        _ => false,
-    })
-}
-
-/// Count the `unless` elements reachable in `seq` (recursively through nested
-/// sub-sequences), used to gate the d_step×unless bail to the single handled shape.
-fn count_unless(g: &FlowGraph, seq: SeqId) -> usize {
-    let last = g.seq(seq).last;
-    let mut cur = g.seq(seq).frst;
-    let mut seen = std::collections::HashSet::new();
-    let mut n = 0;
-    while let Some(eid) = cur {
-        if !seen.insert(eid) {
-            break; // do-loop back-edge cycle guard
-        }
-        let node = &g.el(eid).node;
-        if matches!(node, ElNode::Unless { .. }) {
-            n += 1;
-        }
-        for s in child_seqs(node) {
-            n += count_unless(g, s);
-        }
-        if Some(eid) == last {
-            break;
-        }
-        cur = g.el(eid).nxt;
-    }
-    n
 }
 
 /// The sub-sequences hanging off an element (branch options / atomic-block body /

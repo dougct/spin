@@ -569,36 +569,40 @@ fn dstep_direct_unless_matches_oracle() {
     );
 }
 
-/// §3.4 deferral tail (still open): the ONE d_step×unless shape the port does not yet
-/// emit — a d_step whose `unless` is NOT its sole first element (mid-stream / nested in
-/// a branch / a second `unless`), which hits C's `putCode` generic `e->sub` fan-out
-/// (dstep.c:397 — normal AND escape both become d_step options + a "blocking sel"
-/// `Uerror`). The walker must BAIL to empty `pan.t` (never emit wrong bytes) — the
-/// oracle accepts it, so this is a documented clean deferral, not a match. `pan.t`
-/// index in `ARTIFACTS` is 2.
+/// §3.4-tail / W9 (plans/PENDING-WORK.md) — CLOSED: a d_step whose `unless` is NOT its
+/// sole first element (mid-stream, nested in a branch, or a second `unless`). C's
+/// `putCode` codes it via the generic `e->sub` fan-out (dstep.c:397): the escape's
+/// interrupt semantics are dropped (walk_atomic warns "unless in d_step (ignored)",
+/// flow.c:1128 — W14/M7.5d, stdout-only) and the [normal, escape] operands become a
+/// blocking d_step selection (`S_NNN_k` options + a "blocking sel in d_step" `Uerror`)
+/// — the SAME machinery as an if/do branch. Byte-exact on all six artifacts.
 #[test]
-fn dstep_unless_interaction_bails() {
-    let cases = [
-        // a d_step whose unless is NOT the sole first element → putCode fan-out
-        "active proctype P() { byte x; d_step { x = 0; { x = 1 } unless { x == 2 -> x = 3 } } }\n",
-    ];
-    for (i, src) in cases.iter().enumerate() {
-        match run_both(&format!("dsu{i}"), src) {
-            Ok((oracle, rust)) => {
-                assert!(!oracle[2].is_empty(), "dsu{i}: oracle should emit pan.t");
-                assert!(
-                    rust[2].is_empty(),
-                    "dsu{i}: d_step+unless must bail to empty pan.t, not emit wrong bytes"
-                );
-            }
-            Err(e) if e == "no oracle" => {
-                eprintln!("stagek dstep_unless: SKIPPED (no oracle)");
-                return;
-            }
-            Err(e) => panic!("dsu{i}: {e}"),
-        }
-    }
-    eprintln!("stagek dstep_unless: bails cleanly (2 probes)");
+fn dstep_unless_fanout_matches_oracle() {
+    assert_all(
+        "dstep_unless_fanout",
+        &[
+            // mid-stream: `unless` after a leading statement
+            (
+                "mid",
+                "active proctype P() { byte x; d_step { x = 1; { x = 2 } unless (x > 5) } }\n",
+            ),
+            // nested inside an if option
+            (
+                "nested_if",
+                "active proctype P() { byte x; d_step { if :: { x = 1 } unless (x > 5) :: skip fi } }\n",
+            ),
+            // two `unless` in the same d_step body
+            (
+                "two",
+                "active proctype P() { byte x; d_step { { x = 1 } unless (x > 5); { x = 2 } unless (x > 9) } }\n",
+            ),
+            // an `unless` with a guarded escape body
+            (
+                "seq_escape",
+                "active proctype P() { byte x; x = 0; d_step { x = 1; { x = 2 } unless { x == 2 -> x = 3 } } }\n",
+            ),
+        ],
+    );
 }
 
 /// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`

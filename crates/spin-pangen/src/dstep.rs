@@ -533,10 +533,42 @@ impl<'a> Dstep<'a> {
                     };
                     self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false, true);
                 }
+                // An `unless` inside a d_step (not its sole first element — that shape is
+                // handled by `put_sub`/`putcode`). C `putCode` codes it via its `e->sub`
+                // operands exactly like a blocking selection (dstep.c:397-415): the escape's
+                // interrupt semantics are dropped (walk_atomic warns "unless in d_step
+                // (ignored)", flow.c:1128 — W14/M7.5d, a stdout-only residual) and each of
+                // the [normal, escape] operands becomes a selection option, closed by the
+                // same "blocking sel in d_step" Uerror as an if/do. W9. `enxt` is each
+                // option's exit (an unless is never a `do`).
+                ElNode::Unless { normal, escape } => {
+                    for (i, os) in [*normal, *escape].into_iter().enumerate() {
+                        let lab = format!("S_{eg:03}_{}", i + 1);
+                        ctx.push_nextlab(format!("goto {lab}"));
+                        let (ofrst, oextent) = {
+                            let s = self.g.seq(os);
+                            (s.frst, s.extent)
+                        };
+                        self.put_code(tm, ctx, srcmap, ofrst, oextent, enxt, true, false);
+                        ctx.pop_nextlab();
+                        tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
+                        self.last_goto = false;
+                    }
+                    if !self.last_goto {
+                        tm.extend_from_slice(
+                            format!(
+                                "\t\tUerror(\"blocking sel in d_step (nr.{}, near line {eline})\");\n",
+                                self.bno
+                            )
+                            .as_bytes(),
+                        );
+                        self.bno += 1;
+                        self.last_goto = false;
+                    }
+                }
                 // LATENT: a nested `atomic`/`d_step` wrapper should not survive here
-                // (walk_atomic converts them to Block inside a d_step), and `unless` in
-                // a d_step is a C error. No-op, as before.
-                ElNode::Stop | ElNode::Seq { .. } | ElNode::Unless { .. } => {}
+                // (walk_atomic converts them to Block inside a d_step). No-op, as before.
+                ElNode::Stop | ElNode::Seq { .. } => {}
             }
 
             // Fall-through to an already-emitted successor: jump instead (C's `;`

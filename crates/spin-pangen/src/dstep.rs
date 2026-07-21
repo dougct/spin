@@ -579,21 +579,25 @@ impl<'a> Dstep<'a> {
             // sub-element whose `nxt` is an already-emitted shared `.` join (a wrapped
             // `unless` at a d_step head, W9-tail) would emit a spurious extra `goto`.
             //
-            // Also SUPPRESSED for a real STATEMENT leaf whose `nxt` was SYNTHESIZED by
-            // `loose_ends` on a bare `{…}` block (`nxt_from_loose_ends`): C's own flow
-            // gives such an inner-last statement a successor that "sees through" the
-            // enclosing block to an outer, non-DONE2 join (e.g. a do-loop back-edge), so
-            // C's `;` check fails and the bare `e==last` goto below fires via `next`
-            // (`dstep_block_done2_successor`). The port's `loose_ends` instead wires it
-            // straight to the block's (DONE2) exit, so without this guard the `;` tail
-            // would fire spuriously. This applies ONLY to a real statement: a `.` join
-            // (`Nop`) and a block ELEMENT (`Seq`) forward to the block's genuine
-            // continuation — matching C — so they keep the `;`-tail (the inner `.` join of
-            // `do_option_block_head`, the inner blocks of `deep_block_head`).
+            // C's real rule (dstep.c:406) is exactly `e->nxt DONE2`. The port's `e->nxt`
+            // matches C's EXCEPT on a leaf whose `nxt` was SYNTHESIZED by `loose_ends` on a
+            // bare `{…}` block AND that synthesized target ESCAPED the d_step: `loose_ends`
+            // wires such a block-inner-last straight to the block's continuation, which for
+            // the d_step BODY block is the d_step's (DONE2) EXIT — but C's real successor
+            // there "sees through" to an outer, non-DONE2 join (`dstep_block_done2_successor`),
+            // so C's `;` check FAILS and the bare `e==last` goto below fires via `next`. When
+            // the synthesized target is still INSIDE the step (`D_ATOM`, e.g. a do-loop
+            // back-edge head), it DOES match C's successor, so the `;` tail must fire (the
+            // block/atomic option of `d_step { do :: {…} … od }`). So suppress only a synth
+            // leaf whose target left the atomic region. A `.` join (`Nop`) and a block
+            // ELEMENT (`Seq`) forward to the block's genuine continuation regardless, so
+            // they always keep their `;` tail (`do_option_block_head`, `deep_block_head`).
             let has_sub = matches!(&node, ElNode::Branch { .. } | ElNode::Unless { .. });
-            let synth_stmt = self.g.el(eid).nxt_from_loose_ends && matches!(&node, ElNode::Stmt(_));
+            let synth_escaped = self.g.el(eid).nxt_from_loose_ends
+                && matches!(&node, ElNode::Stmt(_))
+                && enxt.is_some_and(|n| self.g.el(n).status & spin_flow::D_ATOM == 0);
             if let Some(n) = enxt {
-                if !has_sub && !synth_stmt && self.done2.contains(&n) && !self.last_goto {
+                if !has_sub && !synth_escaped && self.done2.contains(&n) && !self.last_goto {
                     let i = self.g.el(n).global;
                     tm.extend_from_slice(format!("\t\tgoto S_{i:03}_0; /* ';' */\n").as_bytes());
                     self.dested(i);

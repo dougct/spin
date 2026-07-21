@@ -326,6 +326,20 @@ fn varref_remote_refs(v: &VarRef, out: &mut Vec<(String, String)>) {
     }
 }
 
+/// The half-built pieces of an `if`/`do` produced by [`Builder::branch_options`]
+/// (options numbered, `do` break label pushed) and consumed by
+/// [`Builder::branch_element`] (guard + join created). Lets an `unless` whose normal
+/// operand is a direct `if`/`do` number the options before the escape and the branch
+/// element after (C's `do_unless` numbering split).
+struct BranchParts {
+    kind: BranchKind,
+    opt_seqs: Vec<SeqId>,
+    guard_line: u32,
+    guard_file: Option<String>,
+    next_line: u32,
+    next_file: Option<String>,
+}
+
 #[derive(Default)]
 struct Builder {
     g: FlowGraph,
@@ -1046,6 +1060,28 @@ impl Builder {
         end_file: Option<String>,
         seq: &mut Sequence,
     ) -> ElId {
+        // The normal path numbers options then immediately creates the guard + join
+        // element. The two halves are split so an `unless` whose normal operand is a
+        // DIRECT `if`/`do` can number the options at parse (before the escape) and the
+        // branch element after (C's `do_unless` else branch, flow.c:269 — the same
+        // body/wrapper split `build_wrapper_body`/`wrapper_el` gives an atomic/d_step
+        // normal). The composition here is byte-identical to the old single function.
+        let parts = self.branch_options(kind, opts, end_line, end_file);
+        self.branch_element(parts, seq)
+    }
+
+    /// Number an `if`/`do`'s OPTION sub-sequences (in source order, with the option-
+    /// boundary line lookahead) and register a `do`'s break label — WITHOUT creating the
+    /// branch guard / join element. Returns the pieces [`Builder::branch_element`] needs.
+    /// Split out of [`Builder::build_branch`] for the `unless`-direct-`if`/`do` normal
+    /// numbering split (see `build_branch`).
+    fn branch_options(
+        &mut self,
+        kind: BranchKind,
+        opts: &[AstSeq],
+        end_line: u32,
+        end_file: Option<String>,
+    ) -> BranchParts {
         // The guard carries the `if`/`do`'s own line; the join target carries the
         // *next* statement's line (C's parser lookahead). Building the options
         // moves both counters, so capture them up front.
@@ -1103,6 +1139,28 @@ impl Builder {
             }
         }
 
+        BranchParts {
+            kind,
+            opt_seqs,
+            guard_line: line,
+            guard_file: file,
+            next_line: next,
+            next_file,
+        }
+    }
+
+    /// Create an `if`/`do`'s guard + `.` join element from pre-built [`BranchParts`],
+    /// wire each option to the join, build a `do`'s break target, and append to `seq`.
+    /// Returns the guard. The other half of the [`Builder::build_branch`] split.
+    fn branch_element(&mut self, parts: BranchParts, seq: &mut Sequence) -> ElId {
+        let BranchParts {
+            kind,
+            opt_seqs,
+            guard_line: line,
+            guard_file: file,
+            next_line: next,
+            next_file,
+        } = parts;
         // Guard (the `if`/`do` line), then `.` join target (the next line).
         self.cur_line = line;
         self.cur_file = file.clone();
@@ -1208,6 +1266,31 @@ impl Builder {
                 let normal = self.build_operand_seq(body);
                 let esc = self.build_operand_seq(escape);
                 (normal, esc)
+            }
+            Stmt::If(opts, end_line, end_file) | Stmt::Do(opts, end_line, end_file) => {
+                // A DIRECT `if`/`do` normal (`if …fi unless …`) has the SAME numbering
+                // split as an `atomic`/`d_step` normal: C's `if …fi` grammar reduction
+                // numbers the OPTIONS at parse (before the escape), and `do_unless`'s else
+                // branch `open_seq(0); add_seq(No)` (flow.c:269) creates the `if`/`do`
+                // ELEMENT after the escape. So: options, escape, guard+join — matching the
+                // oracle's seqno order (options, escape, if-guard, if-join, unless-guard,
+                // unless-target). The catch-all `_` below (escape then normal) is only
+                // correct for a BARE statement, whose single element C also numbers after
+                // the escape but which has no pre-parsed sub-elements.
+                let kind = if matches!(body, Stmt::Do(..)) {
+                    BranchKind::Do
+                } else {
+                    BranchKind::If
+                };
+                let parts = self.branch_options(kind, opts, *end_line, end_file.clone());
+                let esc = self.build_operand_seq(escape);
+                let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                let mut nseq = Sequence::default();
+                self.branch_element(parts, &mut nseq);
+                nseq.extent = nseq.last;
+                self.cur_line = esc_line;
+                self.cur_file = esc_file;
+                (self.g.add_seq(nseq), esc)
             }
             _ => {
                 let esc = self.build_operand_seq(escape);

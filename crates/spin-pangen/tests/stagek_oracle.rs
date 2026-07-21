@@ -786,6 +786,87 @@ fn dstep_head_wrapped_unless_matches_oracle() {
     );
 }
 
+/// A direct `if`/`do` as an `unless`'s NORMAL operand (`if …fi unless …`). C's grammar
+/// numbers the `if`/`do` OPTIONS at parse (before the escape) and `do_unless`'s else
+/// branch creates the `if`/`do` ELEMENT after the escape (flow.c:269) — the same
+/// body/wrapper numbering split an `atomic`/`d_step` normal gets. The port previously
+/// used the bare-statement catch-all (escape THEN normal), which numbered the options
+/// AFTER the escape → a seqno permutation across pan.c/t/m/b (a PRE-EXISTING
+/// `build_unless` bug affecting even a plain proctype, surfaced by the W9-tail review).
+/// Fixed by splitting `build_branch` into `branch_options` (before escape) +
+/// `branch_element` (after). Byte-exact for plain / d_step / atomic contexts, if & do,
+/// multi-option, `else`, nested, block-escape.
+#[test]
+fn dstep_if_do_unless_normal_matches_oracle() {
+    assert_all(
+        "if_do_unless_normal",
+        &[
+            // plain proctype (no d_step) — the pre-existing bug in isolation
+            ("plain_if", "active proctype P() { byte x; if :: x=1 :: x=2 fi unless (x>5) }\n"),
+            (
+                "plain_do",
+                "active proctype P() { byte x; do :: x<3 -> x++ :: else -> break od unless (x>9) }\n",
+            ),
+            // inside a d_step (the shape the removed W9-tail bail used to hide)
+            (
+                "dstep_if",
+                "active proctype P() { byte x; d_step { { if :: x=1 :: x=2 fi unless (x>5) } } }\n",
+            ),
+            (
+                "dstep_do",
+                "active proctype P() { byte x; d_step { { do :: x<3 -> x++ :: else -> break od unless (x>5) } } }\n",
+            ),
+            // three options, an `else` option, a nested if, a block escape, in an atomic
+            ("if3", "active proctype P() { byte x; if :: x=1 :: x=2 :: x=3 fi unless (x>5) }\n"),
+            (
+                "if_else",
+                "active proctype P() { byte x; if :: x>0 -> x=1 :: else -> x=2 fi unless (x>5) }\n",
+            ),
+            (
+                "nested_if",
+                "active proctype P() { byte x; if :: if :: x=1 :: x=2 fi :: x=3 fi unless (x>5) }\n",
+            ),
+            (
+                "if_blk_escape",
+                "active proctype P() { byte x; if :: x=1 :: x=2 fi unless { x==2 -> x=9 } }\n",
+            ),
+            (
+                "if_in_atomic",
+                "active proctype P() { byte x; atomic { if :: x=1 :: x=2 fi unless (x>5) } }\n",
+            ),
+        ],
+    );
+}
+
+/// A `d_step` whose do-loop has a block/atomic-wrapped OPTION (`d_step { do :: {…} … od }`).
+/// The block's inner-last leaf gets a `loose_ends`-synthesized `nxt` that here points BACK
+/// to the (in-step, DONE2) do-loop head — so C's `putCode` `;`-tail (dstep.c:406) fires,
+/// exactly as when the `nxt` is a real link. The port's `;`-tail keys the synth-leaf
+/// suppression on whether that target ESCAPED the atomic region (`D_ATOM`): an interior
+/// target (loop head) fires; only a target that left the step (the d_step EXIT, e.g.
+/// `dstep_block_done2_successor`) is suppressed. This distinguishes these from the
+/// exit-escaping case and was a pre-existing divergence surfaced by the W9-tail review.
+#[test]
+fn dstep_do_block_option_matches_oracle() {
+    assert_all(
+        "dstep_do_block_option",
+        &[
+            (
+                "block_opt",
+                "active proctype P() { byte x; d_step { x=0; do :: x < 3 -> { x++ } :: else -> break od } }\n",
+            ),
+            (
+                "atomic_opt",
+                "active proctype P() { byte x; d_step { do :: atomic { x = 1 } :: break od } }\n",
+            ),
+            (
+                "double_block_opt",
+                "active proctype P() { byte x; d_step { do :: { { x = 1 } } :: x == 2 -> break od } }\n",
+            ),
+        ],
+    );
+}
+
 /// The two VALID inline shapes the post-parse (isolated re-parse) expansion cannot yet
 /// render byte-exact — surfaced by the W10/W2 adversarial review (Opus #1/#2). The
 /// oracle ACCEPTS both; the port takes a DETECTABLE bail (`Error::Unsupported`, never

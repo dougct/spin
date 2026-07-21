@@ -346,7 +346,7 @@ impl<'a> Dstep<'a> {
         tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
 
         // The recursive body.
-        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false, false);
+        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false);
 
         // Exit-label for the d_step's successor (dstep.c:302-310).
         if let Some(n) = nxt {
@@ -374,15 +374,10 @@ impl<'a> Dstep<'a> {
     /// `GenCode` putstmnt, branches fan out into per-option `S_{Seqno}_K:` blocks
     /// with `NextLab`-driven guard bailouts and a trailing "blocking sel" `Uerror`.
     // Mirrors C's `putCode(fd, f, last, next, isguard)` cursor signature (+ tm/ctx/
-    // srcmap sinks); all args are load-bearing, so keep the flat parameter list.
-    //
-    // `nested` is `true` only for the NON_ATOMIC-block recursion (dstep.c:341-345). C's
-    // block-last element has `e->nxt == NULL` (only `put_sub` wires a d_step body's
-    // top-level last; `putCode` never wires a nested block's last), so its exit takes the
-    // `e==last` bare goto via the passed `next` — NOT the `;`-continuation goto
-    // (dstep.c:390). The port's `loose_ends` pre-wires that nested last's `nxt` (needed by
-    // the sim + atomic settr), so `nested` reconstructs C's distinction here: at the
-    // recursion's `last`, suppress the `;` check so the bare `e==last` goto fires.
+    // srcmap sinks); all args are load-bearing, so keep the flat parameter list. C's
+    // distinction between a d_step body's top-level last (wired by `put_sub`) and a nested
+    // block's inner last (left unwired by `putCode`) is carried per-element by
+    // `Element::nxt_from_loose_ends`, checked at the `;`-tail below.
     #[allow(clippy::too_many_arguments)]
     fn put_code(
         &mut self,
@@ -393,7 +388,6 @@ impl<'a> Dstep<'a> {
         last: Option<ElId>,
         next: Option<ElId>,
         isguard: bool,
-        nested: bool,
     ) {
         let mut cur = frst;
         let mut isguard = isguard;
@@ -406,10 +400,16 @@ impl<'a> Dstep<'a> {
             let enxt = self.g.el(eid).nxt;
             let eline = self.g.el(eid).line;
 
+            // C's `putCode` loop head (dstep.c:322): `if (e->status & DONE2) continue;`
+            // — an already-emitted element ALWAYS continues to `e->nxt`, even when it is
+            // this walk's `last`. C's `e == last` stop (below) fires only for a FRESHLY
+            // processed element. This matters for a shared `.` join reached through an
+            // already-emitted option: e.g. a block/atomic-wrapped `unless` at a d_step
+            // head, where the normal operand's sole element was emitted in the guards
+            // pass (DONE2) and IS the operand's `last` — C walks past it into the shared
+            // join (emitting `S_join`), which the port must too (W9-tail). Breaking on a
+            // DONE2 `last` here stranded the join, cascading into the option/`;` gotos.
             if self.done2.contains(&eid) {
-                if Some(eid) == last {
-                    break;
-                }
                 cur = enxt;
                 continue;
             }
@@ -441,7 +441,7 @@ impl<'a> Dstep<'a> {
                             let s = self.g.seq(os);
                             (s.frst, s.extent)
                         };
-                        self.put_code(tm, ctx, srcmap, ofrst, oextent, n, true, false);
+                        self.put_code(tm, ctx, srcmap, ofrst, oextent, n, true);
                         ctx.pop_nextlab();
                         tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
                         self.last_goto = false;
@@ -531,7 +531,7 @@ impl<'a> Dstep<'a> {
                         let s = self.g.seq(*body);
                         (s.frst, s.extent)
                     };
-                    self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false, true);
+                    self.put_code(tm, ctx, srcmap, bfrst, bextent, enxt, false);
                 }
                 // An `unless` inside a d_step (not its sole first element — that shape is
                 // handled by `put_sub`/`putcode`). C `putCode` codes it via its `e->sub`
@@ -549,7 +549,7 @@ impl<'a> Dstep<'a> {
                             let s = self.g.seq(os);
                             (s.frst, s.extent)
                         };
-                        self.put_code(tm, ctx, srcmap, ofrst, oextent, enxt, true, false);
+                        self.put_code(tm, ctx, srcmap, ofrst, oextent, enxt, true);
                         ctx.pop_nextlab();
                         tm.extend_from_slice(format!("{lab}: {MARK_OPTION}\n").as_bytes());
                         self.last_goto = false;
@@ -572,14 +572,28 @@ impl<'a> Dstep<'a> {
             }
 
             // Fall-through to an already-emitted successor: jump instead (C's `;`
-            // continuation, dstep.c:390). SUPPRESSED for a nested block's LAST element
-            // (`nested && eid == last`): C's block-last has `e->nxt == NULL` there, so the
-            // `;` check fails and the bare `e==last` goto (below) fires via `next`. The
-            // port's `loose_ends` pre-wired that `nxt` (for the sim/atomic settr), so
-            // without this guard the emitter would render a spurious `; goto`.
-            let at_nested_last = nested && Some(eid) == last;
+            // continuation, dstep.c:406). This tail lives INSIDE C's `if (!e->sub)`
+            // branch, so it runs ONLY for leaf/control elements — NEVER for a sub-element
+            // (if/do → `Branch`, unless → `Unless`), which after its option fan-out falls
+            // straight through to the `e == last` check below. Without this guard a
+            // sub-element whose `nxt` is an already-emitted shared `.` join (a wrapped
+            // `unless` at a d_step head, W9-tail) would emit a spurious extra `goto`.
+            //
+            // Also SUPPRESSED for a real STATEMENT leaf whose `nxt` was SYNTHESIZED by
+            // `loose_ends` on a bare `{…}` block (`nxt_from_loose_ends`): C's own flow
+            // gives such an inner-last statement a successor that "sees through" the
+            // enclosing block to an outer, non-DONE2 join (e.g. a do-loop back-edge), so
+            // C's `;` check fails and the bare `e==last` goto below fires via `next`
+            // (`dstep_block_done2_successor`). The port's `loose_ends` instead wires it
+            // straight to the block's (DONE2) exit, so without this guard the `;` tail
+            // would fire spuriously. This applies ONLY to a real statement: a `.` join
+            // (`Nop`) and a block ELEMENT (`Seq`) forward to the block's genuine
+            // continuation — matching C — so they keep the `;`-tail (the inner `.` join of
+            // `do_option_block_head`, the inner blocks of `deep_block_head`).
+            let has_sub = matches!(&node, ElNode::Branch { .. } | ElNode::Unless { .. });
+            let synth_stmt = self.g.el(eid).nxt_from_loose_ends && matches!(&node, ElNode::Stmt(_));
             if let Some(n) = enxt {
-                if self.done2.contains(&n) && !self.last_goto && !at_nested_last {
+                if !has_sub && !synth_stmt && self.done2.contains(&n) && !self.last_goto {
                     let i = self.g.el(n).global;
                     tm.extend_from_slice(format!("\t\tgoto S_{i:03}_0; /* ';' */\n").as_bytes());
                     self.dested(i);
@@ -634,19 +648,55 @@ impl<'a> Dstep<'a> {
     }
 
     fn collect_guards_rec(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, e: ElId, inh: &mut i32) {
-        let ElNode::Branch { options, .. } = &self.g.el(e).node else {
-            return;
+        // C's `for (h = e->sub; ...)` (dstep.c:150): the sub-sequences of the element
+        // being collected. C's `e->sub` is set for a selection (if/do) AND an `unless`
+        // (its `[normal, escape]` operands) — so a block-wrapped `unless` reached via the
+        // NON_ATOMIC recursion below contributes BOTH the normal's and the escape's guards
+        // (W9-tail). Any other kind has no `sub`, so it collects nothing.
+        let subs: Vec<spin_flow::SeqId> = match &self.g.el(e).node {
+            ElNode::Branch { options, .. } => options.clone(),
+            ElNode::Unless { normal, escape } => vec![*normal, *escape],
+            _ => return,
         };
-        for opt in options.clone() {
+        for opt in subs {
             let Some(frst) = self.g.seq(opt).frst else {
                 continue;
             };
             let ee = huntstart(self.g, frst);
             // Clone the node so `ctx`/`self` can be borrowed while emitting.
             let node = self.g.el(ee).node.clone();
-            // A nested `if`/`do` option folds its own options in (NON_ATOMIC/IF/'.'-DO).
+            // case NON_ATOMIC (dstep.c:154): a `{…}`-block option recurses into the
+            // block's inner first element — which, if it is an `unless`/selection, has its
+            // own `sub` iterated by the recursive call (a block-wrapped `unless` option).
+            if let ElNode::Seq {
+                kind: spin_flow::SeqKind::Block,
+                body,
+            } = &node
+            {
+                if let Some(inner) = self.g.seq(*body).frst {
+                    self.collect_guards_rec(tm, ctx, inner, inh);
+                }
+                continue;
+            }
+            // case IF (dstep.c:157): a nested `if`/`do` option folds its own options in.
             if matches!(node, ElNode::Branch { .. }) {
                 self.collect_guards_rec(tm, ctx, ee, inh);
+                continue;
+            }
+            // case '.' (dstep.c:160): a `.` join whose successor is a `DO` (a bare `do`
+            // option) folds the loop's option guards in, off the DO branch after the join.
+            if matches!(node, ElNode::Nop) {
+                if let Some(n) = self.g.el(ee).nxt {
+                    if matches!(
+                        self.g.el(n).node,
+                        ElNode::Branch {
+                            kind: BranchKind::Do,
+                            ..
+                        }
+                    ) {
+                        self.collect_guards_rec(tm, ctx, n, inh);
+                    }
+                }
                 continue;
             }
             let ElNode::Stmt(s) = &node else { continue };

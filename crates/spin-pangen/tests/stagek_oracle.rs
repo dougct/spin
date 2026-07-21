@@ -715,15 +715,19 @@ fn dstep_unless_fanout_matches_oracle() {
 /// W9-tail (plans/PENDING-WORK.md) — a d_step whose HEAD element (through if/do options
 /// and block/atomic wrappers at the head) is an `unless` WRAPPED in a `{…}` block or
 /// `atomic`. The oracle ACCEPTS these (C `putcode`'s NON_ATOMIC head-recursion into the
-/// unless, dstep.c:216→213); the port does not yet render the resulting `putCode`
-/// element chain byte-exactly (pan.m label ordering + the `.`-join `/* ';' */`
-/// fall-through), so it takes a DETECTABLE bail (`Error::Unsupported`) rather than emit
-/// wrong bytes — surfaced by the Tier-2 review. The direct-head / mid-stream / non-head
-/// shapes above ARE byte-exact. When the head-recursion is ported this becomes an
-/// `assert_all`.
+/// unless, dstep.c:216→213); the port now renders the `putCode` element chain byte-exact
+/// on all six artifacts. The fix was three faithful `putCode`/`CollectGuards` corrections
+/// (dstep.rs): (1) a DONE2 element always continues to `e->nxt` — never breaks on `last`
+/// (dstep.c:322), so the normal operand walks into the shared `.`-join; (2) the `;`-tail
+/// (dstep.c:406) runs only in C's `!e->sub` branch, so an `unless`/if/do never emits a
+/// spurious continuation goto, and a block's inner-last LEAF whose `nxt` was synthesized
+/// by `loose_ends` takes the bare `e==last` goto (C leaves it unwired, `put_sub` only
+/// wires the d_step body's top-level last); (3) `CollectGuards` recurses through a
+/// NON_ATOMIC-block option into the wrapped `unless`, ORing its normal+escape guards.
+/// The direct-head / mid-stream / non-head shapes stay byte-exact (`dstep_unless_fanout`).
 #[test]
-fn dstep_head_wrapped_unless_bails() {
-    assert_port_bails(
+fn dstep_head_wrapped_unless_matches_oracle() {
+    assert_all(
         "dstep_head_wrapped_unless",
         &[
             // block wrapping the unless is the d_step head
@@ -750,6 +754,33 @@ fn dstep_head_wrapped_unless_bails() {
             (
                 "deep_block_head",
                 "active proctype P() { byte x; d_step { { { { x = 1 } unless (x > 5) } } } }\n",
+            ),
+            // do (not if) is the d_step head; an option head is a block-wrapped unless —
+            // exercises the `.` join's `;`-tail (a Nop block-inner-last is NOT suppressed,
+            // unlike a statement leaf) that a bare-goto suppression would break
+            (
+                "do_option_block_head",
+                "active proctype P() { byte x; d_step { do :: { { x = 1 } unless (x > 5) } :: break od } }\n",
+            ),
+            // multi-statement normal operand (the unless normal is a 2-stmt block)
+            (
+                "multi_normal",
+                "active proctype P() { byte x; byte y; d_step { { { x = 1; y = 2 } unless (x > 5) } } }\n",
+            ),
+            // a guarded escape body (`unless { cond -> stmt }`)
+            (
+                "guarded_escape",
+                "active proctype P() { byte x; d_step { { { x = 1 } unless { x == 2 -> x = 3 } } } }\n",
+            ),
+            // two block-wrapped unless in the same d_step body (head + mid-stream)
+            (
+                "two_wrapped",
+                "active proctype P() { byte x; d_step { { { x = 1 } unless (x > 5) }; { { x = 2 } unless (x > 9) } } }\n",
+            ),
+            // atomic wrapping a doubly-block-wrapped unless (atomic → NON_ATOMIC in d_step)
+            (
+                "atomic_deep",
+                "active proctype P() { byte x; d_step { atomic { { { x = 1 } unless (x > 5) } } } }\n",
             ),
         ],
     );

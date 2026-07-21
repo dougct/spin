@@ -109,6 +109,14 @@ pub struct Element {
     pub esc: Vec<SeqId>,
     /// Control-flow successor in program order.
     pub nxt: Option<ElId>,
+    /// `true` when [`FlowGraph::loose_ends`] SYNTHESIZED this element's `nxt` (it was
+    /// `None`, so `loose_ends` wired it to the enclosing block's continuation for the
+    /// simulator + the atomic settr `to`). C never wires such a nested-block inner last
+    /// (`putCode` never runs `s->last->nxt = e->nxt`; only `put_sub` wires a d_step
+    /// body's TOP-LEVEL last, pangen2.c:1203) — so for the d_step `putCode` `;`-tail
+    /// (dstep.c:406) this `nxt` must be treated as absent, i.e. the bare `e==last` goto
+    /// fires via `next` instead (W9-tail / M7.5f `dstep_block_done2_successor`).
+    pub nxt_from_loose_ends: bool,
     /// The element carries a user label (`progress:`/`accept:`/`end…:`/named).
     /// `has_lab(e, 0)` in the C: a labelled step is never merge-eligible (pangen5.c:139).
     pub has_lab: bool,
@@ -125,6 +133,7 @@ impl Element {
             status: 0,
             esc: Vec::new(),
             nxt: None,
+            nxt_from_loose_ends: false,
             has_lab: false,
         }
     }

@@ -563,11 +563,21 @@ impl Builder {
     /// the DEEPEST last of `atomic { … { … } }` dangling (settr `to = 0`).
     fn loose_ends(&mut self, start: usize) {
         for i in (start..self.g.els.len()).rev() {
-            if let ElNode::Seq { body, .. } = self.g.els[i].node {
+            if let ElNode::Seq { body, kind } = self.g.els[i].node {
                 let cont = self.g.els[i].nxt;
                 if let Some(last) = self.g.seqs[body].last {
                     if self.g.els[last].nxt.is_none() {
                         self.g.els[last].nxt = cont;
+                        // Mark a SYNTHESIZED nxt on a bare `{…}` BLOCK's inner last only:
+                        // C's `put_sub` wires a d_step/atomic body's TOP-LEVEL last
+                        // (pangen2.c:1203), but `putCode` never wires a nested block's inner
+                        // last — so the d_step `;`-tail (dstep.rs, W9-tail) must ignore a
+                        // synthesized nxt on a block-inner last (its real C successor is a
+                        // non-DONE2 outer join) while still honouring a d_step body's own
+                        // last. Only set when we actually filled a `None`.
+                        if cont.is_some() && kind == SeqKind::Block {
+                            self.g.els[last].nxt_from_loose_ends = true;
+                        }
                     }
                 }
             }

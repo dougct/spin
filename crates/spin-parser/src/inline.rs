@@ -58,16 +58,72 @@ pub fn expand_inlines(prog: &mut Program) -> Result<(), String> {
     // nested call's actual resolves to the outer caller's variable) and stashed in
     // `prog.1` for `hidden_globals` (finding 017). Empty when there are no inlines.
     let mut reads = HashSet::new();
+    // A VALID inline shape the post-parse (isolated re-parse) expansion cannot render
+    // byte-exact — surfaced by `generate` as `Error::Unsupported` (a detectable bail,
+    // never wrong bytes), tracked for a full port. First one wins.
+    let mut bail: Option<String> = None;
     for unit in &mut prog.0 {
         match unit {
-            Unit::Proc(p) => expand_seq(&mut p.body, &ctx, 0, &mut reads)?,
-            Unit::Init(i) => expand_seq(&mut i.body, &ctx, 0, &mut reads)?,
-            Unit::Never(n) => expand_seq(&mut n.body, &ctx, 0, &mut reads)?,
+            Unit::Proc(p) => expand_seq(&mut p.body, &ctx, 0, &mut reads, &mut bail)?,
+            Unit::Init(i) => expand_seq(&mut i.body, &ctx, 0, &mut reads, &mut bail)?,
+            Unit::Never(n) => expand_seq(&mut n.body, &ctx, 0, &mut reads, &mut bail)?,
             _ => {}
         }
     }
     prog.1 = reads;
+    prog.3 = bail;
     Ok(())
+}
+
+/// Does any statement in `seq` (recursively) DECLARE a local variable? C re-lexes an
+/// inline body inside the enclosing proctype scope, so a body local is scope-mangled
+/// per call site (`_1_1_x`, `_1_2_x`, …); the port's isolated per-call re-parse cannot
+/// reproduce that lex-order scope counting, so such an inline is bailed (Opus review
+/// #1). A full port needs parse-time (in-scope) expansion.
+fn seq_declares_local(seq: &Sequence) -> bool {
+    fn stmt_decl(s: &Stmt) -> bool {
+        match s {
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().any(seq_declares_local),
+            Stmt::Atomic(b, ..)
+            | Stmt::DStep(b, ..)
+            | Stmt::Block(b, ..)
+            | Stmt::For { body: b, .. } => seq_declares_local(b),
+            Stmt::Unless { body, escape } => stmt_decl(body) || stmt_decl(escape),
+            Stmt::Label { body: Some(b), .. } => stmt_decl(b),
+            _ => false,
+        }
+    }
+    seq.0.iter().any(|st| match &st.kind {
+        StepKind::Decl(_) => true,
+        StepKind::Stmt(s) => stmt_decl(s),
+        _ => false,
+    })
+}
+
+/// Does an inline actual carry a parse-time-accounted feature C counts at the call
+/// site (`enabled`/`get_priority`/`_last`/`_priority`/a remote ref, spinlex.c:1837-
+/// 1848, main.c:1423)? The port's post-parse `facts` only walks the expanded body, so
+/// it miscounts these for an inline actual (unused → dropped; used remote → single-
+/// counted): HAS_ENABLED/NOREDUCE/HAS_LAST/REM_REFS then diverge, changing the
+/// verifier. Bailed (Opus review #2) until the call-site accounting is ported.
+fn actual_has_accounted_feature(e: &Expr) -> bool {
+    let mut hit = false;
+    spin_ast::visit_expr(e, &mut |x| {
+        hit |= matches!(
+            x,
+            Expr::Enabled(_)
+                | Expr::GetPriority(_)
+                | Expr::RemoteLabel { .. }
+                | Expr::RemoteVar { .. }
+        );
+        // `_last` / `_priority` are ordinary NAME variables at the AST level.
+        if let Expr::Var(vr) = x {
+            if vr.name == "_last" || vr.name == "_priority" {
+                hit = true;
+            }
+        }
+    });
+    hit
 }
 
 /// Pre-classify the program's mtype value names, typedef names, proctype names, and
@@ -108,12 +164,13 @@ fn expand_seq(
     ctx: &Ctx,
     depth: u32,
     reads: &mut HashSet<String>,
+    bail: &mut Option<String>,
 ) -> Result<(), String> {
     let mut out: Vec<Step> = Vec::new();
     for step in seq.0.drain(..) {
         match step.kind {
             StepKind::Stmt(Stmt::InlineCall { name, args }) => {
-                match expand_inline_call(&name, &args, ctx, depth, reads)? {
+                match expand_inline_call(&name, &args, ctx, depth, reads, bail)? {
                     // The wrapper's STATE line/file is the inline's opening `{` (C's
                     // `prep_inline` `#line dln`, at the DEFINITION), but its HEAD line/file
                     // — what a preceding if/do join looks ahead to — is the CALL SITE (C's
@@ -145,7 +202,7 @@ fn expand_seq(
                 }
             }
             StepKind::Stmt(mut s) => {
-                expand_stmt(&mut s, ctx, depth, reads)?;
+                expand_stmt(&mut s, ctx, depth, reads, bail)?;
                 out.push(Step {
                     line: step.line,
                     head_line: step.head_line,
@@ -175,20 +232,21 @@ fn expand_stmt(
     ctx: &Ctx,
     depth: u32,
     reads: &mut HashSet<String>,
+    bail: &mut Option<String>,
 ) -> Result<(), String> {
     match s {
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             for o in opts {
-                expand_seq(o, ctx, depth, reads)?;
+                expand_seq(o, ctx, depth, reads, bail)?;
             }
         }
         Stmt::Atomic(b, _, _)
         | Stmt::DStep(b, _, _)
         | Stmt::Block(b, _, _)
-        | Stmt::For { body: b, .. } => expand_seq(b, ctx, depth, reads)?,
+        | Stmt::For { body: b, .. } => expand_seq(b, ctx, depth, reads, bail)?,
         Stmt::Unless { body, escape } => {
-            expand_stmt(body, ctx, depth, reads)?;
-            expand_stmt(escape, ctx, depth, reads)?;
+            expand_stmt(body, ctx, depth, reads, bail)?;
+            expand_stmt(escape, ctx, depth, reads, bail)?;
         }
         Stmt::Label {
             body: Some(inner),
@@ -203,7 +261,7 @@ fn expand_stmt(
             // takes the inline's start line AND file, not the call site (diskhead's
             // `progress_N: Serve_client(N)` wrappers are the inline's `{` at line 14).
             if let Stmt::InlineCall { name, args } = inner.as_ref() {
-                if let Some(block) = expand_inline_call(name, args, ctx, depth, reads)? {
+                if let Some(block) = expand_inline_call(name, args, ctx, depth, reads, bail)? {
                     let def = &ctx.defs[name];
                     *body_line = def.start_line;
                     *body_file = def.start_file.clone();
@@ -211,7 +269,7 @@ fn expand_stmt(
                     return Ok(());
                 }
             }
-            expand_stmt(inner, ctx, depth, reads)?
+            expand_stmt(inner, ctx, depth, reads, bail)?
         }
         _ => {}
     }
@@ -231,6 +289,7 @@ fn expand_inline_call(
     ctx: &Ctx,
     depth: u32,
     reads: &mut HashSet<String>,
+    bail: &mut Option<String>,
 ) -> Result<Option<Stmt>, String> {
     let Some(def) = ctx.defs.get(name) else {
         return Ok(None); // unknown inline: leave the call untouched
@@ -247,6 +306,14 @@ fn expand_inline_call(
     // variables), so a chain `outer(g)` → `inner(x)` records `g`.
     for a in args {
         collect_actual_vars(a, reads);
+        // (#2) an actual carrying a parse-time-accounted feature (enabled/get_priority/
+        // _last/_priority/remote) would miscount HAS_ENABLED/NOREDUCE/HAS_LAST/REM_REFS
+        // → a different (potentially unsound) verifier. Bail rather than emit it.
+        if bail.is_none() && actual_has_accounted_feature(a) {
+            *bail = Some(format!(
+                "inline actual with a parse-time-accounted feature (enabled/get_priority/_last/_priority/remote) in call of '{name}'"
+            ));
+        }
     }
     // C captures each actual's raw token text (`IArg_cont`, spinlex.c:1965), rendering
     // every CONST — a number OR an mtype (both lexed as CONST) — as its decimal value,
@@ -272,7 +339,14 @@ fn expand_inline_call(
     if body.0.is_empty() {
         return Err("syntax error\tsaw ''}' = 125'".to_string());
     }
-    expand_seq(&mut body, ctx, depth + 1, reads)?;
+    // (#1) a body that declares a local is scope-mangled per call site by C; the
+    // isolated re-parse cannot reproduce that lex-order scope counting → bail.
+    if bail.is_none() && seq_declares_local(&body) {
+        *bail = Some(format!(
+            "inline '{name}' declares a local variable (per-call scope mangling not yet ported)"
+        ));
+    }
+    expand_seq(&mut body, ctx, depth + 1, reads, bail)?;
     Ok(Some(Stmt::Block(body, def.end_line, def.end_file.clone())))
 }
 

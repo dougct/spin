@@ -116,13 +116,15 @@ impl Parser {
             }
             units.push(self.unit()?);
         }
-        // `.1` (inline-actual reads) is filled by `expand_inlines`; empty until then.
-        // `.2` carries the parse-time diagnostics recorded as each construct reduced,
-        // in source order (M7.5d); `spin_pangen::generate` renders them into gen.txt.
+        // `.1` (inline-actual reads) and `.3` (the inline-unsupported bail) are filled
+        // by `expand_inlines`; empty/None until then. `.2` carries the parse-time
+        // diagnostics recorded as each construct reduced, in source order (M7.5d);
+        // `spin_pangen::generate` renders them into gen.txt.
         Ok(Program(
             units,
             Default::default(),
             std::mem::take(&mut self.diags),
+            None,
         ))
     }
 

@@ -140,6 +140,13 @@ fn step_scan(st: &crate::Step, f: &mut impl FnMut(&Expr)) {
     }
 }
 
+/// Visit every sub-expression of `e` in pre-order (the node itself, then its
+/// operands / arg lists / varref-index subexpressions). A general-purpose walk for
+/// feature detection (e.g. the inline expander scanning an actual argument).
+pub fn visit_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
+    expr_scan(e, f);
+}
+
 fn expr_scan(e: &Expr, f: &mut impl FnMut(&Expr)) {
     f(e);
     match e {

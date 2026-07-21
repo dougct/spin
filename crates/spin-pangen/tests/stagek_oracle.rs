@@ -755,6 +755,64 @@ fn dstep_head_wrapped_unless_bails() {
     );
 }
 
+/// The two VALID inline shapes the post-parse (isolated re-parse) expansion cannot yet
+/// render byte-exact — surfaced by the W10/W2 adversarial review (Opus #1/#2). The
+/// oracle ACCEPTS both; the port takes a DETECTABLE bail (`Error::Unsupported`, never
+/// wrong bytes) until each is fully ported:
+///   * #1 — a called inline whose body declares a LOCAL: C re-lexes the body in the
+///     enclosing proctype scope, scope-mangling the local per call site (`_1_1_x`,
+///     `_1_2_x`); the isolated re-parse cannot reproduce that lex-order scope counting
+///     (else it emits a duplicate, uncompilable struct member). Full fix = parse-time
+///     (in-scope) inline expansion.
+///   * #2 — an inline actual carrying a parse-time-accounted feature (enabled /
+///     get_priority / _last / _priority / a remote ref): C runs the actual's parse-time
+///     side effects at the call site regardless of whether the body uses the formal, so
+///     it drives HAS_ENABLED / NOREDUCE / HAS_LAST / REM_REFS. The port's post-parse
+///     `facts` only walks the expanded body (unused actuals dropped; used remote refs
+///     single-counted), so the defines — and thus the verifier's soundness — diverge.
+///     Full fix = port C's call-site actual accounting.
+#[test]
+fn inline_unsupported_shapes_bail() {
+    assert_port_bails(
+        "inline_body_local",
+        &[
+            (
+                "single_call",
+                "int r;\ninline w(v) { int t; t = v; r = t }\nactive proctype P() { w(7) }\n",
+            ),
+            (
+                "two_calls",
+                "int r;\ninline w(v) { int t; t = v; r = t }\nactive proctype P() { w(7); w(8) }\n",
+            ),
+            (
+                "nested_block_local",
+                "int r;\ninline w(v) { { int t; t = v; r = t } }\nactive proctype P() { w(1) }\n",
+            ),
+        ],
+    );
+    assert_port_bails(
+        "inline_feature_actual",
+        &[
+            (
+                "unused_enabled",
+                "int r;\nactive proctype Q() { skip }\ninline f(c) { r = 1 }\nactive proctype P() { f(enabled(0)) }\n",
+            ),
+            (
+                "unused_get_priority",
+                "int r;\ninline f(c) { r = 1 }\nactive proctype P() { f(get_priority(0)) }\n",
+            ),
+            (
+                "unused_last",
+                "int r;\ninline f(c) { r = 1 }\nactive proctype P() { f(_last) }\n",
+            ),
+            (
+                "used_remote_label",
+                "int r;\nproctype Q() { S: skip }\ninline f(c) { r = c }\nactive proctype P() { f(Q[0]@S) }\n",
+            ),
+        ],
+    );
+}
+
 /// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`
 /// `Global_ref` (I_GLOB) bit from C's persistent `mark_seq` (pangen2.c:2121), NOT the
 /// walk-time atomic `mark`. `mark_seq` recurses into atomic/d_step bodies and `f->sub`

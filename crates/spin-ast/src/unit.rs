@@ -28,10 +28,21 @@ use crate::{fold_const, Decl, Diagnostic, Expr, Init, Sequence};
 /// Both side-tables are empty on any transformed/rebuilt program (transforms carry
 /// only `.0`); `generate` reads them from the original parsed program.
 #[derive(Debug, Clone)]
-pub struct Program(pub Vec<Unit>, pub HashSet<String>, pub Vec<Diagnostic>);
+pub struct Program(
+    pub Vec<Unit>,
+    pub HashSet<String>,
+    pub Vec<Diagnostic>,
+    /// `.3` — an inline expansion detected a VALID construct the port cannot yet render
+    /// byte-exact (so `spin -a` would emit wrong bytes): a scope-mangled inline-body
+    /// local, or an inline actual carrying a parse-time-accounted feature (enabled /
+    /// get_priority / _last / _priority / remote ref). `generate` turns this into
+    /// `Error::Unsupported` — a detectable bail (never wrong bytes), like W9-tail.
+    pub Option<String>,
+);
 
 // Equality ignores the derived side-tables (`.1` inline-actual reads, `.2` parse
-// diagnostics), so structural comparisons and tests are unaffected by them.
+// diagnostics, `.3` the inline-unsupported bail), so structural comparisons and tests
+// are unaffected by them.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

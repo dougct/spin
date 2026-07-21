@@ -29,7 +29,13 @@ def rand_actual(rng, locals_, mtype_on):
         choices.append("mtype")
     if locals_:
         choices.append("indexed")
+    # A parse-time-accounted feature actual — the port bails (call-site accounting not
+    # yet ported), so the fuzzer SKIPS it (exit 3), never MISMATCH.
+    if rng.random() < 0.12:
+        choices.append("feature")
     k = rng.choice(choices)
+    if k == "feature":
+        return rng.choice(["enabled(0)", "get_priority(0)"])
     if k == "const":
         return str(rng.randint(0, 5))
     if k == "mtype":
@@ -48,6 +54,10 @@ def rand_actual(rng, locals_, mtype_on):
 def body_read(rng, params, gvar):
     """A body that only READS its params (valid with any actual kind)."""
     stmts = []
+    # Occasionally declare a LOCAL — the port bails on this (C scope-mangles it per
+    # call site; not yet ported), so the fuzzer should SKIP it (exit 3), never MISMATCH.
+    if rng.random() < 0.15:
+        stmts.append("int loc; loc = 0")
     for p in params:
         shape = rng.choice(["assign", "print", "guard_if", "send", "cond"])
         if shape == "assign":

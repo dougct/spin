@@ -34,6 +34,33 @@ pub fn parse_body(src: &str) -> Result<Sequence, String> {
     Ok(seq)
 }
 
+/// Re-parse an inline body captured raw at its definition (`InlineDef::raw_body`),
+/// with each formal parameter textually replaced by its actual-argument text — C's
+/// call-site re-lex (`pickup_inline`/`getinline`, spinlex.c). `line`/`file` are the
+/// definition's `#line` origin (C's `dln`/`dfn`); `seed` pre-classifies the model's
+/// mtype/typedef/proctype/inline names so body references lex correctly (the body is
+/// re-lexed at the call site, after all definitions, so the full symbol table is in
+/// scope — C's re-lex sees it too); `subst` maps each formal to its actual text (the
+/// lexer splices it in at each formal NAME). Returns the parsed body sequence, empty
+/// when the body held no statements — the caller maps that to C's syntax error for
+/// splicing an empty inline (`{ }` has no `sequence`).
+pub(crate) fn parse_inline_body(
+    raw: &str,
+    line: u32,
+    file: Option<String>,
+    seed: &[(String, crate::NameKind)],
+    subst: Vec<(String, String)>,
+) -> Result<Sequence, String> {
+    let mut p = Parser::with_origin(raw, line, file);
+    for (n, k) in seed {
+        p.declare(n, *k);
+    }
+    p.lx.set_inline_subst(subst);
+    let seq = p.sequence()?;
+    p.finish()?;
+    Ok(seq)
+}
+
 impl Parser {
     /// `body : '{' sequence OS '}'`.
     pub(crate) fn body(&mut self) -> Result<Sequence, String> {
@@ -64,24 +91,6 @@ impl Parser {
         let file = self.peek_file();
         self.expect_char('}')?;
         Ok((seq, end, file))
-    }
-
-    /// Inline-definition body: C captures it as RAW TEXT (`prep_inline`, spinlex.c),
-    /// so unlike a proctype/block body an EMPTY inline body `{ }` is NOT a syntax error
-    /// at the definition — C warns ("empty inline definition", spinlex.c:1267) and only
-    /// rejects it when the inline is EXPANDED (the spliced `{ }` re-parses to an empty
-    /// sequence). Returns the (possibly empty) body, the closing-`}` line/file, and
-    /// whether the body was empty (so [`Parser::inline_def`] can record the warning).
-    pub(crate) fn inline_body_end_loc(
-        &mut self,
-    ) -> Result<(Sequence, u32, Option<String>, bool), String> {
-        self.expect_char('{')?;
-        let seq = self.sequence()?;
-        let empty = seq.0.is_empty();
-        let end = self.peek_line();
-        let file = self.peek_file();
-        self.expect_char('}')?;
-        Ok((seq, end, file, empty))
     }
 
     /// `sequence : step (MS step)*` with an optional trailing separator (`OS`).

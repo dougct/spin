@@ -1145,20 +1145,64 @@ fn invalid_input_fatals_match_oracle() {
                 "active proctype P() { skip unless L: skip }\n",
                 "placed incorrectly",
             ),
-            // W2: writing to a non-lvalue inline actual — `inline f(a){a=1} f(3)`
-            // splices `3 = 1`, a syntax error (`ana_stmnt`). Also `a++`/`a--`. A
-            // variable actual (`f(y)`, `f(arr[0])`) and a READ of a const actual are
-            // valid; a recv MATCH on a const actual (`c?a` with `a=msg`) is valid too
-            // (abp.pml) — so only assignment/increment write-targets are rejected.
+            // W2: writing to a non-lvalue inline actual. C never parses the inline body
+            // at its definition — it re-lexes it at the call site with the actual's TEXT
+            // spliced in for the formal (spinlex.c:1076/1851). So `inline f(a){a=1} f(3)`
+            // splices `3 = 1`, a syntax error (`ana_stmnt`). The port reproduces this
+            // faithfully (raw-text re-lex, no heuristic): the spliced body fails to
+            // re-parse, leaving a trailing operator token. A variable actual (`f(y)`,
+            // `f(arr[0])`) and a READ of a const actual are valid; a recv MATCH on a
+            // const actual (`c?a` with `a=msg`) is valid too (abp.pml). The `a[0]=1`
+            // shape (splices `3[0]=1`) is now rejected too — the old write-heuristic
+            // missed it because the write target carried an index.
             (
                 "inline_write_const_actual",
                 "inline f(a) { a = 1 }\ninit { f(3) }\n",
-                "syntax error",
+                "unexpected trailing token",
             ),
             (
                 "inline_incr_const_actual",
                 "inline f(a) { a++ }\ninit { f(3) }\n",
-                "syntax error",
+                "unexpected trailing token",
+            ),
+            (
+                "inline_write_indexed_const_actual",
+                "inline f(a) { a[0] = 1 }\ninit { f(3) }\n",
+                "unexpected trailing token",
+            ),
+        ],
+    );
+}
+
+/// W10: an UNUSED inline is accepted even when its body would not parse. C raw-
+/// captures each inline body at its definition and only re-lexes/parses it at a call
+/// site (`prep_inline`, spinlex.c:1183), so a never-called inline whose body is
+/// syntactically bogus is never parsed and stays legal — the whole model compiles
+/// byte-for-byte as if the inline were absent. The port matches this by storing the
+/// raw body text and parsing it only on expansion. (A NON-empty bogus body warns
+/// nothing — `firstchar` is cleared; the truly-empty `{ }` warning is `diag-empty-
+/// inline`.) Byte-exact on the six pan.* AND an empty gen.txt on both sides.
+#[test]
+fn unused_inline_unparseable_body_accepted() {
+    assert_gen_txt(
+        "unused-inline-bogus-body",
+        &[
+            ("semi", "inline foo() { ; }\nactive proctype P() { skip }\n"),
+            (
+                "bad-assign",
+                "inline foo() { x = = 1 }\nactive proctype P() { skip }\n",
+            ),
+            (
+                "else-bare",
+                "inline foo() { else }\nactive proctype P() { skip }\n",
+            ),
+            (
+                "garbage",
+                "inline foo() { 1 2 3 }\nactive proctype P() { skip }\n",
+            ),
+            (
+                "dangling-fi",
+                "inline foo() { fi }\nactive proctype P() { skip }\n",
             ),
         ],
     );

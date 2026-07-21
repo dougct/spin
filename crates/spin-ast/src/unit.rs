@@ -181,9 +181,20 @@ pub struct LtlProp {
 pub struct InlineDef {
     pub name: String,
     pub params: Vec<String>,
-    pub body: Sequence,
-    /// Source line of the inline body's opening `{`. Textual expansion makes
-    /// the synthetic non-atomic wrapper element carry this line.
+    /// The body's RAW source text between its braces, captured verbatim (cpp `#`
+    /// markers stripped) — never parsed at the definition, exactly as C's
+    /// `prep_inline` stores it (spinlex.c:1183). It is re-lexed/parsed at each call
+    /// site with the actual arguments textually spliced in for the formals, so an
+    /// UNUSED inline whose body would not parse is still accepted (only warned), and
+    /// a write to a non-lvalue actual surfaces as the real re-parse error.
+    pub raw_body: String,
+    /// C's `firstchar` (spinlex.c:1267): the body held only whitespace/markers, i.e.
+    /// the "empty inline definition" warning fires. Carried so the parser can emit
+    /// that diagnostic at the definition (M7.5d).
+    pub empty: bool,
+    /// Source line of the inline body's opening `{` (C's `dln`), the `#line` the body
+    /// is re-lexed at. Textual expansion makes the synthetic non-atomic wrapper
+    /// element carry this line.
     pub start_line: u32,
     pub start_file: Option<String>,
     /// Source line of the body's closing `}`. When the inline is spliced in, a

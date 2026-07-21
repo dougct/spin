@@ -262,14 +262,23 @@ impl Parser {
             }
         }
         self.expect_char(')')?;
-        let start_line = self.peek_line();
-        let start_file = self.peek_file();
-        // An inline body is captured (not parsed) by C, so an empty `{ }` body is
-        // legal at the definition — it only warns (M7.5d) and is rejected on use.
-        let (body, end_line, end_file, empty) = self.inline_body_end_loc()?;
+        // C raw-captures the body (`prep_inline`) and never parses it at the
+        // definition — it is re-lexed with the actual arguments textually spliced in
+        // for the formals at each call site (see `inline::expand_inlines`). So grab
+        // the raw text here. The char-level capture reads straight from the lexer, so
+        // the token lookahead must be drained first.
+        debug_assert!(
+            self.buf.is_empty(),
+            "inline body capture needs empty lookahead"
+        );
+        let (raw_body, start_line, start_file, end_line, end_file, empty) =
+            self.lx.capture_inline_def_body()?;
+        // The braces were consumed raw (never tokenized); leave `last` as the old
+        // structural `}`-consume did so the next top-level token's ASI is unchanged.
+        self.last = Tok::Char('}');
         if empty {
             // C's `printf("%3d: %s, warning: empty inline definition (%s)\n", dln, ...)`
-            // (spinlex.c:1267): `dln` is the definition line — the inline body's start.
+            // (spinlex.c:1267): `dln` is the definition line — the inline body's `{`.
             self.diags.push(spin_ast::Diagnostic::EmptyInline {
                 line: start_line,
                 file: start_file.clone(),
@@ -279,7 +288,8 @@ impl Parser {
         Ok(InlineDef {
             name,
             params,
-            body,
+            raw_body,
+            empty,
             start_line,
             start_file,
             end_line,

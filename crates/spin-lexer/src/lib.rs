@@ -108,6 +108,16 @@ pub struct Lexer {
     /// at re-lex — the whole body keeps the inline's file. A token inside a body
     /// carries this, not the resynced `self.file` (see [`Self::cur_file`]).
     inline_file: Option<String>,
+    /// Formal→actual-text substitution map for a call-site inline re-lex (C's
+    /// `Inline_stub` `params`/`anms`, spinlex.c:1851). Set only on the dedicated
+    /// lexer that re-parses one inline body ([`Self::set_inline_subst`]); empty on
+    /// the main lexer, where the substitution path in [`Self::pull`] is inert.
+    inline_subst: Vec<(String, String)>,
+    /// End char-index of the actual-arg text most recently spliced in for a formal
+    /// (C's `ReDiRect` window). A NAME token starting *before* this bound lies inside
+    /// a just-spliced actual and is NOT itself re-substituted (C's `!ReDiRect`
+    /// guard); at/beyond it we are back in the body and formals substitute again.
+    redirect_until: usize,
 }
 
 impl Lexer {
@@ -128,7 +138,34 @@ impl Lexer {
             pending_inline: false,
             marker_jump: 0,
             inline_file: None,
+            inline_subst: Vec::new(),
+            redirect_until: 0,
         }
+    }
+
+    /// Install the formal→actual-argument text map for a call-site inline re-lex
+    /// (C's `pickup_inline`, spinlex.c:1076). On the dedicated body-reparse lexer,
+    /// each formal NAME encountered in the body is then replaced by its actual text
+    /// (see the substitution block in [`Self::pull`]).
+    pub fn set_inline_subst(&mut self, subst: Vec<(String, String)>) {
+        self.inline_subst = subst;
+        self.redirect_until = 0;
+    }
+
+    /// The actual-argument text for a formal `w`, or `None` if `w` is not a formal
+    /// (or its actual is textually identical — C's `strcmp(s, anms[i]) != 0` guard
+    /// against self-substitution, spinlex.c:1856).
+    fn inline_actual_for(&self, w: &str) -> Option<String> {
+        for (formal, actual) in &self.inline_subst {
+            if formal == w {
+                return if actual == w {
+                    None
+                } else {
+                    Some(actual.clone())
+                };
+            }
+        }
+        None
     }
 
     /// Like [`Lexer::new`] but with an explicit starting line and source file —
@@ -298,7 +335,24 @@ impl Lexer {
                 }
             };
             let line = self.cur_line();
+            // The formal's first char (for the `!ReDiRect` window test below); `c`
+            // was just consumed by `getchar`, so it sat at `self.pos - 1`.
+            let tok_start = self.pos - 1;
             let mut tok = self.classify(c)?;
+            // Inline call-site param substitution (spinlex.c:1851): while re-lexing an
+            // inline body, a formal-parameter NAME is replaced by its actual-argument
+            // text, which is then lexed in its place. Skipped inside a just-spliced
+            // actual (`tok_start < redirect_until` — C's `!ReDiRect`) so the actual is
+            // not itself re-substituted. Inert on the main lexer (`inline_subst` empty).
+            if !self.inline_subst.is_empty() && tok_start >= self.redirect_until {
+                if let Tok::Name(w) = &tok {
+                    if let Some(actual) = self.inline_actual_for(w) {
+                        self.push_back_str(&actual);
+                        self.redirect_until = self.pos + actual.chars().count();
+                        continue;
+                    }
+                }
+            }
             // Embedded-C block (`prep_inline`, spinlex.c:1183): raw-capture the
             // `[prec]? { body }` right after the keyword so the C body never
             // reaches the Promela tokenizer. Not in `pp_mode` — the pretty-printer
@@ -474,6 +528,136 @@ impl Lexer {
                         _ => {}
                     }
                     s.push(c);
+                }
+            }
+        }
+    }
+
+    /// The lexer's current source file (after any `#`-marker resync). Used to stamp
+    /// an inline definition's closing-`}` file once its body has been raw-captured.
+    pub fn file_now(&self) -> Option<String> {
+        self.file.clone()
+    }
+
+    /// Raw-capture a full `inline` body, mirroring C's `prep_inline` (spinlex.c:1207-
+    /// 1316). Called with the lexer positioned right after the `)` of the parameter
+    /// list. Skips whitespace/newlines to the opening `{` (recording the definition
+    /// line/file — C's `dln`/`Fname`), then reads the brace-balanced body text up to —
+    /// but not including — the matching `}` (consumed), STRIPPING every cpp `#` line
+    /// marker (C's `do_directive`, spinlex.c:1274) so the stored body re-lexes counting
+    /// lines continuously from `dln`. The braces are consumed via `getchar`, never
+    /// tokenized, so block-scope counting (`scope_seq`) and `inline_depth` are left
+    /// untouched — C likewise counts an inline body's braces only when it is re-lexed
+    /// at a call site, not at the definition. Returns
+    /// `(body_text, dln, dfn, line_of_closing_brace, file_of_closing_brace, was_empty)`
+    /// where `was_empty` is C's `firstchar` (the body held only whitespace/markers —
+    /// the "empty inline definition" warning, spinlex.c:1267).
+    #[allow(clippy::type_complexity)]
+    pub fn capture_inline_def_body(
+        &mut self,
+    ) -> Result<(String, u32, Option<String>, u32, Option<String>, bool), String> {
+        // The `{` is consumed raw here, so the `inline` keyword's pending flag (which
+        // would otherwise arm inline-body mode at the next tokenized `{`) is cleared.
+        self.pending_inline = false;
+        // Skip whitespace/newlines to the opening `{` (C prep_inline:1209-1229).
+        loop {
+            match self.getchar() {
+                None => return Err("bad inline: unterminated".to_string()),
+                Some('{') => break,
+                Some('\n') => self.line += 1,
+                Some(' ') | Some('\t') | Some('\x0c') | Some('\r') => {}
+                Some(c) => return Err(format!("spin: saw char '{c}'\nbad inline")),
+            }
+        }
+        let dln = self.line;
+        let dfn = self.file.clone();
+        let mut body = String::new();
+        let mut nest = 1i32;
+        let mut cnr = 1i32; // C: "not zero" — `#` is a directive only at column 0 (cnr==0)
+        let mut firstchar = true;
+        loop {
+            let c = match self.getchar() {
+                Some(c) => c,
+                None => return Err("inline text not terminated".to_string()),
+            };
+            match c {
+                '\n' => {
+                    self.line += 1;
+                    cnr = 0;
+                    body.push(c);
+                }
+                '{' => {
+                    cnr += 1;
+                    nest += 1;
+                    body.push(c);
+                }
+                '}' => {
+                    nest -= 1;
+                    if nest <= 0 {
+                        return Ok((body, dln, dfn, self.line, self.file.clone(), firstchar));
+                    }
+                    cnr += 1;
+                    body.push(c);
+                }
+                // A cpp line marker at column 0: strip it (do_directive resyncs
+                // `self.line`/`self.file`), leaving the stored body marker-free.
+                '#' if cnr == 0 => {
+                    self.skip_hash_line();
+                }
+                '#' => {
+                    firstchar = false;
+                    cnr += 1;
+                    body.push(c);
+                }
+                '\t' | ' ' | '\x0c' | '\r' => {
+                    cnr += 1;
+                    body.push(c);
+                }
+                // A string literal runs to its unescaped closing `"` (spinlex.c:1288);
+                // a `{`/`}` inside is text, not structure. Does not clear `firstchar`.
+                '"' => {
+                    body.push(c);
+                    loop {
+                        match self.getchar() {
+                            None => return Err("inline text not terminated".to_string()),
+                            Some('\\') => {
+                                body.push('\\');
+                                if let Some(e) = self.getchar() {
+                                    body.push(e);
+                                }
+                            }
+                            Some('"') => {
+                                body.push('"');
+                                break;
+                            }
+                            Some(ch) => {
+                                if ch == '\n' {
+                                    self.line += 1;
+                                }
+                                body.push(ch);
+                            }
+                        }
+                    }
+                }
+                // A char literal: the char (and a `\`-escape), then the closing `'`.
+                '\'' => {
+                    body.push(c);
+                    if let Some(ch) = self.getchar() {
+                        body.push(ch);
+                        if ch == '\\' {
+                            if let Some(e) = self.getchar() {
+                                body.push(e);
+                            }
+                        }
+                    }
+                    if let Some(q) = self.getchar() {
+                        body.push(q);
+                    }
+                }
+                _ => {
+                    firstchar = false;
+                    cnr += 1;
+                    body.push(c);
                 }
             }
         }

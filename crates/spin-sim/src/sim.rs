@@ -269,13 +269,18 @@ impl<'a> Sim<'a> {
         None
     }
 
-    // NO-CORPUS GAP (session review): C's `remotelab` (sched.c:1169) resolves `proc[i]`
-    // by walking the live-process run list in slot order and emits a runtime diagnostic
-    // ("remote reference error … refers to wrong proctype") when slot `i` holds a
-    // different proctype; this pid-keyed lookup silently yields 0 in that error case.
-    // Valid corpus refs (a correct proctype at slot `i`, e.g. p123's `Receiver[2]`) agree,
-    // so the sim corpus is unaffected; faithful slot-order + diagnostics is deferred.
+    // C's `remotevar` for the `_p` pseudo-variable (sched.c:1138-1183): resolve
+    // `proc[prno]` by walking the live run list in SLOT order and return that slot's
+    // current pc seqno — NOT a `(pid, name)`-keyed lookup. When slot `prno` holds a
+    // DIFFERENT proctype than the one named, C still uses it but first prints a runtime
+    // diagnostic (`remote reference error …` + a non_fatal `refers to wrong proctype`),
+    // once per evaluation of the reference. `proc[i]@label` decomposes to
+    // `remote_pc(proc[i]) == label_seqno`, so this is the `@`-ref path. W13 (§3.11).
     fn remote_pc(&mut self, pid: usize, proc: &str, index: Option<&Expr>) -> i32 {
+        // `prno`: the referenced pid. With an index it is the evaluated value (C
+        // `eval(n->lft->lft)`); without one it is `f_pid(name)` — the pid of the named
+        // proctype's live instance (C `f_pid`, sched.c:1149). A negative / absent
+        // process yields 0 (C `prno < 0` guard, sched.c:1159).
         let prno = match index {
             Some(i) => self.eval(pid, i) as i32,
             None => match self
@@ -288,11 +293,30 @@ impl<'a> Sim<'a> {
                 None => return 0,
             },
         };
-        self.rt
-            .procs
-            .iter()
-            .find(|p| p.pid == prno && p.name == proc)
-            .and_then(|p| p.pc)
+        if prno < 0 {
+            return 0;
+        }
+        // C `i = nproc - nstop (+ Skip_claim); for (Y=run_lst; Y; Y=Y->nxt) if (--i==prno)`
+        // (sched.c:1169-1171) — the live-slot walk, newest-first, exactly `live_by_index`.
+        let Some(slot) = self.live_by_index(prno) else {
+            return 0;
+        };
+        // C `if (strcmp(Y->n->name, name) != 0)` (sched.c:1172): slot `prno` holds a
+        // different proctype — print the diagnostic (a `printf` line + a non_fatal), but
+        // still fall through and return this process's value.
+        let yname = self.rt.procs[slot].name.clone();
+        if yname != proc {
+            let msg = format!(
+                "spin: remote reference error on '{proc}[{prno}]'\n\
+                 spin: {}:{}, Error: refers to wrong proctype '{yname}'\n",
+                self.fname, self.cur_line
+            );
+            self.emit(&msg);
+        }
+        // C `if (strcmp(n->sym->name, "_p") == 0) { if (Y->pc) return Y->pc->seqno; }`
+        // (sched.c:1177-1179): the `_p` pc-value is the found slot's current pc seqno.
+        self.rt.procs[slot]
+            .pc
             .map(|pc| self.flow.els[pc].seqno)
             .unwrap_or(0)
     }
@@ -855,13 +879,18 @@ impl<'a> Sim<'a> {
         }
         // Mask each value by its channel SLOT type (`cast_val`) — so a const (`c!300`)
         // truncates to the slot's width, and a struct-message slot uses the leaf's type.
+        // `zip` STOPS at `min(vals, slots)`: C's `a_snd` store loop is bounded by
+        // `j < q->nflds` (mesg.c:326), so a send with MORE args than the channel has
+        // fields silently DROPS the extras (`c!3,4` on a 1-field chan stores `[3]`, not
+        // `[3,4]` — observable in the timeout queue dump). A send with FEWER args stores
+        // only what was given (C leaves the rest unwritten); correct-arity is unchanged.
+        // The "too many/missing params in send" warning is `verbose&16`-only (mesg.c:346-
+        // 351), which the differential `-n -u` harness never sets, so only the stored
+        // content matters here. W12.
         let slots = self.chan_slot_types(q);
         vals.iter()
-            .enumerate()
-            .map(|(i, &v)| {
-                let (code, nbits) = slots.get(i).copied().unwrap_or((spin_sym::INT, 0));
-                spin_sym::cast_val(code, v, nbits).0
-            })
+            .zip(slots.iter())
+            .map(|(&v, &(code, nbits))| spin_sym::cast_val(code, v, nbits).0)
             .collect()
     }
 

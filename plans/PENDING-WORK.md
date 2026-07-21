@@ -142,12 +142,19 @@ fatals, spaceless `run` actual). The remaining shapes are all PRE-EXISTING (pres
 | **W21** | inline body references a symbol declared AFTER the call (`chk(){Q[0]:x} init{chk()} proctype Q`) — the port seeds ALL program symbols, C's call-site re-lex sees only earlier ones | spin.y:738 (call-site reduce) | **RESIDUAL** — over-accepts invalid FORWARD-ref input only (valid models declare before use). Full fix = call-site-ordered seeding. |
 | **W22** | paren-stripped write actual (`f((y))` with body `a=1` → C splices `(y)=1`, a syntax error; the port's AST folded `(y)`→`y`, splices `y=1`, accepts) | ana_stmnt | **RESIDUAL** — under-rejects pathological invalid input only; the AST does not preserve redundant parens. Full fix = capture actuals as C's `IArg_cont` token text (would also subsume `canonical_actual`). |
 
-### Tier 3 — SIM invalid-input / error-case handling
+### Tier 3 — SIM invalid-input / error-case handling — W12 + W13 CLOSED (2026-07-21)
 
-| ID | Item | Port vs oracle | Code site | Difficulty |
-|----|------|----------------|-----------|------------|
-| **W12** | send-arity truncation in the **simulator** (`m2=[2] of {int}; m2!3,4`) | port keeps `[3,4]`; oracle sim truncates to field count `[3]` | `spin-sim/src/sim.rs` send (~:857) | small-med (truncate vs `q_flds`) — INVALID input |
-| **W13** | §3.11 sim `proc[i]@label` **wrong-proctype** runtime diagnostic | port pid-keyed lookup → silent 0; oracle prints `remote reference error … refers to wrong proctype` (non_fatal) then returns the wrong proctype's seqno (sched.c:1169-1176) | `spin-sim/src/sim.rs:272-298` (`remote_pc`) | med — rewrites `remote_pc` to C's live-slot-order `remotelab` walk for pure error-case value; SIM-ERR only, valid refs already 78/78 |
+| ID | Item | Port vs oracle | Code site | Status |
+|----|------|----------------|-----------|--------|
+| **W12** | send-arity TOO-MANY in the **simulator** (`m2=[1] of {int}; m2!3,4`) | port kept `[3,4]`; oracle truncates to the field count `[3]` (visible in the timeout queue dump) | `spin-sim/src/sim.rs` `build_message` | **CLOSED** — `build_message` `zip`s values against the channel's expanded slots, so extras are dropped exactly like C's `a_snd` store loop `j < q->nflds` (mesg.c:326). The "too many params in send" warning is `verbose&16`-only (mesg.c:350), never printed by `-n -u`. Probe `send_too_many_args_truncates_to_field_count`; corpus_sim 78/78 + multi-seed 546/546 hold. |
+| **W13** | §3.11 sim `proc[i]@label` **wrong-proctype** runtime diagnostic | port `(pid,name)`-keyed lookup → silent 0; oracle prints `remote reference error … refers to wrong proctype` then returns the wrong proctype's `_p` | `spin-sim/src/sim.rs` `remote_pc` | **CLOSED** — rewrote `remote_pc` to C's `remotevar` live-SLOT-order walk (`live_by_index`, = `nproc-nstop`, sched.c:1169-1171): on a proctype-name mismatch it emits the `printf` + `non_fatal` pair (once per eval, byte-exact incl. the count and the end-state re-eval) and STILL returns that slot's pc seqno (sched.c:1177-1179). Valid refs unaffected (multi-seed 546/546 incl. p123 `Receiver[2]`). Probe `remote_ref_wrong_proctype_diagnostic`. |
+
+**Residual (out of Tier 3 scope — send TOO-FEW):** a send with FEWER args than fields
+(`m2!3` on a 2-field chan) — the oracle pads the message to `nflds` from its persistent
+flat `contents[]` array: `[3,0]` when the slot is fresh (zero-init) but `[3,8]` (STALE
+prior-message data) when the slot was reused. The port's per-message `Vec<i32>` queue
+model stores only the given values (`[3]`), so reproducing the stale-slot semantics needs
+a flat-array queue rewrite. INVALID input, no corpus/fuzzer exposure; tracked separately.
 
 ### Tier 4 — DIAGNOSTIC-ONLY (pan.* already byte-exact; only a gen.txt/stderr line differs)
 

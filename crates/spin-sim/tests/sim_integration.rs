@@ -1016,6 +1016,54 @@ fn struct_mtype_field_renders_in_queue_dump() {
     );
 }
 
+// W12 (plans/PENDING-WORK.md) — a send with MORE args than the channel has fields
+// (`m2!3,4` on a 1-field chan) silently DROPS the extras: C's `a_snd` store loop is
+// bounded by `j < q->nflds` (mesg.c:326), so only `[3]` is queued, not `[3,4]`. The
+// port previously kept `[3,4]` (visible in the timeout queue dump). The "too many params
+// in send" warning is `verbose&16`-only (mesg.c:350) and never printed by `-n -u`.
+// Ground truth: `spin -n1 -u200`.
+#[test]
+fn send_too_many_args_truncates_to_field_count() {
+    let out = run(
+        "t.pml",
+        "chan m2 = [2] of { int };\nactive proctype P() {\n\tm2!3,4;\n\tfalse\n}\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\t\tqueue 1 (m2): [3]\n  \
+         1:\tproc  0 (P:1) t.pml:4 (state 2)\n1 process created\n"
+    );
+}
+
+// W13 (plans/PENDING-WORK.md, §3.11) — a remote label ref `proc[i]@label` whose slot
+// `i` holds a DIFFERENT proctype prints C's runtime diagnostic every time it is
+// evaluated: a `printf` line + a `non_fatal`. C `remotevar` (sched.c:1172-1176) walks
+// the live run list in slot order, and on a proctype-name mismatch prints
+// `remote reference error on 'P[1]'` + `Error: refers to wrong proctype 'Q'`, then STILL
+// returns that slot's `_p` (pc) — so the guard stays false and R times out. The port
+// previously did a `(pid,name)`-keyed lookup that silently returned 0 (no diagnostic).
+// Here `P[1]` is Q (procs are created P=0, Q=1, R=2). Ground truth: `spin -n1 -u200`.
+#[test]
+fn remote_ref_wrong_proctype_diagnostic() {
+    let out = run(
+        "t.pml",
+        "active proctype P() { L1: skip }\nactive proctype Q() { L2: skip }\n\
+         active proctype R() {\n\t(P[1]@L1);\n\tskip\n}\n",
+    );
+    let err = "spin: remote reference error on 'P[1]'\n\
+               spin: t.pml:4, Error: refers to wrong proctype 'Q'\n";
+    assert_eq!(
+        out,
+        format!(
+            "{err}{err}{err}      timeout\n{err}#processes: 3\n\
+             \x20 2:\tproc  2 (R:1) t.pml:4 (state 1)\n\
+             \x20 2:\tproc  1 (Q:1) t.pml:2 (state 2) <valid end state>\n\
+             \x20 2:\tproc  0 (P:1) t.pml:1 (state 2) <valid end state>\n\
+             3 processes created\n"
+        )
+    );
+}
+
 // B6p1 (integration): a `const_expr` array bound like `2*3` is accepted and folds
 // to the right size end-to-end (here a[5] is valid in the 6-element array).
 #[test]

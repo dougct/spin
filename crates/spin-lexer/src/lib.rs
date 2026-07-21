@@ -113,6 +113,9 @@ pub struct Lexer {
     /// lexer that re-parses one inline body ([`Self::set_inline_subst`]); empty on
     /// the main lexer, where the substitution path in [`Self::pull`] is inert.
     inline_subst: Vec<(String, String)>,
+    /// The inline being re-lexed (C's `Inline_stub[Inlining]->nm->name`), for the
+    /// `formal par of <name> …` fatals raised while substituting.
+    inline_name: String,
     /// End char-index of the actual-arg text most recently spliced in for a formal
     /// (C's `ReDiRect` window). A NAME token starting *before* this bound lies inside
     /// a just-spliced actual and is NOT itself re-substituted (C's `!ReDiRect`
@@ -139,33 +142,52 @@ impl Lexer {
             marker_jump: 0,
             inline_file: None,
             inline_subst: Vec::new(),
+            inline_name: String::new(),
             redirect_until: 0,
         }
     }
 
-    /// Install the formal→actual-argument text map for a call-site inline re-lex
-    /// (C's `pickup_inline`, spinlex.c:1076). On the dedicated body-reparse lexer,
-    /// each formal NAME encountered in the body is then replaced by its actual text
-    /// (see the substitution block in [`Self::pull`]).
-    pub fn set_inline_subst(&mut self, subst: Vec<(String, String)>) {
+    /// Install the formal→actual-argument text map (and the inline's name) for a
+    /// call-site inline re-lex (C's `pickup_inline`, spinlex.c:1076). On the dedicated
+    /// body-reparse lexer, each formal NAME encountered in the body is then replaced by
+    /// its actual text (see the substitution block in [`Self::pull`]).
+    pub fn set_inline_subst(&mut self, name: String, subst: Vec<(String, String)>) {
+        self.inline_name = name;
         self.inline_subst = subst;
         self.redirect_until = 0;
     }
 
-    /// The actual-argument text for a formal `w`, or `None` if `w` is not a formal
-    /// (or its actual is textually identical — C's `strcmp(s, anms[i]) != 0` guard
-    /// against self-substitution, spinlex.c:1856).
-    fn inline_actual_for(&self, w: &str) -> Option<String> {
+    /// The actual-argument text to splice for a formal `w`, or `Ok(None)` if `w` is
+    /// not a formal (or its actual is textually identical — C's `strcmp(s, anms[i])
+    /// != 0` guard against self-substitution, spinlex.c:1856). Returns `Err` for the
+    /// two substitution fatals C raises before splicing (spinlex.c:1865-1888):
+    ///   * the actual text equals ANY formal's name — "would be cyclic" (1865);
+    ///   * the formal's name occurs in the actual adjacent to a `.`, i.e. used as a
+    ///     struct field/base (1878).
+    fn inline_actual_for(&self, w: &str) -> Result<Option<String>, String> {
         for (formal, actual) in &self.inline_subst {
             if formal == w {
-                return if actual == w {
-                    None
-                } else {
-                    Some(actual.clone())
-                };
+                if actual == w {
+                    return Ok(None);
+                }
+                // (1865) cyclic: the replacement text is itself a formal name.
+                if self.inline_subst.iter().any(|(f, _)| f == actual) {
+                    return Err(format!(
+                        "spin: replacement value: {actual}\nformal par of {} contains replacement value",
+                        self.inline_name
+                    ));
+                }
+                // (1878) the formal name appears in the actual next to a `.`.
+                if formal_used_as_field(actual, w) {
+                    return Err(format!(
+                        "formal par of {} used in structure name",
+                        self.inline_name
+                    ));
+                }
+                return Ok(Some(actual.clone()));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Like [`Lexer::new`] but with an explicit starting line and source file —
@@ -346,7 +368,7 @@ impl Lexer {
             // not itself re-substituted. Inert on the main lexer (`inline_subst` empty).
             if !self.inline_subst.is_empty() && tok_start >= self.redirect_until {
                 if let Tok::Name(w) = &tok {
-                    if let Some(actual) = self.inline_actual_for(w) {
+                    if let Some(actual) = self.inline_actual_for(w)? {
                         self.push_back_str(&actual);
                         self.redirect_until = self.pos + actual.chars().count();
                         continue;
@@ -1189,6 +1211,31 @@ impl Lexer {
             other => Tok::Char(other),
         }
     }
+}
+
+/// C's struct-field substitution guard (spinlex.c:1878-1888): does the formal name
+/// `s` occur in the actual text adjacent to a `.` (as `.s` or `s.`), i.e. is the
+/// formal used as a struct field/base within its own actual? C `strstr`-scans the
+/// actual for `s` and fatals on any occurrence with a `.` immediately before or after.
+fn formal_used_as_field(actual: &str, s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let ab = actual.as_bytes();
+    let n = s.len();
+    let mut from = 0;
+    while let Some(off) = actual[from..].find(s) {
+        let p = from + off;
+        let before_dot = p > 0 && ab[p - 1] == b'.';
+        // C reads `*(ptr+strlen(s))`; past the end that is the NUL terminator (never
+        // a `.`), so an occurrence at the very end does not trigger.
+        let after_dot = p + n < ab.len() && ab[p + n] == b'.';
+        if before_dot || after_dot {
+            return true;
+        }
+        from = p + 1;
+    }
+    false
 }
 
 /// `Names[]` (spinlex.c): fixed ProMeLa keywords. `in` is handled by the caller

@@ -262,6 +262,7 @@ fn expand_inline_call(
     // call-site re-lex. An empty result means the body was `{ }` (an empty/whitespace
     // inline), which C rejects at use as a syntax error (spliced `{ }` has no step).
     let mut body = crate::stmt::parse_inline_body(
+        name,
         &def.raw_body,
         def.start_line,
         def.start_file.clone(),
@@ -323,10 +324,14 @@ fn canonical_actual(e: &Expr, mtypes: &MtypeTable) -> Result<String, String> {
                 .iter()
                 .map(|x| canonical_actual(x, mtypes))
                 .collect::<Result<Vec<_>, _>>()?;
-            // Priority is not part of the source token text C captures; a `run` actual
-            // never carries an explicit priority in practice, so emit the bare call.
+            // C's `IArg_cont` concatenates the actual's tokens with NO separators
+            // (spinlex.c:1965), so `run Q()` is captured as the single mangled
+            // identifier `runQ()` — which the body re-lex then rejects as an
+            // undeclared variable. Emit it spaceless to reproduce that (a `run`
+            // expression is never a usable inline actual in C). Priority, if written,
+            // is likewise concatenated (`runQ()priority3`) and equally rejected.
             let _ = priority;
-            format!("run {}({})", name, a.join(","))
+            format!("run{}({})", name, a.join(","))
         }
         Expr::Recv { chan, args, random } => {
             let sep = if *random { "??" } else { "?" };

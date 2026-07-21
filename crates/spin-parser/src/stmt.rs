@@ -45,6 +45,7 @@ pub fn parse_body(src: &str) -> Result<Sequence, String> {
 /// when the body held no statements — the caller maps that to C's syntax error for
 /// splicing an empty inline (`{ }` has no `sequence`).
 pub(crate) fn parse_inline_body(
+    name: &str,
     raw: &str,
     line: u32,
     file: Option<String>,
@@ -55,7 +56,7 @@ pub(crate) fn parse_inline_body(
     for (n, k) in seed {
         p.declare(n, *k);
     }
-    p.lx.set_inline_subst(subst);
+    p.lx.set_inline_subst(name.to_string(), subst);
     let seq = p.sequence()?;
     p.finish()?;
     Ok(seq)

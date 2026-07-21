@@ -1170,6 +1170,31 @@ fn invalid_input_fatals_match_oracle() {
                 "inline f(a) { a[0] = 1 }\ninit { f(3) }\n",
                 "unexpected trailing token",
             ),
+            // The two substitution fatals C raises at the call-site re-lex before
+            // splicing a formal (spinlex.c:1865-1888), ported into the lexer's
+            // redirect (`inline_actual_for`). (1865) the actual text IS another
+            // formal's name — "would be cyclic":
+            (
+                "inline_cyclic_formal_actual",
+                "inline f(a,b) { a = 1 }\nactive proctype P() { byte b; byte x; f(b,x) }\n",
+                "contains replacement value",
+            ),
+            // (1878) the formal's name occurs in the actual next to a `.` (used as a
+            // struct field/base):
+            (
+                "inline_formal_as_struct_field",
+                "typedef T { byte a };\nT s;\ninline f(a) { a = 1 }\nactive proctype P() { f(s.a) }\n",
+                "used in structure name",
+            ),
+            // A `run` expression as an inline actual: C's `IArg_cont` concatenates the
+            // actual's tokens with no separators (spinlex.c:1965), mangling `run Q()`
+            // to the undeclared identifier `runQ()`; the port renders it spaceless too,
+            // so the body re-parse rejects it (C: "undeclared variable: runQ").
+            (
+                "inline_run_actual_mangled",
+                "inline usepid(p) { assert(p >= 0) }\nproctype Q() { skip }\ninit { usepid(run Q() priority 3) }\n",
+                "expected ')'",
+            ),
         ],
     );
 }

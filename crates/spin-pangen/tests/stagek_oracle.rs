@@ -925,6 +925,102 @@ fn inline_unsupported_shapes_bail() {
     );
 }
 
+// ---- INLINE-PARSETIME-PLAN M0: target probes (ignored until their milestone) ------
+// These document the oracle-faithful TARGET for the parse-time in-scope inline
+// rearchitecture (plans/INLINE-PARSETIME-PLAN.md). Each FAILS today (proving the gap
+// is real) and is `#[ignore]`d so it does not gate `cargo test` until its milestone
+// un-ignores it. Idiom: `crates/spin-cli/tests/differential.rs` ("reached at Phase N").
+
+/// W19 (target: M4) — a body-declared local is scope-mangled per call site
+/// (`_1_1_t`, `_1_2_t`); the isolated re-parse can't reproduce the file-global
+/// `scope_seq`, so the port currently BAILS. Verified oracle: pan.h emits both members.
+#[test]
+#[ignore = "target for INLINE-PARSETIME M4 (W19); port currently bails"]
+fn w19_body_local_scope_matches_oracle() {
+    assert_all(
+        "w19_body_local_scope",
+        &[
+            ("two_calls", "inline f() { int t; t = 1 }\ninit { f(); f() }\n"),
+            (
+                "three_calls",
+                "inline f() { int t; t = 1 }\ninit { f(); f(); f() }\n",
+            ),
+            (
+                "two_bodies",
+                "inline f() { int t; t = 1 }\ninline g() { int u; u = 2 }\ninit { f(); g(); f() }\n",
+            ),
+            (
+                "nested_block_local",
+                "inline f() { { int t; t = 1 } }\ninit { f(); f() }\n",
+            ),
+        ],
+    );
+}
+
+/// W20 (target: M6) — an actual carrying a parse-time-accounted feature is counted at
+/// the call site (once) plus per body use: additive `1 + N`. Verified oracle: unused
+/// `enabled`→`HAS_ENABLED 1`+`NOREDUCE 1`; remote unused/once/twice→`REM_REFS 1/2/3`.
+/// `assert_all` covers pan.h (the defines) + all artifacts. Port currently BAILS.
+#[test]
+#[ignore = "target for INLINE-PARSETIME M6 (W20); port currently bails"]
+fn w20_actual_accounting_matches_oracle() {
+    assert_all(
+        "w20_actual_accounting",
+        &[
+            (
+                "unused_enabled",
+                "inline f(a) { skip }\nactive proctype P() { int x; f(enabled(0)) }\n",
+            ),
+            (
+                "remote_unused",
+                "inline f(a) { skip }\nproctype Q() { L: skip }\nactive proctype P() { f(Q[0]@L) }\n",
+            ),
+            (
+                "remote_once",
+                "inline f(a) { assert(a) }\nproctype Q() { L: skip }\nactive proctype P() { f(Q[0]@L) }\n",
+            ),
+            (
+                "remote_twice",
+                "inline f(a) { assert(a); assert(a) }\nproctype Q() { L: skip }\nactive proctype P() { f(Q[0]@L) }\n",
+            ),
+        ],
+    );
+}
+
+/// W22 reject (target: M5) — C captures raw actual token text (`IArg_cont`) keeping
+/// inner parens, so `f((y))` splices `(y)=1`, a syntax error. The port renders from the
+/// parsed AST (`canonical_actual`), folds `(y)`→`y`, and wrongly ACCEPTS. Verified
+/// oracle: `syntax error saw 'operator: ='`.
+#[test]
+#[ignore = "target for INLINE-PARSETIME M5 (W22 reject); port currently over-accepts"]
+fn w22_paren_write_rejects() {
+    assert_rejects(
+        "w22_paren_write",
+        &[(
+            "paren_stripped_write",
+            "inline f(a) { a = 1 }\ninit { int y; f((y)) }\n",
+            "syntax error",
+        )],
+    );
+}
+
+/// W22 latent correctness bug on VALID input (target: M5) — `canonical_actual` fully
+/// parenthesizes a compound actual, so `g(a+b)` into body `x = p * 2` yields
+/// `x = ((a+b)*2)`, but C splices raw text `a+b*2` = `x = (a+(b*2))`. DIFFERENT VALUES,
+/// both accepted. Uncaught by the corpus/fuzzer (no compound actual in a larger body
+/// expr). The IArg raw-text capture (M5) fixes it.
+#[test]
+#[ignore = "target for INLINE-PARSETIME M5 (W22 latent precedence bug); port emits wrong bytes"]
+fn w22_compound_actual_precedence_matches_oracle() {
+    assert_all(
+        "w22_compound_actual_precedence",
+        &[(
+            "add_into_mul",
+            "inline g(p) { x = p * 2 }\ninit { int a; int b; int x; a = 1; b = 2; g(a+b) }\n",
+        )],
+    );
+}
+
 /// M4 §6.B knobs-ON fuzzer finding: an `unless` ESCAPE clause must take its `settr`
 /// `Global_ref` (I_GLOB) bit from C's persistent `mark_seq` (pangen2.c:2121), NOT the
 /// walk-time atomic `mark`. `mark_seq` recurses into atomic/d_step bodies and `f->sub`

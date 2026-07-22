@@ -871,11 +871,6 @@ fn dstep_do_block_option_matches_oracle() {
 /// render byte-exact — surfaced by the W10/W2 adversarial review (Opus #1/#2). The
 /// oracle ACCEPTS both; the port takes a DETECTABLE bail (`Error::Unsupported`, never
 /// wrong bytes) until each is fully ported:
-///   * #1 — a called inline whose body declares a LOCAL: C re-lexes the body in the
-///     enclosing proctype scope, scope-mangling the local per call site (`_1_1_x`,
-///     `_1_2_x`); the isolated re-parse cannot reproduce that lex-order scope counting
-///     (else it emits a duplicate, uncompilable struct member). Full fix = parse-time
-///     (in-scope) inline expansion.
 ///   * #2 — an inline actual carrying a parse-time-accounted feature (enabled /
 ///     get_priority / _last / _priority / a remote ref): C runs the actual's parse-time
 ///     side effects at the call site regardless of whether the body uses the formal, so
@@ -883,25 +878,11 @@ fn dstep_do_block_option_matches_oracle() {
 ///     `facts` only walks the expanded body (unused actuals dropped; used remote refs
 ///     single-counted), so the defines — and thus the verifier's soundness — diverge.
 ///     Full fix = port C's call-site actual accounting.
+///
+/// (#1 — a body-declared LOCAL — was CLOSED at M4: parse-time in-scope expansion mangles
+/// it per call site; see `w19_body_local_scope_matches_oracle`. Only #2 still bails.)
 #[test]
 fn inline_unsupported_shapes_bail() {
-    assert_port_bails(
-        "inline_body_local",
-        &[
-            (
-                "single_call",
-                "int r;\ninline w(v) { int t; t = v; r = t }\nactive proctype P() { w(7) }\n",
-            ),
-            (
-                "two_calls",
-                "int r;\ninline w(v) { int t; t = v; r = t }\nactive proctype P() { w(7); w(8) }\n",
-            ),
-            (
-                "nested_block_local",
-                "int r;\ninline w(v) { { int t; t = v; r = t } }\nactive proctype P() { w(1) }\n",
-            ),
-        ],
-    );
     assert_port_bails(
         "inline_feature_actual",
         &[
@@ -931,11 +912,11 @@ fn inline_unsupported_shapes_bail() {
 // is real) and is `#[ignore]`d so it does not gate `cargo test` until its milestone
 // un-ignores it. Idiom: `crates/spin-cli/tests/differential.rs` ("reached at Phase N").
 
-/// W19 (target: M4) — a body-declared local is scope-mangled per call site
-/// (`_1_1_t`, `_1_2_t`); the isolated re-parse can't reproduce the file-global
-/// `scope_seq`, so the port currently BAILS. Verified oracle: pan.h emits both members.
+/// W19 (M4, CLOSED) — a body-declared local is scope-mangled per call site
+/// (`_1_1_t`, `_1_2_t`); the parse-time in-scope expansion parses the body in the live
+/// parser, so `bump`'s file-global `scope_seq` counter (spinlex.c:1708) + `declare_scoped`
+/// reproduce C's lex-order mangling exactly. Verified oracle: pan.h emits both members.
 #[test]
-#[ignore = "target for INLINE-PARSETIME M4 (W19); port currently bails"]
 fn w19_body_local_scope_matches_oracle() {
     assert_all(
         "w19_body_local_scope",

@@ -54,8 +54,9 @@ def rand_actual(rng, locals_, mtype_on):
 def body_read(rng, params, gvar):
     """A body that only READS its params (valid with any actual kind)."""
     stmts = []
-    # Occasionally declare a LOCAL — the port bails on this (C scope-mangles it per
-    # call site; not yet ported), so the fuzzer should SKIP it (exit 3), never MISMATCH.
+    # Occasionally declare a LOCAL — C scope-mangles it per call site (`_1_1_loc`,
+    # `_1_2_loc`, …); the parse-time in-scope expansion (M4/W19) reproduces that, so
+    # these now MATCH byte-for-byte (were skipped as an exit-3 bail before M4).
     if rng.random() < 0.15:
         stmts.append("int loc; loc = 0")
     for p in params:

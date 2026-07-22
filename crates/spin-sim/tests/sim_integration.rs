@@ -616,6 +616,20 @@ fn inline_with_parameter_substitution_in_assignment() {
     assert_eq!(out, "      total=7\n1 process created\n");
 }
 
+// W19 (M4): an inline whose BODY declares a local is scope-mangled per call site
+// (`_1_1_t`, `_1_2_t` — separate state-vector members, verified in pan.h). Each call
+// gets an independent local, so the two `t`s never alias: `3 + 4 = 7`. The parse-time
+// in-scope expansion drives the live block-scope counter to produce this. Ground truth:
+// `spin -n1 -u200`.
+#[test]
+fn inline_body_local_is_per_call_scoped() {
+    let out = run(
+        "inlloc.pml",
+        "byte total;\ninline addv(v) { int t; t = v; total = total + t }\ninit { addv(3); addv(4); printf(\"total=%d\\n\", total) }\n",
+    );
+    assert_eq!(out, "      total=7\n1 process created\n");
+}
+
 // ---- assertion text rendering ---------------------------------------------
 
 #[test]

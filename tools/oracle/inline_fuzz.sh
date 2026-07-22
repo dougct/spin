@@ -65,8 +65,9 @@ for seed in $SEEDS; do
     timeout "$T" "$DUMP" "$abs" "$rd" >/dev/null 2>&1
     rc=$?
     # rc==3: a DETECTABLE port bail for a valid-but-not-yet-byte-exact inline shape
-    # (a scope-mangled body local, or an actual with a parse-time-accounted feature).
-    # Skip like an oracle-reject — the port never emits wrong bytes for it.
+    # (an actual with a parse-time-accounted feature — enabled/get_priority/_last/
+    # _priority/remote; call-site accounting lands at M6). Skip like an oracle-reject —
+    # the port never emits wrong bytes for it. (Body-local scope mangling was M4/W19.)
     if [ $rc -eq 3 ]; then
       skip=$((skip+1)); continue
     fi

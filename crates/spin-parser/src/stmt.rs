@@ -447,13 +447,10 @@ impl Parser {
             return Err(e);
         }
         let (seq, _end_line, _end_file) = body_result?;
-        // (#1/W19) a body-declared local is scope-mangled per call site by C; keep the
-        // bail until M4 (the observable output stays a clean exit-3 bail).
-        if self.inline_bail.is_none() && crate::inline::seq_declares_local(&seq) {
-            self.inline_bail = Some(format!(
-                "inline '{name}' declares a local variable (per-call scope mangling not yet ported)"
-            ));
-        }
+        // (#1/W19, M4) a body-declared local is scope-mangled per call site by C: the body
+        // is parsed IN the live parser, so `bump`'s block-scope counter (`scope_seq`,
+        // spinlex.c:1708) + `declare_scoped` already rename it `_1_1_t`/`_1_2_t` per call.
+        // No bail needed — the live in-scope parse reproduces C's lex-order scope counting.
         // finding-005#2 stamping: the wrapper element takes the DEF line/file (its `{`),
         // while a preceding if/do join lookahead takes the CALL SITE (the Step's head_*).
         // Recorded for `step()` / the labelled-call path.

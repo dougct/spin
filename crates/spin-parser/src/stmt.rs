@@ -351,6 +351,19 @@ impl Parser {
         Ok(Stmt::InlineCall { name, args })
     }
 
+    /// Test-only (M2): capture the raw `IArg_cont` token text of an inline-style arg
+    /// list `( … )` at the current position, exactly how M3's `inline_call` will drive
+    /// it — begin BEFORE the `(` (so the outer paren is the nest-0 opener, dropped),
+    /// parse the actuals, end AFTER the `)`. Returns one string per actual.
+    #[cfg(test)]
+    pub(crate) fn capture_arg_list(&mut self) -> Result<Vec<String>, String> {
+        self.begin_iarg();
+        self.expect_char('(')?;
+        let _ = self.arg_list()?;
+        self.expect_char(')')?;
+        Ok(self.end_iarg())
+    }
+
     /// `IF options FI` / `DO options OD`.
     fn if_do(&mut self, is_if: bool) -> Result<Stmt, String> {
         self.bump(); // if / do

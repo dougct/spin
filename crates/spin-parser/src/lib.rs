@@ -133,6 +133,78 @@ struct Parser {
     /// source order as each offending construct reduces, then moved onto `Program.2`
     /// by [`Parser::program`]. Empty on every corpus/valid model.
     diags: Vec<spin_ast::Diagnostic>,
+    /// Active inline-actual token-text capture (C's `IArg_cont`, spinlex.c:1965-2017).
+    /// Set by [`Self::begin_iarg`] around an inline call's arg list; each consumed
+    /// token's C-style spelling is accumulated in [`Self::bump`]. `None` = not
+    /// capturing (the normal state). Captured but NOT yet used for substitution (M2);
+    /// M5 switches inline substitution from `canonical_actual` to this text.
+    iarg: Option<IargCapture>,
+}
+
+/// Accumulator for [`Parser::begin_iarg`] — C's `IArg_cont[]` + `IArg_nst` (spinlex.c:
+/// 1965). `slots` holds one raw-token-text string per actual (comma-split at any depth,
+/// reproducing C's *unconditional* `,` split, spinlex.c:1968); `nest` tracks paren
+/// depth so the outermost call parens are dropped and inner parens kept (spinlex.c:
+/// 1970-1981). Constants render decimal like C's `%d` (a char literal also renders
+/// decimal here — AST-equivalent to C's `'%c'`, matching the port's existing
+/// `canonical_actual`; the raw-text-scan difference is observationally inert).
+#[derive(Default)]
+struct IargCapture {
+    slots: Vec<String>,
+    nest: i32,
+}
+
+/// A consumed token's C `IArg_cont` spelling (spinlex.c:1983-2016): a NAME's text, a
+/// CONST's decimal value, or an operator's fixed spelling. `(`/`)`/`,` are handled by
+/// the nesting state machine in [`Parser::bump`], not here.
+fn tok_iarg_text(t: &Tok) -> String {
+    match t {
+        Tok::Const(v) => v.to_string(),
+        Tok::Name(w) => w.clone(),
+        Tok::Str(s) => format!("\"{s}\""),
+        // named multi-char operators (spinlex.c:1994-2013)
+        Tok::Arrow => "->".into(),
+        Tok::Sep => "::".into(),
+        Tok::Semi => ";".into(),
+        Tok::Decr => "--".into(),
+        Tok::Incr => "++".into(),
+        Tok::Lshift => "<<".into(),
+        Tok::Rshift => ">>".into(),
+        Tok::Le => "<=".into(),
+        Tok::Lt => "<".into(),
+        Tok::Ge => ">=".into(),
+        Tok::Gt => ">".into(),
+        Tok::Eq => "==".into(),
+        Tok::Asgn => "=".into(),
+        Tok::Ne => "!=".into(),
+        Tok::RRcv => "??".into(),
+        Tok::Rcv => "?".into(),
+        Tok::OSnd => "!!".into(),
+        Tok::Snd => "!".into(),
+        Tok::And => "&&".into(),
+        Tok::Or => "||".into(),
+        Tok::DotDot => "..".into(),
+        // expression-reachable keywords (yytext retains the keyword spelling in C's
+        // `else` fall-through, spinlex.c:1991)
+        Tok::Enabled => "enabled".into(),
+        Tok::Len => "len".into(),
+        Tok::Run => "run".into(),
+        Tok::GetP => "get_priority".into(),
+        Tok::PcVal => "pc_value".into(),
+        Tok::Timeout => "timeout".into(),
+        Tok::Nonprogress => "np_".into(),
+        Tok::Full => "full".into(),
+        Tok::Nfull => "nfull".into(),
+        Tok::Empty => "empty".into(),
+        Tok::Nempty => "nempty".into(),
+        Tok::Eval => "eval".into(),
+        // single-char operators/punctuation (`[ ] . : ~ ^ & | + - * / % @ { }`), C's
+        // raw char code. `( ) ,` never reach here (handled in `bump`).
+        Tok::Char(c) => c.to_string(),
+        // Not reachable inside a valid inline actual expression (the arg parse would
+        // have errored first); a visibly-wrong fallback so any surprise fails loudly.
+        other => format!("{other:?}"),
+    }
 }
 
 impl Parser {
@@ -162,7 +234,27 @@ impl Parser {
             scope_frames: Vec::new(),
             c_code_count: 1,
             diags: Vec::new(),
+            iarg: None,
         }
+    }
+
+    /// Begin capturing inline-actual token text (C sets `IArgs` at the INAME before the
+    /// arg list, spinlex.c:1965 / spin.y:738). Call BEFORE consuming the call's `(` so
+    /// the outer paren is seen as the nesting-0 opener (and dropped). Each token
+    /// consumed by [`Self::bump`] until [`Self::end_iarg`] is accumulated.
+    fn begin_iarg(&mut self) {
+        self.iarg = Some(IargCapture {
+            slots: vec![String::new()],
+            nest: 0,
+        });
+    }
+
+    /// End the capture (C clears `IArgs` after the arg list, spin.y:741) and return one
+    /// raw-token-text string per actual — C's `IArg_cont[0..=IArgno]`. For a no-arg call
+    /// `f()` this is a single empty slot (unused: the arity/subst zip against the def's
+    /// formals ignores it).
+    fn end_iarg(&mut self) -> Vec<String> {
+        self.iarg.take().map(|c| c.slots).unwrap_or_default()
     }
 
     /// `prep_inline`'s `sprintf(s->name, "c_code%d", c_code++)` (spinlex.c:1200):
@@ -332,6 +424,42 @@ impl Parser {
     fn bump(&mut self) -> Tok {
         self.ensure(1);
         let t = self.buf.pop_front().map(|t| t.tok).unwrap_or(Tok::Eof);
+        // Inline-actual token-text capture (C's `IArg_cont` state machine, spinlex.c:
+        // 1965-2017), active only between [`Self::begin_iarg`] and [`Self::end_iarg`]
+        // around an inline call's arg list. Inert otherwise (`iarg` is `None`).
+        if let Some(cap) = self.iarg.as_mut() {
+            match &t {
+                Tok::Char('(') => {
+                    if cap.nest == 0 {
+                        // outermost call paren: reset + drop (C `IArg_nst++ == 0`, :1970)
+                        cap.slots.clear();
+                        cap.slots.push(String::new());
+                    } else if let Some(last) = cap.slots.last_mut() {
+                        last.push('('); // inner paren kept (:1975-1976)
+                    }
+                    cap.nest += 1;
+                }
+                Tok::Char(')') => {
+                    cap.nest -= 1;
+                    if cap.nest > 0 {
+                        if let Some(last) = cap.slots.last_mut() {
+                            last.push(')'); // inner close kept (:1978-1981)
+                        }
+                    }
+                    // the outermost `)` (nest -> 0) is dropped
+                }
+                Tok::Char(',') => {
+                    // C splits on `,` UNCONDITIONALLY, at any nesting depth (:1968-1969)
+                    cap.slots.push(String::new());
+                }
+                other => {
+                    let s = tok_iarg_text(other);
+                    if let Some(last) = cap.slots.last_mut() {
+                        last.push_str(&s);
+                    }
+                }
+            }
+        }
         match t {
             Tok::Char('(') => self.par_cnt += 1,
             Tok::Char(')') => self.par_cnt -= 1,

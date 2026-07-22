@@ -1429,3 +1429,31 @@ fn remote_label_rejects_compound_lhs() {
     // ...but `a.b@L` is not (the `@` has no bare PNAME) -> parse error.
     assert!(parse_expr("a.b@L").is_err());
 }
+
+// ---- M2: inline-actual token-text capture (C's IArg_cont, spinlex.c:1965) ----------
+
+fn cap(src: &str) -> Vec<String> {
+    crate::Parser::new(src).capture_arg_list().unwrap()
+}
+
+#[test]
+fn iarg_capture_matches_c_iarg_cont() {
+    // Outer call parens dropped; INNER parens KEPT (W22: f((y)) splices "(y)").
+    assert_eq!(cap("((y))"), vec!["(y)".to_string()]);
+    // Compound actual captured RAW, no auto-parens — fixes the latent precedence bug
+    // (g(a+b) into `x=p*2` must splice `a+b`, giving a+(b*2), not (a+b)*2).
+    assert_eq!(cap("(a+b)"), vec!["a+b".to_string()]);
+    assert_eq!(cap("(a + b * c)"), vec!["a+b*c".to_string()]);
+    // Top-level comma splits actuals.
+    assert_eq!(cap("(a, b)"), vec!["a".to_string(), "b".to_string()]);
+    // Index / field / len token spellings round-trip, spaceless.
+    assert_eq!(cap("(q[0].f)"), vec!["q[0].f".to_string()]);
+    assert_eq!(cap("(len(q))"), vec!["len(q)".to_string()]);
+    // C concatenates tokens with NO separators, so `run P()` -> the mangled "runP()".
+    assert_eq!(cap("(run P())"), vec!["runP()".to_string()]);
+    // A const / char literal renders decimal (C's %d; char AST-equivalent to '%c').
+    assert_eq!(cap("(3)"), vec!["3".to_string()]);
+    assert_eq!(cap("('a')"), vec!["97".to_string()]);
+    // A no-arg call captures a single empty slot (ignored against 0 formals).
+    assert_eq!(cap("()"), vec![String::new()]);
+}

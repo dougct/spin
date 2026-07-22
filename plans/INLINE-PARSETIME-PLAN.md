@@ -335,8 +335,13 @@ false-reject risk, invalid-input, zero exposure). Document in PENDING-WORK with 
   `tmp->rval`, `return_statement`→`rv_`/lhs assignment, `spinlex.c:298-310`). **VERIFY
   whether the port supports inline returns today**; if not, keep this form scoped as a
   separate probe and do NOT regress ordinary calls while touching the path (codex's catch).
-- **char-literal actual → `'%c'`.** Match C exactly (§3.3) — AST-equivalent to `%d` but
-  removes the `formal_used_as_field`/cyclic text-scan edge case; no reason to deviate.
+- **char-literal actual → decimal `%d` (DECISION, taken at M2).** C renders a char CONST
+  as `'%c'` (spinlex.c:1983), but the port's `Tok::Const(i64)` does not preserve char-ness
+  (`'a'` and `97` both lex to `Const(97)`), and the existing byte-exact `canonical_actual`
+  already renders char actuals decimal. `%d` is AST-equivalent (both re-lex to the same
+  CONST) and preserves the no-op property; the only divergence is the raw-text scan in the
+  cyclic/struct-field fatals, which for a char actual has no realistic trigger. Documented
+  residual; not chased.
 - **`buf`-empty + ASI at the splice.** After `)`, no post-call token in `buf` (else it
   parses as body); drain/`debug_assert!` (precedent `unit.rs:272`). Set `self.last=Semi`
   (C `last_token=SEMI`) before the body; confirm the body's `}` interacts correctly with a
@@ -413,7 +418,7 @@ false-reject risk, invalid-input, zero exposure). Document in PENDING-WORK with 
 
 - [x] **M0** baseline + probe harness — 4 ignored target tests (W19/W20/W22×2), suite 77 pass/4 ignored, all 4 confirmed failing with expected modes (2026-07-22)
 - [x] **M1** lexer inline-source stack (saved-source stack — C's getinline/pickup_inline; refined from the §3.2 sketch to a saved flat-buffer stack, lower blast radius). Isolated `parse_inline_body` routed through it. NO-OP verified: gen 78/78, sim 78/78, inline_fuzz 141/141 0 MISMATCH, lexer/parser/stagek green, fmt+clippy clean (2026-07-22)
-- [ ] **M2** actual token-text capture (IArg_cont), no-op
+- [x] **M2** actual token-text capture (IArg_cont) — `IargCapture` + `tok_iarg_text` + `begin/end_iarg` + `bump` hook (unused; wired at M5). Char/mtype CONST render DECIMAL (C's %d; char is AST-equivalent to '%c' and matches the port's existing `canonical_actual` — see §5). Unit test `iarg_capture_matches_c_iarg_cont`; corpus_gen 78/78 unchanged (2026-07-22)
 - [ ] **M3** parser switch to parse-time in-scope expansion (provable byte-for-byte no-op)
 - [ ] **M4** W19 body-local scope mangling (`_1_1_t`/`_1_2_t`; bail deleted)
 - [ ] **M5** W22 raw actual text (subsumes `canonical_actual`; fixes the §0.5 latent precedence bug)

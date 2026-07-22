@@ -968,30 +968,32 @@ fn w20_actual_accounting_matches_oracle() {
     );
 }
 
-/// W22 reject (target: M5) — C captures raw actual token text (`IArg_cont`) keeping
-/// inner parens, so `f((y))` splices `(y)=1`, a syntax error. The port renders from the
-/// parsed AST (`canonical_actual`), folds `(y)`→`y`, and wrongly ACCEPTS. Verified
-/// oracle: `syntax error saw 'operator: ='`.
+/// W22 reject (M5, CLOSED) — C captures raw actual token text (`IArg_cont`) keeping
+/// inner parens, so `f((y))` splices `(y)=1`, a syntax error. The port now splices the
+/// raw capture too (not the AST-folded `canonical_actual`), so it likewise REJECTS with
+/// no artifacts. The faithful outcome is the rejection: the oracle says `syntax error
+/// saw 'operator: ='`; the port, parsing the spliced body `{ (y) = 1 }` as a block, sees
+/// `(y)` as a guard then the `=` where the block must end → `expected '}'` (the same
+/// block-parse rejection signature as the W2 probes, M3). The exact suffix is Tier-4-class
+/// (plans §7); what matters is neither side emits pan.*.
 #[test]
-#[ignore = "target for INLINE-PARSETIME M5 (W22 reject); port currently over-accepts"]
 fn w22_paren_write_rejects() {
     assert_rejects(
         "w22_paren_write",
         &[(
             "paren_stripped_write",
             "inline f(a) { a = 1 }\ninit { int y; f((y)) }\n",
-            "syntax error",
+            "expected '}'",
         )],
     );
 }
 
-/// W22 latent correctness bug on VALID input (target: M5) — `canonical_actual` fully
-/// parenthesizes a compound actual, so `g(a+b)` into body `x = p * 2` yields
+/// W22 latent correctness bug on VALID input (M5, CLOSED) — `canonical_actual` fully
+/// parenthesized a compound actual, so `g(a+b)` into body `x = p * 2` yielded
 /// `x = ((a+b)*2)`, but C splices raw text `a+b*2` = `x = (a+(b*2))`. DIFFERENT VALUES,
 /// both accepted. Uncaught by the corpus/fuzzer (no compound actual in a larger body
-/// expr). The IArg raw-text capture (M5) fixes it.
+/// expr). The IArg raw-text capture (M5) now splices `a+b*2`, matching C byte-for-byte.
 #[test]
-#[ignore = "target for INLINE-PARSETIME M5 (W22 latent precedence bug); port emits wrong bytes"]
 fn w22_compound_actual_precedence_matches_oracle() {
     assert_all(
         "w22_compound_actual_precedence",
@@ -999,6 +1001,30 @@ fn w22_compound_actual_precedence_matches_oracle() {
             "add_into_mul",
             "inline g(p) { x = p * 2 }\ninit { int a; int b; int x; a = 1; b = 2; g(a+b) }\n",
         )],
+    );
+}
+
+/// W22/M5 constant-and-paren capture (plans §5/§6) — the IArg raw-text capture must
+/// render an mtype actual by its DECIMAL VALUE (C's CONST `%d` rule, spinlex.c:1987), not
+/// its name: the port's lexer emits a bare `Name` for an mtype (classified by the parser),
+/// so the capture resolves it via the incremental mtype table. A redundant-paren READ
+/// actual `((y))` keeps its parens through the splice but folds in the AST (→ `x = y`);
+/// only a paren WRITE rejects (`w22_paren_write_rejects`). Surfaced live by inline_fuzz
+/// (an mtype actual was mis-spliced as `mB` instead of `3` — 65 MISMATCH — until fixed).
+#[test]
+fn m5_mtype_and_paren_actual_matches_oracle() {
+    assert_all(
+        "m5_mtype_and_paren_actual",
+        &[
+            (
+                "mtype_by_value",
+                "mtype = { red, green, blue };\ninline g(p) { x = p * 2 }\ninit { int x; g(green) }\n",
+            ),
+            (
+                "paren_read_folds",
+                "inline h(p) { x = p }\ninit { int x; int y; y = 3; h((y)) }\n",
+            ),
+        ],
     );
 }
 

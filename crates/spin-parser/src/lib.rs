@@ -455,6 +455,16 @@ impl Parser {
         // Inline-actual token-text capture (C's `IArg_cont` state machine, spinlex.c:
         // 1965-2017), active only between [`Self::begin_iarg`] and [`Self::end_iarg`]
         // around an inline call's arg list. Inert otherwise (`iarg` is `None`).
+        // C renders every CONST — a number OR an mtype constant, both lexed as CONST — as
+        // its decimal value (%d, spinlex.c:1987). The port's lexer emits a bare `Name` for
+        // an mtype (classification is the parser's job via the lexer hack), so resolve it
+        // to its value HERE, where the incrementally-built mtype table is in scope, before
+        // the mutable `iarg` borrow below (only when capturing; a non-mtype name is `None`
+        // and keeps its spelling).
+        let iarg_mtype_val = match &t {
+            Tok::Name(w) if self.iarg.is_some() => self.mtypes.value_of(w),
+            _ => None,
+        };
         if let Some(cap) = self.iarg.as_mut() {
             match &t {
                 Tok::Char('(') => {
@@ -481,7 +491,10 @@ impl Parser {
                     cap.slots.push(String::new());
                 }
                 other => {
-                    let s = tok_iarg_text(other);
+                    let s = match iarg_mtype_val {
+                        Some(v) => v.to_string(),
+                        None => tok_iarg_text(other),
+                    };
                     if let Some(last) = cap.slots.last_mut() {
                         last.push_str(&s);
                     }

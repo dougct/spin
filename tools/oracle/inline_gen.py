@@ -24,7 +24,7 @@ MTYPES = ["mA", "mB", "mC", "mD"]
 
 def rand_actual(rng, locals_, mtype_on):
     """A type-valid rvalue actual: const, mtype, a local var, arr[idx], or an expr."""
-    choices = ["const", "var", "expr"]
+    choices = ["const", "var", "expr", "expr_bare", "parens"]
     if mtype_on:
         choices.append("mtype")
     if locals_:
@@ -44,11 +44,20 @@ def rand_actual(rng, locals_, mtype_on):
         return rng.choice(locals_) if locals_ else str(rng.randint(0, 5))
     if k == "indexed":
         return f"arr[{rng.randint(0, 2)}]"
-    # expr — nested so parenthesization / precedence is exercised
+    if k == "parens":
+        # A redundant-paren actual `(v)` — C's IArg capture KEEPS the inner parens
+        # (spinlex.c:1975), so the raw splice preserves `(v)`. In a READ context this is
+        # accepted; it is never passed to a WRITE body (those get bare vars).
+        v = rng.choice(locals_) if locals_ else str(rng.randint(1, 4))
+        return f"({v})"
+    # expr / expr_bare — a compound actual, PARENTHESIZED or BARE. The bare form spliced
+    # into a larger body expr (e.g. `gv = p * 2` → `gv = a+b * 2`) is where raw-text
+    # substitution (C) diverges from AST re-parenthesization — the W22/§0.5 precedence
+    # fidelity the M5 IArg capture must reproduce byte-for-byte.
     a = rng.choice(locals_) if locals_ else str(rng.randint(1, 4))
     b = str(rng.randint(1, 4))
     op = rng.choice(["+", "-", "*"])
-    return f"({a} {op} {b})"
+    return f"{a} {op} {b}" if k == "expr_bare" else f"({a} {op} {b})"
 
 
 def body_read(rng, params, gvar):
@@ -60,9 +69,14 @@ def body_read(rng, params, gvar):
     if rng.random() < 0.15:
         stmts.append("int loc; loc = 0")
     for p in params:
-        shape = rng.choice(["assign", "print", "guard_if", "send", "cond"])
+        shape = rng.choice(["assign", "mul_expr", "print", "guard_if", "send", "cond"])
         if shape == "assign":
             stmts.append(f"{gvar} = {p}")
+        elif shape == "mul_expr":
+            # formal used inside a LARGER expr: `gv = p * 2 + 1`. With a bare compound
+            # actual (`a+b`) this is `gv = a+b * 2 + 1` = `gv = a+(b*2)+1` — raw-splice
+            # precedence, the M5/W22 fidelity point (AST re-parenthesization would differ).
+            stmts.append(f"{gvar} = {p} * 2 + 1")
         elif shape == "print":
             stmts.append(f'printf("v=%d\\n", {p})')
         elif shape == "guard_if":

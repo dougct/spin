@@ -372,9 +372,16 @@ impl Parser {
     /// observable output is unchanged until M4/M6.
     fn inline_call(&mut self) -> Result<Stmt, String> {
         let name = self.name()?;
+        // Capture each actual's raw token text (C's `IArg_cont`, spinlex.c:1965): begin
+        // BEFORE the `(` so the outer call paren is the nest-0 opener (reset + dropped);
+        // inner parens are KEPT and CONSTs render decimal (C's `%d`). `args` is still the
+        // parsed expr list — needed for arity, finding-017 var reads, and the W20 feature
+        // scan; the substitution text now comes from the raw capture (M5), not the AST.
+        self.begin_iarg();
         self.expect_char('(')?;
         let args = self.arg_list()?;
         self.expect_char(')')?;
+        let iarg_text = self.end_iarg();
 
         // C `find_inline` + arity check (spinlex.c:1079/1087). The def must be declared
         // before the call (declaration order); a forward call finds nothing → reject.
@@ -405,15 +412,15 @@ impl Parser {
                 ));
             }
         }
-        // Actual text for the formal→actual splice (C's `anms` = `IArg_cont`). M3 keeps
-        // `canonical_actual`; M5 switches to the M2 IArg token-text capture.
-        let subst: Vec<(String, String)> = def
-            .params
-            .iter()
-            .cloned()
-            .zip(args.iter())
-            .map(|(p, a)| Ok::<_, String>((p, crate::inline::canonical_actual(a, &self.mtypes)?)))
-            .collect::<Result<_, _>>()?;
+        // Actual text for the formal→actual splice (C's `anms[j] = IArg_cont[j]`,
+        // spinlex.c:1094): the RAW captured token text, not re-rendered from the AST. This
+        // keeps inner parens (`f((y))`→`(y) = 1`, a body-parse syntax error — W22) and
+        // never auto-parenthesizes (`g(a+b)` into `x = p * 2` splices `x = a+b * 2` =
+        // `x=(a+(b*2))`, matching C — canonical_actual wrongly folded to `(a+b)*2`, the
+        // §0.5 latent precedence bug). C copies params-count slots in order; IArg splits on
+        // EVERY comma so `iarg_text.len() >= args.len() == params.len()` (arity checked
+        // above), and `zip` takes exactly params.len() slots — mirroring `IArg_cont[0..j]`.
+        let subst: Vec<(String, String)> = def.params.iter().cloned().zip(iarg_text).collect();
 
         // Redirect the live lexer into `{ raw_body }` at the def origin. The buf must be
         // empty (we just consumed `)`); C sets `last_token = SEMI` so no ASI fires at the

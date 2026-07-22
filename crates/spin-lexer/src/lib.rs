@@ -64,11 +64,31 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
 
 /// The scanner. `ltl_mode` and `in_for` mirror the C globals the parser flips;
 /// they default off and can be set by an embedding parser later.
+/// A saved outer input source, pushed when the lexer redirects into an inline body
+/// (C's `Inliner[]`/`Inline_stub[]`/`Inlining` stack, spinlex.c:60-64). On the body's
+/// EOF the top frame is popped and these fields are restored, resuming the outer source
+/// at the call site with its line/file — exactly C's `getinline` body-end path
+/// (spinlex.c:327-339). Kept as a stack of *saved* flat buffers so every existing
+/// `chars`/`pos` access keeps operating on the live (top) source unchanged.
+struct SavedSource {
+    chars: Vec<char>,
+    pos: usize,
+    line: u32,
+    file: Option<String>,
+    inline_subst: Vec<(String, String)>,
+    inline_name: String,
+    redirect_until: usize,
+}
+
 pub struct Lexer {
     chars: Vec<char>,
     pos: usize,
     line: u32,
     file: Option<String>,
+    /// Stack of saved outer sources (C's inline-body cursor stack). Empty on the main
+    /// lexer until an inline call redirects into a body ([`Self::push_inline_source`]);
+    /// popped on the body's EOF by [`Self::getchar`]. Nested calls stack in LIFO.
+    sources: Vec<SavedSource>,
     /// `ltl_mode` (spinlex.c): intercept `[] <> -> <-> /\ \/` as LTL operators.
     pub ltl_mode: bool,
     /// `in_for` (spinlex.c): only then is the keyword `in` the `IN` token.
@@ -130,6 +150,7 @@ impl Lexer {
             pos: 0,
             line: 1,
             file: None,
+            sources: Vec::new(),
             ltl_mode: false,
             in_for: false,
             pp_mode: false,
@@ -155,6 +176,33 @@ impl Lexer {
         self.inline_name = name;
         self.inline_subst = subst;
         self.redirect_until = 0;
+    }
+
+    /// Redirect the lexer into an inline body (C's `pickup_inline` + `getinline`,
+    /// spinlex.c:1076/313): save the current input source on the stack, then make
+    /// `body` the live source with the formal→actual `subst` installed, at the
+    /// definition's line/file (`dln`/`dfn`). On the body's EOF [`Self::getchar`] pops
+    /// back to the saved source, restoring its line/file — C's `getinline` body-end.
+    /// Nested calls stack in LIFO, each with its own `subst` (C's per-`Inline_stub`
+    /// `anms`). The main parser drives this at an inline-call reduce (M3); the isolated
+    /// body re-parse ([`crate::stmt::parse_inline_body`]) drives it over an empty base.
+    pub fn push_inline_source(
+        &mut self,
+        body: Vec<char>,
+        subst: Vec<(String, String)>,
+        name: String,
+        dln: u32,
+        dfn: Option<String>,
+    ) {
+        self.sources.push(SavedSource {
+            chars: std::mem::replace(&mut self.chars, body),
+            pos: std::mem::replace(&mut self.pos, 0),
+            line: std::mem::replace(&mut self.line, dln),
+            file: std::mem::replace(&mut self.file, dfn),
+            inline_subst: std::mem::replace(&mut self.inline_subst, subst),
+            inline_name: std::mem::replace(&mut self.inline_name, name),
+            redirect_until: std::mem::replace(&mut self.redirect_until, 0),
+        });
     }
 
     /// The actual-argument text to splice for a formal `w`, or `Ok(None)` if `w` is
@@ -224,12 +272,32 @@ impl Lexer {
     fn getchar(&mut self) -> Option<char> {
         // C `Getchar()` loops while `c == 0` ("ignore null chars", spinlex.c:112).
         loop {
-            let c = self.chars.get(self.pos).copied();
-            if c.is_some() {
-                self.pos += 1;
-            }
-            if c != Some('\0') {
-                return c;
+            match self.chars.get(self.pos).copied() {
+                Some('\0') => {
+                    self.pos += 1; // ignore null char
+                }
+                Some(c) => {
+                    self.pos += 1;
+                    return Some(c);
+                }
+                None => {
+                    // End of the current source. Inside an inline body, pop back to the
+                    // saved outer source and resume, restoring its line/file — C's
+                    // `getinline` body-end (spinlex.c:327-339, `lineno`/`Fname` restore
+                    // + `Inlining--`). Only when the stack is empty is this true EOF.
+                    match self.sources.pop() {
+                        Some(s) => {
+                            self.chars = s.chars;
+                            self.pos = s.pos;
+                            self.line = s.line;
+                            self.file = s.file;
+                            self.inline_subst = s.inline_subst;
+                            self.inline_name = s.inline_name;
+                            self.redirect_until = s.redirect_until;
+                        }
+                        None => return None,
+                    }
+                }
             }
         }
     }

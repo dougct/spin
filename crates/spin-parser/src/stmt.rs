@@ -52,11 +52,18 @@ pub(crate) fn parse_inline_body(
     seed: &[(String, crate::NameKind)],
     subst: Vec<(String, String)>,
 ) -> Result<Sequence, String> {
-    let mut p = Parser::with_origin(raw, line, file);
+    // Route the isolated body re-parse through the lexer's inline-source stack (C's
+    // `pickup_inline`/`getinline`, M1): push the raw body over an empty base source with
+    // the formal→actual subst installed at the def's line/file. On body EOF the stack
+    // pops back to the empty base → EOF, identical token stream to the old direct
+    // `with_origin(raw,…)+set_inline_subst`. This exercises the new primitive on every
+    // corpus inline + the ~1.6k inline_fuzz models as a no-op before M3 wires the main
+    // parser to it.
+    let mut p = Parser::new("");
     for (n, k) in seed {
         p.declare(n, *k);
     }
-    p.lx.set_inline_subst(name.to_string(), subst);
+    p.lx.push_inline_source(raw.chars().collect(), subst, name.to_string(), line, file);
     let seq = p.sequence()?;
     p.finish()?;
     Ok(seq)

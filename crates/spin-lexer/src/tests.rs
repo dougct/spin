@@ -385,3 +385,49 @@ fn comment_runs_string_dollar_and_char_consumers() {
     //    (reproduces the mobile1/mobile2 `$ spin -a ...`-in-comment goldens).
     assert!(lex("init { /* $ spin -a x\n */ skip }").is_err());
 }
+
+// ---- M1: the inline-source stack (C's pickup_inline/getinline) --------------------
+
+#[test]
+fn inline_source_stack_redirects_and_pops() {
+    // Consume an outer token, redirect into a body (with a formal->actual subst), read
+    // the body at ITS line/file, then resume the OUTER source with line/file restored —
+    // C's getinline body-end (spinlex.c:327-339).
+    let mut lx = Lexer::with_origin("a b", 10, Some("outer.pml".into()));
+    let t0 = lx.pull().unwrap().0;
+    assert_eq!(t0.tok, name("a"));
+    assert_eq!(t0.line, 10);
+
+    lx.push_inline_source(
+        "p q".chars().collect(),
+        vec![("p".to_string(), "z".to_string())], // formal p -> actual "z"
+        "f".to_string(),
+        3,
+        Some("body.pml".into()),
+    );
+    let b0 = lx.pull().unwrap().0;
+    assert_eq!(b0.tok, name("z"), "formal p substituted by its actual text");
+    assert_eq!(b0.line, 3);
+    assert_eq!(b0.file.as_deref(), Some("body.pml"));
+    assert_eq!(lx.pull().unwrap().0.tok, name("q"));
+
+    // Body exhausted -> pop -> resume outer at "b" with outer line/file restored.
+    let t1 = lx.pull().unwrap().0;
+    assert_eq!(t1.tok, name("b"));
+    assert_eq!(t1.line, 10);
+    assert_eq!(t1.file.as_deref(), Some("outer.pml"));
+    assert_eq!(lx.pull().unwrap().0.tok, Tok::Eof);
+}
+
+#[test]
+fn inline_source_stack_nests_lifo() {
+    // A body pushed over a body pops in LIFO order (nested inline calls).
+    let mut lx = Lexer::new("outer");
+    lx.push_inline_source("A B".chars().collect(), vec![], "f".into(), 1, None);
+    assert_eq!(lx.pull().unwrap().0.tok, name("A"));
+    lx.push_inline_source("X".chars().collect(), vec![], "g".into(), 2, None);
+    assert_eq!(lx.pull().unwrap().0.tok, name("X")); // inner body
+    assert_eq!(lx.pull().unwrap().0.tok, name("B")); // resume first body
+    assert_eq!(lx.pull().unwrap().0.tok, name("outer")); // resume outer
+    assert_eq!(lx.pull().unwrap().0.tok, Tok::Eof);
+}

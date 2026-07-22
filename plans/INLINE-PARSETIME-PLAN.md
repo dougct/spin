@@ -412,7 +412,7 @@ false-reject risk, invalid-input, zero exposure). Document in PENDING-WORK with 
 ## 9. One-line milestone tracker
 
 - [x] **M0** baseline + probe harness — 4 ignored target tests (W19/W20/W22×2), suite 77 pass/4 ignored, all 4 confirmed failing with expected modes (2026-07-22)
-- [ ] **M1** lexer inline-source stack, dead-first (no-op)
+- [x] **M1** lexer inline-source stack (saved-source stack — C's getinline/pickup_inline; refined from the §3.2 sketch to a saved flat-buffer stack, lower blast radius). Isolated `parse_inline_body` routed through it. NO-OP verified: gen 78/78, sim 78/78, inline_fuzz 141/141 0 MISMATCH, lexer/parser/stagek green, fmt+clippy clean (2026-07-22)
 - [ ] **M2** actual token-text capture (IArg_cont), no-op
 - [ ] **M3** parser switch to parse-time in-scope expansion (provable byte-for-byte no-op)
 - [ ] **M4** W19 body-local scope mangling (`_1_1_t`/`_1_2_t`; bail deleted)

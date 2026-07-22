@@ -80,7 +80,7 @@ pub fn expand_inlines(prog: &mut Program) -> Result<(), String> {
 /// per call site (`_1_1_x`, `_1_2_x`, …); the port's isolated per-call re-parse cannot
 /// reproduce that lex-order scope counting, so such an inline is bailed (Opus review
 /// #1). A full port needs parse-time (in-scope) expansion.
-fn seq_declares_local(seq: &Sequence) -> bool {
+pub(crate) fn seq_declares_local(seq: &Sequence) -> bool {
     fn stmt_decl(s: &Stmt) -> bool {
         match s {
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().any(seq_declares_local),
@@ -106,7 +106,7 @@ fn seq_declares_local(seq: &Sequence) -> bool {
 /// it miscounts these for an inline actual (unused → dropped; used remote → single-
 /// counted): HAS_ENABLED/NOREDUCE/HAS_LAST/REM_REFS then diverge, changing the
 /// verifier. Bailed (Opus review #2) until the call-site accounting is ported.
-fn actual_has_accounted_feature(e: &Expr) -> bool {
+pub(crate) fn actual_has_accounted_feature(e: &Expr) -> bool {
     let mut hit = false;
     spin_ast::visit_expr(e, &mut |x| {
         hit |= matches!(
@@ -152,7 +152,7 @@ fn build_seed(prog: &Program) -> Vec<(String, NameKind)> {
 /// expression (`foo(g+h)` → {g, h}; `foo(3)` → {}). C's `trapwonly` marks each such
 /// scalar read (`hidden|=128`); we over-collect (locals/consts too), harmless because
 /// `hidden_globals` only consults the set for GLOBAL names.
-fn collect_actual_vars(e: &Expr, out: &mut HashSet<String>) {
+pub(crate) fn collect_actual_vars(e: &Expr, out: &mut HashSet<String>) {
     spin_ast::visit_expr_vars(e, &mut |vr| {
         out.insert(vr.name.clone());
     });
@@ -359,7 +359,7 @@ fn expand_inline_call(
 /// parenthesizing compound expressions so the re-parse recovers the same tree
 /// regardless of the original source's parenthesization (only the tree matters — the
 /// downstream pan.* output is a function of the AST, not the actual's exact spelling).
-fn canonical_actual(e: &Expr, mtypes: &MtypeTable) -> Result<String, String> {
+pub(crate) fn canonical_actual(e: &Expr, mtypes: &MtypeTable) -> Result<String, String> {
     Ok(match e {
         Expr::Const(n) => n.to_string(),
         Expr::Mtype(name) => match mtypes.value_of(name) {

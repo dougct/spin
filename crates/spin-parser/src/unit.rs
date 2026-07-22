@@ -48,9 +48,12 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     }
     let mut prog = p.program()?;
     p.finish()?;
-    // Expand `inline` calls (textual macro substitution in C) before any other
-    // consumer sees the program.
-    crate::inline::expand_inlines(&mut prog)?;
+    // Inline calls are expanded AT PARSE TIME in `inline_call` (M3), not by a post-parse
+    // pass. Carry the parse-time side outputs onto the program: `Program.1` = vars read
+    // in inline actuals (finding-017, not auto-hidden); `Program.3` = a detectable inline
+    // bail (W19/W20) → `Error::Unsupported`.
+    prog.1 = std::mem::take(&mut p.inline_reads);
+    prog.3 = p.inline_bail.take();
     Ok(prog)
 }
 
@@ -91,7 +94,10 @@ pub fn parse_program_with_origin_seeded(
     }
     let mut prog = p.program()?;
     p.finish()?;
-    crate::inline::expand_inlines(&mut prog)?;
+    // Parse-time inline expansion (M3); see `parse_program`. (A re-parsed never claim
+    // has no inline definitions, so these are empty here.)
+    prog.1 = std::mem::take(&mut p.inline_reads);
+    prog.3 = p.inline_bail.take();
     Ok(prog)
 }
 
@@ -137,7 +143,15 @@ impl Parser {
             Tok::Typedef => Ok(Unit::Typedef(self.typedef_unit()?)),
             // `mtype = {...}` value decl is distinguished from an `mtype` variable
             // declaration (`mtype x`) by a following `{`/`=` (or `: name =`).
-            Tok::Type(_) if self.is_mtype_value_decl() => Ok(Unit::Mtype(self.mtype_decl()?)),
+            Tok::Type(_) if self.is_mtype_value_decl() => {
+                let m = self.mtype_decl()?;
+                // Track values incrementally so a later inline-call reduce can render an
+                // mtype actual by number (`canonical_actual`, M3). Earlier members keep
+                // their values as later groups append, so this matches the whole-program
+                // `MtypeTable::from_program` for any actual declared before its call.
+                self.mtypes.add(m.name.as_deref(), &m.names);
+                Ok(Unit::Mtype(m))
+            }
             Tok::Hidden | Tok::Show | Tok::IsLocal | Tok::Type(_) => {
                 Ok(Unit::Decl(self.one_decl()?))
             }
@@ -287,7 +301,7 @@ impl Parser {
                 name: name.clone(),
             });
         }
-        Ok(InlineDef {
+        let def = InlineDef {
             name,
             params,
             raw_body,
@@ -296,7 +310,11 @@ impl Parser {
             start_file,
             end_line,
             end_file,
-        })
+        };
+        // Register for the parse-time inline-call reduce (C `find_inline`). Declaration
+        // order: a call only sees inlines defined before it (a forward call finds none).
+        self.inline_defs.insert(def.name.clone(), def.clone());
+        Ok(def)
     }
 
     /// `proc : inst proctype NAME l_par decl r_par Opt_priority Opt_enabler body`.

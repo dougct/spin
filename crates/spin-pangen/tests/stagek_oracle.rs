@@ -1416,25 +1416,27 @@ fn invalid_input_fatals_match_oracle() {
             // spliced in for the formal (spinlex.c:1076/1851). So `inline f(a){a=1} f(3)`
             // splices `3 = 1`, a syntax error (`ana_stmnt`). The port reproduces this
             // faithfully (raw-text re-lex, no heuristic): the spliced body fails to
-            // re-parse, leaving a trailing operator token. A variable actual (`f(y)`,
+            // re-parse as a block — a non-lvalue const write/incr/index leaves the `= …`
+            // / `++` / `[…]` with no valid statement, so the block's `}` is never reached
+            // (M3 parse-time expansion → "expected '}'"). A variable actual (`f(y)`,
             // `f(arr[0])`) and a READ of a const actual are valid; a recv MATCH on a
             // const actual (`c?a` with `a=msg`) is valid too (abp.pml). The `a[0]=1`
-            // shape (splices `3[0]=1`) is now rejected too — the old write-heuristic
-            // missed it because the write target carried an index.
+            // shape (splices `3[0]=1`) is rejected too — the old write-heuristic missed
+            // it because the write target carried an index.
             (
                 "inline_write_const_actual",
                 "inline f(a) { a = 1 }\ninit { f(3) }\n",
-                "unexpected trailing token",
+                "expected '}'",
             ),
             (
                 "inline_incr_const_actual",
                 "inline f(a) { a++ }\ninit { f(3) }\n",
-                "unexpected trailing token",
+                "expected '}'",
             ),
             (
                 "inline_write_indexed_const_actual",
                 "inline f(a) { a[0] = 1 }\ninit { f(3) }\n",
-                "unexpected trailing token",
+                "expected '}'",
             ),
             // The two substitution fatals C raises at the call-site re-lex before
             // splicing a formal (spinlex.c:1865-1888), ported into the lexer's

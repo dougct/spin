@@ -32,9 +32,9 @@ pub use unit::{
     parse_program, parse_program_with_origin, parse_program_with_origin_seeded, parse_unit,
 };
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use spin_ast::Expr;
+use spin_ast::{Expr, InlineDef, MtypeTable};
 use spin_lexer::{Lexer, Tok, Token};
 
 /// How a declared name should be classified when later referenced — the
@@ -139,6 +139,29 @@ struct Parser {
     /// capturing (the normal state). Captured but NOT yet used for substitution (M2);
     /// M5 switches inline substitution from `canonical_actual` to this text.
     iarg: Option<IargCapture>,
+    /// Inline definitions parsed SO FAR (name → def), for the parse-time inline-call
+    /// reduce (C's `find_inline` at `pickup_inline`). Populated by `inline_def` as each
+    /// definition parses, so a call sees only inlines declared before it — C's
+    /// declaration-order `INAME` classification (a forward call finds nothing).
+    inline_defs: HashMap<String, InlineDef>,
+    /// Mtype value table built incrementally as `mtype = {…}` decls parse. An mtype
+    /// name's value is stable once its group is added (later groups only append), so at
+    /// an inline call this yields the same value `MtypeTable::from_program` would for
+    /// any actual declared before the call — used by `canonical_actual` (M3).
+    mtypes: MtypeTable,
+    /// Variables read in an inline call's actual arguments (C `trapwonly`, main.c:1306):
+    /// accessed at the call site so NOT auto-hidden (finding-017). Collected at each
+    /// call; moved onto `Program.1` by [`crate::unit`]'s `parse_program`.
+    inline_reads: HashSet<String>,
+    /// First detectable inline bail (a VALID shape the parse-time path does not yet
+    /// render byte-exact: W19 body-local, W20 accounted-feature actual). Surfaced as
+    /// `Program.3` → `Error::Unsupported` (exit 3), never wrong bytes. Removed at M4/M6.
+    inline_bail: Option<String>,
+    /// Set by `inline_call` to the just-expanded inline's DEFINITION line/file (C's
+    /// `dln`/`dfn`). Read+cleared by `step()` / the labelled-call path to stamp the
+    /// wrapper element's `line`/`file` at the def while its `head_*` stay the call site
+    /// (finding-005#2). `None` except immediately after an inline-call reduce.
+    inline_wrapper_loc: Option<(u32, Option<String>)>,
 }
 
 /// Accumulator for [`Parser::begin_iarg`] — C's `IArg_cont[]` + `IArg_nst` (spinlex.c:
@@ -235,6 +258,11 @@ impl Parser {
             c_code_count: 1,
             diags: Vec::new(),
             iarg: None,
+            inline_defs: HashMap::new(),
+            mtypes: MtypeTable::default(),
+            inline_reads: HashSet::new(),
+            inline_bail: None,
+            inline_wrapper_loc: None,
         }
     }
 

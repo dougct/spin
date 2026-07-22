@@ -255,6 +255,19 @@ impl Lexer {
         self.line
     }
 
+    /// How many inline bodies are currently open (C's `Inlining` depth). The parser's
+    /// inline-call reduce checks this against `MAXINL` (spinlex.c:1081).
+    pub fn inline_stack_depth(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Whether an inline named `name` is currently being expanded — its body is on the
+    /// source stack (the live top, or a saved frame). C's `pickup_inline` cyclic check
+    /// (spinlex.c:1107-1110): re-entering the same inline is a `cyclic inline attempt`.
+    pub fn inline_stack_active(&self, name: &str) -> bool {
+        self.inline_name == name || self.sources.iter().any(|s| s.inline_name == name)
+    }
+
     /// Run to EOF, returning all tokens (the trailing [`Tok::Eof`] included).
     pub fn run(&mut self) -> Result<Vec<Token>, String> {
         let mut out = Vec::new();

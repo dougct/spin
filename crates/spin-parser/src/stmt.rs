@@ -176,25 +176,38 @@ impl Parser {
                 | Stmt::SetPriority(..)
         );
         let stmt_line = if nn_headed { self.nn_line } else { line };
-        let kind = if *self.peek() == Tok::Unless {
+        // finding-005#2: an expanded inline call recorded its def line/file in
+        // `inline_wrapper_loc`. Take it now (before an unless's second `stmt()`); the
+        // wrapper element's `line`/`file` become the def's, its `head_*` stay the call
+        // site (`line`/`file`).
+        let wrapper = self.inline_wrapper_loc.take();
+        if *self.peek() == Tok::Unless {
             self.bump();
             let escape = self.stmt()?;
-            return Ok(Step::new_at(
+            self.inline_wrapper_loc = None; // an inline *escape*'s stamp is unhandled (rare); don't leak
+            let mut step = Step::new_at(
                 line,
                 file,
                 StepKind::Stmt(Stmt::Unless {
                     body: Box::new(st),
                     escape: Box::new(escape),
                 }),
-            ));
-        } else {
-            StepKind::Stmt(st)
-        };
+            );
+            if let Some((dsl, dsf)) = wrapper {
+                step.line = dsl;
+                step.file = dsf;
+            }
+            return Ok(step);
+        }
         // `line` is the state line (nn for an expr/assert guard); `head_line` is the
         // first-token line, which C's parser lookahead stamps on a *preceding*
         // if/do's join target. They differ only for a multi-line expr/assert guard.
-        let mut step = Step::new_at(stmt_line, file, kind);
+        let mut step = Step::new_at(stmt_line, file, StepKind::Stmt(st));
         step.head_line = line;
+        if let Some((dsl, dsf)) = wrapper {
+            step.line = dsl;
+            step.file = dsf;
+        }
         Ok(step)
     }
 
@@ -240,10 +253,17 @@ impl Parser {
             } else {
                 Some(Box::new(self.stmt()?))
             };
+            // finding-005#2 labelled case: if the body is an inline call, its wrapper
+            // block takes the DEF line/file (diskhead `progress_N: Serve_client(N)` is
+            // the inline's `{`); otherwise the label's own line, same file.
+            let (body_line, body_file) = match self.inline_wrapper_loc.take() {
+                Some((dsl, dsf)) => (dsl, dsf),
+                None => (inner_line, None),
+            };
             return Ok(Stmt::Label {
                 name,
-                body_line: inner_line,
-                body_file: None, // same file as the label (overridden for inlines)
+                body_line,
+                body_file,
                 body,
             });
         }
@@ -342,13 +362,103 @@ impl Parser {
         }
     }
 
-    /// `INAME l_par args r_par` — a call to an inline definition.
+    /// `INAME l_par args r_par` — a call to an inline definition, expanded AT PARSE
+    /// TIME (C's `pickup_inline`/`getinline`, spinlex.c:1076/313): parse the actuals,
+    /// then redirect the live lexer into `{ raw_body }` with each formal textually
+    /// replaced by its actual and parse the body block IN THE LIVE PARSER. Parsing
+    /// in-scope is what makes W19 (per-call scope) / W21 (declaration-order symbols)
+    /// fall out (M4/M5). M3 keeps `canonical_actual` for the subst text (a byte-for-byte
+    /// no-op vs the old post-parse expander); the W19/W20 bails are also kept so the
+    /// observable output is unchanged until M4/M6.
     fn inline_call(&mut self) -> Result<Stmt, String> {
         let name = self.name()?;
         self.expect_char('(')?;
         let args = self.arg_list()?;
         self.expect_char(')')?;
-        Ok(Stmt::InlineCall { name, args })
+
+        // C `find_inline` + arity check (spinlex.c:1079/1087). The def must be declared
+        // before the call (declaration order); a forward call finds nothing → reject.
+        let def = self
+            .inline_defs
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("undefined inline: {name}"))?;
+        if args.len() != def.params.len() {
+            return Err(format!("wrong nr of params on call of '{name}'"));
+        }
+        // C's cyclic check + MAXINL depth cap (spinlex.c:1107-1110 / 1081).
+        if self.lx.inline_stack_active(&name) {
+            return Err(format!("cyclic inline attempt on: {name}"));
+        }
+        if self.lx.inline_stack_depth() >= 32 {
+            return Err("inlines nested too deeply".to_string());
+        }
+        // finding-017: vars read in an actual are accessed at the call site (C
+        // `trapwonly`) so NOT auto-hidden. Nested-call actuals already carry the outer
+        // caller's vars (the lexer substituted them). (#2/W20) an actual carrying a
+        // parse-time-accounted feature would miscount HAS_ENABLED/…/REM_REFS → bail.
+        for a in &args {
+            crate::inline::collect_actual_vars(a, &mut self.inline_reads);
+            if self.inline_bail.is_none() && crate::inline::actual_has_accounted_feature(a) {
+                self.inline_bail = Some(format!(
+                    "inline actual with a parse-time-accounted feature (enabled/get_priority/_last/_priority/remote) in call of '{name}'"
+                ));
+            }
+        }
+        // Actual text for the formal→actual splice (C's `anms` = `IArg_cont`). M3 keeps
+        // `canonical_actual`; M5 switches to the M2 IArg token-text capture.
+        let subst: Vec<(String, String)> = def
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter())
+            .map(|(p, a)| Ok::<_, String>((p, crate::inline::canonical_actual(a, &self.mtypes)?)))
+            .collect::<Result<_, _>>()?;
+
+        // Redirect the live lexer into `{ raw_body }` at the def origin. The buf must be
+        // empty (we just consumed `)`); C sets `last_token = SEMI` so no ASI fires at the
+        // boundary.
+        debug_assert!(
+            self.buf.is_empty(),
+            "inline redirect with buffered lookahead"
+        );
+        self.last = Tok::Semi;
+        let body_src: Vec<char> = std::iter::once('{')
+            .chain(def.raw_body.chars())
+            .chain(std::iter::once('}'))
+            .collect();
+        self.lx.push_inline_source(
+            body_src,
+            subst,
+            name.clone(),
+            def.start_line,
+            def.start_file.clone(),
+        );
+        // Parse the `{ … }` block (drives live scope via `bump`; rejects an empty
+        // spliced body `{ }` exactly as C does). Use the def's own closing line/file for
+        // the wrapper (as the old expander did), not the computed one.
+        let body_result = self.body_end_loc();
+        // A substitution fatal (cyclic / formal-as-struct-field, `inline_actual_for`)
+        // raised while re-lexing the body is deferred into the lexer error slot
+        // (`ensure` turns a lex `Err` into `Eof` + `lex_err`) — which would otherwise
+        // surface only at `finish()`, after body_end_loc's empty-body error masks it.
+        // Surface it first, matching the old `parse_inline_body` + `finish()` order.
+        if let Some(e) = self.lex_err.take() {
+            return Err(e);
+        }
+        let (seq, _end_line, _end_file) = body_result?;
+        // (#1/W19) a body-declared local is scope-mangled per call site by C; keep the
+        // bail until M4 (the observable output stays a clean exit-3 bail).
+        if self.inline_bail.is_none() && crate::inline::seq_declares_local(&seq) {
+            self.inline_bail = Some(format!(
+                "inline '{name}' declares a local variable (per-call scope mangling not yet ported)"
+            ));
+        }
+        // finding-005#2 stamping: the wrapper element takes the DEF line/file (its `{`),
+        // while a preceding if/do join lookahead takes the CALL SITE (the Step's head_*).
+        // Recorded for `step()` / the labelled-call path.
+        self.inline_wrapper_loc = Some((def.start_line, def.start_file.clone()));
+        Ok(Stmt::Block(seq, def.end_line, def.end_file))
     }
 
     /// Test-only (M2): capture the raw `IArg_cont` token text of an inline-style arg

@@ -28,6 +28,14 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
         out.push(b'\n');
     }
 
+    // The `nn`-time warnings C also prints during the first parse — `enabled()`/
+    // `pc_value()` outside a never claim (main.c:1409) and an initialized chan decl not
+    // at proctype start (spin.y:490) — shared with the simulator (`spin_ast`). These
+    // print BEFORE the `ltl` echoes (which fire late, on the `_spin_nvr.tmp` re-read).
+    // W20/M6: an `enabled()` in an inline actual also warns (scanned via `program.4`).
+    // Empty on every corpus model (none uses enabled/pc_value or a misplaced chan init).
+    out.extend_from_slice(spin_ast::parse_time_warnings(program, model_path).as_bytes());
+
     // An mtype constant leaf renders via the global list (comwork's CONST case), so
     // the echo needs the model's mtype table (main.c keeps it across the re-read).
     let mtypes = MtypeTable::from_program(program);
@@ -153,7 +161,7 @@ mod tests {
 
     #[test]
     fn no_ltl_yields_empty_gen_txt() {
-        let prog = Program(Vec::new(), Default::default(), Vec::new(), None);
+        let prog = Program(Vec::new(), Default::default(), Vec::new(), None, Vec::new());
         assert!(build_gen_txt(&prog, "/tmp/m.pml").is_empty());
     }
 }

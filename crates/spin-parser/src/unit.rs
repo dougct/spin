@@ -50,10 +50,11 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     p.finish()?;
     // Inline calls are expanded AT PARSE TIME in `inline_call` (M3), not by a post-parse
     // pass. Carry the parse-time side outputs onto the program: `Program.1` = vars read
-    // in inline actuals (finding-017, not auto-hidden); `Program.3` = a detectable inline
-    // bail (W19/W20) → `Error::Unsupported`.
+    // in inline actuals (finding-017, not auto-hidden); `Program.4` = the call-site actuals
+    // for W20 feature accounting; `Program.3` = a detectable bail (no live setter post-M6).
     prog.1 = std::mem::take(&mut p.inline_reads);
     prog.3 = p.inline_bail.take();
+    prog.4 = std::mem::take(&mut p.inline_actuals);
     Ok(prog)
 }
 
@@ -98,6 +99,7 @@ pub fn parse_program_with_origin_seeded(
     // has no inline definitions, so these are empty here.)
     prog.1 = std::mem::take(&mut p.inline_reads);
     prog.3 = p.inline_bail.take();
+    prog.4 = std::mem::take(&mut p.inline_actuals);
     Ok(prog)
 }
 
@@ -122,15 +124,16 @@ impl Parser {
             }
             units.push(self.unit()?);
         }
-        // `.1` (inline-actual reads) and `.3` (the inline-unsupported bail) are filled
-        // by `expand_inlines`; empty/None until then. `.2` carries the parse-time
-        // diagnostics recorded as each construct reduced, in source order (M7.5d);
-        // `spin_pangen::generate` renders them into gen.txt.
+        // `.1` (inline-actual reads) and `.4` (inline call-site actuals) are filled by
+        // `parse_program` from the parse-time inline expansion; `.3` has no live setter
+        // (M4/M6). `.2` carries the parse-time diagnostics recorded as each construct
+        // reduced, in source order (M7.5d); `spin_pangen::generate` renders them to gen.txt.
         Ok(Program(
             units,
             Default::default(),
             std::mem::take(&mut self.diags),
             None,
+            Vec::new(),
         ))
     }
 
@@ -228,7 +231,9 @@ impl Parser {
     /// `events : (TRACE | notrace) body` — an event-sequence assertion.
     fn trace_unit(&mut self, notrace: bool) -> Result<TraceDecl, String> {
         self.bump(); // trace / notrace
+        self.cur_ctx = Some(if notrace { ":notrace:" } else { ":trace:" }.to_string());
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.cur_ctx = None;
         Ok(TraceDecl {
             notrace,
             body,
@@ -356,7 +361,11 @@ impl Parser {
         }
         let priority = self.opt_priority()?;
         let provided = self.opt_enabler()?;
+        // Tag inline-call actuals in this body with their caller (W20 per-caller remote
+        // effects, `Program.4`).
+        self.cur_ctx = Some(name.clone());
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.cur_ctx = None;
         Ok(Proctype {
             active,
             deterministic,
@@ -374,7 +383,9 @@ impl Parser {
     fn init_unit(&mut self) -> Result<InitProc, String> {
         self.bump(); // init
         let priority = self.opt_priority()?;
+        self.cur_ctx = Some(":init:".to_string());
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.cur_ctx = None;
         Ok(InitProc {
             priority,
             body,
@@ -398,7 +409,9 @@ impl Parser {
             format!("never_{}", self.nclaims)
         };
         self.nclaims += 1;
+        self.cur_ctx = Some(name.clone());
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.cur_ctx = None;
         Ok(Never {
             name,
             body,

@@ -207,43 +207,6 @@ fn assert_rejects(feature: &str, cases: &[(&str, &str, &str)]) {
     }
 }
 
-/// Assert every case is ACCEPTED by the oracle (emits pan.c) but taken as a DETECTABLE
-/// bail by the port (`generate` returns `Err`, whose message contains `expect` —
-/// "unsupported" for an `Error::Unsupported`). Used for a valid-but-not-yet-rendered
-/// construct (W9-tail): the port must refuse cleanly, never emit wrong bytes.
-fn assert_port_bails(feature: &str, cases: &[(&str, &str)]) {
-    let mut skipped = false;
-    for (name, src) in cases {
-        match run_reject(name, src) {
-            Ok((oracle_rejected, port_error)) => {
-                assert!(
-                    !oracle_rejected,
-                    "{feature}/{name}: oracle should ACCEPT this valid model (it is a port bail, not a fatal)"
-                );
-                let msg = port_error.unwrap_or_else(|| {
-                    panic!(
-                        "{feature}/{name}: port should BAIL (Err::Unsupported) but produced pan.c"
-                    )
-                });
-                assert!(
-                    msg.contains("unsupported"),
-                    "{feature}/{name}: port error {msg:?} should be an Unsupported bail"
-                );
-            }
-            Err(e) if e == "no oracle" => skipped = true,
-            Err(e) => panic!("{feature}/{name}: {e}"),
-        }
-    }
-    if skipped {
-        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
-    } else {
-        eprintln!(
-            "stagek {feature}: {} probes bail (oracle accepts, port refuses cleanly)",
-            cases.len()
-        );
-    }
-}
-
 /// Diff `pan.{c,h,t,m,b,p}` oracle-vs-spin-rs. `Ok(vec![])` = byte-exact;
 /// `Ok(diffs)` = the differing files; `Err("no oracle")` = skip.
 fn diff_oracle(name: &str, src: &str) -> Result<Vec<String>, String> {
@@ -867,23 +830,16 @@ fn dstep_do_block_option_matches_oracle() {
     );
 }
 
-/// The two VALID inline shapes the post-parse (isolated re-parse) expansion cannot yet
-/// render byte-exact — surfaced by the W10/W2 adversarial review (Opus #1/#2). The
-/// oracle ACCEPTS both; the port takes a DETECTABLE bail (`Error::Unsupported`, never
-/// wrong bytes) until each is fully ported:
-///   * #2 — an inline actual carrying a parse-time-accounted feature (enabled /
-///     get_priority / _last / _priority / a remote ref): C runs the actual's parse-time
-///     side effects at the call site regardless of whether the body uses the formal, so
-///     it drives HAS_ENABLED / NOREDUCE / HAS_LAST / REM_REFS. The port's post-parse
-///     `facts` only walks the expanded body (unused actuals dropped; used remote refs
-///     single-counted), so the defines — and thus the verifier's soundness — diverge.
-///     Full fix = port C's call-site actual accounting.
-///
-/// (#1 — a body-declared LOCAL — was CLOSED at M4: parse-time in-scope expansion mangles
-/// it per call site; see `w19_body_local_scope_matches_oracle`. Only #2 still bails.)
+/// The inline shapes the W10/W2 adversarial review (Opus #1/#2) once forced to a
+/// detectable bail — a body-declared LOCAL (#1) and a feature actual (#2) — are now BOTH
+/// ported (#1 M4, #2 M6) and byte-exact. This keeps the original review shapes as a
+/// permanent regression guard, now asserting byte-exactness on the 6 pan.* AND gen.txt
+/// (`assert_gen_txt`) — the `enabled()` actual's "outside never claim" warning lands in
+/// gen.txt. Covers enabled/get_priority/_last/remote-label feature actuals with an OTHER
+/// active proctype (a realistic multi-proc shape).
 #[test]
-fn inline_unsupported_shapes_bail() {
-    assert_port_bails(
+fn inline_feature_actual_matches_oracle() {
+    assert_gen_txt(
         "inline_feature_actual",
         &[
             (
@@ -938,12 +894,13 @@ fn w19_body_local_scope_matches_oracle() {
     );
 }
 
-/// W20 (target: M6) — an actual carrying a parse-time-accounted feature is counted at
+/// W20 (M6, CLOSED) — an actual carrying a parse-time-accounted feature is counted at
 /// the call site (once) plus per body use: additive `1 + N`. Verified oracle: unused
 /// `enabled`→`HAS_ENABLED 1`+`NOREDUCE 1`; remote unused/once/twice→`REM_REFS 1/2/3`.
-/// `assert_all` covers pan.h (the defines) + all artifacts. Port currently BAILS.
+/// The parser retains each call's actuals (`Program.4`); `facts::scan_inline_actuals`
+/// adds the once-per-call feature count and `count_remote_refs` the once-per-call remote
+/// count, additive with the per-use count the expanded body already contributes.
 #[test]
-#[ignore = "target for INLINE-PARSETIME M6 (W20); port currently bails"]
 fn w20_actual_accounting_matches_oracle() {
     assert_all(
         "w20_actual_accounting",
@@ -963,6 +920,47 @@ fn w20_actual_accounting_matches_oracle() {
             (
                 "remote_twice",
                 "inline f(a) { assert(a); assert(a) }\nproctype Q() { L: skip }\nactive proctype P() { f(Q[0]@L) }\n",
+            ),
+        ],
+    );
+}
+
+/// W20/M6 feature-actual corners beyond the four base probes — adversarially surfaced.
+/// Each is byte-exact vs the oracle (so the compiled verifier is identical → POR/verdict
+/// equivalent). Covers: `get_priority`/`_priority`/`_last` actuals (has_priority/has_last
+/// call-site accounting), an `enabled` actual USED in the body (additive 1+1), two
+/// `enabled` calls (has_enabled stays a flag), and — the subtle one — an UNUSED remote-VAR
+/// actual `Q[0]:v`: it interns the pfld name in the caller (empty VAR_RANGES block) but,
+/// unlike a remote-LABEL actual, emits NO `c_splurge` header (the interned name is type-0),
+/// and forces `REM_VARS`/merger/dataflow off.
+#[test]
+fn m6_feature_actual_corners_matches_oracle() {
+    assert_all(
+        "m6_feature_actual_corners",
+        &[
+            (
+                "get_priority",
+                "inline f(a) { skip }\nactive proctype P() { f(get_priority(0)) }\n",
+            ),
+            (
+                "priority_var",
+                "inline f(a) { skip }\nactive proctype P() { f(_priority) }\n",
+            ),
+            (
+                "last_used",
+                "inline f(a) { c = a }\nactive proctype P() { int c; f(_last) }\n",
+            ),
+            (
+                "enabled_used",
+                "inline f(a) { assert(a) }\nactive proctype P() { f(enabled(0)) }\n",
+            ),
+            (
+                "two_enabled",
+                "inline f(a) { skip }\nactive proctype P() { f(enabled(0)); f(enabled(1)) }\n",
+            ),
+            (
+                "remote_var_unused",
+                "inline f(a) { skip }\nproctype Q() { byte v; L: v = 1 }\nactive proctype P() { f(Q[0]:v) }\n",
             ),
         ],
     );

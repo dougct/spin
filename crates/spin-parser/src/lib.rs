@@ -153,9 +153,20 @@ struct Parser {
     /// accessed at the call site so NOT auto-hidden (finding-017). Collected at each
     /// call; moved onto `Program.1` by [`crate::unit`]'s `parse_program`.
     inline_reads: HashSet<String>,
+    /// Actual-argument expressions of every inline CALL, tagged with the enclosing body
+    /// context ([`Self::cur_ctx`]), retained for the call-site accounting C does at parse
+    /// time (W20, M6): `enabled`/`get_priority`/`_priority`/`_last`/remote in an actual
+    /// counts ONCE per call regardless of body use, and a remote ref marks the label +
+    /// interns `_p` in the caller's context. Moved onto `Program.4` by `parse_program`.
+    inline_actuals: Vec<(String, Vec<Expr>)>,
+    /// The body-bearing unit currently being parsed (proctype name / `:init:` / never /
+    /// trace), used to tag each inline call's actuals with its caller (W20 per-caller
+    /// remote effects). `None` at top level (an inline call can only occur inside a body).
+    cur_ctx: Option<String>,
     /// First detectable inline bail (a VALID shape the parse-time path does not yet
-    /// render byte-exact: W19 body-local, W20 accounted-feature actual). Surfaced as
-    /// `Program.3` → `Error::Unsupported` (exit 3), never wrong bytes. Removed at M4/M6.
+    /// render byte-exact). No live setter after M4/M6 (body-local + feature actual both
+    /// ported); retained until the M7 cleanup. Surfaced as `Program.3` →
+    /// `Error::Unsupported` (exit 3), never wrong bytes.
     inline_bail: Option<String>,
     /// Set by `inline_call` to the just-expanded inline's DEFINITION line/file (C's
     /// `dln`/`dfn`). Read+cleared by `step()` / the labelled-call path to stamp the
@@ -261,6 +272,8 @@ impl Parser {
             inline_defs: HashMap::new(),
             mtypes: MtypeTable::default(),
             inline_reads: HashSet::new(),
+            inline_actuals: Vec::new(),
+            cur_ctx: None,
             inline_bail: None,
             inline_wrapper_loc: None,
         }

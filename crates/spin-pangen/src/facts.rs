@@ -337,12 +337,44 @@ impl ModelFacts {
             }
         }
 
+        // W20 (M6): the call-site feature accounting for inline actuals (`Program.4`). C
+        // counts each parse-time-accounted feature in an actual ONCE per call regardless of
+        // whether the body uses the parameter (additive with the per-use count the expanded
+        // body already contributed above). Runs before the merger/dataflow finalization so
+        // a `RemoteVar` actual's `has_remvar` takes effect. (Remote-ref COUNTS go through
+        // `count_remote_refs`, which overrides `has_remote`.)
+        f.scan_inline_actuals(&program.4);
+
         // merger defaults on; off iff a `provided` clause (D7/D7b) or a remote-var ref
         // is present (main.c:1450). dataflow (dead-var resets) defaults on; off iff a
         // remote-var ref is present (main.c:1449).
         f.merger = !f.has_provided && !f.has_remvar;
         f.dataflow = !f.has_remvar;
         f
+    }
+
+    /// The call-site feature accounting for inline actuals (W20, `Program.4`): C counts
+    /// each parse-time-accounted feature in an actual ONCE per call at parse time —
+    /// `has_enabled++` (spin.y:841), `has_priority++` (`get_priority` spin.y:842 /
+    /// `_priority` spinlex.c:1848), `has_last++` (`_last` spinlex.c:1846), remote refs
+    /// (main.c:1423/1447) — whether or not the body uses the parameter. The per-use count
+    /// comes from the expanded body (`scan_body` / `count_remote_refs`); this adds the
+    /// once-per-call term. Remote COUNTS are handled by `count_remote_refs` (it overrides
+    /// `has_remote`); here a `RemoteVar` actual only sets `has_remvar` (which forces
+    /// merger/dataflow off, main.c:1447-1450).
+    fn scan_inline_actuals(&mut self, calls: &[(String, Vec<Expr>)]) {
+        for (_ctx, actuals) in calls {
+            for a in actuals {
+                crate::walk::expr_visit(a, &mut |e| match e {
+                    Expr::Enabled(_) => self.has_enabled = true,
+                    Expr::GetPriority(_) => self.has_priority += 1,
+                    Expr::Var(v) if v.name == "_priority" => self.has_priority += 1,
+                    Expr::Var(v) if v.name == "_last" => self.has_last += 1,
+                    Expr::RemoteVar { .. } => self.has_remvar = true,
+                    _ => {}
+                });
+            }
+        }
     }
 
     /// `has_remote` / REM_REFS (main.c:1423/1447, emitted pangen2.c:366): C increments
@@ -393,6 +425,15 @@ impl ModelFacts {
                         n += 1;
                     }
                 });
+            }
+        }
+        // Call-site inline actuals (W20, M6): C counts a remote ref in an actual once per
+        // call at parse time, on top of the per-use count the expanded body contributed
+        // above (additive 1+N). `program.4` holds the ORIGINAL parsed actuals (un-decomposed
+        // → `RemoteLabel`/`RemoteVar`), disjoint from the body walk's decomposed nodes.
+        for (_ctx, actuals) in &program.4 {
+            for a in actuals {
+                count_expr(a, &mut n);
             }
         }
         n
@@ -695,6 +736,7 @@ impl ModelFacts {
     /// feature-scans at parse time (a remote ref / `enabled` there counts identically).
     fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
+        let mut last = 0i32;
         let mut remvar = false;
         let mut io = false;
         let (mut sorted, mut random) = (false, false);
@@ -721,6 +763,10 @@ impl ModelFacts {
             // *lvalue* `_priority` and the SET_P statement are counted separately by the
             // statement-level pass below (they are not `Expr::Var` rvalues here).
             Expr::Var(v) if v.name == "_priority" => prio += 1,
+            // an rvalue `_last` reference -> `has_last++` (spinlex.c:1846), counted per
+            // occurrence (C counts every lex). `_last` is read-only, so there is no lvalue
+            // form to count at statement level.
+            Expr::Var(v) if v.name == "_last" => last += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
             Expr::RemoteLabel { .. } => remote += 1,
             // `proc[i]:var` remote-var ref -> has_remote++ AND has_remvar (rem_var,
@@ -791,6 +837,7 @@ impl ModelFacts {
             self.has_random = 1;
         }
         self.has_priority += prio;
+        self.has_last += last;
         self.has_remote += remote;
         self.has_unless += unless;
         self.has_badelse += badelse;
@@ -864,7 +911,13 @@ mod tests {
 
     #[test]
     fn empty_program_has_no_processes_and_merger_on() {
-        let f = ModelFacts::analyze(&Program(Vec::new(), Default::default(), Vec::new(), None));
+        let f = ModelFacts::analyze(&Program(
+            Vec::new(),
+            Default::default(),
+            Vec::new(),
+            None,
+            Vec::new(),
+        ));
         assert_eq!(f.nr_rdy, 0);
         assert!(!f.runstmnts);
         assert!(f.merger);

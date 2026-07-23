@@ -64,10 +64,10 @@ for seed in $SEEDS; do
     # discard its own stdout/stderr so it does not clobber $rd/gen.txt.
     timeout "$T" "$DUMP" "$abs" "$rd" >/dev/null 2>&1
     rc=$?
-    # rc==3: a DETECTABLE port bail for a valid-but-not-yet-byte-exact inline shape
-    # (an actual with a parse-time-accounted feature — enabled/get_priority/_last/
-    # _priority/remote; call-site accounting lands at M6). Skip like an oracle-reject —
-    # the port never emits wrong bytes for it. (Body-local scope mangling was M4/W19.)
+    # rc==3: a DETECTABLE port bail for a valid-but-not-yet-byte-exact inline shape. No
+    # live path emits this after M6 (body-local scope mangling = M4/W19; feature-actual
+    # accounting = M6/W20 are both ported), but the skip is kept as a safety net so any
+    # future detectable bail is skipped, never counted as a MISMATCH.
     if [ $rc -eq 3 ]; then
       skip=$((skip+1)); continue
     fi

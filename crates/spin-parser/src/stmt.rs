@@ -402,16 +402,18 @@ impl Parser {
         }
         // finding-017: vars read in an actual are accessed at the call site (C
         // `trapwonly`) so NOT auto-hidden. Nested-call actuals already carry the outer
-        // caller's vars (the lexer substituted them). (#2/W20) an actual carrying a
-        // parse-time-accounted feature would miscount HAS_ENABLED/…/REM_REFS → bail.
+        // caller's vars (the lexer substituted them).
         for a in &args {
             crate::inline::collect_actual_vars(a, &mut self.inline_reads);
-            if self.inline_bail.is_none() && crate::inline::actual_has_accounted_feature(a) {
-                self.inline_bail = Some(format!(
-                    "inline actual with a parse-time-accounted feature (enabled/get_priority/_last/_priority/remote) in call of '{name}'"
-                ));
-            }
         }
+        // (#2/W20, M6) C runs each actual's parse-time accounting at the call site
+        // (`enabled`/`get_priority`/`_priority`/`_last`/remote — spin.y:841 / main.c:1420 /
+        // spinlex.c:1846-1849) regardless of whether the body uses the parameter, and a
+        // remote ref there also marks the label + interns `_p` in the CALLER's context.
+        // Retain the parsed actuals tagged with the enclosing context so `facts`/codegen
+        // reproduce those once-per-call effects. No bail — the accounting is now ported.
+        let ctx = self.cur_ctx.clone().unwrap_or_default();
+        self.inline_actuals.push((ctx, args));
         // Actual text for the formal→actual splice (C's `anms[j] = IArg_cont[j]`,
         // spinlex.c:1094): the RAW captured token text, not re-rendered from the AST. This
         // keeps inner parens (`f((y))`→`(y) = 1`, a body-parse syntax error — W22) and

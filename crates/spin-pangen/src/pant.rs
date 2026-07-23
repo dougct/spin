@@ -291,6 +291,20 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
             _ => {}
         }
     }
+    // Inline call-site actuals (W20, M6, `program.4`): C's `rem_lab` marks the referenced
+    // label globally (`c->type = LABEL`) at PARSE time even when the inline body ignores
+    // the actual, so a `Q[0]@L` passed to an unused formal still makes Q's `L` a CHECK2
+    // (Global_ref) state. These actuals are un-decomposed (`RemoteLabel`), disjoint from
+    // the decomposed body refs above. The target label is caller-independent.
+    for (_ctx, actuals) in &program.4 {
+        for a in actuals {
+            crate::walk::expr_visit(a, &mut |e| {
+                if let Expr::RemoteLabel { proc, label, .. } = e {
+                    refs.push((proc.clone(), label.clone()));
+                }
+            });
+        }
+    }
     let mut check2 = std::collections::HashSet::new();
     for (proc, label) in refs {
         if let Some(pe) = g.procs.iter().find(|pe| pe.name == proc) {

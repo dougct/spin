@@ -1715,19 +1715,43 @@ fn body_refs_remote(prog: &Program, ctx: &str) -> bool {
         Unit::Trace(t) if ctx == ":trace:" || ctx == ":notrace:" => Some(&t.body),
         _ => None,
     });
-    let Some(body) = body else { return false };
     let mut found = false;
-    crate::walk::seq_visit(body, &mut |e| {
-        if matches!(
-            e,
-            spin_ast::Expr::RemoteLabelNum { .. }
-                | spin_ast::Expr::RemoteLabel { .. }
-                | spin_ast::Expr::RemoteVar { .. }
-        ) {
-            found = true;
-        }
-    });
-    found
+    if let Some(body) = body {
+        crate::walk::seq_visit(body, &mut |e| {
+            if matches!(
+                e,
+                spin_ast::Expr::RemoteLabelNum { .. }
+                    | spin_ast::Expr::RemoteLabel { .. }
+                    | spin_ast::Expr::RemoteVar { .. }
+            ) {
+                found = true;
+            }
+        });
+    }
+    // W20 (M6): a remote ref in an inline ACTUAL from this context (even to an unused
+    // formal) interns a symbol in the caller at parse time — `rem_lab` `lookup("_p")`
+    // (main.c:1420) for `@label`, or `rem_var` via `pfld`'s NAME lookup (spin.y:541/868)
+    // for `:var` — so the caller gets the (empty) VAR_RANGES block. Both kinds count here.
+    found || ctx_actual_refs_remote(prog, ctx, true)
+}
+
+/// Does any inline call in body-context `ctx` pass an actual with a remote ref
+/// (`Program.4`, W20/M6)? `vars_too` = count `:var` refs (VAR_RANGES cares — the pfld
+/// NAME is interned in the caller as a type-0 symbol, bumping `k`); `false` = `@label`
+/// only (the `c_splurge` header fires for a remote-LABEL ref but NOT a remote-var one —
+/// the interned pfld name has no type, so nothing is dumpable). Actuals are un-decomposed.
+fn ctx_actual_refs_remote(prog: &Program, ctx: &str, vars_too: bool) -> bool {
+    prog.4.iter().filter(|(c, _)| c == ctx).any(|(_, actuals)| {
+        actuals.iter().any(|a| {
+            let mut hit = false;
+            crate::walk::expr_visit(a, &mut |e| match e {
+                spin_ast::Expr::RemoteLabel { .. } => hit = true,
+                spin_ast::Expr::RemoteVar { .. } if vars_too => hit = true,
+                _ => {}
+            });
+            hit
+        })
+    })
 }
 
 /// Collect `run Q(...)` target names in source order from a sequence (recursing
@@ -2447,16 +2471,19 @@ fn c_splurge_any(syms: &SymbolTable, prog: &Program, p: &ProcEntry) -> bool {
 /// (so return false), matching C's `E_TRACE`/`N_TRACE` exclusion.
 fn proc_makes_remote_label_ref(prog: &Program, p: &ProcEntry) -> bool {
     use spin_ast::Expr;
-    let Some(body) = proc_body_ast(prog, p) else {
-        return false;
-    };
     let mut found = false;
-    crate::walk::seq_visit(body, &mut |e| {
-        if matches!(e, Expr::RemoteLabelNum { .. }) {
-            found = true;
-        }
-    });
-    found
+    if let Some(body) = proc_body_ast(prog, p) {
+        crate::walk::seq_visit(body, &mut |e| {
+            if matches!(e, Expr::RemoteLabelNum { .. }) {
+                found = true;
+            }
+        });
+    }
+    // W20 (M6): a remote-LABEL ref in an inline actual from this proctype makes the
+    // `c_splurge` header fire even for an unused formal (matching a body ref). A remote-VAR
+    // actual does NOT (its interned pfld name is type-0 — dumpable-empty), so `vars_too`
+    // is false here (unlike the VAR_RANGES gate in `body_refs_remote`).
+    found || ctx_actual_refs_remote(prog, &p.name, false)
 }
 
 /// `c_splurge` (pangen1.c:762-778): dump proctype `p`'s locals via `c_var`, in

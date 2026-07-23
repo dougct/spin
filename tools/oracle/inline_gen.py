@@ -29,8 +29,9 @@ def rand_actual(rng, locals_, mtype_on):
         choices.append("mtype")
     if locals_:
         choices.append("indexed")
-    # A parse-time-accounted feature actual — the port bails (call-site accounting not
-    # yet ported), so the fuzzer SKIPS it (exit 3), never MISMATCH.
+    # A parse-time-accounted feature actual (`enabled`/`get_priority`) — C counts it once
+    # per call regardless of body use (W20/M6); the port now reproduces that additive
+    # accounting, so these MATCH byte-for-byte (were an exit-3 skip before M6).
     if rng.random() < 0.12:
         choices.append("feature")
     k = rng.choice(choices)

@@ -75,6 +75,10 @@ pub struct Sim<'a> {
     /// `printf(..., enabled(_pid))` never prints its line). Paired with `err` (the
     /// message) and `suppress_wrapup` (no end-of-run dump).
     fatal: bool,
+    /// `-m` message loss (`SimOpts.m_loss`, C's `m_loss`): a send to a FULL channel
+    /// succeeds by dropping the message (`q_full` returns `m_loss`, mesg.c:316). Off by
+    /// default; set by [`crate::simulate_with_opts`]. Consumed by the send path (T5.2).
+    pub m_loss: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -98,6 +102,7 @@ impl<'a> Sim<'a> {
             suppress_wrapup: false,
             materialized_structs: std::collections::HashSet::new(),
             fatal: false,
+            m_loss: false,
         }
     }
 

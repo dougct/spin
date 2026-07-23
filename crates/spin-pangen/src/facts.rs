@@ -165,7 +165,7 @@ pub struct ChanFacts {
 }
 
 impl ModelFacts {
-    pub fn analyze(program: &Program) -> Self {
+    pub fn analyze(program: &Program, opts: &crate::GenOpts) -> Self {
         // Struct layouts, so a `chan … of { m }` message field expands into m's scalar
         // leaves (below). Same lowering as `spin_sym` so the widths can't drift.
         let structs = program
@@ -345,11 +345,15 @@ impl ModelFacts {
         // `count_remote_refs`, which overrides `has_remote`.)
         f.scan_inline_actuals(&program.3);
 
-        // merger defaults on; off iff a `provided` clause (D7/D7b) or a remote-var ref
-        // is present (main.c:1450). dataflow (dead-var resets) defaults on; off iff a
-        // remote-var ref is present (main.c:1449).
-        f.merger = !f.has_provided && !f.has_remvar;
-        f.dataflow = !f.has_remvar;
+        // merger/dataflow: the post-CLI base from `opts` (default both on), ANDed with
+        // the model force-offs so the model always wins (§2.2, main.c:1449-1450):
+        // `merger` off iff a `provided` clause (D7/D7b) or a remote-var ref; `dataflow`
+        // (dead-var resets) off iff a remote-var ref. With `GenOpts::default()`
+        // (merger=dataflow=true) this reproduces the pre-Tier-5 expression exactly.
+        f.merger = opts.merger && !f.has_provided && !f.has_remvar;
+        f.dataflow = opts.dataflow && !f.has_remvar;
+        // `-m` message loss (main.c:930); drives `#define M_LOSS` + the send codegen.
+        f.m_loss = opts.m_loss;
         f
     }
 
@@ -918,14 +922,31 @@ fn count_ltl_refs(t: &spin_ast::Ltl, n: &mut i32, count_expr: &impl Fn(&Expr, &m
 mod tests {
     use super::*;
 
+    /// T5.0 mechanism proof: `GenOpts::default()` reproduces the pre-Tier-5
+    /// `merger`/`dataflow` expression exactly (`merger = !provided && !remvar`,
+    /// `dataflow = !remvar`), and `m_loss` stays off. The refactor that threads the
+    /// CLI base through `analyze` (ANDing the model force-offs, §2.2) is a no-op on
+    /// the default path.
+    #[test]
+    fn default_opts_reproduce_prior_merger_dataflow() {
+        let d = crate::GenOpts::default();
+        // A plain runnable model: no `provided`, no remote-var -> both on, no m_loss.
+        let plain = spin_parser::parse_program("active proctype P() { skip }\n").expect("parse");
+        let f = ModelFacts::analyze(&plain, &d);
+        assert!(f.merger && f.dataflow && !f.m_loss && !f.has_provided);
+        // A `provided` clause forces merger off but leaves dataflow on (main.c:1450).
+        let prov = spin_parser::parse_program("active proctype P() provided (1) { skip }\n")
+            .expect("parse");
+        let f = ModelFacts::analyze(&prov, &d);
+        assert!(f.has_provided && !f.merger && f.dataflow);
+    }
+
     #[test]
     fn empty_program_has_no_processes_and_merger_on() {
-        let f = ModelFacts::analyze(&Program(
-            Vec::new(),
-            Default::default(),
-            Vec::new(),
-            Vec::new(),
-        ));
+        let f = ModelFacts::analyze(
+            &Program(Vec::new(), Default::default(), Vec::new(), Vec::new()),
+            &crate::GenOpts::default(),
+        );
         assert_eq!(f.nr_rdy, 0);
         assert!(!f.runstmnts);
         assert!(f.merger);
@@ -940,7 +961,7 @@ mod tests {
         let src = "proctype A() { skip }\n\
                    init {\n  run A() priority 1;\n  run A() priority 2;\n  run A()\n}\n";
         let prog = spin_parser::parse_program(src).expect("parse");
-        let f = ModelFacts::analyze(&prog);
+        let f = ModelFacts::analyze(&prog, &crate::GenOpts::default());
         assert_eq!(f.has_priority, 2); // two `priority N` runs; the bare run does not count
     }
 
@@ -951,7 +972,7 @@ mod tests {
     fn chan_array_expands_to_n_queues() {
         let src = "chan q[3] = [1] of {byte};\nchan r = [2] of {int};\ninit { skip }\n";
         let prog = spin_parser::parse_program(src).expect("parse");
-        let f = ModelFacts::analyze(&prog);
+        let f = ModelFacts::analyze(&prog, &crate::GenOpts::default());
         // 3 (array q) + 1 (scalar r) = 4 queues.
         assert_eq!(f.chans.len(), 4, "array q[3] -> 3 queues + r -> 1");
         // declarations: two async ch_inits -> ASYNC 2 (not 4).
@@ -973,7 +994,7 @@ mod tests {
                    proctype P2() { chan L2 = [4] of { int }; L2!1 }\n\
                    init { chan LI = [5] of { int }; LI!1; run P1(); run P2() }\n";
         let prog = spin_parser::parse_program(src).expect("parse");
-        let f = ModelFacts::analyze(&prog);
+        let f = ModelFacts::analyze(&prog, &crate::GenOpts::default());
         // qid = index+1: LI([5],init) L2([4],P2) L1([3],P1) G([2],global).
         let sizes: Vec<i32> = f.chans.iter().map(|c| c.nslots).collect();
         assert_eq!(

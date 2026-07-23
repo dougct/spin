@@ -16,6 +16,25 @@ pub use rng::Rng;
 pub use sim::{Exec, Sim};
 pub use state::{Cell, Channel, Process, Runtime};
 
+/// Command-line simulation options (Tier 5, T5.0) — a mirror of the C globals the
+/// `spin -n`/`spin -t` driver sets (`Src/main.c`). [`SimOpts::default`] reproduces
+/// the default random simulator EXACTLY, so [`simulate_bytes`] (which passes it) is
+/// byte-identical to the pre-Tier-5 code. A non-default field is honored only once
+/// its milestone lands (`m_loss` → T5.2, `s_trail`/`ntrail`/`trailfile` → T5.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SimOpts {
+    /// `-m` message loss: a send to a full channel drops the message instead of
+    /// blocking (`q_full` returns `m_loss`, mesg.c:316). [T5.2]
+    pub m_loss: bool,
+    /// `-t` guided-trail replay: drive step selection from a `.trail` file instead of
+    /// the random scheduler (`s_trail`, main.c:1013; `match_trail`, guided.c). [T5.6]
+    pub s_trail: bool,
+    /// `-tN` trail number (`ntrail`, main.c:924); selects `<base>.trailN`. [T5.6]
+    pub ntrail: i32,
+    /// `-k file` explicit trail filename (`trailfilename`, main.c:924). [T5.6]
+    pub trailfile: Option<String>,
+}
+
 /// Simulate a parsed program with seed `n` and step bound `cutoff` (the
 /// `spin -n<n> -u<cutoff>` path), returning the produced stdout as text. `fname` is
 /// the source path shown in `file:line (state N)` lines (the model path, as the
@@ -31,14 +50,32 @@ pub fn simulate(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -
 
 /// Simulate a parsed program, returning the produced stdout as raw bytes — exactly
 /// what the C oracle's `putchar`-based output emits (so a `%c` byte `>= 128` is a
-/// single byte, not its UTF-8 encoding). See [`simulate`] for the parameters.
+/// single byte, not its UTF-8 encoding). See [`simulate`] for the parameters. This is
+/// the default `spin -n` path: `simulate_with_opts(.., &SimOpts::default())`.
 pub fn simulate_bytes(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &str) -> Vec<u8> {
+    simulate_with_opts(prog, seed, cutoff, fname, &SimOpts::default())
+}
+
+/// Simulate a parsed program under the command-line options `opts` (Tier 5).
+/// `opts == &SimOpts::default()` reproduces the default random simulator
+/// byte-for-byte. See [`simulate_bytes`] for the return value and parameters.
+pub fn simulate_with_opts(
+    prog: &spin_ast::Program,
+    seed: u32,
+    cutoff: i32,
+    fname: &str,
+    opts: &SimOpts,
+) -> Vec<u8> {
     use spin_ast::Unit;
     let flow = spin_flow::build(prog);
     let sym = spin_sym::build(prog);
     let rt = Runtime::new(prog, &flow, seed);
     let mut s = Sim::new(rt, &flow, &sym);
     s.fname = fname.to_string();
+    // `-m` message loss (mesg.c:316); off by default (consumed by the send path, T5.2).
+    // Guided-trail replay (`opts.s_trail`, `-t`) is a separate scheduler that lands in
+    // T5.6; until then only the random path runs (no gate sets `s_trail`).
+    s.m_loss = opts.m_loss;
     s.ltl_labels = collect_ltl_labels(prog);
 
     // Output produced before the simulation proper (all at C parse time, so it

@@ -30,6 +30,7 @@ mod forsel;
 mod fsm;
 mod gentxt;
 mod globals;
+mod opts;
 mod panc;
 mod pang;
 mod panh;
@@ -40,6 +41,8 @@ mod srcmap;
 mod structexp;
 mod templates;
 mod walk;
+
+pub use opts::GenOpts;
 
 /// The seven artifacts of `spin -a`. Each is intended to be byte-identical to the
 /// oracle golden; coverage is being filled in step by step (see the crate docs).
@@ -113,14 +116,38 @@ pub fn ltl_echo(formula: &str) -> Option<String> {
     gentxt::render_formula(formula, &spin_ast::MtypeTable::default(), &[])
 }
 
+/// The default `spin -a` path — identical to `generate_with_opts(program,
+/// model_path, &GenOpts::default())`. The corpus/differential gates call this, so it
+/// stays byte-exact against the oracle's default invocation.
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
+    generate_with_opts(program, model_path, &GenOpts::default())
+}
+
+/// Run the full `spin -a` pipeline under the command-line options `opts` (Tier 5).
+/// `opts == &GenOpts::default()` reproduces the default generator byte-for-byte;
+/// a non-default flag that is not yet wired is rejected up front with
+/// [`Error::Unsupported`] (see [`GenOpts::unsupported`]) rather than emitting
+/// half-wired bytes. See [`generate`] for `model_path`.
+pub fn generate_with_opts(
+    program: &spin_ast::Program,
+    model_path: &str,
+    opts: &GenOpts,
+) -> Result<GeneratedPan, Error> {
+    // Reject any non-default flag whose codegen has not landed yet (the four pillars:
+    // never emit plausible-but-wrong bytes). Each Tier-5 milestone un-gates its flag.
+    if let Some(what) = opts.unsupported() {
+        return Err(Error::Unsupported(what.to_string()));
+    }
+
     let mut bufs = emit::Buffers::default();
 
     // Per-model analysis flags that drive the pan.h feature `#define`s. Computed on
     // the ORIGINAL program: facts already counts each `Unit::Ltl` as one claim/ready
     // proc (a 1:1 stand-in for the claim it generates), so the H1-H4 flags stay
-    // correct and we avoid double-counting the injected claims below.
-    let mut facts = facts::ModelFacts::analyze(program);
+    // correct and we avoid double-counting the injected claims below. `opts` carries
+    // the post-CLI `merger`/`dataflow`/`m_loss` base, which `analyze` ANDs with the
+    // model force-offs (`provided`/remote-var, §2.2).
+    let mut facts = facts::ModelFacts::analyze(program, opts);
 
     // Lower each `ltl name { f }` to its never-claim proctype (as `spin -a` does),
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
@@ -326,5 +353,65 @@ mod smoke {
         // pan.t now carries the settable/Tail frame even for the empty program;
         // gen.txt is still empty (no ltl).
         assert!(pan.pan_t.starts_with(b"#ifdef PEG\n") && pan.gen_txt.is_empty());
+    }
+
+    /// T5.0: `generate` == `generate_with_opts(.., &GenOpts::default())` byte-for-byte,
+    /// and a non-default flag that is not yet wired is rejected with `Unsupported`
+    /// (never half-wired bytes). Each later milestone un-gates its own flag.
+    #[test]
+    fn default_opts_match_generate_and_ungated_flags_reject() {
+        let prog = spin_parser::parse_program("init { skip }\n").expect("parse");
+        let a = generate(&prog, "/tmp/model.pml").expect("generate");
+        let b =
+            generate_with_opts(&prog, "/tmp/model.pml", &GenOpts::default()).expect("with_opts");
+        assert_eq!(a, b, "default_with_opts must byte-match generate");
+
+        // Every real Tier-5 flag is still gated at T5.0.
+        for opts in [
+            GenOpts {
+                m_loss: true,
+                ..Default::default()
+            },
+            GenOpts {
+                rvopt: true,
+                ..Default::default()
+            },
+            GenOpts {
+                separate: 1,
+                ..Default::default()
+            },
+            GenOpts {
+                merger: false,
+                ..Default::default()
+            },
+            GenOpts {
+                dataflow: false,
+                ..Default::default()
+            },
+            GenOpts {
+                deadvar: false,
+                ..Default::default()
+            },
+            GenOpts {
+                ccache: true,
+                ..Default::default()
+            },
+            GenOpts {
+                old_priority_rules: true,
+                ..Default::default()
+            },
+            GenOpts {
+                implied_semis: false,
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                matches!(
+                    generate_with_opts(&prog, "/tmp/model.pml", &opts),
+                    Err(Error::Unsupported(_))
+                ),
+                "non-default flag must be rejected at T5.0: {opts:?}"
+            );
+        }
     }
 }

@@ -26,7 +26,8 @@ pub struct GenOpts {
     pub separate: u8,
     /// `-o3` toggles statement merging (`merger`, `main.c:55` default 1, toggled
     /// `:729`). This is the post-CLI BASE; [`crate::facts::ModelFacts::analyze`] ANDs
-    /// the model force-offs (`provided`/remote-var, `main.c:1450`). [T5.4a]
+    /// the model force-offs — a `provided` clause (`main.c:1189-1190`) and a remote-var
+    /// ref (`main.c:1450`) each force it off. [T5.4a]
     pub merger: bool,
     /// `-o1` toggles dead-variable dataflow resets (`dataflow`, `main.c:61` default 1,
     /// toggled `:715`); ANDed with the remote-var force-off (`main.c:1449`). [T5.4a]

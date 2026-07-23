@@ -61,12 +61,14 @@ pub struct GeneratedPan {
     pub gen_txt: Vec<u8>,
 }
 
-/// Generation failure. Currently only raised for model features the generator
-/// does not yet support (plan §0.6 D8 defers `-S`/`unless`/`c_code`); the corpus
-/// exercises none of these, so a corpus model never errors.
+/// Generation failure. Raised for (a) a model feature or Tier-5 CLI flag the
+/// generator does not yet implement (`Unsupported`), or (b) invalid input the oracle
+/// `fatal`s on (`Fatal`/`FatalVerbatim`, M7.5c). A default-`GenOpts` run over a valid
+/// corpus model never errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A feature present in the model is not yet supported by the generator.
+    /// A model feature not yet supported by the generator, OR a non-default `GenOpts`
+    /// flag whose codegen has not landed yet (see [`GenOpts::unsupported`]).
     Unsupported(String),
     /// The model is invalid input that the oracle `fatal()`s on (C prints
     /// `spin: <file>:<line>, Error: <msg>` and emits no artifacts). The payload is

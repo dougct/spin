@@ -29,10 +29,35 @@ pub struct SimOpts {
     /// `-t` guided-trail replay: drive step selection from a `.trail` file instead of
     /// the random scheduler (`s_trail`, main.c:1013; `match_trail`, guided.c). [T5.6]
     pub s_trail: bool,
-    /// `-tN` trail number (`ntrail`, main.c:924); selects `<base>.trailN`. [T5.6]
+    /// `-tN` trail number (`ntrail`, main.c:1013-1015 in `case 't'`); selects
+    /// `<base>.trailN`. [T5.6]
     pub ntrail: i32,
-    /// `-k file` explicit trail filename (`trailfilename`, main.c:924). [T5.6]
+    /// `-k file` explicit trail filename (`trailfilename`, main.c:925). [T5.6]
     pub trailfile: Option<String>,
+}
+
+impl SimOpts {
+    /// The first field set to a non-default value that the simulator does not yet
+    /// implement, or `None` when every set field IS wired. [`simulate_with_opts`]
+    /// asserts this is `None`, so a half-wired option can never silently run the wrong
+    /// scheduler / drop-vs-block path (mirrors the generator's
+    /// [`spin_pangen::GenOpts::unsupported`]). Each milestone deletes its line here:
+    /// `m_loss` at T5.2, the trail fields at T5.6.
+    fn unsupported(&self) -> Option<&'static str> {
+        if self.m_loss {
+            return Some("-m (message loss)"); // T5.2
+        }
+        if self.s_trail {
+            return Some("-t (guided-trail replay)"); // T5.6
+        }
+        if self.ntrail != 0 {
+            return Some("-tN (trail number)"); // T5.6
+        }
+        if self.trailfile.is_some() {
+            return Some("-k (trail file)"); // T5.6
+        }
+        None
+    }
 }
 
 /// Simulate a parsed program with seed `n` and step bound `cutoff` (the
@@ -67,6 +92,17 @@ pub fn simulate_with_opts(
     opts: &SimOpts,
 ) -> Vec<u8> {
     use spin_ast::Unit;
+    // Never run a half-wired option: a non-default field whose milestone has not landed
+    // would silently produce wrong bytes (e.g. `s_trail` would run the RANDOM scheduler
+    // instead of trail replay). Mirrors `generate_with_opts`'s `unsupported()` reject
+    // (the sim returns bytes, not `Result`, so this is a debug-build invariant; the only
+    // callers are internal tests/examples, which run debug). Each milestone un-gates its
+    // field. (T5.0 review, opus+codex.)
+    debug_assert!(
+        opts.unsupported().is_none(),
+        "SimOpts flag not yet wired: {:?}",
+        opts.unsupported()
+    );
     let flow = spin_flow::build(prog);
     let sym = spin_sym::build(prog);
     let rt = Runtime::new(prog, &flow, seed);
@@ -74,7 +110,7 @@ pub fn simulate_with_opts(
     s.fname = fname.to_string();
     // `-m` message loss (mesg.c:316); off by default (consumed by the send path, T5.2).
     // Guided-trail replay (`opts.s_trail`, `-t`) is a separate scheduler that lands in
-    // T5.6; until then only the random path runs (no gate sets `s_trail`).
+    // T5.6; until then only the random path runs (guarded above).
     s.m_loss = opts.m_loss;
     s.ltl_labels = collect_ltl_labels(prog);
 
@@ -180,6 +216,42 @@ mod tests {
         let prog = parse_program(src).expect("parse");
         let flow = spin_flow::build(&prog);
         Runtime::new(&prog, &flow, seed)
+    }
+
+    /// T5.0 review (opus+codex): `SimOpts::unsupported()` flags every non-default field
+    /// that is not yet wired, so `simulate_with_opts` can guard against half-wired
+    /// output. Default is fully supported; `m_loss`/`s_trail` are gated until T5.2/T5.6.
+    #[test]
+    fn simopts_unsupported_gates_unwired_flags() {
+        assert!(SimOpts::default().unsupported().is_none());
+        assert!(SimOpts {
+            m_loss: true,
+            ..Default::default()
+        }
+        .unsupported()
+        .is_some());
+        assert!(SimOpts {
+            s_trail: true,
+            ..Default::default()
+        }
+        .unsupported()
+        .is_some());
+    }
+
+    #[test]
+    #[should_panic(expected = "not yet wired")]
+    fn simulate_with_unwired_simopts_panics_in_debug() {
+        let prog = parse_program("init { skip }\n").expect("parse");
+        let _ = simulate_with_opts(
+            &prog,
+            1,
+            10,
+            "m.pml",
+            &SimOpts {
+                s_trail: true,
+                ..Default::default()
+            },
+        );
     }
 
     #[test]

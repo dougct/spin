@@ -351,10 +351,11 @@ impl ModelFacts {
         f.scan_inline_actuals(&program.3);
 
         // merger/dataflow: the post-CLI base from `opts` (default both on), ANDed with
-        // the model force-offs so the model always wins (§2.2, main.c:1449-1450):
-        // `merger` off iff a `provided` clause (D7/D7b) or a remote-var ref; `dataflow`
-        // (dead-var resets) off iff a remote-var ref. With `GenOpts::default()`
-        // (merger=dataflow=true) this reproduces the pre-Tier-5 expression exactly.
+        // the model force-offs so the model always wins (§2.2): `merger` off iff a
+        // `provided` clause (`main.c:1189-1190`) or a remote-var ref (`main.c:1450`);
+        // `dataflow` (dead-var resets) off iff a remote-var ref (`main.c:1449`). With
+        // `GenOpts::default()` (merger=dataflow=true) this reproduces the pre-Tier-5
+        // expression exactly.
         f.merger = opts.merger && !f.has_provided && !f.has_remvar;
         f.dataflow = opts.dataflow && !f.has_remvar;
         // `-m` message loss (main.c:930); drives `#define M_LOSS` + the send codegen.
@@ -932,9 +933,9 @@ mod tests {
 
     /// T5.0 mechanism proof: `GenOpts::default()` reproduces the pre-Tier-5
     /// `merger`/`dataflow` expression exactly (`merger = !provided && !remvar`,
-    /// `dataflow = !remvar`), and `m_loss` stays off. The refactor that threads the
-    /// CLI base through `analyze` (ANDing the model force-offs, §2.2) is a no-op on
-    /// the default path.
+    /// `dataflow = !remvar`), and `m_loss` stays off. Covers all three force-off inputs
+    /// of the AND: plain, `provided`, and remote-var. The refactor that threads the CLI
+    /// base through `analyze` (§2.2) is a no-op on the default path.
     #[test]
     fn default_opts_reproduce_prior_merger_dataflow() {
         let d = crate::GenOpts::default();
@@ -942,11 +943,18 @@ mod tests {
         let plain = spin_parser::parse_program("active proctype P() { skip }\n").expect("parse");
         let f = ModelFacts::analyze(&plain, &d);
         assert!(f.merger && f.dataflow && !f.m_loss && !f.has_provided);
-        // A `provided` clause forces merger off but leaves dataflow on (main.c:1450).
+        // A `provided` clause forces merger off but leaves dataflow on (main.c:1189-1190).
         let prov = spin_parser::parse_program("active proctype P() provided (1) { skip }\n")
             .expect("parse");
         let f = ModelFacts::analyze(&prov, &d);
         assert!(f.has_provided && !f.merger && f.dataflow);
+        // A remote-var ref (`Q[0]:x`) forces BOTH merger and dataflow off (main.c:1449-1450).
+        let remvar = spin_parser::parse_program(
+            "proctype Q() { int x }\nactive proctype P() { int y; y = Q[0]:x }\n",
+        )
+        .expect("parse");
+        let f = ModelFacts::analyze(&remvar, &d);
+        assert!(f.has_remvar && !f.merger && !f.dataflow);
     }
 
     #[test]

@@ -146,9 +146,10 @@ impl Parser {
             Tok::Type(_) if self.is_mtype_value_decl() => {
                 let m = self.mtype_decl()?;
                 // Track values incrementally so a later inline-call reduce can render an
-                // mtype actual by number (`canonical_actual`, M3). Earlier members keep
-                // their values as later groups append, so this matches the whole-program
-                // `MtypeTable::from_program` for any actual declared before its call.
+                // mtype actual by its number (the IArg capture, `Parser::bump`). Earlier
+                // members keep their values as later groups append, so this matches the
+                // whole-program `MtypeTable::from_program` for any actual declared before
+                // its call.
                 self.mtypes.add(m.name.as_deref(), &m.names);
                 Ok(Unit::Mtype(m))
             }
@@ -359,7 +360,7 @@ impl Parser {
         let priority = self.opt_priority()?;
         let provided = self.opt_enabler()?;
         // Tag inline-call actuals in this body with their caller (W20 per-caller remote
-        // effects, `Program.4`).
+        // effects, `Program.3`).
         self.cur_ctx = Some(name.clone());
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;

@@ -1736,7 +1736,7 @@ fn body_refs_remote(prog: &Program, ctx: &str) -> bool {
 }
 
 /// Does any inline call in body-context `ctx` pass an actual with a remote ref
-/// (`Program.4`, W20/M6)? `vars_too` = count `:var` refs (VAR_RANGES cares — the pfld
+/// (`Program.3`, W20/M6)? `vars_too` = count `:var` refs (VAR_RANGES cares — the pfld
 /// NAME is interned in the caller as a type-0 symbol, bumping `k`); `false` = `@label`
 /// only (the `c_splurge` header fires for a remote-LABEL ref but NOT a remote-var one —
 /// the interned pfld name has no type, so nothing is dumpable). Actuals are un-decomposed.

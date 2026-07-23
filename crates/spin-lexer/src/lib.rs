@@ -184,8 +184,7 @@ impl Lexer {
     /// definition's line/file (`dln`/`dfn`). On the body's EOF [`Self::getchar`] pops
     /// back to the saved source, restoring its line/file — C's `getinline` body-end.
     /// Nested calls stack in LIFO, each with its own `subst` (C's per-`Inline_stub`
-    /// `anms`). The main parser drives this at an inline-call reduce (M3); the isolated
-    /// body re-parse ([`crate::stmt::parse_inline_body`]) drives it over an empty base.
+    /// `anms`). The parser drives this at an inline-call reduce (`Parser::inline_call`).
     pub fn push_inline_source(
         &mut self,
         body: Vec<char>,

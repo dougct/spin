@@ -1,6 +1,129 @@
 //! Small structural queries over the AST shared across crates.
 
-use crate::{Expr, ForRange, RecvArg, Stmt, VarRef};
+use crate::{Expr, ForRange, Program, RecvArg, Sequence, StepKind, Stmt, Unit, VarRef};
+
+/// Source line of the first `np_` (NONPROGRESS) used OUTSIDE a never claim, or `None`.
+/// C's `nn()` `fatal("spin: Error, using np_ outside never claim")` (main.c:1413) fires
+/// as the np_ node is reduced — np_ is only valid inside a never claim. Scans units in
+/// source order, and within a body the steps in order (recursing into nested sequences),
+/// returning the line of the STEP whose OWN expression contains np_ (matching C's `lineno`
+/// at the reduction — e.g. the option-guard line in a multi-line `do`). Used by
+/// `spin_flow` to set the shared parse-time fatal (rejects both `spin -a` and `spin -n`).
+pub fn first_nonprogress_outside_claim(prog: &Program) -> Option<u32> {
+    for u in &prog.0 {
+        let body = match u {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Trace(t) => &t.body,
+            // A never claim is the intended context for np_ (no fatal). Non-body units
+            // (decls, typedefs, mtype, inline, ltl) carry no np_.
+            _ => continue,
+        };
+        if let Some(l) = seq_first_np_line(body) {
+            return Some(l);
+        }
+    }
+    None
+}
+
+fn seq_first_np_line(seq: &Sequence) -> Option<u32> {
+    for step in &seq.0 {
+        if let StepKind::Stmt(s) = &step.kind {
+            if let Some(l) = stmt_first_np_line(s, step.line) {
+                return Some(l);
+            }
+        }
+    }
+    None
+}
+
+/// np_ in `s`, preferring the deepest (correct-line) occurrence: a statement's OWN
+/// (non-nested) expressions take `line`; a nested sequence recurses to its own step line.
+fn stmt_first_np_line(s: &Stmt, line: u32) -> Option<u32> {
+    let mut direct = false;
+    stmt_direct_exprs(s, &mut |e| {
+        if expr_has_np(e) {
+            direct = true;
+        }
+    });
+    if direct {
+        return Some(line);
+    }
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().find_map(seq_first_np_line),
+        Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+            seq_first_np_line(seq)
+        }
+        Stmt::For { body, .. } => seq_first_np_line(body),
+        Stmt::Unless { body, escape } => {
+            stmt_first_np_line(body, line).or_else(|| stmt_first_np_line(escape, line))
+        }
+        Stmt::Label { body: Some(b), .. } => stmt_first_np_line(b, line),
+        _ => None,
+    }
+}
+
+fn expr_has_np(e: &Expr) -> bool {
+    let mut hit = false;
+    expr_scan(e, &mut |x| {
+        if matches!(x, Expr::Nonprogress) {
+            hit = true;
+        }
+    });
+    hit
+}
+
+/// Visit a statement's OWN immediate expressions only — NOT recursing into nested
+/// sequences (option/atomic/d_step/block/for/unless/label bodies), which the caller
+/// recurses into separately so it can attribute np_ to its own step line.
+fn stmt_direct_exprs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
+    match s {
+        Stmt::Assign(v, e) => {
+            vref_scan(v, f);
+            expr_scan(e, f);
+        }
+        Stmt::Incr(v) | Stmt::Decr(v) => vref_scan(v, f),
+        Stmt::Send { chan, args, .. } => {
+            vref_scan(chan, f);
+            args.iter().for_each(|a| expr_scan(a, f));
+        }
+        Stmt::Recv { chan, args, .. } => {
+            vref_scan(chan, f);
+            args.iter().for_each(|a| rarg_scan(a, f));
+        }
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_scan(e, f),
+        Stmt::Print { args, .. } => args.iter().for_each(|a| expr_scan(a, f)),
+        Stmt::SetPriority(a, b) => {
+            expr_scan(a, f);
+            expr_scan(b, f);
+        }
+        // `for`/`select` carry a range/bound in their OWN step (the body recurses).
+        Stmt::For { var, range, .. } => {
+            vref_scan(var, f);
+            if let ForRange::Range(a, b) = range {
+                expr_scan(a, f);
+                expr_scan(b, f);
+            }
+        }
+        Stmt::Select { var, from, to } => {
+            vref_scan(var, f);
+            expr_scan(from, f);
+            expr_scan(to, f);
+        }
+        // Nested-container / expr-less statements: no OWN expression.
+        Stmt::If(..)
+        | Stmt::Do(..)
+        | Stmt::Atomic(..)
+        | Stmt::DStep(..)
+        | Stmt::Block(..)
+        | Stmt::Unless { .. }
+        | Stmt::Label { .. }
+        | Stmt::Else
+        | Stmt::Break
+        | Stmt::Goto(_)
+        | Stmt::CCode { .. } => {}
+    }
+}
 
 /// `has_chanref` (`flow.c:304`): does this (guard) statement reference a channel — a
 /// top-level send/recv statement, or a `full`/`nfull`/`empty`/`nempty` probe anywhere

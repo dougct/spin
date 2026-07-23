@@ -331,10 +331,10 @@ impl Parser {
     /// TIME (C's `pickup_inline`/`getinline`, spinlex.c:1076/313): parse the actuals,
     /// then redirect the live lexer into `{ raw_body }` with each formal textually
     /// replaced by its actual and parse the body block IN THE LIVE PARSER. Parsing
-    /// in-scope is what makes W19 (per-call scope) / W21 (declaration-order symbols)
-    /// fall out (M4/M5). M3 keeps `canonical_actual` for the subst text (a byte-for-byte
-    /// no-op vs the old post-parse expander); the W19/W20 bails are also kept so the
-    /// observable output is unchanged until M4/M6.
+    /// in-scope is what makes W19 (per-call scope) / W21 (declaration-order symbols) fall
+    /// out; the raw IArg token-text splice (not AST re-rendering) makes W22 (inner parens
+    /// kept, no auto-parenthesizing) fall out; and the retained actuals drive W20 call-site
+    /// feature accounting. See `plans/INLINE-PARSETIME-PLAN.md` (M3-M8).
     fn inline_call(&mut self) -> Result<Stmt, String> {
         let name = self.name()?;
         // Capture each actual's raw token text (C's `IArg_cont`, spinlex.c:1965): begin
@@ -383,7 +383,7 @@ impl Parser {
         // spinlex.c:1094): the RAW captured token text, not re-rendered from the AST. This
         // keeps inner parens (`f((y))`→`(y) = 1`, a body-parse syntax error — W22) and
         // never auto-parenthesizes (`g(a+b)` into `x = p * 2` splices `x = a+b * 2` =
-        // `x=(a+(b*2))`, matching C — canonical_actual wrongly folded to `(a+b)*2`, the
+        // `x=(a+(b*2))`, matching C — AST re-rendering would fold to `(a+b)*2`, the
         // §0.5 latent precedence bug). C copies params-count slots in order; IArg splits on
         // EVERY comma so `iarg_text.len() >= args.len() == params.len()` (arity checked
         // above), and `zip` takes exactly params.len() slots — mirroring `IArg_cont[0..j]`.
@@ -416,7 +416,7 @@ impl Parser {
         // raised while re-lexing the body is deferred into the lexer error slot
         // (`ensure` turns a lex `Err` into `Eof` + `lex_err`) — which would otherwise
         // surface only at `finish()`, after body_end_loc's empty-body error masks it.
-        // Surface it first, matching the old `parse_inline_body` + `finish()` order.
+        // Surface it first (before `body_end_loc`'s empty-body error can mask it).
         if let Some(e) = self.lex_err.take() {
             return Err(e);
         }

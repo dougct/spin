@@ -125,6 +125,19 @@ pub fn build(prog: &Program) -> FlowGraph {
             _ => {}
         }
     }
+    // `np_` used OUTSIDE a never claim is a PARSE-time fatal in C (`nn`, main.c:1413) —
+    // it aborts before any flow-build fatal is even computed, so it takes precedence
+    // (overwrite). The shared `fatal` rejects both `spin -a` (no artifacts) and `spin -n`
+    // (prints the fatal, no scheduling). np_ inside a never claim is the intended use and
+    // draws no fatal. The message is C's literal `fatal()` arg (which itself begins
+    // `spin: Error, ` and ends `\n`, main.c:1414) plus `non_fatal`'s ` near '<yytext>'`
+    // suffix (main.c, `yytext` is the just-reduced `np_`) — so `spin -n` byte-matches.
+    if let Some(line) = spin_ast::first_nonprogress_outside_claim(prog) {
+        b.g.fatal = Some((
+            line,
+            "spin: Error, using np_ outside never claim\n near 'np_'".to_string(),
+        ));
+    }
     b.g
 }
 

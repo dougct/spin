@@ -6,8 +6,23 @@ fn main() {
     let model = &args[1];
     let outdir = &args[2];
     std::fs::create_dir_all(outdir).unwrap();
-    let pre = spin_lexer::preprocess(Path::new(model), &[]).unwrap();
-    let prog = spin_parser::parse_program(&pre).unwrap();
+    // A rejected model (preprocess/parse error) exits 1 with the message — NOT a panic —
+    // so it reads like the oracle's clean reject (no artifacts), matching `generate`'s Err
+    // paths below. `assert_rejects`/the fuzzers rely on a graceful non-zero exit here.
+    let pre = match spin_lexer::preprocess(Path::new(model), &[]) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("preprocess: {e}");
+            std::process::exit(1);
+        }
+    };
+    let prog = match spin_parser::parse_program(&pre) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("parse: {e}");
+            std::process::exit(1);
+        }
+    };
     let fname = std::fs::canonicalize(model)
         .unwrap()
         .to_string_lossy()

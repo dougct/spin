@@ -47,6 +47,23 @@ fn undefined_label_goto_fatal() {
 /// `spin -a` and `spin -n` before any process is scheduled. The ` near 'break'`
 /// suffix is `non_fatal`'s `yytext` (main.c:1253), deterministic here. Ground truth:
 /// `spin -n1 -u200` prints just the fatal line (no "processes created").
+/// Review M4-M8 follow-up — `np_` used OUTSIDE a never claim is C's `nn()` parse-time
+/// fatal (`main.c:1413`), the sibling of the enabled/pc_value warning. It aborts before
+/// any process is scheduled, in BOTH `spin -a` (no artifacts) and `spin -n`. The message
+/// is C's literal fatal arg (itself starting `spin: Error, ` and ending `\n`) + `non_fatal`'s
+/// ` near 'np_'` suffix. Ground truth: `spin -n1 -u200`.
+#[test]
+fn np_outside_never_claim_fatal() {
+    let out = run(
+        "t.pml",
+        "active proctype P() { do :: np_ -> break :: else od }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: t.pml:1, Error: spin: Error, using np_ outside never claim\n near 'np_'\n"
+    );
+}
+
 #[test]
 fn break_outside_loop_fatal() {
     let out = run("t.pml", "init { break }\n");

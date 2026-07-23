@@ -897,7 +897,7 @@ fn w19_body_local_scope_matches_oracle() {
 /// W20 (M6, CLOSED) — an actual carrying a parse-time-accounted feature is counted at
 /// the call site (once) plus per body use: additive `1 + N`. Verified oracle: unused
 /// `enabled`→`HAS_ENABLED 1`+`NOREDUCE 1`; remote unused/once/twice→`REM_REFS 1/2/3`.
-/// The parser retains each call's actuals (`Program.4`); `facts::scan_inline_actuals`
+/// The parser retains each call's actuals (`Program.3`); `facts::scan_inline_actuals`
 /// adds the once-per-call feature count and `count_remote_refs` the once-per-call remote
 /// count, additive with the per-use count the expanded body already contributes.
 #[test]
@@ -996,6 +996,57 @@ fn w21_declaration_order_view_matches_oracle() {
                 "int gv;\ninline f() { gv = 1 }\ninit { f() }\n",
             ),
         ],
+    );
+}
+
+/// Review M4-M8 follow-up (pre-existing gaps the adversarial review surfaced) — the
+/// `pc_value()` and `np_` feature accounting C does at parse time (spin.y:864/861), which
+/// the port omitted (`has_pcvalue`/`has_np` were never set, so `HAS_PCVALUE`/`NOREDUCE`/
+/// `HAS_NP` diverged — a POR-soundness gap). Now counted per occurrence in `scan_body`
+/// (bodies) and, for pc_value, `scan_inline_actuals` (call-site). Byte-exact on all pan.*.
+/// No corpus/Examples model uses either, so this was latent until the un-steered fuzzer.
+#[test]
+fn pcvalue_and_np_accounting_matches_oracle() {
+    assert_all(
+        "pcvalue_and_np_accounting",
+        &[
+            // pc_value in an inline actual (unused) -> HAS_PCVALUE + NOREDUCE (call-site).
+            (
+                "pcvalue_actual",
+                "inline f(a) { skip }\nactive proctype P() { f(pc_value(0)) }\n",
+            ),
+            // pc_value in a plain body; two occurrences -> HAS_PCVALUE 2.
+            (
+                "pcvalue_body_twice",
+                "active proctype P() { int x; x = pc_value(0) + pc_value(1) }\n",
+            ),
+            // np_ in a never claim (valid) -> top-level HAS_NP 1 (not the #ifdef NP=2 fallback).
+            (
+                "np_in_claim",
+                "active proctype P() { do :: skip od }\nnever { do :: np_ -> break :: else od }\n",
+            ),
+            // two np_ in a claim -> HAS_NP 2.
+            (
+                "np_twice_in_claim",
+                "active proctype P() { do :: skip od }\nnever { do :: np_ -> break :: np_ -> skip :: else od }\n",
+            ),
+        ],
+    );
+}
+
+/// Review M4-M8 follow-up — `np_` used OUTSIDE a never claim is C's parse-time fatal
+/// (`nn`, main.c:1413), the sibling of the enabled/pc_value warning. The port now rejects
+/// (shared `flow.fatal` via `spin_ast::first_nonprogress_outside_claim`) with no artifacts,
+/// matching the oracle in both `spin -a` and `spin -n` (see `np_outside_never_claim_fatal`).
+#[test]
+fn np_outside_claim_rejects() {
+    assert_rejects(
+        "np_outside_claim",
+        &[(
+            "in_proctype",
+            "active proctype P() { do :: np_ -> break :: else od }\n",
+            "using np_ outside never claim",
+        )],
     );
 }
 

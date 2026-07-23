@@ -337,7 +337,7 @@ impl ModelFacts {
             }
         }
 
-        // W20 (M6): the call-site feature accounting for inline actuals (`Program.4`). C
+        // W20 (M6): the call-site feature accounting for inline actuals (`Program.3`). C
         // counts each parse-time-accounted feature in an actual ONCE per call regardless of
         // whether the body uses the parameter (additive with the per-use count the expanded
         // body already contributed above). Runs before the merger/dataflow finalization so
@@ -353,7 +353,7 @@ impl ModelFacts {
         f
     }
 
-    /// The call-site feature accounting for inline actuals (W20, `Program.4`): C counts
+    /// The call-site feature accounting for inline actuals (W20, `Program.3`): C counts
     /// each parse-time-accounted feature in an actual ONCE per call at parse time —
     /// `has_enabled++` (spin.y:841), `has_priority++` (`get_priority` spin.y:842 /
     /// `_priority` spinlex.c:1848), `has_last++` (`_last` spinlex.c:1846), remote refs
@@ -367,6 +367,7 @@ impl ModelFacts {
             for a in actuals {
                 crate::walk::expr_visit(a, &mut |e| match e {
                     Expr::Enabled(_) => self.has_enabled = true,
+                    Expr::PcValue(_) => self.has_pcvalue += 1,
                     Expr::GetPriority(_) => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_priority" => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_last" => self.has_last += 1,
@@ -737,6 +738,7 @@ impl ModelFacts {
     fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
         let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
         let mut last = 0i32;
+        let (mut pcval, mut np) = (0i32, 0i32);
         let mut remvar = false;
         let mut io = false;
         let (mut sorted, mut random) = (false, false);
@@ -757,6 +759,11 @@ impl ModelFacts {
             }
             Expr::Timeout => etim += 1,
             Expr::Enabled(_) => en = true,
+            // `pc_value(e)` -> `has_pcvalue++` (spin.y:864), drives HAS_PCVALUE +
+            // NOREDUCE (pangen2.c:399/405). `np_` -> `has_np++` (spin.y:861), drives
+            // HAS_NP (pangen2.c:432). Counted per occurrence like C.
+            Expr::PcValue(_) => pcval += 1,
+            Expr::Nonprogress => np += 1,
             // `get_priority(x)` -> `has_priority++` (spin.y:842).
             Expr::GetPriority(_) => prio += 1,
             // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1848). The
@@ -838,6 +845,8 @@ impl ModelFacts {
         }
         self.has_priority += prio;
         self.has_last += last;
+        self.has_pcvalue += pcval;
+        self.has_np += np;
         self.has_remote += remote;
         self.has_unless += unless;
         self.has_badelse += badelse;

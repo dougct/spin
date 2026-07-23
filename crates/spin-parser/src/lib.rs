@@ -136,8 +136,8 @@ struct Parser {
     /// Active inline-actual token-text capture (C's `IArg_cont`, spinlex.c:1965-2017).
     /// Set by [`Self::begin_iarg`] around an inline call's arg list; each consumed
     /// token's C-style spelling is accumulated in [`Self::bump`]. `None` = not
-    /// capturing (the normal state). Captured but NOT yet used for substitution (M2);
-    /// M5 switches inline substitution from `canonical_actual` to this text.
+    /// capturing (the normal state). This raw token text is the formal→actual splice
+    /// (`inline_call`), reproducing C's `anms[j] = IArg_cont[j]` (spinlex.c:1094).
     iarg: Option<IargCapture>,
     /// Inline definitions parsed SO FAR (name → def), for the parse-time inline-call
     /// reduce (C's `find_inline` at `pickup_inline`). Populated by `inline_def` as each
@@ -146,8 +146,9 @@ struct Parser {
     inline_defs: HashMap<String, InlineDef>,
     /// Mtype value table built incrementally as `mtype = {…}` decls parse. An mtype
     /// name's value is stable once its group is added (later groups only append), so at
-    /// an inline call this yields the same value `MtypeTable::from_program` would for
-    /// any actual declared before the call — used by `canonical_actual` (M3).
+    /// an inline call this yields the same value `MtypeTable::from_program` would for any
+    /// actual declared before the call — used by the [`Self::bump`] IArg capture to render
+    /// an mtype actual by its decimal value (C's CONST `%d` rule, spinlex.c:1987).
     mtypes: MtypeTable,
     /// Variables read in an inline call's actual arguments (C `trapwonly`, main.c:1306):
     /// accessed at the call site so NOT auto-hidden (finding-017). Collected at each
@@ -157,7 +158,7 @@ struct Parser {
     /// context ([`Self::cur_ctx`]), retained for the call-site accounting C does at parse
     /// time (W20, M6): `enabled`/`get_priority`/`_priority`/`_last`/remote in an actual
     /// counts ONCE per call regardless of body use, and a remote ref marks the label +
-    /// interns `_p` in the caller's context. Moved onto `Program.4` by `parse_program`.
+    /// interns `_p` in the caller's context. Moved onto `Program.3` by `parse_program`.
     inline_actuals: Vec<(String, Vec<Expr>)>,
     /// The body-bearing unit currently being parsed (proctype name / `:init:` / never /
     /// trace), used to tag each inline call's actuals with its caller (W20 per-caller
@@ -175,8 +176,8 @@ struct Parser {
 /// reproducing C's *unconditional* `,` split, spinlex.c:1968); `nest` tracks paren
 /// depth so the outermost call parens are dropped and inner parens kept (spinlex.c:
 /// 1970-1981). Constants render decimal like C's `%d` (a char literal also renders
-/// decimal here — AST-equivalent to C's `'%c'`, matching the port's existing
-/// `canonical_actual`; the raw-text-scan difference is observationally inert).
+/// decimal here — AST-equivalent to C's `'%c'`: both re-lex to the same CONST, so the
+/// rendered pan.* bytes match; the raw-text-scan difference is observationally inert).
 #[derive(Default)]
 struct IargCapture {
     slots: Vec<String>,

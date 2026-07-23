@@ -169,6 +169,31 @@ struct Parser {
     /// wrapper element's `line`/`file` at the def while its `head_*` stay the call site
     /// (finding-005#2). `None` except immediately after an inline-call reduce.
     inline_wrapper_loc: Option<(u32, Option<String>)>,
+    /// C's `labtab` (flow.c:634) as label declarations are reduced — for the
+    /// `label X redeclared` non_fatal (W23, `set_lab` flow.c:614). One entry per
+    /// labeled statement, keyed by name + context + inline instance + block scope.
+    label_decls: Vec<LabelDecl>,
+    /// C's `is_inline()` (spinlex.c:353): the id of the inline definition whose body
+    /// is currently being re-lexed, or 0 in a proctype/init/claim body. Set by
+    /// [`Self::inline_call`] around the body parse; part of a label's redeclare key so
+    /// a label in an inline body never collides with the caller's or another inline's.
+    cur_uiid: u32,
+    /// Per-inline-definition id (C's `uiid`, spinlex.c:231 `cnt+1`), assigned in
+    /// declaration order as each `inline` is parsed. The value is used only for
+    /// equality partitioning of labels, so a per-def-unique 1-based id is faithful.
+    inline_uiids: HashMap<String, u32>,
+}
+
+/// One label declaration reduced at parse time — C's `labtab` entry (flow.c:628).
+/// `scope` is C's block-scope string (`CurScope`, [`Parser::cur_scope`]); the
+/// redeclare check treats an earlier same-name label as visible when its `scope` is a
+/// string prefix of the new label's (C reuses the in-scope symbol, so its exact-`bscp`
+/// `strcmp` at flow.c:617 behaves as ancestor-or-equal visibility). W23.
+struct LabelDecl {
+    name: String,
+    scope: String,
+    ctx: String,
+    uiid: u32,
 }
 
 /// Accumulator for [`Parser::begin_iarg`] — C's `IArg_cont[]` + `IArg_nst` (spinlex.c:
@@ -271,6 +296,9 @@ impl Parser {
             inline_actuals: Vec::new(),
             cur_ctx: None,
             inline_wrapper_loc: None,
+            label_decls: Vec::new(),
+            cur_uiid: 0,
+            inline_uiids: HashMap::new(),
         }
     }
 
@@ -342,6 +370,61 @@ impl Parser {
         s
     }
 
+    /// C's `set_lab` (flow.c:607): record a label and, if a same-name label in the same
+    /// context + inline instance is still IN SCOPE (its scope is a prefix of `scope`),
+    /// emit the `label X redeclared` non_fatal (flow.c:619). Called AFTER the labeled
+    /// statement is parsed, so [`Self::peek`] is the parser lookahead C's `non_fatal`
+    /// reads for the `saw`/`near` suffix (same model as the else+i/o diagnostic). W23.
+    fn note_label_decl(&mut self, name: &str, scope: String) {
+        let ctx = self.cur_ctx.clone().unwrap_or_default();
+        let uiid = self.cur_uiid;
+        // C's `set_lab` `break`s at the first match, so at most one diagnostic per decl.
+        let redeclared = self.label_decls.iter().any(|d| {
+            d.name == name && d.ctx == ctx && d.uiid == uiid && scope.starts_with(&d.scope)
+        });
+        if redeclared {
+            // `set_lab` runs from `add_seq` (flow.c:600), so C's `yychar` is the parser
+            // lookahead at that per-step reduction, and `yytext` the last token the LEXER
+            // scanned. A `;` between two steps is a separator (MS): `yychar` = the SEMI,
+            // `yytext` = the token AFTER it. A trailing `;` before the block's `}` is the
+            // OS of `'{' sequence OS '}'` (spin.y:353) — consumed before the reduction, so
+            // `yychar` = `}` itself. (od/fi and a real follower keep `yychar` = SEMI.)
+            let p0 = self.peek().clone();
+            // A step SEPARATOR (MS = `;` or `->`, spin.y:770-775): `yychar` is the
+            // separator, `yytext` the token AFTER it (the lexer read ahead to reduce). A
+            // trailing separator before the block's `}` is the OS (spin.y:353), consumed
+            // before the reduction, so `yychar` = `}`. `Tok::Semi` renders as ` statement
+            // separator`; `Tok::Arrow` as `saw '->'` (via `explain`).
+            let (yychar, yytext, line, file) = if matches!(p0, Tok::Semi | Tok::Arrow) {
+                let yc = if *self.peek_at(1) == Tok::Char('}') {
+                    Tok::Char('}')
+                } else {
+                    p0.clone()
+                };
+                (
+                    yc,
+                    self.peek_at_text(1),
+                    self.peek_at_line(1),
+                    self.peek_at_file(1),
+                )
+            } else {
+                (p0, self.peek_at_text(0), self.peek_line(), self.peek_file())
+            };
+            let suffix = crate::diag::nn_suffix(&yychar, &yytext);
+            self.diags.push(spin_ast::Diagnostic::NonFatal {
+                line,
+                file,
+                msg: format!("label {name} redeclared{suffix}"),
+            });
+        }
+        self.label_decls.push(LabelDecl {
+            name: name.to_string(),
+            scope,
+            ctx,
+            uiid,
+        });
+    }
+
     /// Record a declared name's classification.
     fn declare(&mut self, name: &str, kind: NameKind) {
         self.syms.insert(name.to_string(), kind);
@@ -371,6 +454,7 @@ impl Parser {
                             tok: Tok::Eof,
                             line: 0,
                             file: None,
+                            text: String::new(),
                         },
                         false,
                     )
@@ -415,6 +499,10 @@ impl Parser {
                     tok: Tok::Semi,
                     line,
                     file: tok.file.clone(),
+                    // A synthesized ASI separator: C's `yytext` is unchanged by
+                    // `ValToken(1, SEMI)`, and this token is never itself a diagnostic's
+                    // `near` follower, so an empty spelling is correct.
+                    text: String::new(),
                 });
             }
             self.buf.push_back(tok);
@@ -454,6 +542,14 @@ impl Parser {
     fn peek_at_file(&mut self, n: usize) -> Option<String> {
         self.ensure(n + 1);
         self.buf[n].file.clone()
+    }
+
+    /// The raw source spelling (C's `yytext`) of the token `n` positions ahead — used
+    /// for a diagnostic's ` near '<yytext>'` clause, where a keyword-CONST must keep its
+    /// word form (`skip`/`true`/`false`), which the folded [`Tok`] no longer carries.
+    fn peek_at_text(&mut self, n: usize) -> String {
+        self.ensure(n + 1);
+        self.buf[n].text.clone()
     }
 
     /// Advance, returning the consumed token, and update ASI state.

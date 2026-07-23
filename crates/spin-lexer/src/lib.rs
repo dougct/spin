@@ -365,7 +365,18 @@ impl Lexer {
             _ => {}
         }
         self.last_tok = tok.clone();
-        (Token { tok, line, file }, nl)
+        // `text` (C's `yytext`) is filled by the caller in `pull` from the token's raw
+        // source span; a token built directly here (never happens — all paths go through
+        // `pull`) would carry an empty spelling.
+        (
+            Token {
+                tok,
+                line,
+                file,
+                text: String::new(),
+            },
+            nl,
+        )
     }
 
     /// Like [`Self::next_tok`] but also reports whether at least one newline was
@@ -397,6 +408,7 @@ impl Lexer {
                                 tok: Tok::Eof,
                                 line: self.line,
                                 file: self.file.clone(),
+                                text: String::new(),
                             },
                             nl,
                         ));
@@ -441,6 +453,16 @@ impl Lexer {
             // was just consumed by `getchar`, so it sat at `self.pos - 1`.
             let tok_start = self.pos - 1;
             let mut tok = self.classify(c)?;
+            // C's `yytext` — the token's RAW source spelling — captured HERE, right after
+            // `classify` scanned the token proper and BEFORE the rewrites below advance
+            // `pos` (embedded-C `capture_c_body`, the `timeout`/`select` expansions). For a
+            // `c_code`/`c_decl`/`c_expr` token this keeps just the keyword (C captures the
+            // body separately), matching `yytext` in a ` near '<yytext>'` diagnostic.
+            let raw_text: String = self
+                .chars
+                .get(tok_start..self.pos)
+                .map(|s| s.iter().collect())
+                .unwrap_or_default();
             // Inline call-site param substitution (spinlex.c:1851): while re-lexing an
             // inline body, a formal-parameter NAME is replaced by its actual-argument
             // text, which is then lexed in its place. Skipped inside a just-spliced
@@ -487,16 +509,22 @@ impl Lexer {
                     tok: Tok::Timeout,
                     line,
                     file: self.file.clone(),
+                    text: "timeout".to_string(),
                 });
                 self.pending.push_back(Token {
                     tok: Tok::Char(')'),
                     line,
                     file: self.file.clone(),
+                    text: ")".to_string(),
                 });
                 // C sets `last_token = '('` here (the returned `(`), not `timeout`.
                 return Ok(self.emit(Tok::Char('('), line, nl));
             }
-            return Ok(self.emit(tok, line, nl));
+            // Carry C's `yytext` (captured as `raw_text` above, before the embedded-C /
+            // timeout / select rewrites advanced `pos`).
+            let (mut t, nl_out) = self.emit(tok, line, nl);
+            t.text = raw_text;
+            return Ok((t, nl_out));
         }
     }
 

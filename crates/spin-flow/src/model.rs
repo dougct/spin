@@ -197,20 +197,76 @@ pub struct FlowGraph {
     pub els: Vec<Element>,
     pub seqs: Vec<Sequence>,
     pub procs: Vec<ProcEntry>,
-    /// A flow-time `fatal()` the oracle raises on invalid input (M7.5c): currently
-    /// an undefined-label `goto` (`get_lab(n, 1)`, flow.c:688). `Some((line, msg))`
-    /// — `line` is the goto's source line, `msg` the bare error text (`undefined
-    /// label X`). `spin_pangen::generate` turns this into `Err(Error::Fatal)` and the
-    /// simulator emits `spin: <file>:<line>, Error: <msg>` and stops before running,
-    /// matching the oracle (which aborts before any artifact / process output). `None`
-    /// on every valid model.
-    pub fatal: Option<(u32, String)>,
+    /// A flow-time `fatal()` the oracle raises on invalid input (M7.5c) — e.g. an
+    /// undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) or a misplaced label
+    /// (`close_seq`, flow.c:161). `spin_pangen::generate` turns it into an `Err` and the
+    /// simulator renders + stops before running, matching the oracle (which aborts before
+    /// any artifact / process output). `None` on every valid model. See [`Fatal`].
+    pub fatal: Option<Fatal>,
     /// Gensrc-time `non_fatal` diagnostics the flow builder detects (M7.5d), rendered
     /// into `gen.txt` by `spin_pangen::generate` while pan.* stays byte-exact.
     /// Currently the `cannot use an array list initializer here` warning (pangen2.c:
     /// 3170) — an array `= {list}` used as an inline element (declared at a non-
     /// `init_ok` point), recorded in flow-build (source) order. Empty on the corpus.
     pub warnings: Vec<spin_ast::Diagnostic>,
+}
+
+/// A flow-time fatal — invalid input the oracle rejects before emitting any artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fatal {
+    /// C's `non_fatal`/`fatal` (main.c:1232): rendered `spin: <file>:<line>, Error:
+    /// <msg>` by the simulator (`spin -a` uses the bare `Error:` form). `line` is the
+    /// source line, `msg` the error text (e.g. `undefined label X`, `misplaced break
+    /// statement near 'break'`).
+    NonFatal { line: u32, msg: String },
+    /// C's `close_seq` "label placed incorrectly" (flow.c:162-207) — a bespoke multi-line
+    /// stdout block with NO `spin: … Error:` prefix and its own `(file:line)`. `nottop`
+    /// (1-5) selects the hint pair: 1 = an escape-guard leading label, 2 = a bare `unless`
+    /// normal, 3 = `atomic`, 4 = `d_step`, 5 = a `{…}` block. W18. (`nottop` 6, a label on
+    /// a do/if option, is a WARNING not a fatal — not modelled here.)
+    LabelPlaced {
+        line: u32,
+        file: Option<String>,
+        name: String,
+        nottop: u8,
+    },
+}
+
+impl Fatal {
+    /// The source line the fatal points at.
+    pub fn line(&self) -> u32 {
+        match self {
+            Fatal::NonFatal { line, .. } | Fatal::LabelPlaced { line, .. } => *line,
+        }
+    }
+
+    /// The exact stdout text C prints for a [`Fatal::LabelPlaced`] (`close_seq`,
+    /// flow.c:162-207), resolving a `None` file to `model_path` (C's single-file
+    /// `Fname`). Ends with a trailing newline, like C's final `printf`. Returns `None`
+    /// for a [`Fatal::NonFatal`], which its consumers render with the `spin: … Error:`
+    /// prefix instead.
+    pub fn placed_incorrectly_text(&self, model_path: &str) -> Option<String> {
+        let Fatal::LabelPlaced {
+            line,
+            file,
+            name,
+            nottop,
+        } = self
+        else {
+            return None;
+        };
+        let f = file.as_deref().unwrap_or(model_path);
+        let mut s = format!("error: ({f}:{line}) label {name} placed incorrectly\n");
+        // The hint pair, verbatim from `close_seq`'s `switch (nottop)` printfs.
+        s.push_str(match nottop {
+            1 => "=====> stmnt unless Label: stmnt\nsorry, cannot jump to the guard of an\nescape (it is not a unique state)\n",
+            2 => "=====> instead of  \"Label: stmnt unless stmnt\"\n=====> always use  \"Label: { stmnt unless stmnt }\"\n",
+            3 => "=====> instead of  \"atomic { Label: statement ... }\"\n=====> always use  \"Label: atomic { statement ... }\"\n",
+            4 => "=====> instead of  \"d_step { Label: statement ... }\"\n=====> always use  \"Label: d_step { statement ... }\"\n",
+            _ => "=====> instead of  \"{ Label: statement ... }\"\n=====> always use  \"Label: { statement ... }\"\n",
+        });
+        Some(s)
+    }
 }
 
 impl FlowGraph {

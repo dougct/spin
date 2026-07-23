@@ -122,84 +122,6 @@ fn explain_char(c: char) -> String {
     }
 }
 
-/// The raw source text of a token (C's `yytext` after it was scanned) — used for the
-/// ` near '<yytext>'` clause `non_fatal` appends when `strlen(yytext) > 1`.
-fn token_text(tok: &Tok) -> String {
-    use Tok::*;
-    match tok {
-        Char(c) => c.to_string(),
-        Semi => ";".to_string(),
-        Arrow => "->".to_string(),
-        Sep => "::".to_string(),
-        DotDot => "..".to_string(),
-        Asgn => "=".to_string(),
-        Incr => "++".to_string(),
-        Decr => "--".to_string(),
-        Eq => "==".to_string(),
-        Ne => "!=".to_string(),
-        Gt => ">".to_string(),
-        Lt => "<".to_string(),
-        Ge => ">=".to_string(),
-        Le => "<=".to_string(),
-        Lshift => "<<".to_string(),
-        Rshift => ">>".to_string(),
-        And => "&&".to_string(),
-        Or => "||".to_string(),
-        Snd => "!".to_string(),
-        OSnd => "!!".to_string(),
-        Rcv => "?".to_string(),
-        RRcv => "??".to_string(),
-        Name(s) | Str(s) => s.clone(),
-        Const(n) => n.to_string(),
-        // Keywords: their source spelling (used only for the `near` length test/text).
-        Active => "active".to_string(),
-        Atomic => "atomic".to_string(),
-        Break => "break".to_string(),
-        CState => "c_state".to_string(),
-        CTrack => "c_track".to_string(),
-        Claim => "never".to_string(),
-        DStep => "d_step".to_string(),
-        DProctype => "d_proctype".to_string(),
-        Do => "do".to_string(),
-        Else => "else".to_string(),
-        Fi => "fi".to_string(),
-        Goto => "goto".to_string(),
-        Hidden => "hidden".to_string(),
-        If => "if".to_string(),
-        In => "in".to_string(),
-        Init => "init".to_string(),
-        Inline => "inline".to_string(),
-        IsLocal => "local".to_string(),
-        Od => "od".to_string(),
-        Of => "of".to_string(),
-        Priority => "priority".to_string(),
-        Proctype => "proctype".to_string(),
-        Provided => "provided".to_string(),
-        Show => "show".to_string(),
-        Timeout => "timeout".to_string(),
-        Trace => "trace".to_string(),
-        Typedef => "typedef".to_string(),
-        Unless => "unless".to_string(),
-        Assert => "assert".to_string(),
-        Empty => "empty".to_string(),
-        Enabled => "enabled".to_string(),
-        Eval => "eval".to_string(),
-        Full => "full".to_string(),
-        GetP => "get_priority".to_string(),
-        Len => "len".to_string(),
-        Nempty => "nempty".to_string(),
-        Nfull => "nfull".to_string(),
-        Nonprogress => "np_".to_string(),
-        PcVal => "pc_value".to_string(),
-        Print => "printf".to_string(),
-        Printm => "printm".to_string(),
-        Run => "run".to_string(),
-        SetP => "set_priority".to_string(),
-        // Not a ported-diagnostic lookahead: no `near` text.
-        _ => String::new(),
-    }
-}
-
 /// C's `side_scan` (spinlex.c:1013): `pat` occurs in `t` not immediately preceded by
 /// a `"` or `'` (so it is not inside a string/char literal). `t` has already had its
 /// leading spaces skipped, so a match at index 0 has a (skipped) space before it.
@@ -256,11 +178,14 @@ pub(crate) fn c_expr_has_side_effects(body: &str) -> bool {
 /// SEMI, `\tsaw '<explain(yychar)>'` otherwise, nothing for `Eof`/`yychar <= 0`) and
 /// a `yytext` part (` near '<text>'` when the token text is longer than one char).
 ///
-/// C's `yychar` is the parser LOOKAHEAD while `yytext` is the last token the LEXER
-/// scanned. When a statement separator sits between the reduced construct and the next
-/// statement, `yychar` is the SEMI but `yytext`/`lineno` come from the token AFTER it
-/// (the lexer read ahead to reduce) — so callers pass the two tokens separately.
-pub(crate) fn nn_suffix(yychar: &Tok, yytext: &Tok) -> String {
+/// C's `yychar` is the parser LOOKAHEAD (a [`Tok`]); `yytext` is the RAW source spelling
+/// the LEXER last scanned (C's `yytext` buffer, carried on [`spin_lexer::Token::text`]).
+/// When a statement separator sits between the reduced construct and the next statement,
+/// `yychar` is the SEMI but `yytext` comes from the token AFTER it (the lexer read ahead
+/// to reduce) — so callers pass the lookahead token and the raw `yytext` separately. Using
+/// the raw spelling (not a [`Tok`] re-render) keeps a keyword-CONST's word form, e.g. a
+/// following `skip`/`true`/`false` prints ` near 'skip'`, not the folded `1`/`0`.
+pub(crate) fn nn_suffix(yychar: &Tok, yytext: &str) -> String {
     let mut s = String::new();
     match yychar {
         Tok::Eof => {}
@@ -271,10 +196,9 @@ pub(crate) fn nn_suffix(yychar: &Tok, yytext: &Tok) -> String {
             s.push('\'');
         }
     }
-    let txt = token_text(yytext);
-    if txt.chars().count() > 1 {
+    if yytext.chars().count() > 1 {
         s.push_str(" near '");
-        s.push_str(&txt);
+        s.push_str(yytext);
         s.push('\'');
     }
     s

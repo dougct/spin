@@ -177,4 +177,12 @@ pub struct Token {
     pub tok: Tok,
     pub line: u32,
     pub file: Option<String>,
+    /// The RAW source spelling the lexer scanned for this token — C's `yytext`
+    /// (main.c's `extern char yytext[]`). A diagnostic's ` near '<yytext>'` clause
+    /// (`non_fatal`, main.c:1253) prints this verbatim, so a keyword-CONST keeps its
+    /// word form (`skip`/`true`/`false` — not the folded `1`/`0`). Empty for a
+    /// synthesized token (ASI `SEMI`, the rewritten `( timeout )`, `Eof`), which never
+    /// supplies a `near` clause. Ignored by everything except the diagnostic renderer,
+    /// so it has no effect on pan.* output.
+    pub text: String,
 }

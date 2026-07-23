@@ -176,14 +176,20 @@ a flat-array queue rewrite. INVALID input, no corpus/fuzzer exposure; tracked se
 
 ### Tier 4 — DIAGNOSTIC-ONLY (pan.* already byte-exact; only a gen.txt/stderr line differs)
 
-| ID | Item | Gap | Code site | Difficulty / note |
-|----|------|-----|-----------|-------------------|
-| **W14** | "unless in d_step (ignored)" warning | not emitted (pan.* exact) | generator diag; `put_dstep` msg line = C gensrc EOF `lineno` (lexer artifact not in AST) | med — needs lexer EOF-line threading; never co-occurs with any corpus/fuzzer model |
-| **W15** | D4 `else`+i/o suffix for `;`-separated `::`/`for`/`skip` | base diag byte-exact; the trailing `saw '…'`/`near '…'` suffix diverges only for those separators | `spin-parser/src/diag.rs` (`explain`/`nn_suffix`) | **hard** — recursive-descent `peek` ≠ bison's exact reduction lookahead |
-| **W16** | array `= {list}` at non-`init_ok`: multi-occurrence **count** + LIFO **order** | single occurrence byte-exact; per-`putstmnt` re-emit count / walk order diverge across pan.m/pan.b | `spin-flow/src/build.rs` (`FlowGraph::warnings`) | med — diagnostic collector threaded through codegen walk |
-| **W17** | Local `c_state` array-init warning | moot — the underlying **pan.* for a Local c_state array-init also diverges** (pre-existing embedded-C Local-member gap) | `spin-pangen/src/cstate.rs` (`array_init_diags` = Global+Hidden; Local reverted) | med — must close the Local c_state pan.* gap FIRST |
-| **W18** | "label placed incorrectly" exact `-n` diagnostic TEXT | W5/W6 rejects correctly (`-a`+`-n`), but `-n` prints `spin: … Error: label … placed incorrectly` vs the oracle's multi-line `error: (file:line) … =====> instead of/always use …` | `spin-flow` `build_wrapper_body` fatal msg + the sim fatal renderer | med — needs a distinct `error: (…)` render path + the nottop-context hint text; the REJECT is faithful, only the text differs |
-| **W23** | duplicate label (`L: … ; L: …`) "label X redeclared" warning | pan.* byte-exact (oracle emits pan.c anyway); the port omits the gen.txt `Error: label X redeclared saw ''}' = 125'` line | label registration in the flow/parser (a NON-fatal `label redeclared`) | small-med — surfaced by the inline fuzzer (a non-inline `L: skip; L: skip` triggers it too); a recoverable-diagnostic collector |
+> **W23 + W18 CLOSED byte-exact (2026-07-23)** — the two LABEL diagnostics. Details in
+> `plans/TIER4-PLAN.md`. Bonus: a faithful `yytext` raw-text fix (the lexer now carries
+> C's `yytext` spelling on `spin_lexer::Token::text`), which removed the lossy
+> `token_text` reconstruction and improves W15's `near` clause. W14/W15/W16/W17 remain
+> SCOPED with concrete reasons (below).
+
+| ID | Item | Gap | Code site | Status |
+|----|------|-----|-----------|--------|
+| **W23** | duplicate label `label X redeclared` (non_fatal, flow.c:619) | port omitted the `gen.txt`/`-n` warning; pan.* already byte-exact | `spin-parser` `note_label_decl` + `cur_uiid` + the `yytext` fix | **CLOSED** (byte-exact for `;`/`->`/`}`/`od`/`fi` followers) — name+context+`uiid`+scope-prefix redeclare key; `yychar` = the MS separator (SEMI/ARROW) unless a `}`-OS follows; raw `yytext`. Probes `duplicate_label_redeclared_matches_oracle` (19) + sim `duplicate_label_redeclared_warns_then_runs`. **Residual (W15-class):** a redeclaring label that is the last step of an if/do OPTION (follower `::`) gets a spurious `near '::'` — the same recursive-descent-vs-yacc reduction-lookahead-timing gap as W15; INVALID-input-adjacent, no corpus/fuzzer exposure. |
+| **W18** | `label X placed incorrectly` exact multi-line `-a`/`-n` text (flow.c:162-207) | reject faithful (W5/W6); port printed `spin: … Error: …` vs the oracle's `error: (file:line) … =====> …` | `spin_flow::Fatal` enum + `placed_incorrectly_text` + `Error::FatalVerbatim` | **CLOSED** — `nottop` derived (atomic=3/d_step=4/`{…}`=5/normal=2/escape=1); verbatim render in both consumers. Probes `label_placed_incorrectly_reject_text_matches_oracle` (7, `-a`) + sim `label_placed_incorrectly_text_matches_oracle` (7, `-n`). nottop-6 (do/if-option WARNING) SCOPED. |
+| **W14** | "unless in d_step (ignored)" warning | not emitted (pan.* exact) | `flow.c:1128` printf (unless AST line, tractable) + `dstep.c:214` non_fatal | **SCOPED** — `dstep.c:214`'s lineno is a CODEGEN-WALK artifact (pangen1.c `lineno = node->ln`; a 3-line file reports line 4) not in the AST, and it co-occurs with the printf, so partial closure mismatches. Faithful fix = thread C's codegen `lineno`. |
+| **W15** | D4 `else`+i/o suffix for `;`-separated `::`/`for`/`skip` | the trailing `saw`/`near` suffix diverges only for those separators | `spin-parser/src/diag.rs` (`nn_suffix`) | **SCOPED** — the yytext half is now byte-exact (W23 raw-text fix); the yychar half is the bison reduction-lookahead timing (recursive-descent `peek` ≠ yacc `yychar`). |
+| **W16** | array `= {list}` at non-`init_ok`: multi-occurrence **count** + LIFO **order** | single occurrence byte-exact; per-`putstmnt` re-emit count / walk order diverge | `spin-flow/src/build.rs` (`FlowGraph::warnings`) | **SCOPED** — needs a diagnostic collector threaded through the codegen walk. |
+| **W17** | Local `c_state` array-init warning | moot — the underlying **pan.* for a Local c_state array-init also diverges** | `spin-pangen/src/cstate.rs` | **SCOPED** — NOT diagnostic-only; must close the Local c_state pan.* gap FIRST. |
 
 ### Tier 5 — OUT OF SCOPE by design (needs a CLI/API flag that does not exist)
 

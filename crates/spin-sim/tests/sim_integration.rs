@@ -647,6 +647,64 @@ fn inline_body_local_is_per_call_scoped() {
     assert_eq!(out, "      total=7\n1 process created\n");
 }
 
+/// W23 (plans/PENDING-WORK.md Tier 4) — a duplicate label is C's `label X redeclared`
+/// non_fatal (`set_lab`, flow.c:619), a parse-time diagnostic printed by BOTH `spin -a`
+/// and `spin -n` before the run. The trailing `;` before `}` is the block's OS, so the
+/// `yychar` suffix is `saw ''}' = 125'`. The second `L: skip` still runs (non_fatal), so
+/// the simulator continues: `1 process created`. Ground truth: `spin -n1 -u200`.
+#[test]
+fn duplicate_label_redeclared_warns_then_runs() {
+    let out = run("t.pml", "active proctype P() {\nL: skip;\nL: skip\n}\n");
+    assert_eq!(
+        out,
+        "spin: t.pml:4, Error: label L redeclared\tsaw ''}' = 125'\n1 process created\n"
+    );
+}
+
+/// W18 (plans/PENDING-WORK.md Tier 4) — a label on the FIRST element of a nested
+/// `atomic`/`d_step`/`{…}` block or an `unless` operand is C's `close_seq` "placed
+/// incorrectly" fatal (flow.c:162-207): a bespoke multi-line stdout block (its own
+/// `(file:line)`, NO `spin: … Error:` prefix), then `alldone(1)` — no process runs. The
+/// `nottop` context selects the hint pair: atomic=3, d_step=4, `{…}`=5, a bare `unless`
+/// normal=2, an `unless` escape guard=1. `spin -n` prints the same block. Ground truth:
+/// `spin -n1 -u200`.
+#[test]
+fn label_placed_incorrectly_text_matches_oracle() {
+    let cases = [
+        (
+            "active proctype P() { atomic { L: skip; skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"atomic { Label: statement ... }\"\n=====> always use  \"Label: atomic { statement ... }\"\n",
+        ),
+        (
+            "active proctype P() { d_step { L: skip; skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"d_step { Label: statement ... }\"\n=====> always use  \"Label: d_step { statement ... }\"\n",
+        ),
+        (
+            "active proctype P() { { L: skip; skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"{ Label: statement ... }\"\n=====> always use  \"Label: { statement ... }\"\n",
+        ),
+        (
+            "active proctype P() { L: skip unless { skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"Label: stmnt unless stmnt\"\n=====> always use  \"Label: { stmnt unless stmnt }\"\n",
+        ),
+        (
+            "active proctype P() { skip unless L: skip }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> stmnt unless Label: stmnt\nsorry, cannot jump to the guard of an\nescape (it is not a unique state)\n",
+        ),
+        (
+            "active proctype P() { { L: skip } unless { skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"{ Label: statement ... }\"\n=====> always use  \"Label: { statement ... }\"\n",
+        ),
+        (
+            "active proctype P() { { skip } unless { L: skip } }\n",
+            "error: (t.pml:1) label L placed incorrectly\n=====> instead of  \"{ Label: statement ... }\"\n=====> always use  \"Label: { statement ... }\"\n",
+        ),
+    ];
+    for (src, expect) in cases {
+        assert_eq!(run("t.pml", src), expect, "model: {src}");
+    }
+}
+
 // ---- assertion text rendering ---------------------------------------------
 
 #[test]

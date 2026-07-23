@@ -71,6 +71,11 @@ pub enum Error {
     /// what the oracle rejects instead of emitting a plausible-but-wrong pan.c
     /// (M7.5c). Detected in `generate` before any artifact is written.
     Fatal(String),
+    /// Invalid input rejected with a VERBATIM stdout block (no `spin: … Error:`
+    /// prefix) — C's bespoke `printf` fatals like `close_seq`'s multi-line "label
+    /// placed incorrectly" (flow.c:162-207, W18). The payload is the exact text C
+    /// prints (including its trailing newline).
+    FatalVerbatim(String),
 }
 
 impl std::fmt::Display for Error {
@@ -78,6 +83,8 @@ impl std::fmt::Display for Error {
         match self {
             Error::Unsupported(what) => write!(f, "spin -a: unsupported feature: {what}"),
             Error::Fatal(msg) => write!(f, "spin: Error: {msg}"),
+            // Verbatim: the payload already carries C's exact text + trailing newline.
+            Error::FatalVerbatim(text) => write!(f, "{text}"),
         }
     }
 }
@@ -164,8 +171,15 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     // An undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) is a fatal the oracle
     // raises before emitting artifacts — surface it as `Err` here so the port rejects
     // it too (M7.5c). The bare message matches the oracle's `Error:` text.
-    if let Some((_line, msg)) = &flow.fatal {
-        return Err(Error::Fatal(msg.clone()));
+    if let Some(f) = &flow.fatal {
+        return Err(match f {
+            // A misplaced label prints C's bespoke multi-line block verbatim (W18);
+            // every other flow fatal uses the `spin: … Error: <msg>` form.
+            spin_flow::Fatal::LabelPlaced { .. } => {
+                Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
+            }
+            spin_flow::Fatal::NonFatal { msg, .. } => Error::Fatal(msg.clone()),
+        });
     }
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name

@@ -3959,3 +3959,177 @@ fn goto_for_label_matches_oracle() {
         ],
     );
 }
+
+/// W23 (Tier 4) — the `label X redeclared` non_fatal (`set_lab`, flow.c:619). A label
+/// whose name matches an earlier label that is still IN SCOPE (its block scope is a
+/// prefix of the new one), in the SAME context and inline instance, warns; pan.* stays
+/// byte-exact (a non_fatal keeps the artifacts). The redeclare KEY (name + context +
+/// `uiid` + scope-prefix visibility) and the `yychar`/`yytext` suffix are both checked:
+/// the suffix is the sequence-reduction lookahead C's `non_fatal` reads — a `;` between
+/// steps stays SEMI (yytext = the next token), a trailing `;` before `}` is the block's
+/// OS (spin.y:353) so yychar = `}`; the `near` clause prints the raw `yytext` spelling,
+/// so a folded keyword-CONST follower keeps its word form (`skip`/`true`).
+#[test]
+fn duplicate_label_redeclared_matches_oracle() {
+    assert_gen_txt(
+        "dup-label",
+        &[
+            // yychar = `}` (the trailing `;` before `}` is the block OS).
+            ("brace", "active proctype P() {\nL: skip;\nL: skip\n}\n"),
+            // yychar = SEMI; yytext = the next step's first token (`skip`, raw spelling).
+            ("semi_skip", "active proctype P() {\nL: skip;\nL: skip;\nskip\n}\n"),
+            // yytext = `true`/`false` (folded to CONST) must keep its word form.
+            ("semi_true", "active proctype P() {\nL: skip;\nL: skip;\ntrue\n}\n"),
+            // yytext = `goto` (a keyword follower).
+            ("semi_goto", "active proctype P() {\nL: skip;\nL: skip;\ngoto L\n}\n"),
+            // an `->` separator (MS = SEMI | ARROW): yychar = `->` (`saw '->'`), yytext =
+            // the token after it. A trailing `->` before `}` is the OS → yychar = `}`.
+            ("arrow_mid", "active proctype P() { L: skip; L: 1 -> skip }\n"),
+            ("arrow_tail", "active proctype P() {\nL: skip;\nL: skip ->\n}\n"),
+            // `od`/`fi` followers: the ASI SEMI stays (not `}`), so yychar = SEMI and
+            // yytext = the closer keyword (` statement separator near 'od'`/`'fi'`).
+            (
+                "od_follow",
+                "active proctype P() {\n  skip;\nL: skip;\n  do\n  :: break\n  :: skip; L: skip\n  od\n}\n",
+            ),
+            (
+                "fi_follow",
+                "active proctype P() {\n  skip;\nL: skip;\n  if\n  :: skip\n  :: skip; L: skip\n  fi\n}\n",
+            ),
+            // TWO redeclares (one per redeclaring decl): line 4 (SEMI) + line 5 (`}`).
+            ("three", "active proctype P() {\nL: skip;\nL: skip;\nL: skip\n}\n"),
+            // scope visibility: a top-level label is visible in a nested block.
+            (
+                "topnested",
+                "active proctype P() {\n  skip;\nL: skip;\n  { skip; L: skip }\n}\n",
+            ),
+            // the outer label is visible in the nested block AND to a later sibling
+            // (two redeclares).
+            (
+                "outer_visible",
+                "active proctype P() {\n  skip;\nL: skip;\n  { skip; L: skip };\n  L: skip\n}\n",
+            ),
+            // a label in a deeper block (level-1 ancestor of level-3).
+            (
+                "deep",
+                "active proctype P() {\n  skip;\nL: skip;\n  { skip;\n    { skip; L: skip }\n  }\n}\n",
+            ),
+            // `atomic {` opens a scope via `{`, so the outer label is visible inside it.
+            (
+                "atomic_scope",
+                "active proctype P() {\n  skip;\nL: skip;\n  atomic { skip; L: skip }\n}\n",
+            ),
+            // two labels in ONE inline body (same instance) collide, at the def line.
+            (
+                "two_in_body",
+                "inline foo() { skip; L: skip; L: skip }\nactive proctype P() { foo() }\n",
+            ),
+            // ---- controls: NO redeclare (empty gen.txt) ----
+            // a label in a CLOSED sibling block does not leak to a later same-name label.
+            (
+                "closed_block",
+                "active proctype P() {\n  { skip; L: skip };\n  skip;\n  L: skip\n}\n",
+            ),
+            // two sibling blocks with the same label do not collide.
+            (
+                "siblings",
+                "active proctype P() {\n  { skip; L: skip };\n  { skip; L: skip }\n}\n",
+            ),
+            // same label in two proctypes (different context) does not collide.
+            (
+                "two_procs",
+                "active proctype P() { L: skip }\nactive proctype Q() { L: skip }\n",
+            ),
+            // a caller label and an inline-body label (different uiid) do not collide.
+            (
+                "caller_vs_inline",
+                "inline foo() { skip; L: skip }\nactive proctype P() {\n  skip;\n  L: skip;\n  foo()\n}\n",
+            ),
+            // two calls of one inline (different block scopes) do not collide.
+            (
+                "inline_twice",
+                "inline foo() { skip; L: skip }\nactive proctype P() { foo(); foo() }\n",
+            ),
+        ],
+    );
+}
+
+/// W18 (Tier 4) — the misplaced-label reject prints C's exact `close_seq` block
+/// (flow.c:162-207) to stdout: an `error: (<file>:<line>) label X placed incorrectly`
+/// header, the `nottop` hint pair, then `alldone(1)` (no artifacts). The reject itself
+/// is W5/W6; here the port's rendered fatal text is diffed BYTE-FOR-BYTE against the
+/// oracle's `spin -a` stdout. `nottop`: atomic=3, d_step=4, `{…}`=5, a bare `unless`
+/// normal=2, an `unless` escape guard=1.
+#[test]
+fn label_placed_incorrectly_reject_text_matches_oracle() {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek label-placed: SKIPPED (no Src/spin oracle)");
+        return;
+    }
+    let cases: &[(&str, &str)] = &[
+        (
+            "atomic",
+            "active proctype P() { atomic { L: skip; skip } }\n",
+        ),
+        (
+            "dstep",
+            "active proctype P() { d_step { L: skip; skip } }\n",
+        ),
+        ("block", "active proctype P() { { L: skip; skip } }\n"),
+        (
+            "unless_normal_bare",
+            "active proctype P() { L: skip unless { skip } }\n",
+        ),
+        (
+            "unless_escape_bare",
+            "active proctype P() { skip unless L: skip }\n",
+        ),
+        (
+            "unless_normal_block",
+            "active proctype P() { { L: skip } unless { skip } }\n",
+        ),
+        (
+            "unless_escape_block",
+            "active proctype P() { { skip } unless { L: skip } }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp =
+            std::env::temp_dir().join(format!("spinrs-stagek-{}-{seq}-{name}", std::process::id()));
+        let odir = tmp.join("oracle");
+        std::fs::create_dir_all(&odir).unwrap();
+        let model = tmp.join(format!("{name}.pml"));
+        std::fs::write(&model, src).unwrap();
+        let abs = std::fs::canonicalize(&model).unwrap();
+
+        let out = Command::new(&oracle)
+            .current_dir(&odir)
+            .arg("-a")
+            .arg(&abs)
+            .output()
+            .unwrap();
+        let oracle_stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            !odir.join("pan.c").exists(),
+            "label-placed/{name}: oracle should reject (no pan.c)"
+        );
+
+        let pre = spin_lexer::preprocess(&abs, &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let err = spin_pangen::generate(&prog, &abs.to_string_lossy())
+            .expect_err("port should reject the misplaced label");
+        assert_eq!(
+            err.to_string(),
+            oracle_stdout,
+            "label-placed/{name}: rendered fatal text differs from oracle stdout"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    eprintln!(
+        "stagek label-placed: {} reject-text probes byte-exact vs oracle",
+        cases.len()
+    );
+}

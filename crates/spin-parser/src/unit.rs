@@ -304,6 +304,12 @@ impl Parser {
                 name: name.clone(),
             });
         }
+        // C's `store_inline` assigns each inline definition a unique 1-based id
+        // (`uiid`, spinlex.c:231), in declaration order. Recorded here (kept once per
+        // name, matching C's in-place update on a redefinition) so `inline_call` can set
+        // `cur_uiid` while re-lexing the body — the label-redeclare key (W23).
+        let next_uiid = self.inline_uiids.len() as u32 + 1;
+        self.inline_uiids.entry(name.clone()).or_insert(next_uiid);
         let def = InlineDef {
             name,
             params,

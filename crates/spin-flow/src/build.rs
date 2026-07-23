@@ -133,10 +133,10 @@ pub fn build(prog: &Program) -> FlowGraph {
     // `spin: Error, ` and ends `\n`, main.c:1414) plus `non_fatal`'s ` near '<yytext>'`
     // suffix (main.c, `yytext` is the just-reduced `np_`) — so `spin -n` byte-matches.
     if let Some(line) = spin_ast::first_nonprogress_outside_claim(prog) {
-        b.g.fatal = Some((
+        b.g.fatal = Some(Fatal::NonFatal {
             line,
-            "spin: Error, using np_ outside never claim\n near 'np_'".to_string(),
-        ));
+            msg: "spin: Error, using np_ outside never claim\n near 'np_'".to_string(),
+        });
     }
     b.g
 }
@@ -891,10 +891,10 @@ impl Builder {
                     // just-reduced `break` keyword (no further token lexed), so the
                     // suffix is deterministically ` near 'break'` in every context
                     // (verified vs the oracle) — rendered here so `spin -n` byte-matches.
-                    self.g.fatal = Some((
-                        self.cur_line,
-                        "misplaced break statement near 'break'".to_string(),
-                    ));
+                    self.g.fatal = Some(Fatal::NonFatal {
+                        line: self.cur_line,
+                        msg: "misplaced break statement near 'break'".to_string(),
+                    });
                 }
                 let label = self.breaks.last().cloned().unwrap_or_default();
                 let e = self.new_el(ElNode::Goto {
@@ -1259,7 +1259,7 @@ impl Builder {
                 };
                 // body (parse-time numbering + make_atomic), then escape, then wrapper el.
                 let body_id = self.build_wrapper_body(inner, *end_line, end_file.clone(), bits);
-                let esc = self.build_operand_seq(escape);
+                let esc = self.build_operand_seq(escape, 1);
                 // The join `.` target keeps the escape's END line (C numbers `t` in
                 // unless_seq at the end of the reduction). `wrapper_el` moves `cur_line`
                 // to the wrapper's line, so snapshot the escape end first and restore it
@@ -1276,8 +1276,8 @@ impl Builder {
                 (self.g.add_seq(nseq), esc)
             }
             Stmt::Block(..) => {
-                let normal = self.build_operand_seq(body);
-                let esc = self.build_operand_seq(escape);
+                let normal = self.build_operand_seq(body, 2);
+                let esc = self.build_operand_seq(escape, 1);
                 (normal, esc)
             }
             Stmt::If(opts, end_line, end_file) | Stmt::Do(opts, end_line, end_file) => {
@@ -1296,7 +1296,7 @@ impl Builder {
                     BranchKind::If
                 };
                 let parts = self.branch_options(kind, opts, *end_line, end_file.clone());
-                let esc = self.build_operand_seq(escape);
+                let esc = self.build_operand_seq(escape, 1);
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
                 let mut nseq = Sequence::default();
                 self.branch_element(parts, &mut nseq);
@@ -1306,8 +1306,8 @@ impl Builder {
                 (self.g.add_seq(nseq), esc)
             }
             _ => {
-                let esc = self.build_operand_seq(escape);
-                let normal = self.build_operand_seq(body);
+                let esc = self.build_operand_seq(escape, 1);
+                let normal = self.build_operand_seq(body, 2);
                 (normal, esc)
             }
         };
@@ -1374,7 +1374,7 @@ impl Builder {
         //    element — C uses `No->lft->sl` directly). Numbered first.
         let normal = self.build_wrapper_body(inner, inner_end_line, inner_end_file, bits);
         // 2. escape.
-        let esc = self.build_operand_seq(escape);
+        let esc = self.build_operand_seq(escape, 1);
         let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
         // 3. unless guard (label line) + `.` target (escape end line), after the escape.
         self.cur_line = lab_line;
@@ -1471,36 +1471,52 @@ impl Builder {
     /// operand's first statement. A leading declaration takes the first slot, so a
     /// label after it is fine. Rejects both `spin -a` and `spin -n`; first-set wins.
     /// (Atomic/d_step normal operands are checked by `build_wrapper_body`.) W5/W6.
-    fn check_operand_label(&mut self, s: &Stmt) {
+    /// `nottop_bare` is C's `close_seq` context for a BARE leading label — 1 for the
+    /// escape operand (`stmnt unless Label: stmnt`) or 2 for the normal
+    /// (`Label: stmnt unless stmnt`). A `{…}` block operand's leading label is its OWN
+    /// `close_seq(5)` regardless (W18).
+    fn check_operand_label(&mut self, s: &Stmt, nottop_bare: u8) {
         if self.g.fatal.is_some() {
             return;
         }
-        let leading = match s {
+        let placed = match s {
             Stmt::Label {
-                name, body_line, ..
-            } => Some((name.clone(), *body_line)),
+                name,
+                body_line,
+                body_file,
+                ..
+            } => Some((name.clone(), *body_line, body_file.clone(), nottop_bare)),
             Stmt::Block(seq, ..) => match seq.0.first() {
                 Some(spin_ast::Step {
                     kind:
                         spin_ast::StepKind::Stmt(Stmt::Label {
-                            name, body_line, ..
+                            name,
+                            body_line,
+                            body_file,
+                            ..
                         }),
                     ..
-                }) => Some((name.clone(), *body_line)),
+                }) => Some((name.clone(), *body_line, body_file.clone(), 5)),
                 _ => None,
             },
             _ => None,
         };
-        if let Some((name, line)) = leading {
-            self.g.fatal = Some((line, format!("label {name} placed incorrectly")));
+        if let Some((name, line, file, nottop)) = placed {
+            self.g.fatal = Some(Fatal::LabelPlaced {
+                line,
+                file,
+                name,
+                nottop,
+            });
         }
     }
 
     /// Build an `unless` operand as a sequence: a `{...}` block uses its inner
     /// sequence directly (no wrapper element, per `do_unless`); any other
-    /// statement becomes a one-element sequence.
-    fn build_operand_seq(&mut self, s: &Stmt) -> SeqId {
-        self.check_operand_label(s);
+    /// statement becomes a one-element sequence. `nottop_bare` is passed to
+    /// [`Self::check_operand_label`] (1 = escape, 2 = normal).
+    fn build_operand_seq(&mut self, s: &Stmt, nottop_bare: u8) -> SeqId {
+        self.check_operand_label(s, nottop_bare);
         let mut seq = match s {
             Stmt::Block(inner, end_line, end_file) => {
                 self.build_seq_with_next(inner, *end_line, end_file.clone())
@@ -1834,12 +1850,29 @@ impl Builder {
             if let Some(spin_ast::Step {
                 kind:
                     spin_ast::StepKind::Stmt(spin_ast::Stmt::Label {
-                        name, body_line, ..
+                        name,
+                        body_line,
+                        body_file,
+                        ..
                     }),
                 ..
             }) = body.0.first()
             {
-                self.g.fatal = Some((*body_line, format!("label {name} placed incorrectly")));
+                // C's `close_seq` nottop: `d_step`=4, `atomic`=3, a plain `{…}` block=5
+                // (derived from the wrapper's atomicity bits). W18.
+                let nottop = if bits & D_ATOM != 0 {
+                    4
+                } else if bits & ATOM != 0 {
+                    3
+                } else {
+                    5
+                };
+                self.g.fatal = Some(Fatal::LabelPlaced {
+                    line: *body_line,
+                    file: body_file.clone(),
+                    name: name.clone(),
+                    nottop,
+                });
             }
         }
         let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
@@ -2009,7 +2042,10 @@ impl Builder {
             } = &el.node
             {
                 if !label.is_empty() && !label.starts_with(':') {
-                    self.g.fatal = Some((el.line, format!("undefined label {label}")));
+                    self.g.fatal = Some(Fatal::NonFatal {
+                        line: el.line,
+                        msg: format!("undefined label {label}"),
+                    });
                     break;
                 }
             }

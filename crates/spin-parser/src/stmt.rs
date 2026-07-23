@@ -206,10 +206,14 @@ impl Parser {
             .as_deref()
             .is_some_and(|n| !self.is_kind(n, crate::NameKind::Proctype));
         if label_head && *self.peek_at(1) == Tok::Char(':') {
+            // C's `set_lab` keys the redeclare check on the label's block scope
+            // (`CurScope`), captured HERE before the body opens any nested `{` block. W23.
+            let label_scope = self.cur_scope();
             let name = self.name()?;
             self.bump(); // ':'
                          // a bare `label:` is allowed (guards skip); else a statement follows
             let inner_line = self.peek_line();
+            let inner_file = self.peek_file();
             let body = if matches!(
                 self.peek(),
                 Tok::Char('}') | Tok::Semi | Tok::Arrow | Tok::Eof
@@ -220,11 +224,16 @@ impl Parser {
             };
             // finding-005#2 labelled case: if the body is an inline call, its wrapper
             // block takes the DEF line/file (diskhead `progress_N: Serve_client(N)` is
-            // the inline's `{`); otherwise the label's own line, same file.
+            // the inline's `{`); otherwise the label's own line + its cpp-mapped file
+            // (C's `Fname` — needed for the W18 `error: (file:line)` render under a
+            // `#line`/included-file label; equals the model path for a single-file model).
             let (body_line, body_file) = match self.inline_wrapper_loc.take() {
                 Some((dsl, dsf)) => (dsl, dsf),
-                None => (inner_line, None),
+                None => (inner_line, inner_file),
             };
+            // C's `set_lab` reduces here (after the labeled statement), so the lookahead
+            // for the redeclare diagnostic's `saw`/`near` suffix is now in `peek()`. W23.
+            self.note_label_decl(&name, label_scope);
             return Ok(Stmt::Label {
                 name,
                 body_line,
@@ -408,15 +417,21 @@ impl Parser {
             def.start_line,
             def.start_file.clone(),
         );
+        // While the body is re-lexed, C's `is_inline()` returns this inline's `uiid`
+        // (spinlex.c:353); a label declared in the body keys its redeclare check on it
+        // (W23), so it never collides with the caller's labels or another inline's.
+        let saved_uiid = self.cur_uiid;
+        self.cur_uiid = self.inline_uiids.get(&name).copied().unwrap_or(0);
         // Parse the `{ … }` block (drives live scope via `bump`; rejects an empty
         // spliced body `{ }` exactly as C does). Use the def's own closing line/file for
         // the wrapper (as the old expander did), not the computed one.
         let body_result = self.body_end_loc();
-        // A substitution fatal (cyclic / formal-as-struct-field, `inline_actual_for`)
-        // raised while re-lexing the body is deferred into the lexer error slot
-        // (`ensure` turns a lex `Err` into `Eof` + `lex_err`) — which would otherwise
-        // surface only at `finish()`, after body_end_loc's empty-body error masks it.
-        // Surface it first (before `body_end_loc`'s empty-body error can mask it).
+        self.cur_uiid = saved_uiid; // restore on every path (incl. the errors below)
+                                    // A substitution fatal (cyclic / formal-as-struct-field, `inline_actual_for`)
+                                    // raised while re-lexing the body is deferred into the lexer error slot
+                                    // (`ensure` turns a lex `Err` into `Eof` + `lex_err`) — which would otherwise
+                                    // surface only at `finish()`, after body_end_loc's empty-body error masks it.
+                                    // Surface it first (before `body_end_loc`'s empty-body error can mask it).
         if let Some(e) = self.lex_err.take() {
             return Err(e);
         }
@@ -505,12 +520,12 @@ impl Parser {
         let yychar = self.peek().clone();
         let (yytext, line, file) = if yychar == Tok::Semi {
             (
-                self.peek_at(1).clone(),
+                self.peek_at_text(1),
                 self.peek_at_line(1),
                 self.peek_at_file(1),
             )
         } else {
-            (yychar.clone(), self.peek_line(), self.peek_file())
+            (self.peek_at_text(0), self.peek_line(), self.peek_file())
         };
         let suffix = crate::diag::nn_suffix(&yychar, &yytext);
         self.diags.push(spin_ast::Diagnostic::NonFatal {

@@ -81,9 +81,19 @@ pub fn simulate_bytes(prog: &spin_ast::Program, seed: u32, cutoff: i32, fname: &
     // oracle during setup — after the parse-time diagnostics above, before any process
     // is scheduled. Emit the same fatal and stop, so the simulator rejects what the
     // oracle rejects instead of running an invalid model (M7.5c).
-    if let Some((line, msg)) = &flow.fatal {
-        s.out
-            .extend_from_slice(format!("spin: {fname}:{line}, Error: {msg}\n").as_bytes());
+    if let Some(f) = &flow.fatal {
+        match f {
+            // A misplaced label is C's `close_seq` multi-line block, printed verbatim
+            // (its own `(file:line)`, no `spin: … Error:` prefix) — W18.
+            spin_flow::Fatal::LabelPlaced { .. } => {
+                let text = f.placed_incorrectly_text(fname).unwrap_or_default();
+                s.out.extend_from_slice(text.as_bytes());
+            }
+            spin_flow::Fatal::NonFatal { line, msg } => {
+                s.out
+                    .extend_from_slice(format!("spin: {fname}:{line}, Error: {msg}\n").as_bytes());
+            }
+        }
         return s.out;
     }
 

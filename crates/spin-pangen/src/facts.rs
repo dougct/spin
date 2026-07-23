@@ -59,6 +59,11 @@ pub struct ModelFacts {
     pub has_priority: i32,
     pub has_sorted: i32,
     pub m_loss: bool,
+    /// `rvopt` (`-o4`, main.c:737; default 0): the rendezvous optimization. Emits the
+    /// `no_recvs()` helper into pan.c (pangen5.c:792) and an early `continue` in the
+    /// send codegen for a pure-rendezvous model (pangen2.c:2622). Off by default; set
+    /// from `GenOpts.rvopt`.
+    pub rvopt: bool,
     pub has_random: i32,
     pub has_stack: i32,
     pub has_unless: i32,
@@ -354,6 +359,9 @@ impl ModelFacts {
         f.dataflow = opts.dataflow && !f.has_remvar;
         // `-m` message loss (main.c:930); drives `#define M_LOSS` + the send codegen.
         f.m_loss = opts.m_loss;
+        // `-o4` rendezvous optimization (main.c:737); drives the `no_recvs` helper + the
+        // send-codegen early-continue (pangen5.c:792, pangen2.c:2622).
+        f.rvopt = opts.rvopt;
         f
     }
 

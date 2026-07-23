@@ -75,7 +75,7 @@ pub fn emit_engine(
     // set_recvs (spit_recvs, pangen5.c) for a pure-rendezvous model. The pan.h
     // `Is_Recv[]` decl is owned by panh; this is the fd_tc `set_recvs` body.
     if f.u_sync > 0 && f.u_async == 0 {
-        spit_recvs(&mut b.tc, g);
+        spit_recvs(&mut b.tc, g, f.rvopt);
     }
 
     c_wrapper(&mut b.tc, syms, g, prog, hidden);
@@ -1157,7 +1157,7 @@ fn c_chandump(b: &mut Vec<u8>, f: &ModelFacts) {
 /// receive element's `Is_Recv[Seqno]`. C walks `Al_El` (reverse element-creation
 /// order = descending global `Seqno`); a `d_step` that starts with a receive/if is
 /// marked at the d_step's own state. Emitted only for a pure-rendezvous model.
-fn spit_recvs(b: &mut Vec<u8>, g: &FlowGraph) {
+fn spit_recvs(b: &mut Vec<u8>, g: &FlowGraph, rvopt: bool) {
     b.extend_from_slice(b"void\nset_recvs(void)\n{\n");
     let mut recvs: Vec<i32> = g
         .els
@@ -1170,6 +1170,25 @@ fn spit_recvs(b: &mut Vec<u8>, g: &FlowGraph) {
         writeln!(b, "\tIs_Recv[{seqno}] = 1;").unwrap();
     }
     b.extend_from_slice(b"}\n");
+    // `-o4` rendezvous optimization (pangen5.c:792-806): a helper the send codegen
+    // calls to skip a rendezvous send when no OTHER process has an enabled receive.
+    // Byte-for-byte the oracle's `fprintf` block. Off by default.
+    if rvopt {
+        b.extend_from_slice(
+            b"int\nno_recvs(int me)\n{\n\
+              \tint h; uchar ot; short tt;\n\
+              \tTrans *t;\n\
+              \tfor (h = BASE; h < (int) now._nr_pr; h++)\n\
+              \t{\tif (h == me) continue;\n\
+              \t\ttt = (short) ((P0 *)pptr(h))->_p;\n\
+              \t\tot = (uchar) ((P0 *)pptr(h))->_t;\n\
+              \t\tfor (t = trans[ot][tt]; t; t = t->nxt)\n\
+              \t\t\tif (Is_Recv[t->t_id]) return 0;\n\
+              \t}\n\
+              \treturn 1;\n\
+              }\n",
+        );
+    }
 }
 
 /// Whether an element is a receive STATEMENT (`'r'`) for `Is_Recv` — a `ch?args`

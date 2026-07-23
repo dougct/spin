@@ -366,14 +366,22 @@ mod smoke {
             generate_with_opts(&prog, "/tmp/model.pml", &GenOpts::default()).expect("with_opts");
         assert_eq!(a, b, "default_with_opts must byte-match generate");
 
-        // Every real Tier-5 flag is still gated at T5.0.
+        // `-o4` rvopt is live (T5.3), so it generates rather than rejecting: on a
+        // channel-free model it is a no-op (no sync channel, no send).
+        assert!(generate_with_opts(
+            &prog,
+            "/tmp/model.pml",
+            &GenOpts {
+                rvopt: true,
+                ..Default::default()
+            }
+        )
+        .is_ok());
+
+        // Every not-yet-implemented Tier-5 flag is still gated.
         for opts in [
             GenOpts {
                 m_loss: true,
-                ..Default::default()
-            },
-            GenOpts {
-                rvopt: true,
                 ..Default::default()
             },
             GenOpts {

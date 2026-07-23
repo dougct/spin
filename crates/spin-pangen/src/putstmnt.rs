@@ -60,6 +60,10 @@ pub(crate) struct PutCtx<'a> {
     /// `q_len` for the send/recv block guard.
     u_async: i32,
     u_sync: i32,
+    /// C global `rvopt` (`-o4`): for a pure-rendezvous model (`u_sync && !u_async`) the
+    /// send codegen emits an early `if (no_recvs(II)) continue;` (pangen2.c:2622). Off
+    /// by default; set from `facts.rvopt` via [`PutCtx::with_chans`]. (T5.3)
+    rvopt: bool,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
     /// C global `terse`: render names *plain* — no `now.`/`((Pn *)_this)->` prefix,
@@ -235,6 +239,7 @@ impl<'a> PutCtx<'a> {
             mpars: 0,
             u_async: 0,
             u_sync: 0,
+            rvopt: false,
             nocast: false,
             terse: false,
             gen_code: false,
@@ -371,12 +376,13 @@ impl<'a> PutCtx<'a> {
         self.nextlab[0] = lab;
     }
 
-    /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`) — needed by the
-    /// send/recv renderers. (Builder so the existing leaf call sites are unchanged.)
-    pub(crate) fn with_chans(mut self, mpars: i32, u_async: i32, u_sync: i32) -> Self {
+    /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`/`rvopt`) — needed by
+    /// the send/recv renderers. (Builder so the existing leaf call sites are unchanged.)
+    pub(crate) fn with_chans(mut self, mpars: i32, u_async: i32, u_sync: i32, rvopt: bool) -> Self {
         self.mpars = mpars;
         self.u_async = u_async;
         self.u_sync = u_sync;
+        self.rvopt = rvopt;
         self
     }
 
@@ -1119,6 +1125,12 @@ impl<'a> PutCtx<'a> {
         self.bailout(b, ";");
         if self.tst_only {
             b.extend_from_slice(b"\n\t\tif (TstOnly) return 1; /* T1 */");
+        }
+        // `-o4` rendezvous optimization (pangen2.c:2622): for a pure-rendezvous model
+        // (`u_sync && !u_async`), skip this send transition when no OTHER process has an
+        // enabled receive (`no_recvs`). Off by default; emitted only under `rvopt`.
+        if self.u_sync > 0 && self.u_async == 0 && self.rvopt {
+            b.extend_from_slice(b"\n\n\t\tif (no_recvs(II)) continue;\n");
         }
         // HAS_CODE readtrail/gui simvals echo (always emitted, guarded).
         b.extend_from_slice(
@@ -2157,7 +2169,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
-            PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0);
+            PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0, false);
         let mut bup = CaseBackup::default();
         let send = Stmt::Send {
             chan: var("dummy"),
@@ -2188,7 +2200,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx = PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("inp"),
@@ -2372,7 +2385,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("ch"),
@@ -2417,7 +2431,8 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         // mixed model: u_sync=1 (s), u_async=1 (a).
-        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("s"),
@@ -2451,7 +2466,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false);
         let mut bup = CaseBackup::default();
         bup.begin_case(1); // one settable field -> scalar bup.oval
         let recv = Stmt::Recv {
@@ -2510,7 +2526,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false);
         let mut bup = CaseBackup::default();
         bup.begin_case(1);
         let recv = Stmt::Recv {
@@ -2554,7 +2571,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx = PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0);
+        let mut ctx =
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false);
         let recv = Stmt::Recv {
             chan: var("c"),
             args: vec![RecvArg::Var(var("x")), RecvArg::Var(var("y"))],

@@ -131,6 +131,69 @@ fn assert_gen_txt(feature: &str, cases: &[(&str, &str)]) {
     );
 }
 
+/// Like [`assert_gen_txt`] but for the Tier-5 flag paths: runs the oracle with EXTRA
+/// flags (`oracle_args`, e.g. `["-o4"]`) and the port via
+/// `spin_pangen::generate_with_opts(.., opts)`. Diffs the six pan.* artifacts AND
+/// gen.txt byte-exact, so a flag that changes stdout diagnostics is covered too.
+fn assert_gen_txt_opts(
+    feature: &str,
+    oracle_args: &[&str],
+    opts: &spin_pangen::GenOpts,
+    cases: &[(&str, &str)],
+) {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+        return;
+    }
+    for (name, src) in cases {
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp =
+            std::env::temp_dir().join(format!("spinrs-stagek-{}-{seq}-{name}", std::process::id()));
+        let odir = tmp.join("oracle");
+        std::fs::create_dir_all(&odir).unwrap();
+        let model = tmp.join(format!("{name}.pml"));
+        std::fs::write(&model, src).unwrap();
+        let abs = std::fs::canonicalize(&model).unwrap();
+
+        let out = Command::new(&oracle)
+            .current_dir(&odir)
+            .arg("-a")
+            .args(oracle_args)
+            .arg(&abs)
+            .output()
+            .unwrap();
+        let oracle_gen = out.stdout;
+        let oracle_arts = ARTIFACTS.map(|n| std::fs::read(odir.join(n)).unwrap_or_default());
+
+        let pre = spin_lexer::preprocess(&abs, &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let pan = spin_pangen::generate_with_opts(&prog, &abs.to_string_lossy(), opts)
+            .expect("generate_with_opts");
+        let rust_arts = [
+            &pan.pan_c, &pan.pan_h, &pan.pan_t, &pan.pan_m, &pan.pan_b, &pan.pan_p,
+        ];
+        for (n, (o, r)) in ARTIFACTS.iter().zip(oracle_arts.iter().zip(rust_arts)) {
+            assert!(
+                o == r,
+                "{feature}/{name}: pan artifact {n} differs from oracle"
+            );
+        }
+        assert!(
+            oracle_gen == pan.gen_txt,
+            "{feature}/{name}: gen.txt differs\n oracle: {:?}\n port:   {:?}",
+            String::from_utf8_lossy(&oracle_gen),
+            String::from_utf8_lossy(&pan.gen_txt),
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    eprintln!(
+        "stagek {feature}: {} probes byte-exact (pan.* + gen.txt) vs oracle",
+        cases.len()
+    );
+}
+
 /// Like [`run_both`] but for INVALID input (M7.5c): instead of diffing artifacts,
 /// report whether each side REJECTS the model. Returns `(oracle_rejected,
 /// port_error)`: `oracle_rejected` is true when the oracle wrote no `pan.c` (it
@@ -4131,5 +4194,63 @@ fn label_placed_incorrectly_reject_text_matches_oracle() {
     eprintln!(
         "stagek label-placed: {} reject-text probes byte-exact vs oracle",
         cases.len()
+    );
+}
+
+/// T5.3 — D3 `-o4` rendezvous optimization (`rvopt`). For a pure-rendezvous model
+/// (`u_sync && !u_async`) the oracle emits the `no_recvs()` helper into pan.c
+/// (pangen5.c:792) and an early `if (no_recvs(II)) continue;` in each send's forward
+/// move (pangen2.c:2622). The gate is directional: a model with ANY async channel
+/// emits neither line, so `spin -a -o4` on a mixed model equals the default output.
+/// Diffs `spin -a -o4` vs `generate_with_opts(rvopt=true)` byte-exact.
+#[test]
+fn rvopt_matches_oracle() {
+    assert_gen_txt_opts(
+        "rvopt",
+        &["-o4"],
+        &spin_pangen::GenOpts {
+            rvopt: true,
+            ..Default::default()
+        },
+        &[
+            // Sync-only: one rendezvous channel, a sender + a receiver -> both the
+            // no_recvs body and the send continue line appear.
+            (
+                "rv_send",
+                "chan c = [0] of { byte };\n\
+                 active proctype S() { c!1 }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+            // Multiple rendezvous channels + multiple sends in one proc: the continue
+            // line is emitted per send transition; no_recvs walks all procs.
+            (
+                "rv_multi",
+                "chan a = [0] of { byte };\n\
+                 chan b = [0] of { byte };\n\
+                 active proctype S() { a!1; b!2 }\n\
+                 active proctype R() { byte x; a?x; b?x }\n",
+            ),
+            // A `priority` run sets has_priority so the send carries the TstOnly `T1`
+            // guard: the rvopt continue must come AFTER it (pangen2.c:2619-2623). (An
+            // `enabled()` guard would instead trip the orthogonal "cannot use enabled()
+            // with synchronous channels" oracle error, so priority is the clean lever.)
+            (
+                "rv_priority",
+                "chan c = [0] of { byte };\n\
+                 proctype S() { c!1 }\n\
+                 active proctype R() { byte x; c?x }\n\
+                 init { run S() priority 2 }\n",
+            ),
+            // Mixed sync + async: u_async>0 so the gate `u_sync && !u_async` fails ->
+            // NEITHER no_recvs nor the continue line appears. Proves the direction: if
+            // the port emitted either, the byte diff would fail.
+            (
+                "sync_async_mix",
+                "chan c = [0] of { byte };\n\
+                 chan d = [1] of { byte };\n\
+                 active proctype S() { c!1; d!2 }\n\
+                 active proctype R() { byte x; c?x; d?x }\n",
+            ),
+        ],
     );
 }

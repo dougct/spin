@@ -144,7 +144,7 @@ pub fn emit_tables(
         );
         let is_claim = matches!(p.kind, spin_flow::ProcKind::Never);
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
-            .with_chans(facts.mpars, facts.u_async, facts.u_sync)
+            .with_chans(facts.mpars, facts.u_async, facts.u_sync, facts.rvopt)
             .with_event(is_event)
             .with_claim(is_claim);
         walk.tn = tn as i32;

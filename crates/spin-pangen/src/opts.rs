@@ -78,9 +78,7 @@ impl GenOpts {
         if self.m_loss != d.m_loss {
             return Some("-m (message loss)"); // T5.2
         }
-        if self.rvopt != d.rvopt {
-            return Some("-o4 (rendezvous optimization)"); // T5.3
-        }
+        // `-o4` rvopt is implemented (T5.3): no gate.
         if self.separate != d.separate {
             return Some("-S1/-S2 (separate compilation)"); // T5.1
         }

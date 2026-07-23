@@ -135,12 +135,30 @@ Six findings; **F1/F2/F4 fixed** (commit `c9fe793` — cyclic + struct-field re-
 fatals, spaceless `run` actual). The remaining shapes are all PRE-EXISTING (present at
 `29642b2^`) post-parse-expansion gaps, now handled:
 
-| ID | Finding | C ref | Handling |
-|----|---------|-------|----------|
-| **W19** | inline body declares a LOCAL → C scope-mangles it per call site (`_1_1_t`, `_1_2_t`); the isolated re-parse can't reproduce lex-order scope counting → duplicate, uncompilable pan.h member | disambiguate/`set_cur_scope`, sym.c:60 / spinlex.c:1319 | **DETECTABLE BAIL** (`Error::Unsupported`, `seq_declares_local` → `Program.3`); never wrong bytes. Full fix = parse-time (in-scope) inline expansion. Probe `inline_unsupported_shapes_bail`. |
-| **W20** | inline ACTUAL with a parse-time-accounted feature (enabled/get_priority/`_last`/`_priority`/remote) → C runs the actual's side effects at the call site regardless of use, driving HAS_ENABLED/NOREDUCE/HAS_LAST/REM_REFS; the port's post-parse `facts` only walks the expanded body (unused dropped, used remote single-counted) → wrong defines / unsound POR | spinlex.c:1837-1848, main.c:1423 | **DETECTABLE BAIL** (`actual_has_accounted_feature` → `Program.3`); never emits an unsound verifier. Full fix = port C's call-site actual accounting (verified: unused enabled→HAS_ENABLED+NOREDUCE, `_last`→HAS_LAST, remote→REM_REFS +1, used remote→×2). Probe `inline_unsupported_shapes_bail`. |
-| **W21** | inline body references a symbol declared AFTER the call (`chk(){Q[0]:x} init{chk()} proctype Q`) — the port seeds ALL program symbols, C's call-site re-lex sees only earlier ones | spin.y:738 (call-site reduce) | **RESIDUAL** — over-accepts invalid FORWARD-ref input only (valid models declare before use). Full fix = call-site-ordered seeding. |
-| **W22** | paren-stripped write actual (`f((y))` with body `a=1` → C splices `(y)=1`, a syntax error; the port's AST folded `(y)`→`y`, splices `y=1`, accepts) | ana_stmnt | **RESIDUAL** — under-rejects pathological invalid input only; the AST does not preserve redundant parens. Full fix = capture actuals as C's `IArg_cont` token text (would also subsume `canonical_actual`). |
+**W19/W20/W22 CLOSED byte-exact + W21 view CLOSED (2026-07-23, parse-time in-scope
+inline expansion, M0-M8).** The whole post-parse isolated re-parse was replaced by C's
+real mechanism (live-lexer redirect into `{raw_body}` + IArg raw-text splice + in-scope
+parse); the detectable-bail machinery below was DELETED. Commits M4 `57ab57e` / M5
+`2f0f40b` / M6 `eaf3f45` / M7+M8 `667d16f`, review-fix `465477a`. See
+[[spin-inline-parsetime-m0-m8]] and `plans/INLINE-PARSETIME-PLAN.md`.
+
+| ID | Finding | C ref | Status |
+|----|---------|-------|--------|
+| **W19** | inline body declares a LOCAL → C scope-mangles it per call site (`_1_1_t`, `_1_2_t`) | disambiguate/`set_cur_scope`, sym.c:60 / spinlex.c:1319 | **CLOSED (M4)** — the live in-scope parse drives `scope_seq` + `declare_scoped`; byte-exact. Probe `w19_body_local_scope_matches_oracle`. |
+| **W20** | inline ACTUAL with a parse-time-accounted feature (enabled/get_priority/`_last`/`_priority`/`pc_value`/remote) counted ONCE per call regardless of body use (additive 1+N); remote also marks the label (CHECK2) + interns `_p` in the caller (VAR_RANGES/c_splurge) | spin.y:841/864/861, spinlex.c:1846-1849, main.c:1420/1444 | **CLOSED (M6 + review-fix)** — `Program.3` context-tagged actuals + `facts::scan_inline_actuals`/`count_remote_refs`; the review added `pc_value`/`np_` (were never counted — POR-soundness). Probes `w20_actual_accounting`, `m6_feature_actual_corners`, `pcvalue_and_np_accounting`. |
+| **W21** | inline body references a symbol declared AFTER the call | spin.y:738/561 | **VIEW CLOSED (M8)**, byte-exact (`w21_declaration_order_view`). The undeclared-var REJECT is **SCOPED** (see below). |
+| **W22** | paren-stripped write actual `f((y))` → C splices `(y)=1` (syntax error); also a latent precedence bug on valid compound actuals | spinlex.c:1965 (IArg_cont) | **CLOSED (M5)** — raw IArg token-text splice (not AST re-render): `f((y))` rejects, `g(a+b)`→`a+b*2`. Probes `w22_paren_write_rejects`, `w22_compound_actual_precedence`. |
+
+**Residual follow-ups (documented, low-risk):**
+- **W21 undeclared-variable REJECT — SCOPED** (user-confirmed): the port lacks C's general
+  `undeclared variable` fatal (spin.y:561) — a broad all-models parser feature with
+  false-reject risk; INVALID input, zero corpus/fuzzer exposure. The VIEW is closed.
+- **gen.txt warning ordering:** a parse-warning (enabled/pc_value/chan-decl) that precedes
+  a `program.2` diagnostic in source order emits after it (gen.txt-only, MINOR, a net
+  improvement over pre-M6, no exposure). Faithful fix = record the nn-warnings on
+  `program.2` in reduction order (a diagnostic-stream refactor).
+- **codex/gpt-5.5 second adversarial review — NOT RUN** (gateway stalled on 3 attempts);
+  the Opus-4.8 review completed and all its findings are fixed. Retry codex when stable.
 
 ### Tier 3 — SIM invalid-input / error-case handling — W12 + W13 CLOSED (2026-07-21)
 

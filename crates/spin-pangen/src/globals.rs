@@ -792,11 +792,6 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
             reads_expr(syms, ctx, a, reads);
             reads_expr(syms, ctx, b, reads);
         }
-        Stmt::InlineCall { args, .. } => {
-            for a in args {
-                reads_expr(syms, ctx, a, reads);
-            }
-        }
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
             for o in opts {
                 reads_seq(syms, ctx, o, reads);

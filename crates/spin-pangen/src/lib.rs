@@ -107,14 +107,6 @@ pub fn ltl_echo(formula: &str) -> Option<String> {
 }
 
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
-    // A VALID inline shape the post-parse expansion detected but cannot yet render
-    // byte-exact (`.3`, set by `expand_inlines`): a scope-mangled inline-body local, or
-    // an inline actual with a parse-time-accounted feature. Detectable bail (never wrong
-    // bytes) — same contract as `dstep_head_wrapped_unless` below (Opus review #1/#2).
-    if let Some(reason) = &program.3 {
-        return Err(Error::Unsupported(reason.clone()));
-    }
-
     let mut bufs = emit::Buffers::default();
 
     // Per-model analysis flags that drive the pan.h feature `#define`s. Computed on

@@ -89,7 +89,7 @@ fn decompose_stmt(s: &mut Stmt) {
             decompose_expr(a);
             decompose_expr(b);
         }
-        Stmt::Send { args, .. } | Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
+        Stmt::Send { args, .. } | Stmt::Print { args, .. } => {
             args.iter_mut().for_each(decompose_expr)
         }
         Stmt::Recv { args, .. } => args.iter_mut().for_each(decompose_rarg),

@@ -34,41 +34,6 @@ pub fn parse_body(src: &str) -> Result<Sequence, String> {
     Ok(seq)
 }
 
-/// Re-parse an inline body captured raw at its definition (`InlineDef::raw_body`),
-/// with each formal parameter textually replaced by its actual-argument text — C's
-/// call-site re-lex (`pickup_inline`/`getinline`, spinlex.c). `line`/`file` are the
-/// definition's `#line` origin (C's `dln`/`dfn`); `seed` pre-classifies the model's
-/// mtype/typedef/proctype/inline names so body references lex correctly (the body is
-/// re-lexed at the call site, after all definitions, so the full symbol table is in
-/// scope — C's re-lex sees it too); `subst` maps each formal to its actual text (the
-/// lexer splices it in at each formal NAME). Returns the parsed body sequence, empty
-/// when the body held no statements — the caller maps that to C's syntax error for
-/// splicing an empty inline (`{ }` has no `sequence`).
-pub(crate) fn parse_inline_body(
-    name: &str,
-    raw: &str,
-    line: u32,
-    file: Option<String>,
-    seed: &[(String, crate::NameKind)],
-    subst: Vec<(String, String)>,
-) -> Result<Sequence, String> {
-    // Route the isolated body re-parse through the lexer's inline-source stack (C's
-    // `pickup_inline`/`getinline`, M1): push the raw body over an empty base source with
-    // the formal→actual subst installed at the def's line/file. On body EOF the stack
-    // pops back to the empty base → EOF, identical token stream to the old direct
-    // `with_origin(raw,…)+set_inline_subst`. This exercises the new primitive on every
-    // corpus inline + the ~1.6k inline_fuzz models as a no-op before M3 wires the main
-    // parser to it.
-    let mut p = Parser::new("");
-    for (n, k) in seed {
-        p.declare(n, *k);
-    }
-    p.lx.push_inline_source(raw.chars().collect(), subst, name.to_string(), line, file);
-    let seq = p.sequence()?;
-    p.finish()?;
-    Ok(seq)
-}
-
 impl Parser {
     /// `body : '{' sequence OS '}'`.
     pub(crate) fn body(&mut self) -> Result<Sequence, String> {

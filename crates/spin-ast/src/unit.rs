@@ -32,13 +32,7 @@ pub struct Program(
     pub Vec<Unit>,
     pub HashSet<String>,
     pub Vec<Diagnostic>,
-    /// `.3` — an inline expansion detected a VALID construct the port cannot yet render
-    /// byte-exact (so `spin -a` would emit wrong bytes). Historically a scope-mangled
-    /// inline-body local (closed at M4) or a feature actual (closed at M6); currently
-    /// unused (no live setter) but retained until the M7 cleanup. `generate` turns a
-    /// `Some` into `Error::Unsupported` — a detectable bail (never wrong bytes).
-    pub Option<String>,
-    /// `.4` — the actual-argument expressions of every inline CALL, tagged with the
+    /// `.3` — the actual-argument expressions of every inline CALL, tagged with the
     /// enclosing body context (proctype name / `:init:` / never / trace), retained for the
     /// call-site accounting C does at PARSE time (W20): an `enabled`/`get_priority`/
     /// `_priority`/`_last`/remote ref in an actual is counted ONCE per call regardless of
@@ -49,14 +43,14 @@ pub struct Program(
     /// tag lets those per-caller effects fire without the call site being in a body.
     /// `facts`/`count_remote_refs` do the counting; `collect_check2` the label marking;
     /// `body_refs_remote`/`proc_makes_remote_label_ref` the per-caller VAR_RANGES/splurge.
-    /// UN-decomposed (holds `RemoteLabel`, like a source body). Unlike `.1/.2/.3` this is
+    /// UN-decomposed (holds `RemoteLabel`, like a source body). Unlike `.1/.2` this is
     /// PRESERVED through lowering (the codegen passes above run on the lowered program).
     pub Vec<(String, Vec<Expr>)>,
 );
 
 // Equality ignores the derived side-tables (`.1` inline-actual reads, `.2` parse
-// diagnostics, `.3` the inline-unsupported bail, `.4` inline call-site actuals), so
-// structural comparisons and tests are unaffected by them.
+// diagnostics, `.3` inline call-site actuals), so structural comparisons and tests are
+// unaffected by them.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

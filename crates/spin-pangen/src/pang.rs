@@ -1741,7 +1741,7 @@ fn body_refs_remote(prog: &Program, ctx: &str) -> bool {
 /// only (the `c_splurge` header fires for a remote-LABEL ref but NOT a remote-var one —
 /// the interned pfld name has no type, so nothing is dumpable). Actuals are un-decomposed.
 fn ctx_actual_refs_remote(prog: &Program, ctx: &str, vars_too: bool) -> bool {
-    prog.4.iter().filter(|(c, _)| c == ctx).any(|(_, actuals)| {
+    prog.3.iter().filter(|(c, _)| c == ctx).any(|(_, actuals)| {
         actuals.iter().any(|a| {
             let mut hit = false;
             crate::walk::expr_visit(a, &mut |e| match e {
@@ -2679,7 +2679,7 @@ fn collect_visible_labels(prog: &Program) -> HashSet<(String, String)> {
                 expr(a, out);
                 expr(bx, out);
             }
-            Stmt::Send { args, .. } | Stmt::Print { args, .. } | Stmt::InlineCall { args, .. } => {
+            Stmt::Send { args, .. } | Stmt::Print { args, .. } => {
                 args.iter().for_each(|a| expr(a, out))
             }
             Stmt::Recv { args, .. } => args.iter().for_each(|a| rarg(a, out)),

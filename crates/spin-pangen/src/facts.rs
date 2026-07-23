@@ -343,7 +343,7 @@ impl ModelFacts {
         // body already contributed above). Runs before the merger/dataflow finalization so
         // a `RemoteVar` actual's `has_remvar` takes effect. (Remote-ref COUNTS go through
         // `count_remote_refs`, which overrides `has_remote`.)
-        f.scan_inline_actuals(&program.4);
+        f.scan_inline_actuals(&program.3);
 
         // merger defaults on; off iff a `provided` clause (D7/D7b) or a remote-var ref
         // is present (main.c:1450). dataflow (dead-var resets) defaults on; off iff a
@@ -429,9 +429,9 @@ impl ModelFacts {
         }
         // Call-site inline actuals (W20, M6): C counts a remote ref in an actual once per
         // call at parse time, on top of the per-use count the expanded body contributed
-        // above (additive 1+N). `program.4` holds the ORIGINAL parsed actuals (un-decomposed
+        // above (additive 1+N). `program.3` holds the ORIGINAL parsed actuals (un-decomposed
         // → `RemoteLabel`/`RemoteVar`), disjoint from the body walk's decomposed nodes.
-        for (_ctx, actuals) in &program.4 {
+        for (_ctx, actuals) in &program.3 {
             for a in actuals {
                 count_expr(a, &mut n);
             }
@@ -915,7 +915,6 @@ mod tests {
             Vec::new(),
             Default::default(),
             Vec::new(),
-            None,
             Vec::new(),
         ));
         assert_eq!(f.nr_rdy, 0);

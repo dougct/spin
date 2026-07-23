@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn no_ltl_yields_empty_gen_txt() {
-        let prog = Program(Vec::new(), Default::default(), Vec::new(), None, Vec::new());
+        let prog = Program(Vec::new(), Default::default(), Vec::new(), Vec::new());
         assert!(build_gen_txt(&prog, "/tmp/m.pml").is_empty());
     }
 }

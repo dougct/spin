@@ -19,7 +19,7 @@
 //!
 //! An `enabled()`/`pc_value()` passed as an inline ACTUAL is a parse-time occurrence
 //! in C too (the actual is parsed at the call site), even when the inline body ignores
-//! the parameter — so the referenced actuals in `Program.4` are scanned as well (W20).
+//! the parameter — so the referenced actuals in `Program.3` are scanned as well (W20).
 
 use crate::{Decl, Expr, Init, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit, VarRef};
 
@@ -49,12 +49,12 @@ pub fn parse_time_warnings(prog: &Program, fname: &str) -> String {
         scan.claim = claim;
         scan.body(body);
         // W20: `enabled()`/`pc_value()` in an inline actual passed from this context is a
-        // parse-time occurrence even when the body ignores the parameter (`Program.4`,
+        // parse-time occurrence even when the body ignores the parameter (`Program.3`,
         // un-decomposed). A USED actual is already in the (expanded) body above; the
         // one-shot `warn_nn` dedups the two. Scanned per-unit so the claim context (no
         // warning) applies. Chan-decl warnings do not arise from an actual.
         if !claim {
-            for (c, actuals) in &prog.4 {
+            for (c, actuals) in &prog.3 {
                 if c == ctx {
                     for a in actuals {
                         scan.expr(a);
@@ -195,7 +195,6 @@ impl ParseWarnScan<'_> {
                 self.expr(a);
                 self.expr(b);
             }
-            Stmt::InlineCall { args, .. } => args.iter().for_each(|a| self.expr(a)),
             Stmt::Label { body, .. } => {
                 if let Some(b) = body {
                     self.stmt(b);

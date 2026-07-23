@@ -87,7 +87,6 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
                 stmt_visit(b, visit);
             }
         }
-        Stmt::InlineCall { args, .. } => args.iter().for_each(|a| expr_visit(a, visit)),
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().for_each(|o| seq_visit(o, visit)),
         Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
             seq_visit(seq, visit)

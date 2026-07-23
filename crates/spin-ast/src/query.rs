@@ -102,7 +102,6 @@ fn stmt_scan_exprs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
                 stmt_scan_exprs(b, f);
             }
         }
-        Stmt::InlineCall { args, .. } => args.iter().for_each(|a| expr_scan(a, f)),
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts
             .iter()
             .for_each(|o| o.0.iter().for_each(|st| step_scan(st, f))),

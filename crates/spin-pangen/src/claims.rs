@@ -106,21 +106,13 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     }
 
     units.extend(claims);
-    // Preserve the inline-actual read set (finding 017) so downstream `ProcMeta`/
-    // `hidden_globals` see it on the lowered program too. Parse diagnostics (`.2`)
-    // stay on the original program `generate` renders from, so an empty `.2` is right.
-    // `.3` (inline bail) is already consulted by `generate` before lowering, so the
-    // lowered program does not need to carry it. `.4` (inline call-site actuals) IS
-    // preserved: the codegen passes that reproduce a remote actual's per-caller effects
-    // (`collect_check2`, `body_refs_remote`, `proc_makes_remote_label_ref`) run on the
-    // lowered program (W20, M6).
-    Program(
-        units,
-        program.1.clone(),
-        Vec::new(),
-        None,
-        program.4.clone(),
-    )
+    // Preserve the inline-actual read set (`.1`, finding 017) so downstream `ProcMeta`/
+    // `hidden_globals` see it on the lowered program too. Parse diagnostics (`.2`) stay on
+    // the original program `generate` renders from, so an empty `.2` is right. `.3` (inline
+    // call-site actuals) IS preserved: the codegen passes that reproduce a remote actual's
+    // per-caller effects (`collect_check2`, `body_refs_remote`, `proc_makes_remote_label_ref`)
+    // run on the lowered program (W20, M6).
+    Program(units, program.1.clone(), Vec::new(), program.3.clone())
 }
 
 /// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).

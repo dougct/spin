@@ -49,12 +49,11 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     let mut prog = p.program()?;
     p.finish()?;
     // Inline calls are expanded AT PARSE TIME in `inline_call` (M3), not by a post-parse
-    // pass. Carry the parse-time side outputs onto the program: `Program.1` = vars read
-    // in inline actuals (finding-017, not auto-hidden); `Program.4` = the call-site actuals
-    // for W20 feature accounting; `Program.3` = a detectable bail (no live setter post-M6).
+    // pass. Carry the parse-time side outputs onto the program: `Program.1` = vars read in
+    // inline actuals (finding-017, not auto-hidden); `Program.3` = the call-site actuals,
+    // context-tagged, for W20 feature accounting.
     prog.1 = std::mem::take(&mut p.inline_reads);
-    prog.3 = p.inline_bail.take();
-    prog.4 = std::mem::take(&mut p.inline_actuals);
+    prog.3 = std::mem::take(&mut p.inline_actuals);
     Ok(prog)
 }
 
@@ -98,8 +97,7 @@ pub fn parse_program_with_origin_seeded(
     // Parse-time inline expansion (M3); see `parse_program`. (A re-parsed never claim
     // has no inline definitions, so these are empty here.)
     prog.1 = std::mem::take(&mut p.inline_reads);
-    prog.3 = p.inline_bail.take();
-    prog.4 = std::mem::take(&mut p.inline_actuals);
+    prog.3 = std::mem::take(&mut p.inline_actuals);
     Ok(prog)
 }
 
@@ -124,15 +122,14 @@ impl Parser {
             }
             units.push(self.unit()?);
         }
-        // `.1` (inline-actual reads) and `.4` (inline call-site actuals) are filled by
-        // `parse_program` from the parse-time inline expansion; `.3` has no live setter
-        // (M4/M6). `.2` carries the parse-time diagnostics recorded as each construct
-        // reduced, in source order (M7.5d); `spin_pangen::generate` renders them to gen.txt.
+        // `.1` (inline-actual reads) and `.3` (inline call-site actuals) are filled by
+        // `parse_program` from the parse-time inline expansion. `.2` carries the parse-time
+        // diagnostics recorded as each construct reduced, in source order (M7.5d);
+        // `spin_pangen::generate` renders them to gen.txt.
         Ok(Program(
             units,
             Default::default(),
             std::mem::take(&mut self.diags),
-            None,
             Vec::new(),
         ))
     }
@@ -285,9 +282,9 @@ impl Parser {
         self.expect_char(')')?;
         // C raw-captures the body (`prep_inline`) and never parses it at the
         // definition — it is re-lexed with the actual arguments textually spliced in
-        // for the formals at each call site (see `inline::expand_inlines`). So grab
-        // the raw text here. The char-level capture reads straight from the lexer, so
-        // the token lookahead must be drained first.
+        // for the formals at each call site (see `Parser::inline_call`). So grab the raw
+        // text here. The char-level capture reads straight from the lexer, so the token
+        // lookahead must be drained first.
         debug_assert!(
             self.buf.is_empty(),
             "inline body capture needs empty lookahead"

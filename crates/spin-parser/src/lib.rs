@@ -163,11 +163,6 @@ struct Parser {
     /// trace), used to tag each inline call's actuals with its caller (W20 per-caller
     /// remote effects). `None` at top level (an inline call can only occur inside a body).
     cur_ctx: Option<String>,
-    /// First detectable inline bail (a VALID shape the parse-time path does not yet
-    /// render byte-exact). No live setter after M4/M6 (body-local + feature actual both
-    /// ported); retained until the M7 cleanup. Surfaced as `Program.3` →
-    /// `Error::Unsupported` (exit 3), never wrong bytes.
-    inline_bail: Option<String>,
     /// Set by `inline_call` to the just-expanded inline's DEFINITION line/file (C's
     /// `dln`/`dfn`). Read+cleared by `step()` / the labelled-call path to stamp the
     /// wrapper element's `line`/`file` at the def while its `head_*` stay the call site
@@ -274,7 +269,6 @@ impl Parser {
             inline_reads: HashSet::new(),
             inline_actuals: Vec::new(),
             cur_ctx: None,
-            inline_bail: None,
             inline_wrapper_loc: None,
         }
     }

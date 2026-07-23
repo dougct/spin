@@ -966,6 +966,39 @@ fn m6_feature_actual_corners_matches_oracle() {
     );
 }
 
+/// W21 declaration-order VIEW (M8, part a — CLOSED) — C re-lexes an inline body at the
+/// CALL site, so it sees exactly the symbols declared up to that point (not the whole
+/// program). The parse-time in-scope expansion parses the body against the LIVE symbol
+/// table at the call, reproducing that: a global/mtype declared AFTER the inline DEF but
+/// BEFORE the call is visible in the body (valid, byte-exact). The inverse — a symbol
+/// declared AFTER the call — C rejects `undeclared variable` (spin.y:561); the port lacks
+/// that general fatal and over-accepts, a SCOPED follow-up (plans §7 / PENDING-WORK): it
+/// is INVALID input with zero corpus/fuzzer exposure, and the reject is a broad all-models
+/// parser feature with false-reject risk, not an inline-specific fix.
+#[test]
+fn w21_declaration_order_view_matches_oracle() {
+    assert_all(
+        "w21_declaration_order_view",
+        &[
+            // inline DEF before `gv`, but CALLED after gv's decl -> body sees gv (valid).
+            (
+                "global_between_def_and_call",
+                "inline f() { gv = 1 }\nint gv;\ninit { f() }\n",
+            ),
+            // an mtype declared between the def and the call classifies in the body.
+            (
+                "mtype_between_def_and_call",
+                "inline f() { gv = mB }\nmtype = { mA, mB };\nbyte gv;\ninit { f() }\n",
+            ),
+            // the ordinary inverse (declare BEFORE everything) stays byte-exact.
+            (
+                "global_before_all",
+                "int gv;\ninline f() { gv = 1 }\ninit { f() }\n",
+            ),
+        ],
+    );
+}
+
 /// W22 reject (M5, CLOSED) — C captures raw actual token text (`IArg_cont`) keeping
 /// inner parens, so `f((y))` splices `(y)=1`, a syntax error. The port now splices the
 /// raw capture too (not the AST-folded `canonical_actual`), so it likewise REJECTS with

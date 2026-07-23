@@ -61,10 +61,6 @@ pub enum Stmt {
         body_file: Option<String>,
         body: Option<Box<Stmt>>,
     },
-    /// A call to an `inline` definition: `name(args)` (classified once the name
-    /// is known to be an inline). Expansion/substitution is a later concern.
-    InlineCall { name: String, args: Vec<Expr> },
-
     /// A `c_code { ... }` embedded-C statement (`spin.y`'s `ccode` used as a
     /// `Stmnt`, C's `C_CODE` node). `name` is its `c_code<N>` name; `body`/`prec`
     /// the raw C text (C's `plunk_inline`). Executed as one transition.

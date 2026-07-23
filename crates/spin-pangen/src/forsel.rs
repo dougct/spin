@@ -48,7 +48,7 @@ pub fn lower(prog: Program, syms: &SymbolTable) -> (Program, Vec<Symbol>) {
     let mut temps: Vec<Symbol> = Vec::new();
     // Preserve the inline-actual read set (finding 017); parse diagnostics (`.2`)
     // stay on the original program, so we drop them here.
-    let spin_ast::Program(mut units, reads, _diags, _bail, actuals) = prog;
+    let spin_ast::Program(mut units, reads, _diags, actuals) = prog;
     for unit in &mut units {
         match unit {
             Unit::Proc(p) => lower_seq(&mut p.body, Some(&p.name), syms, &chan_bufs, &mut temps),
@@ -57,9 +57,9 @@ pub fn lower(prog: Program, syms: &SymbolTable) -> (Program, Vec<Symbol>) {
             _ => {}
         }
     }
-    // `.4` (inline call-site actuals) is preserved through lowering for W20 per-caller
+    // `.3` (inline call-site actuals) is preserved through lowering for W20 per-caller
     // remote effects (`collect_check2`/`body_refs_remote` run on the lowered program).
-    (Program(units, reads, Vec::new(), None, actuals), temps)
+    (Program(units, reads, Vec::new(), actuals), temps)
 }
 
 /// Lower every for-in-channel step in `seq` (recursing into every nested body first so an

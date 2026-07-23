@@ -4251,6 +4251,31 @@ fn rvopt_matches_oracle() {
                  active proctype S() { c!1; d!2 }\n\
                  active proctype R() { byte x; c?x; d?x }\n",
             ),
+            // A `trace` monitor's send hits the eventmap early-exit (pangen2.c:2587,
+            // BEFORE the rvopt line at :2622), so it must get NO continue while the real
+            // proctype send does. Pins the one send path that must SKIP the line (opus
+            // T5.3 review). Also exercises the port's trace-proc codegen under -o4.
+            (
+                "rv_trace_skip",
+                "chan c = [0] of { byte };\n\
+                 active proctype S() { c!1 }\n\
+                 active proctype R() { byte x; c?x }\n\
+                 trace { c!1 }\n",
+            ),
+            // A sorted send (`c!!`) on a rendezvous channel still reaches the rvopt line.
+            (
+                "rv_sorted",
+                "chan c = [0] of { byte };\n\
+                 active proctype S() { c!!1 }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+            // A send inside `atomic` still emits the continue (non-GenCode send path).
+            (
+                "rv_atomic",
+                "chan c = [0] of { byte };\n\
+                 active proctype S() { atomic { c!1 } }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
         ],
     );
 }

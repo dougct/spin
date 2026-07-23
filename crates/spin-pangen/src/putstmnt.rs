@@ -1164,9 +1164,9 @@ impl<'a> PutCtx<'a> {
         // qsend. A mixed model (`u_async` too) guards the publish with `q_zero`
         // (the send only rendezvous-blocks when the queue is at capacity 0);
         // pure-rendezvous publishes unconditionally. Inside a d_step (`GenCode`)
-        // an rv-attempt is a fatal Uerror. `m_loss`/`rvopt` (pangen2.c:2612/2622)
-        // are `-m`/`-r` command-line flags, never set by `spin -a`, so their
-        // branches never fire here.
+        // an rv-attempt is a fatal Uerror. The `m_loss` `else`-block close
+        // (pangen2.c:2666) is the `-m` flag, off until T5.2; `rvopt`'s continue
+        // line (pangen2.c:2622) was already emitted above, before this handshake.
         if self.u_sync > 0 {
             b.extend_from_slice(b";\n\t\t");
             if self.u_async > 0 {

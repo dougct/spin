@@ -4536,6 +4536,28 @@ fn separate_s1_model_side_matches_oracle() {
                  active proctype P() { accept_here: g++; goto accept_here }\n\
                  ltl a { <> (g > 2) }\n",
             ),
+            // a `provided` clause + a claim: the claim's put_pinit early-returns before
+            // the provided-case emission (pangen1.c:1125 vs :1156), so `provided()` must
+            // NOT emit a case for the claim on the model side (codex S1 review finding).
+            (
+                "s1_provided",
+                "byte g;\n\
+                 active [2] proctype P() priority 3 provided (g < 3) { g++ }\n\
+                 ltl bound { [] (g < 5) }\n",
+            ),
+            // a `proc@label` ref inside the CLAIM (P@L) alongside one inside a REAL proc
+            // (Q@M): under -S1 the claim is not walked, so `remotelab` never marks P@L
+            // visible — `visstate[P][L]` must NOT be emitted, but Q@M (real proc) must.
+            // The `s1_remote` case above only refs from a real proc, so it missed the
+            // claim-only leak (Opus S1 review finding). bakery/train/zune are this shape.
+            (
+                "s1_claimremote",
+                "byte g;\n\
+                 active proctype P() { L: g++; goto L }\n\
+                 active proctype Q() { M: g--; goto M }\n\
+                 active proctype Mon() { (Q@M) -> skip }\n\
+                 ltl a { [] (P@L) }\n",
+            ),
         ],
     );
 }

@@ -204,7 +204,7 @@ pub fn emit_tables(
     // gated on an actual `provided` clause, NOT merely `merger==0` — a remote-var ref
     // also forces `merger=0` (main.c:1450) but must not emit this function.
     if facts.has_provided {
-        emit_provided(b, &g, syms, &meta, tst_only);
+        emit_provided(b, &g, syms, &meta, tst_only, facts.separate);
     }
     Some(final_uniq)
 }
@@ -219,11 +219,18 @@ fn emit_provided(
     syms: &SymbolTable,
     meta: &ProcMeta,
     tst_only: bool,
+    separate: u8,
 ) {
     b.tt.extend_from_slice(
         b"\nint\nprovided(int II, unsigned char ot, int tt, Trans *t)\n{\n\tswitch(ot) {\n",
     );
     for (tn, p) in g.procs.iter().enumerate().rev() {
+        // `-S1`: put_pinit returns early for the claim (pangen1.c:1125-1130) BEFORE the
+        // provided-case emission (pangen1.c:1156), so the claim gets no `provided()` case
+        // on the model side — the `default: return 1` handles it.
+        if separate == 1 && matches!(p.kind, spin_flow::ProcKind::Never) {
+            continue;
+        }
         b.tt.extend_from_slice(format!("\tcase {tn}: /* {} */\n\t\t", p.name).as_bytes());
         if let Some(prov) = &p.provided {
             let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, true, meta);

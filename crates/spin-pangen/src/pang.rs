@@ -53,7 +53,7 @@ pub fn emit_engine(
     let inits = collect_inits(prog);
     // (proc, label) pairs referenced by a remote `proc@label` (post-decomposition,
     // `RemoteLabelNum` retains the names) — these labels get a `visstate` marker.
-    let visible = collect_visible_labels(prog);
+    let visible = collect_visible_labels(prog, f.separate);
 
     // genheader tail (pangen1.c:170-176): the `spin_c_typ` claim-type table. The
     // per-P-struct + `Air`/`NCLAIMS` parts of genheader are pan.h (owned by panh).
@@ -2714,7 +2714,7 @@ fn strip_ptr_leaf(name: &str) -> String {
 /// (already-decomposed) program — `Expr::RemoteLabelNum` retains the names. These
 /// labels are "visible" (`l->visible`, sched.c `remotelab`) and get a `visstate`
 /// marker in `end_labs`.
-fn collect_visible_labels(prog: &Program) -> HashSet<(String, String)> {
+fn collect_visible_labels(prog: &Program, separate: u8) -> HashSet<(String, String)> {
     use spin_ast::{StepKind, Stmt};
     let mut out = HashSet::new();
     fn expr(e: &spin_ast::Expr, out: &mut HashSet<(String, String)>) {
@@ -2793,7 +2793,13 @@ fn collect_visible_labels(prog: &Program) -> HashSet<(String, String)> {
         match u {
             Unit::Proc(p) => seq(&p.body, &mut out),
             Unit::Init(i) => seq(&i.body, &mut out),
-            Unit::Never(n) => seq(&n.body, &mut out),
+            // `-S1`: the claim's `putproc` returns before its body walk (pangen2.c:971-986),
+            // so a `proc@label` ref that appears ONLY in the claim never runs `remotelab`
+            // (sched.c:1132 → `find_lab` sets `visible`, flow.c:803) on the model side, and
+            // `end_labs` emits no `visstate` for it. Skip the claim so the model side does
+            // not mark visible states it never walks. (A trace IS walked under `-S1`, so it
+            // still contributes — keep `Unit::Trace`.) Opus S1 review finding.
+            Unit::Never(n) if separate != 1 => seq(&n.body, &mut out),
             Unit::Trace(t) => seq(&t.body, &mut out),
             _ => {}
         }

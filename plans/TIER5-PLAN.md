@@ -603,13 +603,16 @@ large ports.
 - [x] **T5.4b** D4 `-o2` deadvar toggle (assess) — `c5d8df2`/`a6e8e80`
 - [x] **T5.4c** D4 `-o5`/`-o6`/`-o7` — SCOPED OUT (documented)
 - [x] **T5.5** D5 `-DSAFETY`/`-DBFS`/`-DBITSTATE` variant smoke (opt-in, non-gating) — `81209fb`
-- [~] **T5.1** D1 `-S1`/`-S2` separate compilation — **S1 (model side) DONE**; S2 (claim side) pending
-  - **S1 (increment 1):** `-S1` byte-exact across ltl / never / multi-claim / remote /
-    xr-xs / user-accept / never-first / trace shapes (probe `separate_s1_model_side_
-    matches_oracle`). Walk skips the claim (case-number shift), np_ demon omitted,
-    `pan_s.*` move-files + `#define SEPARATE` + `extern ini_claim`, `ini_claim`/
-    `step_claim` glue, deadvar auto-hide suppressed (sym.c:676). **RESIDUAL:** a NO-claim
-    `-S1` model needs the `_:never_template:_` injection (pangen2.c:318) — currently
-    rejected `Unsupported` (never mis-emits); port the injection in a follow-up.
+- [~] **T5.1** D1 `-S1`/`-S2` separate compilation — **S1 (model side) DONE** (`c9f30bb`
+  + review `793abb9`); S2 (claim side) pending
+  - **S1 (increment 1) DONE:** `-S1` byte-exact across ltl / never / multi-claim / remote /
+    xr-xs / user-accept / never-first / trace / provided / claim-only-remote shapes (probe
+    `separate_s1_model_side_matches_oracle`, 8 shapes). Walk skips the claim (case-number
+    shift), np_ demon omitted, `pan_s.*` move-files + `#define SEPARATE` + `extern
+    ini_claim`, `ini_claim`/`step_claim` glue, deadvar auto-hide suppressed (sym.c:676).
+    Dual review (opus+codex) found+fixed 2 real S1-only divergences: `provided()` claim
+    case (codex) + claim-only `visstate` leak (opus, hit bakery/train/zune/petersonN).
+    **RESIDUAL:** a NO-claim `-S1` model needs the `_:never_template:_` injection
+    (pangen2.c:318) — currently rejected `Unsupported` (never mis-emits); port with S2.
   - **S2 (increment 2, pending):** the claim-only emitter (`pan_t.*`); un-gate `-S2`.
 - [ ] **T5.6** D6 `-t` guided-trail replay

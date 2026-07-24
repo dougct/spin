@@ -119,6 +119,7 @@ pub fn emit_tables(
         merge: &merge,
         has_code: facts.has_code,
         m_loss: facts.m_loss,
+        deadvar: facts.deadvar,
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
@@ -503,6 +504,11 @@ struct Walk<'a> {
     /// (pangen2.c:1826/1228) — the lost-message count feeds the transition weight. Off
     /// by default; set from `facts.m_loss`. (T5.2)
     m_loss: bool,
+    /// `deadvar` (`-o2`): gates the local dead-variable RESET loop emission (`doforward`)
+    /// on C's `deadvar && !has_code` (pangen2.c:1537). `-o1` (dataflow) instead empties
+    /// the `dead` SET via `MergeFacts`; `-o2` skips the RESET even when the set is
+    /// non-empty (the backup count is unchanged). On by default; from `facts.deadvar`. (T5.4b)
+    deadvar: bool,
     /// `merge_mark`: incremented while emitting a merge chain, read when the
     /// merged-away step's own `case_cache` turns it into a stub (so it must persist
     /// across elements).
@@ -1534,12 +1540,16 @@ impl Walk<'_> {
     fn doforward(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, eid: ElId) {
         let node = &self.g.el(eid).node;
         putstmnt(tm, ctx, bup, node);
-        // C: `if (deadvar && !has_code)` (pangen2.c:1537). `deadvar` is on by default;
-        // `has_code` (any embedded C) disables the dead-var optimization model-wide,
-        // because embedded C may read any variable. Skipping the loop adds no bups, so
-        // `dobackward` naturally emits no backup case (its `CnT[YZcnt]==0` early-out) —
-        // the same cascade as C. The `dead` sets in `fsm.rs` stay; only emission gates.
-        let dead: &[_] = if self.has_code {
+        // C: `if (deadvar && !has_code)` (pangen2.c:1537). `deadvar` (`-o2`) is on by
+        // default; `has_code` (any embedded C) disables the dead-var optimization
+        // model-wide (embedded C may read any variable). `-o1` (dataflow) instead empties
+        // the `dead` SET in `fsm.rs`; `-o2` skips EMISSION even when the set is non-empty.
+        // The `nrbups` count (nr_bup, read from `m.dead` above) is deliberately NOT gated
+        // here: a `special 2` (dead-after-write) var's backup is the ASGN's own — skipping
+        // this loop drops only the RESET, so the oracle's `-o2` keeps the same backup
+        // count (grab_ints), which the port matches. Only a `special 1` (dead-after-read)
+        // var's OWN backup lives in this loop and disappears with it.
+        let dead: &[_] = if self.has_code || !self.deadvar {
             &[]
         } else {
             &self.merge.get(eid).dead

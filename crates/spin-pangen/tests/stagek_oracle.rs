@@ -4301,6 +4301,29 @@ fn opt_deadvar_toggle_matches_oracle() {
                 "int wo; int rd;\n\
                  active proctype P() { wo = 1; rd = 2; printf(\"%d\\n\", rd); wo = 3 }\n",
             ),
+            // A dead LOCAL (written then overwritten without a read): under -o2 the
+            // `/* dead N: v */` RESET loop is suppressed (deadvar && !has_code,
+            // pangen2.c:1537) — but the backup/count is unchanged. (codex T5.4 review:
+            // the global-only probe missed this local-reset path.)
+            (
+                "dead_local",
+                "active proctype P() { int a; a = 1; a = 2 }\n",
+            ),
+            // A dead local AND a write-only global together: -o2 removes the reset AND
+            // keeps the global in State.
+            (
+                "dead_local_and_global",
+                "int g;\n\
+                 active proctype P() { int a; a = 5; g = 1; a = 7; g = 2 }\n",
+            ),
+            // A dead-after-READ local (`special 1`): read in an if-guard then dead. -o2
+            // removes the reset but keeps the backup count (grab_ints) — the count is NOT
+            // gated on deadvar, only the reset emission is.
+            (
+                "dead_after_read",
+                "active proctype P() { int a; int b; a = 5; \
+                 if :: a > 0 -> b = 1 :: else -> b = 2 fi; printf(\"%d\\n\", b) }\n",
+            ),
         ],
     );
 }

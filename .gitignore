@@ -19,3 +19,6 @@ tests/thirdparty/report/
 /pan.b
 /pan.p
 /_spin_nvr.tmp
+
+# Claude Code session workspace (agent worktrees etc.) — never part of the port.
+/.claude/

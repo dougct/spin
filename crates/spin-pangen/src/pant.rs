@@ -88,7 +88,7 @@ pub fn emit_tables(
     }
     let check2 = collect_check2(program, &g);
     let badelse = collect_badelse(&g);
-    let meta = ProcMeta::build(program, &g, syms, facts.has_code);
+    let meta = ProcMeta::build(program, &g, syms, facts.has_code, facts.deadvar);
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).

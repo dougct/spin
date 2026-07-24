@@ -78,17 +78,10 @@ impl GenOpts {
         let d = GenOpts::default();
         // `-m` message loss is implemented (T5.2): no gate.
         // `-o4` rvopt is implemented (T5.3): no gate.
+        // `-o3` merger / `-o1` dataflow toggles are implemented (T5.4a): no gate.
+        // `-o2` deadvar toggle is implemented (T5.4b): no gate.
         if self.separate != d.separate {
             return Some("-S1/-S2 (separate compilation)"); // T5.1
-        }
-        if self.merger != d.merger {
-            return Some("-o3 (statement-merging toggle)"); // T5.4a
-        }
-        if self.dataflow != d.dataflow {
-            return Some("-o1 (dataflow toggle)"); // T5.4a
-        }
-        if self.deadvar != d.deadvar {
-            return Some("-o2 (deadvar toggle)"); // T5.4b
         }
         if self.ccache != d.ccache {
             return Some("-o5 (case caching)"); // T5.4c — permanent

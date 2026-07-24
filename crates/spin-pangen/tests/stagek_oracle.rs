@@ -4197,6 +4197,114 @@ fn label_placed_incorrectly_reject_text_matches_oracle() {
     );
 }
 
+/// T5.4a — D4 `-o3` (merger) / `-o1` (dataflow) optimizer toggles. Both default ON;
+/// `-o3` disables statement merging (unmerges chains -> more states), `-o1` disables the
+/// dead-variable dataflow resets (`/* dead N: v */ v = 0`). The model force-offs
+/// (`provided`/remote-var) already turn these off TOGETHER, but the CLI can turn ONE off
+/// independently — the crossed states (`-o3` with dataflow ON, `-o1` with merger ON) are
+/// new to the port (plan §2.2 risk). Diffs `spin -a -o3` / `-o1` / `-o1 -o3` vs
+/// `generate_with_opts` byte-exact on models that exercise both mechanisms.
+#[test]
+fn opt_merger_dataflow_toggle_matches_oracle() {
+    // A mergeable deterministic chain (exercises the merger) + a dead local written then
+    // overwritten without a read (exercises the dead-var dataflow reset).
+    let models: &[(&str, &str)] = &[
+        // Consecutive local assignments merge into one chain (merger); `a` is also dead
+        // between writes (dataflow).
+        (
+            "chain",
+            "int g;\n\
+             active proctype P() { int a; a = 1; g = a; a = 2; g = a; a = 3; g = a }\n",
+        ),
+        // A local written then overwritten without a read -> dead-var reset.
+        (
+            "deadvar",
+            "int g;\n\
+             active proctype P() { int a; a = 5; g = 1; a = 7; g = 2 }\n",
+        ),
+        // A loop with a guarded chain + a channel (merger + dataflow over a back-edge).
+        (
+            "loopchan",
+            "chan c = [1] of { byte };\n\
+             active proctype P() { int a; do :: a = 1; c!a; a = 2 :: c?a -> break od }\n",
+        ),
+        // Both mechanisms in one proctype (merge chain AND a dead local).
+        (
+            "combined",
+            "int g;\n\
+             active proctype P() { int a; int b; a = 1; b = a; a = 5; g = b; a = 9; g = a }\n",
+        ),
+    ];
+    // `-o3`: merger OFF, dataflow ON (crossed).
+    assert_gen_txt_opts(
+        "opt_merger_o3",
+        &["-o3"],
+        &spin_pangen::GenOpts {
+            merger: false,
+            ..Default::default()
+        },
+        models,
+    );
+    // `-o1`: dataflow OFF, merger ON (crossed).
+    assert_gen_txt_opts(
+        "opt_dataflow_o1",
+        &["-o1"],
+        &spin_pangen::GenOpts {
+            dataflow: false,
+            ..Default::default()
+        },
+        models,
+    );
+    // `-o1 -o3`: both OFF (the combined state, = a remote-var/provided model).
+    assert_gen_txt_opts(
+        "opt_both_o1_o3",
+        &["-o1", "-o3"],
+        &spin_pangen::GenOpts {
+            merger: false,
+            dataflow: false,
+            ..Default::default()
+        },
+        models,
+    );
+}
+
+/// T5.4b — D4 `-o2` (deadvar) toggle. `deadvar` (default ON) auto-hides a write-only
+/// global out of the state vector (`chanaccess`, sym.c:678): pan.h renders it as
+/// `/* hidden variable: */ int wo;` below `State`, and pan.m/pan.c reference it bare
+/// (no `now.`). `-o2` disables the auto-hide, keeping it inside `State` (`int wo;`,
+/// `now.wo`). Diffs `spin -a -o2` vs `generate_with_opts(deadvar=false)` byte-exact.
+#[test]
+fn opt_deadvar_toggle_matches_oracle() {
+    assert_gen_txt_opts(
+        "opt_deadvar_o2",
+        &["-o2"],
+        &spin_pangen::GenOpts {
+            deadvar: false,
+            ..Default::default()
+        },
+        &[
+            // A write-only global: auto-hidden by default, kept in State under -o2.
+            (
+                "writeonly",
+                "int wo;\n\
+                 active proctype P() { wo = 5; wo = 7 }\n",
+            ),
+            // A global that IS read stays in State regardless (control: -o2 is a no-op).
+            (
+                "read_global",
+                "int g;\n\
+                 active proctype P() { g = 5; printf(\"%d\\n\", g) }\n",
+            ),
+            // Mixed: one write-only + one read global (only the write-only differs).
+            (
+                "mixed_globals",
+                "int wo; int rd;\n\
+                 active proctype P() { wo = 1; rd = 2; printf(\"%d\\n\", rd); wo = 3 }\n",
+            ),
+        ],
+    );
+}
+
 /// T5.2 — D2 `-m` message loss (`m_loss`). A send to a FULL channel drops the message
 /// instead of blocking: the full-channel test becomes `{ nlost++; delta_m = 1; } else {`
 /// (pangen2.c:2612, closed after qsend at :2666), the settr weight carries `+delta_m;

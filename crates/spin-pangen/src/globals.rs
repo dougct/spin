@@ -104,7 +104,13 @@ pub(crate) struct ProcMeta {
 }
 
 impl ProcMeta {
-    pub(crate) fn build(prog: &Program, g: &FlowGraph, syms: &SymbolTable, has_code: bool) -> Self {
+    pub(crate) fn build(
+        prog: &Program,
+        g: &FlowGraph,
+        syms: &SymbolTable,
+        has_code: bool,
+        deadvar: bool,
+    ) -> Self {
         let names = g.procs.iter().map(|p| p.name.clone()).collect();
         // Npars = the max EXPANDED formal-parameter count over all proctypes: a struct
         // param counts its scalar leaves (C's Expand_Ok formal expansion, spin.y:135),
@@ -183,7 +189,7 @@ impl ProcMeta {
                 });
             }
         }
-        let hidden = hidden_globals(prog, syms, has_code, &prog.1);
+        let hidden = hidden_globals(prog, syms, has_code, deadvar, &prog.1);
         // `labtab` (main.c) flattened to (proctype, label) -> target seqno, from the
         // per-proctype label maps `spin_flow` records.
         let mut label_seqno = HashMap::new();
@@ -537,6 +543,7 @@ pub(crate) fn hidden_globals(
     prog: &Program,
     syms: &SymbolTable,
     has_code: bool,
+    deadvar: bool,
     inline_reads: &HashSet<String>,
 ) -> HashSet<String> {
     // `hidden&1` has two independent sources (both checked as `sp->hidden&1`
@@ -549,9 +556,11 @@ pub(crate) fn hidden_globals(
         .filter(|s| s.vis == Vis::Hidden)
         .map(|s| s.name.clone())
         .collect();
-    // Any embedded C keeps every *non-explicitly-hidden* global in the state vector
-    // (`now.` prefix everywhere), so skip the auto-hide read analysis (sym.c:678).
-    if has_code {
+    // The auto-hide of a dead scalar requires `deadvar && !has_code` (sym.c:678). Any
+    // embedded C keeps every *non-explicitly-hidden* global in the state vector (`now.`
+    // prefix everywhere); `-o2` (deadvar off) likewise keeps otherwise-dead globals. In
+    // either case skip the auto-hide read analysis and return the explicit-hidden set.
+    if has_code || !deadvar {
         return set;
     }
     // A global passed as an inline actual argument is marked accessed by C at the call
@@ -866,7 +875,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        ProcMeta::build(&prog, &g, &syms, false)
+        ProcMeta::build(&prog, &g, &syms, false, true)
     }
 
     // chanaccess auto-hide (sym.c:665-680): a global scalar that is never *read*
@@ -947,7 +956,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let m = ProcMeta::build(&prog, &g, &syms, false);
+        let m = ProcMeta::build(&prog, &g, &syms, false, true);
         assert!(m.has_xu());
         assert_eq!(m.chan_xu(&syms, Some("P"), "out"), 2, "xs -> XS");
         assert_eq!(m.chan_xu(&syms, Some("Q"), "inp"), 1, "xr -> XR");
@@ -978,7 +987,7 @@ mod tests {
         let prog2 = spin_parser::parse_program(src2).expect("parse");
         let syms2 = spin_sym::build(&prog2);
         let g2 = spin_flow::build(&prog2);
-        let m2 = ProcMeta::build(&prog2, &g2, &syms2, false);
+        let m2 = ProcMeta::build(&prog2, &g2, &syms2, false, true);
         assert!(!m2.has_xu());
         let send2 = Stmt::Send {
             chan: VarRef::scalar("out"),
@@ -1001,7 +1010,7 @@ mod tests {
             let prog = spin_parser::parse_program(src).expect("parse");
             let syms = spin_sym::build(&prog);
             let g = spin_flow::build(&prog);
-            let m = ProcMeta::build(&prog, &g, &syms, false);
+            let m = ProcMeta::build(&prog, &g, &syms, false, true);
             (syms, m)
         };
         let q = VarRef::scalar("q");
@@ -1112,7 +1121,7 @@ mod tests {
         let lowered = crate::remote::decompose(crate::claims::lower_ltl(&prog));
         let syms = spin_sym::build(&lowered);
         let g = spin_flow::build(&lowered);
-        let m = ProcMeta::build(&lowered, &g, &syms, false);
+        let m = ProcMeta::build(&lowered, &g, &syms, false, true);
         assert_eq!(
             m.chan_xu(&syms, Some("P"), "c"),
             XS | XX,
@@ -1135,7 +1144,7 @@ mod tests {
         let lowered2 = crate::remote::decompose(crate::claims::lower_ltl(&prog2));
         let syms2 = spin_sym::build(&lowered2);
         let g2 = spin_flow::build(&lowered2);
-        let m2 = ProcMeta::build(&lowered2, &g2, &syms2, false);
+        let m2 = ProcMeta::build(&lowered2, &g2, &syms2, false, true);
         assert_eq!(
             m2.chan_xu(&syms2, Some("P"), "c"),
             XX,
@@ -1205,7 +1214,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let m = ProcMeta::build(&prog, &g, &syms, false);
+        let m = ProcMeta::build(&prog, &g, &syms, false, true);
         let run_guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
             name: "fact".into(),
             args: vec![Expr::Const(7), Expr::Var(VarRef::scalar("c"))],
@@ -1241,7 +1250,7 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
-        let m = ProcMeta::build(&prog, &g, &syms, false);
+        let m = ProcMeta::build(&prog, &g, &syms, false, true);
         // `p[0]@L`, decomposed to `EQ(RemotePc, RemoteLabelNum)`.
         let guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Bin(
             spin_ast::BinOp::Eq,

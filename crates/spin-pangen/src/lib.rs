@@ -213,7 +213,7 @@ pub fn generate_with_opts(
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
-    let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code);
+    let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code, facts.deadvar);
     // Now the codegen-time fatals, IN C'S PIPELINE ORDER: `gensrc` runs `putproc`
     // (which resolves remote refs, `remotelab`) BEFORE `genheader`→`dohidden` and
     // `genaddproc`→`put_pinit`. So the fatal precedence is: goto (FSM, above) →
@@ -265,7 +265,8 @@ pub fn generate_with_opts(
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
         // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
         // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
-        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code, &program.1);
+        let hidden =
+            globals::hidden_globals(&lowered, &syms, facts.has_code, facts.deadvar, &program.1);
         panh::state_vector(&mut bufs.th, &facts, &syms, &hidden);
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
@@ -278,7 +279,8 @@ pub fn generate_with_opts(
         // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
         // `hidden` = the auto-hidden (dead) global set, which decides the `now.`
         // prefix in `iniglobals`/`c_globals` (same predicate as putstmnt).
-        let hidden = globals::hidden_globals(&lowered, &syms, facts.has_code, &program.1);
+        let hidden =
+            globals::hidden_globals(&lowered, &syms, facts.has_code, facts.deadvar, &program.1);
         pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
     }
 
@@ -375,8 +377,9 @@ mod smoke {
             generate_with_opts(&prog, "/tmp/model.pml", &GenOpts::default()).expect("with_opts");
         assert_eq!(a, b, "default_with_opts must byte-match generate");
 
-        // Live flags generate rather than rejecting: on this channel-free model `-o4`
-        // rvopt (T5.3) and `-m` message loss (T5.2) are both no-ops (no send).
+        // Live flags generate rather than rejecting: `-o4` rvopt (T5.3), `-m` message
+        // loss (T5.2), and the `-o3`/`-o1`/`-o2` optimizer toggles (T5.4a/b) are all
+        // no-ops on this channel-free single-statement model.
         for live in [
             GenOpts {
                 rvopt: true,
@@ -384,16 +387,6 @@ mod smoke {
             },
             GenOpts {
                 m_loss: true,
-                ..Default::default()
-            },
-        ] {
-            assert!(generate_with_opts(&prog, "/tmp/model.pml", &live).is_ok());
-        }
-
-        // Every not-yet-implemented Tier-5 flag is still gated.
-        for opts in [
-            GenOpts {
-                separate: 1,
                 ..Default::default()
             },
             GenOpts {
@@ -406,6 +399,16 @@ mod smoke {
             },
             GenOpts {
                 deadvar: false,
+                ..Default::default()
+            },
+        ] {
+            assert!(generate_with_opts(&prog, "/tmp/model.pml", &live).is_ok());
+        }
+
+        // Every not-yet-implemented / permanently-scoped Tier-5 flag is still gated.
+        for opts in [
+            GenOpts {
+                separate: 1,
                 ..Default::default()
             },
             GenOpts {

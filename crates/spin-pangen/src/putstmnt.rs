@@ -1139,7 +1139,7 @@ impl<'a> PutCtx<'a> {
         write!(b, "if ({qcheck}(").unwrap();
         self.name(b, "", chan, "");
         b.extend_from_slice(b"))\n");
-        // `-m` message loss (pangen2.c:2611): a send to a FULL channel drops the message
+        // `-m` message loss (pangen2.c:2612): a send to a FULL channel drops the message
         // (`{ nlost++; delta_m = 1; } else {`) — the send always "succeeds", the `else`
         // being closed after the qsend below. Default (pangen2.c:2616): `Bailout(fd, ";")`
         // — `continue;` normally, a `goto`/`Uerror` inside a d_step. Non-GenCode
@@ -1191,8 +1191,8 @@ impl<'a> PutCtx<'a> {
         // qsend. A mixed model (`u_async` too) guards the publish with `q_zero`
         // (the send only rendezvous-blocks when the queue is at capacity 0);
         // pure-rendezvous publishes unconditionally. Inside a d_step (`GenCode`)
-        // an rv-attempt is a fatal Uerror. The `m_loss` `else`-block close
-        // (pangen2.c:2666) is the `-m` flag, off until T5.2; `rvopt`'s continue
+        // an rv-attempt is a fatal Uerror. The `-m` `else`-block close (pangen2.c:2666)
+        // follows this handshake (emitted just below when `m_loss`); `rvopt`'s continue
         // line (pangen2.c:2622) was already emitted above, before this handshake.
         if self.u_sync > 0 {
             b.extend_from_slice(b";\n\t\t");
@@ -1608,7 +1608,7 @@ impl<'a> PutCtx<'a> {
                 if self.is_event {
                     return;
                 }
-                // `-m` message loss (pangen4.c:55): only a message that was actually
+                // `-m` message loss (pangen4.c:56): only a message that was actually
                 // buffered (`_m == 2`, not dropped) is un-sent on the backward move.
                 if self.m_loss {
                     b.extend_from_slice(b"if (_m == 2) ");

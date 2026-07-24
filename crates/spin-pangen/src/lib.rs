@@ -155,6 +155,24 @@ pub fn generate_with_opts(
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
     // proctypes; gen.txt/facts stay on the original (they key off the `ltl` units).
     let lowered = claims::lower_ltl(program);
+
+    // `-S1` on a model with NO claim: C injects a synthetic `_:never_template:_` never
+    // (empty body) so the model side compiles standalone (`separate == 1 && !claimproc`,
+    // pangen2.c:318-324). That injection also shifts `nr_rdy`/`claimnr` and emits a
+    // `P{tn}` claim struct while keeping `nclaims == 0` — a delicate facts adjustment not
+    // yet ported. Reject rather than emit wrong bytes (the four pillars); the with-claim
+    // S1 path is byte-exact. RESIDUAL: port the template injection (TIER5-PLAN T5.1).
+    if facts.separate == 1
+        && !lowered
+            .0
+            .iter()
+            .any(|u| matches!(u, spin_ast::Unit::Never(_)))
+    {
+        return Err(Error::Unsupported(
+            "-S1 on a model with no claim (needs the _:never_template:_ injection, pangen2.c:318)"
+                .to_string(),
+        ));
+    }
     // Decompose remote label refs `proc[i]@label` -> `EQ(_p, seqno)` (C's rem_lab),
     // before flow build so ElNodes carry the decomposed expr the settr/pan.m
     // renderers need. gen.txt echoes the ORIGINAL `program` (kept `@`); this only
@@ -213,7 +231,13 @@ pub fn generate_with_opts(
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
-    let meta = globals::ProcMeta::build(&lowered, &flow, &syms, facts.has_code, facts.deadvar);
+    let meta = globals::ProcMeta::build(
+        &lowered,
+        &flow,
+        &syms,
+        facts.has_code,
+        facts.deadvar && facts.separate == 0,
+    );
     // Now the codegen-time fatals, IN C'S PIPELINE ORDER: `gensrc` runs `putproc`
     // (which resolves remote refs, `remotelab`) BEFORE `genheader`→`dohidden` and
     // `genaddproc`→`put_pinit`. So the fatal precedence is: goto (FSM, above) →
@@ -234,7 +258,14 @@ pub fn generate_with_opts(
     // transition walk that hits the arm) and emitted between the proctype state defines
     // and the src_ln externs, matching the oracle's fd_th write order.
     let else_in_guard = dstep::model_has_else_in_guard(&flow);
-    panh::states(&mut bufs.th, &flow, &syms, &meta, else_in_guard);
+    panh::states(
+        &mut bufs.th,
+        &flow,
+        &syms,
+        &meta,
+        else_in_guard,
+        facts.separate,
+    );
 
     // pan.c C1-C6 — banner, Pre0, decls, globals, c_code-fct boilerplate,
     // Preamble/Separate, Index. Runtime engine + gen* sections land in Stage G.
@@ -256,6 +287,7 @@ pub fn generate_with_opts(
             uniq,
             facts.u_sync,
             facts.u_async,
+            facts.separate,
         );
         // pan.h H6b — the per-proctype `P`-structs (header fields + `dolocal` locals +
         // `Air`) + `putunames` typedef structs + the `Pclaim`/`NCLAIMS` tail.
@@ -265,8 +297,16 @@ pub fn generate_with_opts(
         // `} State;`, TRIX_v6, `#define HAS_TRACK 0`, and hidden globals (`dohidden`).
         // The auto-hidden global set (C's `chanaccess`/`deadvar`) decides `State`
         // membership vs `dohidden`, matching `putstmnt`'s `now.`-prefix suppression.
-        let hidden =
-            globals::hidden_globals(&lowered, &syms, facts.has_code, facts.deadvar, &program.1);
+        // sym.c:676 gates the deadvar auto-hide on `!separate` too — under `-S1`/`-S2`
+        // a write-only global is NOT auto-hidden (both sides must agree on the state
+        // vector), so pass an effective-deadvar that is off whenever `separate != 0`.
+        let hidden = globals::hidden_globals(
+            &lowered,
+            &syms,
+            facts.has_code,
+            facts.deadvar && facts.separate == 0,
+            &program.1,
+        );
         panh::state_vector(&mut bufs.th, &facts, &syms, &hidden);
         // pan.h H10-H12 — the gensrc tail: move macros, np_/per-proc start defines,
         // ACCEPT_LAB/PROG_LAB, NQS + Q0 + Proto + qsend/Addproc, the LOCAL..ALPHA_F
@@ -279,8 +319,16 @@ pub fn generate_with_opts(
         // active_procs, Dfa/Xpt, c_wrapper/c_chandump, t_id_lkup). fd_tc only.
         // `hidden` = the auto-hidden (dead) global set, which decides the `now.`
         // prefix in `iniglobals`/`c_globals` (same predicate as putstmnt).
-        let hidden =
-            globals::hidden_globals(&lowered, &syms, facts.has_code, facts.deadvar, &program.1);
+        // sym.c:676 gates the deadvar auto-hide on `!separate` too — under `-S1`/`-S2`
+        // a write-only global is NOT auto-hidden (both sides must agree on the state
+        // vector), so pass an effective-deadvar that is off whenever `separate != 0`.
+        let hidden = globals::hidden_globals(
+            &lowered,
+            &syms,
+            facts.has_code,
+            facts.deadvar && facts.separate == 0,
+            &program.1,
+        );
         pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
     }
 
@@ -405,10 +453,28 @@ mod smoke {
             assert!(generate_with_opts(&prog, "/tmp/model.pml", &live).is_ok());
         }
 
-        // Every not-yet-implemented / permanently-scoped Tier-5 flag is still gated.
+        // `-S1` (model side, T5.1) is implemented: on a model WITH a claim it generates
+        // (the no-claim `_:never_template:_` injection is a documented residual, rejected
+        // separately). Use a claim model so the accepted path is what's exercised here.
+        let claim_prog = spin_parser::parse_program(
+            "byte g;\nactive proctype P() { g++ }\nltl a { [] (g < 5) }\n",
+        )
+        .expect("parse claim model");
+        assert!(generate_with_opts(
+            &claim_prog,
+            "/tmp/model.pml",
+            &GenOpts {
+                separate: 1,
+                ..Default::default()
+            }
+        )
+        .is_ok());
+
+        // Every not-yet-implemented / permanently-scoped Tier-5 flag is still gated
+        // (`-S2` claim side lands in T5.1 increment 2).
         for opts in [
             GenOpts {
-                separate: 1,
+                separate: 2,
                 ..Default::default()
             },
             GenOpts {

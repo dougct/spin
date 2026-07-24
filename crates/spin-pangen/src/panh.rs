@@ -248,6 +248,7 @@ pub fn states(
     syms: &SymbolTable,
     meta: &crate::globals::ProcMeta,
     else_in_guard: bool,
+    separate: u8,
 ) {
     // putproc inventory (pangen2.c:996-1007), reverse declaration order.
     for (tn, p) in g.procs.iter().enumerate().rev() {
@@ -258,6 +259,21 @@ pub fn states(
         let max = find_max(g, body);
         let endstate = g.seq(body).last.map(|l| g.el(l).seqno).unwrap_or(0);
         let is_event = matches!(p.kind, ProcKind::ETrace | ProcKind::NTrace);
+        let is_claim = matches!(p.kind, ProcKind::Never);
+        // `-S1`: the claim proctype's tables live on the S2 side, so the model side
+        // (`pan_s.*`) only emits `extern` stubs for it (putproc's separate==1 early
+        // return, pangen2.c:973-985) — `reached`/`_nstates`/`src_ln`/`loopstate`/
+        // `src_file`/`_endstate`, no `minseq`/`maxseq`. The walk skips it too (so no
+        // transitions/uniq for the claim on this side).
+        if separate == 1 && is_claim {
+            writeln!(b, "extern uchar reached{tn}[];").unwrap();
+            writeln!(b, "\n#define _nstates{tn}\t{maxel}\t/* {} */", p.name).unwrap();
+            writeln!(b, "extern short src_ln{tn}[];").unwrap();
+            writeln!(b, "extern uchar *loopstate{tn};").unwrap();
+            writeln!(b, "extern S_F_MAP src_file{tn}[];").unwrap();
+            writeln!(b, "#define _endstate{tn}\t{endstate}").unwrap();
+            continue;
+        }
         writeln!(b, "\n#define _nstates{tn}\t{maxel}\t/* {} */", p.name).unwrap();
         writeln!(b, "#define minseq{tn}\t{min}").unwrap();
         writeln!(b, "#define maxseq{tn}\t{max}").unwrap();
@@ -304,7 +320,14 @@ pub fn states(
 /// Sources: `Src/pangen2.c:637-643` (T_ID), `:167-168` (`_T5`/`_T2`), and
 /// `Src/pangen1.c:85-96` (WS/SYNC/ASYNC/NCORE). Emitted only after the transition
 /// walk, since `_T5`/`_T2` read its final `uniq`.
-pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_async: i32) {
+pub fn header_defs(
+    b: &mut Vec<u8>,
+    unique: usize,
+    uniq: i32,
+    u_sync: i32,
+    u_async: i32,
+    separate: u8,
+) {
     // T_ID width: `unsigned char` if Unique < 2^8, `unsigned short` if < 2^16, else
     // `unsigned int` (pangen2.c:637-643).
     let t_id = if unique < (1 << 8) {
@@ -316,8 +339,12 @@ pub fn header_defs(b: &mut Vec<u8>, unique: usize, uniq: i32, u_sync: i32, u_asy
     };
     writeln!(b, "#define T_ID\t{t_id}").unwrap();
     // np_ demon transition ids: `_T5 = uniq++`, `_T2 = uniq++` (pangen2.c:167-168).
-    writeln!(b, "#define _T5\t{uniq}").unwrap();
-    writeln!(b, "#define _T2\t{}", uniq + 1).unwrap();
+    // The np_ demon lives on the claim side, so `-S1` omits it (tm_predef_np is gated
+    // `separate != 1`, pangen2.c:645).
+    if separate != 1 {
+        writeln!(b, "#define _T5\t{uniq}").unwrap();
+        writeln!(b, "#define _T2\t{}", uniq + 1).unwrap();
+    }
     // WS = sizeof(void*) on the 64-bit oracle (pangen1.c:85, plan D6); SYNC/ASYNC are
     // the rendezvous/buffered channel counts.
     b.extend_from_slice(b"#define WS\t\t8 /* word size in bytes */\n");
@@ -514,13 +541,26 @@ pub fn state_vector(
 /// whole-file pan.h here (its `NQS`/`Qn` block is incomplete); channel-free models do.
 pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uniq: i32) {
     let nr_rdy = g.procs.len() as i32;
+    let separate = f.separate;
 
-    // Move-file macros (pangen2.c:665-667).
-    b.extend_from_slice(
-        b"#define FORWARD_MOVES\t\"pan.m\"\n\
-          #define BACKWARD_MOVES\t\"pan.b\"\n\
-          #define TRANSITIONS\t\"pan.t\"\n",
-    );
+    // Move-file macros (pangen2.c:658-667). `-S1` points them at the model-side files
+    // (`pan_s.*`), adds `#define SEPARATE`, and forward-declares the claim-side entry
+    // `ini_claim` (defined in `pan_t.c`).
+    if separate == 1 {
+        b.extend_from_slice(
+            b"#define FORWARD_MOVES\t\"pan_s.m\"\n\
+              #define BACKWARD_MOVES\t\"pan_s.b\"\n\
+              #define SEPARATE\n\
+              #define TRANSITIONS\t\"pan_s.t\"\n\
+              extern void ini_claim(int, int);\n",
+        );
+    } else {
+        b.extend_from_slice(
+            b"#define FORWARD_MOVES\t\"pan.m\"\n\
+              #define BACKWARD_MOVES\t\"pan.b\"\n\
+              #define TRANSITIONS\t\"pan.t\"\n",
+        );
+    }
 
     // genaddproc fd_th: `tc_predef_np` (np_ predefs, pangen1.c:1051-1055) then the
     // `put_pinit` loop (`_start{tn}`, pangen1.c:1137) in `ready` (reverse-decl) order.
@@ -529,6 +569,11 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     write!(b, "#define _endstate{nr_rdy}\t2 /* np_ */\n\n").unwrap();
     writeln!(b, "#define _start{nr_rdy}\t0 /* np_ */").unwrap();
     for (tn, p) in g.procs.iter().enumerate().rev() {
+        // `-S1`: the claim's `put_pinit` returns before emitting `#define _start`
+        // (pangen1.c:1125-1130), so the model side omits the claim's start define.
+        if separate == 1 && matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
         let ini = proc_start_seqno(g, p.body);
         writeln!(b, "#define _start{tn}\t{ini}").unwrap();
         // `#define start_event <ini>` for the event-trace map proctype
@@ -539,7 +584,7 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     }
 
     // genother fd_th: ACCEPT_LAB (i = acceptors) then PROG_LAB (i = progressors).
-    let (acceptors, progressors) = count_acc_prog(g);
+    let (acceptors, progressors) = count_acc_prog(g, separate);
     ntimes(b, acceptors, acceptors + 1, CODE1);
     ntimes(b, progressors, progressors + 1, CODE3);
 
@@ -610,7 +655,10 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     );
 
     // NTRANS = final uniq = walk count + the two np_ demon transitions (pangen2.c:689).
-    writeln!(b, "#define NTRANS\t{}", walk_uniq + 2).unwrap();
+    // `-S1` omits the np_ demon (tm_predef_np gated `separate != 1`), so its two
+    // `uniq++`s never happen — NTRANS is just the walk count.
+    let np_trans = if separate == 1 { 0 } else { 2 };
+    writeln!(b, "#define NTRANS\t{}", walk_uniq + np_trans).unwrap();
 
     // Is_Recv[] (spit_recvs, pangen5.c:769) — a per-element receive flag for the
     // rendezvous no-recvs check, emitted only for a pure-rendezvous model
@@ -647,9 +695,14 @@ fn proc_start_seqno(g: &FlowGraph, body: SeqId) -> i32 {
 /// name starts with `accept`/`progress` across all ready procs — the `Code1`/`Code3`
 /// `ACCEPT_LAB`/`PROG_LAB` counts. (np_ is not a ready proc; its accept is the `#ifdef
 /// NP` branch.)
-fn count_acc_prog(g: &FlowGraph) -> (i32, i32) {
+fn count_acc_prog(g: &FlowGraph, separate: u8) -> (i32, i32) {
     let (mut acc, mut prog) = (0, 0);
     for p in &g.procs {
+        // `-S1`: end_labs returns early for the claim (pangen1.c:449-451), so the
+        // claim's accept/progress labels are counted on the claim side, not here.
+        if separate == 1 && matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
         for name in p.labels.keys() {
             if name.starts_with("accept") {
                 acc += 1;
@@ -657,6 +710,11 @@ fn count_acc_prog(g: &FlowGraph) -> (i32, i32) {
                 prog += 1;
             }
         }
+    }
+    // `-S1`: `if (acceptors == 0) acceptors = 1;` (pangen1.c:397-399) — a model side
+    // with no user accept labels still reserves one accpstate slot.
+    if separate == 1 && acc == 0 {
+        acc = 1;
     }
     (acc, prog)
 }
@@ -1080,7 +1138,7 @@ mod tests {
         // Values read from tests/golden/hello.pml/pan.h: T_ID unsigned char (small
         // graph), _T5 5 / _T2 6 (uniq=5 after the walk), SYNC 0 / ASYNC 0 (no chans).
         let mut b = Vec::new();
-        header_defs(&mut b, 7, 5, 0, 0);
+        header_defs(&mut b, 7, 5, 0, 0, 0);
         assert_eq!(
             String::from_utf8(b).unwrap(),
             "#define T_ID\tunsigned char\n\
@@ -1320,7 +1378,7 @@ mod tests {
     fn header_defs_t_id_widens_with_unique() {
         let tid = |unique: usize| {
             let mut b = Vec::new();
-            header_defs(&mut b, unique, 3, 0, 0);
+            header_defs(&mut b, unique, 3, 0, 0, 0);
             let s = String::from_utf8(b).unwrap();
             s.lines().next().unwrap().to_string()
         };

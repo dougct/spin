@@ -31,6 +31,12 @@ pub struct ModelFacts {
     /// (`chanaccess`, sym.c:678). `-o2` clears it, keeping otherwise-dead globals in the
     /// state vector. Set from `GenOpts.deadvar`; gates `globals::hidden_globals`. (T5.4b)
     pub deadvar: bool,
+    /// `separate` (`-S1`=1 / `-S2`=2, main.c:1001; default 0): separate compilation.
+    /// `1` = the model side (all proctypes EXCEPT the claim; emits `pan_s.*` + the
+    /// `ini_claim`/`step_claim` glue); `2` = the claim side only (`pan_t.*`). `0` = the
+    /// default single-file `pan.*`. Set from `GenOpts.separate`; threaded through every
+    /// emit module (T5.1). Also suppresses the `deadvar` auto-hide (sym.c:676). (T5.1)
+    pub separate: u8,
     /// Any `ltl { }` property → `HAS_LTL 1` (`pangen2.c:383`).
     pub has_ltl: bool,
     /// `timeout` exprs in non-claim bodies → `ETIM` (`pangen2.c:361`). The corpus
@@ -371,6 +377,9 @@ impl ModelFacts {
         // merger/dataflow, deadvar has no model force-off — only `has_code` disables the
         // auto-hide, and that is handled inside `hidden_globals`.
         f.deadvar = opts.deadvar;
+        // `-S1`/`-S2` separate compilation (main.c:1001); selects the pan_s.*/pan_t.*
+        // emit mode and suppresses the deadvar auto-hide (sym.c:676 gates on `!separate`).
+        f.separate = opts.separate;
         f
     }
 

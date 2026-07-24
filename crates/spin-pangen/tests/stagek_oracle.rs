@@ -194,6 +194,81 @@ fn assert_gen_txt_opts(
     );
 }
 
+/// Tier-5 T5.1 separate compilation (`-S1`/`-S2`). Runs the oracle with `-a -S{sep}`
+/// (which writes the `pan_s.*` model-side column for `-S1` / `pan_t.*` claim-side for
+/// `-S2`, `Cfile[i].nm[separate]`, pangen2.c:197-205) and the port via
+/// `generate_with_opts(separate=sep)`. Diffs the five column files + `pan.p` byte-exact.
+fn assert_separate(feature: &str, sep: u8, cases: &[(&str, &str)]) {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+        return;
+    }
+    let stem = match sep {
+        1 => "pan_s",
+        2 => "pan_t",
+        _ => "pan",
+    };
+    // The five column files (`.c/.h/.t/.m/.b`) + the model-invariant `pan.p`.
+    let cols = ["c", "h", "t", "m", "b"];
+    let opts = spin_pangen::GenOpts {
+        separate: sep,
+        ..spin_pangen::GenOpts::default()
+    };
+    for (name, src) in cases {
+        let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp =
+            std::env::temp_dir().join(format!("spinrs-sep-{}-{seq}-{name}", std::process::id()));
+        let odir = tmp.join("oracle");
+        std::fs::create_dir_all(&odir).unwrap();
+        let model = tmp.join(format!("{name}.pml"));
+        std::fs::write(&model, src).unwrap();
+        let abs = std::fs::canonicalize(&model).unwrap();
+
+        Command::new(&oracle)
+            .current_dir(&odir)
+            .arg("-a")
+            .arg(format!("-S{sep}"))
+            .arg(&abs)
+            .output()
+            .unwrap();
+        // Oracle: the five column files + pan.p.
+        let mut oracle_arts: Vec<Vec<u8>> = cols
+            .iter()
+            .map(|c| std::fs::read(odir.join(format!("{stem}.{c}"))).unwrap_or_default())
+            .collect();
+        oracle_arts.push(std::fs::read(odir.join("pan.p")).unwrap_or_default());
+
+        let pre = spin_lexer::preprocess(&abs, &[]).expect("preprocess");
+        let prog = spin_parser::parse_program(&pre).expect("parse");
+        let pan = spin_pangen::generate_with_opts(&prog, &abs.to_string_lossy(), &opts)
+            .expect("generate_with_opts");
+        let rust_arts = [
+            &pan.pan_c, &pan.pan_h, &pan.pan_t, &pan.pan_m, &pan.pan_b, &pan.pan_p,
+        ];
+        let labels = [
+            format!("{stem}.c"),
+            format!("{stem}.h"),
+            format!("{stem}.t"),
+            format!("{stem}.m"),
+            format!("{stem}.b"),
+            "pan.p".to_string(),
+        ];
+        for (lbl, (o, r)) in labels.iter().zip(oracle_arts.iter().zip(rust_arts)) {
+            assert!(
+                o == r,
+                "{feature}/{name}: {lbl} differs from oracle (-S{sep})"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    eprintln!(
+        "stagek {feature}: {} probes byte-exact ({stem}.* + pan.p) vs oracle -S{sep}",
+        cases.len()
+    );
+}
+
 /// Like [`run_both`] but for INVALID input (M7.5c): instead of diffing artifacts,
 /// report whether each side REJECTS the model. Returns `(oracle_rejected,
 /// port_error)`: `oracle_rejected` is true when the oracle wrote no `pan.c` (it
@@ -4389,6 +4464,77 @@ fn message_loss_matches_oracle() {
                 "chan c = [2] of { byte };\n\
                  active proctype S() { xs c; c!1 }\n\
                  active proctype R() { byte x; c?x }\n",
+            ),
+        ],
+    );
+}
+
+/// T5.1 (increment 1) — D1 `-S1` separate compilation, MODEL side. The oracle splits
+/// generation into a model side (`pan_s.*`, everything EXCEPT the claim proctype, plus
+/// the `ini_claim`/`step_claim` glue) and a claim side (`pan_t.*`, T5.1 increment 2).
+/// `-S1` skips the claim in the transition walk (shifting the case numbers), omits the
+/// np_ demon, points the move-file macros at `pan_s.*` (+`#define SEPARATE`, `extern
+/// ini_claim`), and defers the claim's init/matrix to the separately compiled
+/// `ini_claim`. Diffs `spin -a -S1` (`pan_s.{c,h,t,m,b}` + `pan.p`) vs
+/// `generate_with_opts(separate=1)` byte-exact, across claim shapes: an `ltl`, an
+/// explicit `never`, multi-claim (`ltl`+`never`), remote refs, `xr`/`xs` tags, and a
+/// user accept label in a non-claim proctype. (A model with NO claim needs the
+/// `_:never_template:_` injection — a documented residual, rejected as Unsupported.)
+#[test]
+fn separate_s1_model_side_matches_oracle() {
+    assert_separate(
+        "separate-S1",
+        1,
+        &[
+            // ltl claim + two procs + a buffered channel + a global.
+            (
+                "s1_ltl",
+                "mtype = { A, B };\n\
+                 chan c = [2] of { mtype };\n\
+                 byte g;\n\
+                 active proctype P() { c!A; g++ }\n\
+                 active proctype Q() { mtype x; c?x }\n\
+                 ltl safe { [] (g < 5) }\n",
+            ),
+            // explicit never claim + a buffered channel.
+            (
+                "s1_never",
+                "chan c = [1] of { byte };\n\
+                 byte x;\n\
+                 active proctype P() { c!1; x++ }\n\
+                 active proctype Q() { byte y; c?y }\n\
+                 never { do :: x < 10 -> skip od }\n",
+            ),
+            // remote label ref (`P@L`) from a monitor proc + an ltl claim.
+            (
+                "s1_remote",
+                "byte g;\n\
+                 active proctype P() { L: g++; goto L }\n\
+                 active proctype Mon() { (P@L) -> skip }\n\
+                 ltl p { <> (g > 3) }\n",
+            ),
+            // multi-claim: an ltl AND an explicit never (nclaims == 2).
+            (
+                "s1_multi",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 ltl a { [] (g < 5) }\n\
+                 never { do :: g >= 0 -> skip od }\n",
+            ),
+            // xr/xs exclusive-access tags + an ltl claim.
+            (
+                "s1_xrxs",
+                "chan c = [2] of { byte };\n\
+                 active proctype Snd() { xs c; c!1; c!2 }\n\
+                 active proctype Rcv() { xr c; byte y; c?y }\n\
+                 ltl q { [] <> (len(c) == 0) }\n",
+            ),
+            // a user accept label in a NON-claim proctype (acceptors counting).
+            (
+                "s1_useraccept",
+                "byte g;\n\
+                 active proctype P() { accept_here: g++; goto accept_here }\n\
+                 ltl a { <> (g > 2) }\n",
             ),
         ],
     );

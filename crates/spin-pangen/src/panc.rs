@@ -91,7 +91,13 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str, g: &FlowGraph) {
     for c in plunk_order(f, true) {
         plunk_frag(b, &c.name, &c.body);
     }
-    b.extend_from_slice(b"#include \"pan.h\"\n");
+    // The header include name tracks `separate` (pangen2.c:468-472): pan.h / pan_s.h
+    // (model side) / pan_t.h (claim side).
+    match f.separate {
+        1 => b.extend_from_slice(b"#include \"pan_s.h\"\n"),
+        2 => b.extend_from_slice(b"#include \"pan_t.h\"\n"),
+        _ => b.extend_from_slice(b"#include \"pan.h\"\n"),
+    }
 
     // C4 — global verifier vars (pangen2.c:474-494, separate != 2 branch).
     b.extend_from_slice(

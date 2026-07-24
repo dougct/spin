@@ -81,10 +81,13 @@ pub fn emit_engine(
     c_wrapper(&mut b.tc, syms, g, prog, hidden);
     c_chandump(&mut b.tc, f);
 
-    // t_id_lkup + the pan.p include guard + end marker (pangen2.c:764-769).
+    // t_id_lkup + the pan.p include guard + end marker (pangen2.c:764-769). `globmax`
+    // is a side effect of `find_max`, called from putproc (pangen2.c:1000); under `-S1`
+    // the claim's putproc returns early (before find_max), so it does not raise globmax.
     let globmax = g
         .procs
         .iter()
+        .filter(|p| !(f.separate == 1 && matches!(p.kind, ProcKind::Never)))
         .map(|p| find_max(g, p.body))
         .max()
         .unwrap_or(0);
@@ -154,13 +157,18 @@ fn genaddproc(
 
     // The init switch body: np_ (tc_predef_np) first, then each ready proc in
     // reverse-declaration order (`for p in ready`), then closed by `R6`.
-    tc_predef_np(tc, nr_rdy);
+    tc_predef_np(tc, nr_rdy, f.separate);
     for (tn, p) in g.procs.iter().enumerate().rev() {
-        put_pinit(tc, syms, g, prog, meta, inits, &f.chans, tn as i32, p);
+        put_pinit(
+            tc, syms, g, prog, meta, inits, &f.chans, tn as i32, p, f.separate,
+        );
     }
 
     ntimes(tc, npars, npars + 1, R6); // i == Npars
-    ntimes(tc, 1, nr_rdy + 1, R5); // +1 for np_ (separate == 0)
+                                      // The `collapse` sizeof(P%d) switch: `separate == 0` includes np_ (range
+                                      // `[1, nrRdy+1)`); `-S1`/`-S2` drop it (`[1, nrRdy)`, pangen1.c:312-315).
+    let r5_hi = if f.separate == 0 { nr_rdy + 1 } else { nr_rdy };
+    ntimes(tc, 1, r5_hi, R5);
     ntimes(tc, 0, 1, R8A);
 }
 
@@ -208,8 +216,15 @@ fn multi_init(b: &mut Vec<u8>, g: &FlowGraph, nr_rdy: i32, nclaims: i32) {
 
 /// `tc_predef_np` (pangen1.c:1049-1073) — the `fd_tc` np_ init-switch case. The
 /// `fd_th` `_NP_`/`_nstatesN`/`_startN` defines are owned by panh.
-fn tc_predef_np(b: &mut Vec<u8>, nr_rdy: i32) {
+fn tc_predef_np(b: &mut Vec<u8>, nr_rdy: i32, separate: u8) {
     writeln!(b, "\tcase {nr_rdy}:\t/* np_ */").unwrap();
+    // `-S1`: the np_ automaton is initialized on the claim side, so the model init
+    // switch just defers to `ini_claim` (pangen1.c:1058).
+    if separate == 1 {
+        writeln!(b, "\t\tini_claim({nr_rdy}, h);").unwrap();
+        b.extend_from_slice(b"\t\tbreak;\n");
+        return;
+    }
     writeln!(b, "\t\t((P{nr_rdy} *)pptr(h))->_t = {nr_rdy};").unwrap();
     writeln!(b, "\t\t((P{nr_rdy} *)pptr(h))->_p = 0;").unwrap();
     b.extend_from_slice(b"#ifdef HAS_PRIORITY\n");
@@ -235,10 +250,19 @@ fn put_pinit(
     chans: &[ChanFacts],
     tn: i32,
     p: &ProcEntry,
+    separate: u8,
 ) {
     let ini = proc_ini(g, p.body);
     let name = &p.name;
     writeln!(b, "\tcase {tn}:\t/* {name} */").unwrap();
+    // `-S1`: the claim proctype is initialized on the claim side; the model init switch
+    // defers to `ini_claim` and stops (put_pinit's separate==1 early return,
+    // pangen1.c:1125-1130).
+    if separate == 1 && p.kind == ProcKind::Never {
+        writeln!(b, "\t\tini_claim({tn}, h);").unwrap();
+        b.extend_from_slice(b"\t\tbreak;\n");
+        return;
+    }
     writeln!(b, "\t\t((P{tn} *)pptr(h))->_t = {tn};").unwrap();
     writeln!(b, "\t\t((P{tn} *)pptr(h))->_p = {ini};").unwrap();
     b.extend_from_slice(b"#ifdef HAS_PRIORITY\n");
@@ -389,10 +413,25 @@ fn genother(
     nr_rdy: i32,
 ) {
     ntimes(b, 0, 1, CODE0);
-    ntimes(b, 0, nr_rdy + 1, R0); // +1 for np_
-    b.extend_from_slice(b"#ifdef HAS_CODE\n");
-    ntimes(b, 0, nr_rdy + 1, R00); // +1 for np_
-    b.extend_from_slice(b"#endif\n");
+    if f.separate == 1 {
+        // `-S1`: R0/R00 per NON-claim ready proc (reverse decl order), each with its own
+        // `#ifdef HAS_CODE` wrapper (pangen1.c:351-359). np_ (not in `ready`) is omitted.
+        for (tn, p) in g.procs.iter().enumerate().rev() {
+            if matches!(p.kind, ProcKind::Never) {
+                continue;
+            }
+            let tn = tn as i32;
+            ntimes(b, tn, tn + 1, R0);
+            b.extend_from_slice(b"#ifdef HAS_CODE\n");
+            ntimes(b, tn, tn + 1, R00);
+            b.extend_from_slice(b"#endif\n");
+        }
+    } else {
+        ntimes(b, 0, nr_rdy + 1, R0); // +1 for np_
+        b.extend_from_slice(b"#ifdef HAS_CODE\n");
+        ntimes(b, 0, nr_rdy + 1, R00); // +1 for np_
+        b.extend_from_slice(b"#endif\n");
+    }
     b.extend_from_slice(b"\n");
 
     ntimes(b, 1, f.u_sync + f.u_async + 1, R3); // per-queue Maxbody (nrqs still 0)
@@ -401,9 +440,27 @@ fn genother(
     b.extend_from_slice(b"\t\tMaxbody += WS - (Maxbody % WS);\n\n");
 
     for (tn, p) in g.procs.iter().enumerate().rev() {
+        // `-S1`: end_labs returns early for the claim (pangen1.c:449-451), so the model
+        // side omits the claim's accept/end/progress/visstate markers.
+        if f.separate == 1 && matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
         end_labs(b, g, prog, visible, p, tn as i32);
     }
-    ntimes(b, 0, nr_rdy, R0A); // all real procs (not np_)
+    if f.separate == 1 {
+        // `-S1`: retrans per NON-claim ready proc, then defer the claim's transition
+        // matrix to the separately compiled `ini_claim` (pangen1.c:390-399).
+        for (tn, p) in g.procs.iter().enumerate().rev() {
+            if matches!(p.kind, ProcKind::Never) {
+                continue;
+            }
+            let tn = tn as i32;
+            ntimes(b, tn, tn + 1, R0A);
+        }
+        writeln!(b, "\tif (state_tables)\n\t\tini_claim({}, 0);", f.claimnr).unwrap();
+    } else {
+        ntimes(b, 0, nr_rdy, R0A); // all real procs (not np_)
+    }
 
     // Code1/Code3 (ACCEPT_LAB/PROG_LAB) are fd_th, owned by panh.
 

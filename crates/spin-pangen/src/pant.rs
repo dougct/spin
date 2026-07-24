@@ -88,7 +88,14 @@ pub fn emit_tables(
     }
     let check2 = collect_check2(program, &g);
     let badelse = collect_badelse(&g);
-    let meta = ProcMeta::build(program, &g, syms, facts.has_code, facts.deadvar);
+    // sym.c:676 also gates the deadvar auto-hide on `!separate`.
+    let meta = ProcMeta::build(
+        program,
+        &g,
+        syms,
+        facts.has_code,
+        facts.deadvar && facts.separate == 0,
+    );
     // `meta` feeds `has_global`'s `proc_is_safe` for `run` targets, used by both the
     // merge analysis and the settr `g` flag — build it before `analyze` so the two
     // agree (C runs `ana_src` with the same `has_global`, main.c:1188).
@@ -111,7 +118,7 @@ pub fn emit_tables(
     // statement kinds emit before mutating state (pangen2.c, e.g. the ASGN T3).
     let tst_only = facts.has_enabled || facts.has_priority > 0;
 
-    prologue(b, facts.nr_rdy, merge.merger);
+    prologue(b, facts.nr_rdy, merge.merger, facts.separate);
     // The walk state: graph/merge facts + the shared `uniq` case counter (3 after the
     // predefined moves 0/1/2) + the `merge_mark` map (persists across elements).
     let mut walk = Walk {
@@ -145,6 +152,13 @@ pub fn emit_tables(
             spin_flow::ProcKind::ETrace | spin_flow::ProcKind::NTrace
         );
         let is_claim = matches!(p.kind, spin_flow::ProcKind::Never);
+        // `-S1`: the claim proctype is compiled separately (pan_t.*); the model side
+        // skips it entirely — no transitions to pan.t/m/b, no `uniq` (putproc's
+        // separate==1 early return, pangen2.c:971-986). Its pan.h extern stubs come from
+        // `panh::states`; the remaining procs shift down to the vacated case numbers.
+        if facts.separate == 1 && is_claim {
+            continue;
+        }
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
             .with_chans(
                 facts.mpars,
@@ -176,8 +190,11 @@ pub fn emit_tables(
     // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc).
     crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_codes);
 
-    // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail.
-    np_demon(b);
+    // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail. The np_
+    // demon is gated `separate != 1` (pangen2.c:645) — it lives on the claim side.
+    if facts.separate != 1 {
+        np_demon(b);
+    }
     b.tt.extend_from_slice(b"}\n\n");
     b.tm.extend_from_slice(b"#undef rand\n\t}\n\n");
     b.tb.extend_from_slice(b"\t}\n\n");
@@ -1918,7 +1935,7 @@ fn np_demon(b: &mut Buffers) {
     );
 }
 
-fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
+fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool, separate: u8) {
     b.tt.extend_from_slice(
         b"#ifdef PEG\n\
           struct T_SRC {\n\
@@ -1957,6 +1974,16 @@ fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
         .as_bytes(),
     );
 
+    // `-S1`: the model side dispatches transition 0 (the claim) into the separately
+    // compiled `step_claim()` before the normal forward-move switch (pangen2.c:543-549).
+    if separate == 1 {
+        b.tm.extend_from_slice(
+            b"\tif (II == 0)\n\
+              \t{ _m = step_claim(trpt->o_pm, trpt->tau, tt, ot, t);\n\
+              \t  if (_m) goto P999; else continue;\n\
+              \t} else\n",
+        );
+    }
     b.tm.extend_from_slice(
         b"#define rand\tpan_rand\n\
           #define pthread_equal(a,b)\t((a)==(b))\n\
@@ -1980,6 +2007,11 @@ fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool) {
           \t\t_m = 3; goto P999;\n",
     );
 
+    // `-S1`: the claim's backward moves live in `step_claim`, so `rev_move` skips
+    // transition 0 up front (pangen2.c:595-596).
+    if separate == 1 {
+        b.tb.extend_from_slice(b"\tif (II == 0) goto R999;\n");
+    }
     b.tb.extend_from_slice(
         b"\tswitch (t->back) {\n\
           \tdefault: Uerror(\"bad return move\");\n\

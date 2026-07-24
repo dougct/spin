@@ -596,12 +596,20 @@ large ports.
 
 ## 8. One-line milestone tracker
 
-- [ ] **T5.0** option surface (`GenOpts`/`SimOpts` + `*_with_opts`; default no-op)
-- [ ] **T5.3** D3 `-o4` rvopt (no_recvs)
-- [ ] **T5.2** D2 `-m` message loss (gen + sim)
-- [ ] **T5.4a** D4 `-o1`/`-o3` dataflow/merger toggles
-- [ ] **T5.4b** D4 `-o2` deadvar toggle (assess)
-- [ ] **T5.4c** D4 `-o5`/`-o6`/`-o7` — SCOPED OUT (documented)
-- [ ] **T5.5** D5 `-DSAFETY`/`-DBFS`/`-DBITSTATE` variant smoke (opt-in, non-gating)
-- [ ] **T5.1** D1 `-S1`/`-S2` separate compilation
+- [x] **T5.0** option surface (`GenOpts`/`SimOpts` + `*_with_opts`; default no-op) — `e146de5`
+- [x] **T5.3** D3 `-o4` rvopt (no_recvs) — `6780aab`
+- [x] **T5.2** D2 `-m` message loss (gen + sim) — `91fbead`
+- [x] **T5.4a** D4 `-o1`/`-o3` dataflow/merger toggles — `c5d8df2`
+- [x] **T5.4b** D4 `-o2` deadvar toggle (assess) — `c5d8df2`/`a6e8e80`
+- [x] **T5.4c** D4 `-o5`/`-o6`/`-o7` — SCOPED OUT (documented)
+- [x] **T5.5** D5 `-DSAFETY`/`-DBFS`/`-DBITSTATE` variant smoke (opt-in, non-gating) — `81209fb`
+- [~] **T5.1** D1 `-S1`/`-S2` separate compilation — **S1 (model side) DONE**; S2 (claim side) pending
+  - **S1 (increment 1):** `-S1` byte-exact across ltl / never / multi-claim / remote /
+    xr-xs / user-accept / never-first / trace shapes (probe `separate_s1_model_side_
+    matches_oracle`). Walk skips the claim (case-number shift), np_ demon omitted,
+    `pan_s.*` move-files + `#define SEPARATE` + `extern ini_claim`, `ini_claim`/
+    `step_claim` glue, deadvar auto-hide suppressed (sym.c:676). **RESIDUAL:** a NO-claim
+    `-S1` model needs the `_:never_template:_` injection (pangen2.c:318) — currently
+    rejected `Unsupported` (never mis-emits); port the injection in a follow-up.
+  - **S2 (increment 2, pending):** the claim-only emitter (`pan_t.*`); un-gate `-S2`.
 - [ ] **T5.6** D6 `-t` guided-trail replay

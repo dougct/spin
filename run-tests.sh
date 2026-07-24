@@ -10,12 +10,15 @@
 #   4. LTL fuzzer     — random LTL formulas, oracle-differential (tools/oracle)
 #   5. Stage J        — (opt-in) compile+run every generated verifier and compare
 #                       the verdict/counts to the oracle (VERIFY_PAN=1)
+#   5b. variants      — (opt-in) compile+run a sample under -DSAFETY/-DBFS/-DBITSTATE
+#                       (VERIFY_PAN_VARIANTS=1; a non-gating compile-mode smoke, T5.5)
 #
 # Usage:
 #   ./run-tests.sh               # full suite (fuzz: 500 formulas x 5 seeds)
 #   FUZZ_N=0    ./run-tests.sh    # skip the fuzzer (fast)
 #   FUZZ_N=2000 ./run-tests.sh    # heavier fuzz pass
 #   VERIFY_PAN=1 ./run-tests.sh   # also compile+run all 78 verifiers (Stage J)
+#   VERIFY_PAN_VARIANTS=1 ./run-tests.sh  # also the -DSAFETY/-DBFS/-DBITSTATE smoke
 #
 # Exits non-zero if any step fails. Per-step logs are written under /tmp.
 set -uo pipefail
@@ -142,10 +145,32 @@ else
         bad "verifier verdict-equivalence -> $LOG/verify.log"
         grep -E "DIFF:|verifier corpus default|panicked" "$LOG/verify.log" | head
     fi
-    # Non-gating Stage-J follow-up (M7.3): compile+run a SAMPLE under the
-    # alternative search modes -DSAFETY/-DBFS/-DBITSTATE. Deliberately NOT part of
-    # the gate (plans §1) — run it on demand:
-    #   cargo test -p spin-pangen --test compile_verifier_variants -- --ignored --nocapture
+fi
+
+# Stage-J search-mode VARIANTS (T5.5 / D5): compile+run a SAMPLE of verifiers under the
+# alternative `cc` defines -DSAFETY / -DBFS / -DBITSTATE (different `#ifdef` regions of
+# pan.c than the default -DMEMLIM build). Opt-in and OFF by default: on the byte-exact
+# corpus the two sides are identical pan.c, so this is a compile-mode SMOKE (the
+# mode-guarded regions build+run at all) + a regression tripwire, NOT a completion gate
+# (plans §1). Its equivalence assertion earns its keep on novel fuzzer models.
+step "5b Stage-J search-mode variants -DSAFETY/-DBFS/-DBITSTATE (opt-in: VERIFY_PAN_VARIANTS=1)"
+if [ "${VERIFY_PAN_VARIANTS:-0}" = 0 ]; then
+    printf '  [SKIP] set VERIFY_PAN_VARIANTS=1 to compile+run the -DSAFETY/-DBFS/-DBITSTATE variants\n'
+else
+    if cargo test -p spin-pangen --test compile_verifier_variants -- --ignored --nocapture \
+        >"$LOG/verify_variants.log" 2>&1; then
+        modes=$(grep -oE "verifier variant (safety|bfs|bitstate): [0-9]+/[0-9]+ match" "$LOG/verify_variants.log")
+        n=$(printf '%s\n' "$modes" | grep -c 'verifier variant')
+        if [ "$n" -ge 3 ]; then
+            pass "variant smoke compiled+ran: $(printf '%s' "$modes" | tr '\n' '; ')"
+        else
+            # exit 0 but no mode lines -> the sample was skipped (no goldens).
+            printf '  [SKIP] variant test ran but produced no mode lines (goldens absent?)\n'
+        fi
+    else
+        bad "variant smoke (SAFETY/BFS/BITSTATE) -> $LOG/verify_variants.log"
+        grep -E "DIFF:|verifier variant|panicked" "$LOG/verify_variants.log" | head
+    fi
 fi
 
 step "third-party differential corpus (opt-in: THIRDPARTY_GEN=1)"

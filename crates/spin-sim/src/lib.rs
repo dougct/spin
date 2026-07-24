@@ -44,9 +44,7 @@ impl SimOpts {
     /// [`spin_pangen::GenOpts::unsupported`]). Each milestone deletes its line here:
     /// `m_loss` at T5.2, the trail fields at T5.6.
     fn unsupported(&self) -> Option<&'static str> {
-        if self.m_loss {
-            return Some("-m (message loss)"); // T5.2
-        }
+        // `-m` message loss is implemented (T5.2): no gate.
         if self.s_trail {
             return Some("-t (guided-trail replay)"); // T5.6
         }
@@ -129,6 +127,12 @@ pub fn simulate_with_opts(
     // gensrc-only c_state array-init lives in `spin_pangen`, not here.) None of the M6
     // warnings and these co-occur in any gate, so the two groups are emitted in
     // sequence rather than line-merged.
+    // `-m` xs-tag warning (sym.c:354, T5.2): C emits it during parse, so it precedes
+    // every other parse-time diagnostic. Off by default -> empty.
+    if opts.m_loss {
+        s.out
+            .extend_from_slice(spin_ast::xs_tag_m_loss_warnings(prog, fname).as_bytes());
+    }
     for d in &prog.2 {
         s.out.extend_from_slice(d.render(fname).as_bytes());
         s.out.push(b'\n');
@@ -220,7 +224,7 @@ mod tests {
 
     /// T5.0 review (opus+codex): `SimOpts::unsupported()` flags every non-default field
     /// that is not yet wired, so `simulate_with_opts` can guard against half-wired
-    /// output. Default is fully supported; `m_loss`/`s_trail` are gated until T5.2/T5.6.
+    /// output. Default + `m_loss` (T5.2) are supported; the trail fields are gated (T5.6).
     #[test]
     fn simopts_unsupported_gates_unwired_flags() {
         assert!(SimOpts::default().unsupported().is_none());
@@ -229,7 +233,7 @@ mod tests {
             ..Default::default()
         }
         .unsupported()
-        .is_some());
+        .is_none());
         assert!(SimOpts {
             s_trail: true,
             ..Default::default()

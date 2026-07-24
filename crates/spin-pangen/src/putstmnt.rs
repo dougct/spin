@@ -64,6 +64,11 @@ pub(crate) struct PutCtx<'a> {
     /// send codegen emits an early `if (no_recvs(II)) continue;` (pangen2.c:2622). Off
     /// by default; set from `facts.rvopt` via [`PutCtx::with_chans`]. (T5.3)
     rvopt: bool,
+    /// C global `m_loss` (`-m`): a send to a FULL channel drops the message instead of
+    /// blocking (`{ nlost++; delta_m = 1; } else {`, pangen2.c:2612) and the executability
+    /// test becomes `1` (pangen2.c:2590). Off by default; set from `facts.m_loss` via
+    /// [`PutCtx::with_chans`]. (T5.2)
+    m_loss: bool,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
     /// C global `terse`: render names *plain* — no `now.`/`((Pn *)_this)->` prefix,
@@ -240,6 +245,7 @@ impl<'a> PutCtx<'a> {
             u_async: 0,
             u_sync: 0,
             rvopt: false,
+            m_loss: false,
             nocast: false,
             terse: false,
             gen_code: false,
@@ -276,10 +282,14 @@ impl<'a> PutCtx<'a> {
     }
 
     /// The channel-send executability test used by a d_step first-statement guard
-    /// (`putstmnt` under `TestOnly`, pangen2.c:2589): `!q_full(ch)` (or `1` under `-m`
-    /// message-loss, never set by default `spin -a`).
+    /// (`putstmnt` under `TestOnly`, pangen2.c:2589-2593): `!q_full(ch)`, or `1` under
+    /// `-m` message-loss (a send never blocks, so it is always executable).
     pub(crate) fn send_guard_test(&mut self, b: &mut Vec<u8>, chan: &VarRef) {
-        self.name(b, "!q_full(", chan, ")");
+        if self.m_loss {
+            b.extend_from_slice(b"1");
+        } else {
+            self.name(b, "!q_full(", chan, ")");
+        }
     }
 
     /// The channel-receive executability test used by a d_step first-statement guard
@@ -376,13 +386,22 @@ impl<'a> PutCtx<'a> {
         self.nextlab[0] = lab;
     }
 
-    /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`/`rvopt`) — needed by
-    /// the send/recv renderers. (Builder so the existing leaf call sites are unchanged.)
-    pub(crate) fn with_chans(mut self, mpars: i32, u_async: i32, u_sync: i32, rvopt: bool) -> Self {
+    /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`) plus the send-codegen
+    /// CLI-flag globals (`rvopt`/`m_loss`) the send renderer reads right alongside them.
+    /// (Builder so the existing leaf call sites are unchanged.)
+    pub(crate) fn with_chans(
+        mut self,
+        mpars: i32,
+        u_async: i32,
+        u_sync: i32,
+        rvopt: bool,
+        m_loss: bool,
+    ) -> Self {
         self.mpars = mpars;
         self.u_async = u_async;
         self.u_sync = u_sync;
         self.rvopt = rvopt;
+        self.m_loss = m_loss;
         self
     }
 
@@ -1119,10 +1138,18 @@ impl<'a> PutCtx<'a> {
         };
         write!(b, "if ({qcheck}(").unwrap();
         self.name(b, "", chan, "");
-        // `Bailout(fd, ";")` (pangen2.c:2616): `continue;` normally, a `goto`/`Uerror`
-        // inside a d_step. Non-GenCode reproduces the old `))\n\t\t\tcontinue;` exactly.
-        b.extend_from_slice(b"))\n\t\t\t");
-        self.bailout(b, ";");
+        b.extend_from_slice(b"))\n");
+        // `-m` message loss (pangen2.c:2611): a send to a FULL channel drops the message
+        // (`{ nlost++; delta_m = 1; } else {`) — the send always "succeeds", the `else`
+        // being closed after the qsend below. Default (pangen2.c:2616): `Bailout(fd, ";")`
+        // — `continue;` normally, a `goto`/`Uerror` inside a d_step. Non-GenCode
+        // reproduces the old `\t\t\tcontinue;` exactly.
+        if self.m_loss {
+            b.extend_from_slice(b"\t\t{ nlost++; delta_m = 1; } else {");
+        } else {
+            b.extend_from_slice(b"\t\t\t");
+            self.bailout(b, ";");
+        }
         if self.tst_only {
             b.extend_from_slice(b"\n\t\tif (TstOnly) return 1; /* T1 */");
         }
@@ -1177,6 +1204,11 @@ impl<'a> PutCtx<'a> {
                 b.extend_from_slice(b"; Uerror(\"rv-attempt in d_step\")");
             }
             b.extend_from_slice(b"; }");
+        }
+        // Close the `-m` message-loss `else {` opened at the full-channel test above
+        // (pangen2.c:2666): `;\n\t\t}\n\t\t`.
+        if self.m_loss {
+            b.extend_from_slice(b";\n\t\t}\n\t\t");
         }
     }
 
@@ -1575,6 +1607,11 @@ impl<'a> PutCtx<'a> {
             Stmt::Send { chan, .. } => {
                 if self.is_event {
                     return;
+                }
+                // `-m` message loss (pangen4.c:55): only a message that was actually
+                // buffered (`_m == 2`, not dropped) is un-sent on the backward move.
+                if self.m_loss {
+                    b.extend_from_slice(b"if (_m == 2) ");
                 }
                 b.extend_from_slice(b"_m = unsend(");
                 self.name(b, "", chan, "");
@@ -2168,8 +2205,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx =
-            PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta).with_chans(1, 1, 0, false);
+        let mut ctx = PutCtx::new(&syms, 0, Some(":init:"), false, false, &meta)
+            .with_chans(1, 1, 0, false, false);
         let mut bup = CaseBackup::default();
         let send = Stmt::Send {
             chan: var("dummy"),
@@ -2200,8 +2237,8 @@ mod tests {
         let syms = spin_sym::build(&prog);
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
-        let mut ctx =
-            PutCtx::new(&syms, 0, Some("split"), false, false, &meta).with_chans(1, 1, 0, false);
+        let mut ctx = PutCtx::new(&syms, 0, Some("split"), false, false, &meta)
+            .with_chans(1, 1, 0, false, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("inp"),
@@ -2386,7 +2423,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
-            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false);
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("ch"),
@@ -2432,7 +2469,7 @@ mod tests {
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         // mixed model: u_sync=1 (s), u_async=1 (a).
         let mut ctx =
-            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1, false);
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 1, false, false);
         let mut bup = CaseBackup::default();
         let recv = Stmt::Recv {
             chan: var("s"),
@@ -2467,7 +2504,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
-            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false);
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false, false);
         let mut bup = CaseBackup::default();
         bup.begin_case(1); // one settable field -> scalar bup.oval
         let recv = Stmt::Recv {
@@ -2527,7 +2564,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
-            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false);
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(1, 1, 0, false, false);
         let mut bup = CaseBackup::default();
         bup.begin_case(1);
         let recv = Stmt::Recv {
@@ -2572,7 +2609,7 @@ mod tests {
         let g = spin_flow::build(&prog);
         let meta = ProcMeta::build(&prog, &g, &syms, false);
         let mut ctx =
-            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false);
+            PutCtx::new(&syms, 0, Some("P"), false, false, &meta).with_chans(2, 1, 0, false, false);
         let recv = Stmt::Recv {
             chan: var("c"),
             args: vec![RecvArg::Var(var("x")), RecvArg::Var(var("y"))],

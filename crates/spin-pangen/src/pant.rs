@@ -118,6 +118,7 @@ pub fn emit_tables(
         g: &g,
         merge: &merge,
         has_code: facts.has_code,
+        m_loss: facts.m_loss,
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
@@ -144,7 +145,13 @@ pub fn emit_tables(
         );
         let is_claim = matches!(p.kind, spin_flow::ProcKind::Never);
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
-            .with_chans(facts.mpars, facts.u_async, facts.u_sync, facts.rvopt)
+            .with_chans(
+                facts.mpars,
+                facts.u_async,
+                facts.u_sync,
+                facts.rvopt,
+                facts.m_loss,
+            )
             .with_event(is_event)
             .with_claim(is_claim);
         walk.tn = tn as i32;
@@ -492,6 +499,10 @@ struct Walk<'a> {
     /// !has_code` (pangen2.c:1537): embedded C may read any variable, so SPIN cannot
     /// prove liveness and disables the dead-var dataflow optimization everywhere.
     has_code: bool,
+    /// `m_loss` (`-m`): a send appends `+delta_m; delta_m = 0` to its settr weight
+    /// (pangen2.c:1826/1228) — the lost-message count feeds the transition weight. Off
+    /// by default; set from `facts.m_loss`. (T5.2)
+    m_loss: bool,
     /// `merge_mark`: incremented while emitting a merge chain, read when the
     /// merged-away step's own `case_cache` turns it into a stub (so it must persist
     /// across elements).
@@ -891,6 +902,19 @@ impl Walk<'_> {
             .frst
             .map(|f| getweight(&self.g.el(f).node))
             .unwrap_or(3);
+        // `-m` message loss (pangen2.c:1228): a d_step whose FIRST node is a send carries
+        // the lost-message delta on its settr weight, exactly as a bare send does.
+        let frst_is_send = self.m_loss
+            && self
+                .g
+                .seq(body)
+                .frst
+                .is_some_and(|f| matches!(&self.g.el(f).node, ElNode::Stmt(Stmt::Send { .. })));
+        let delta_m = if frst_is_send {
+            "+delta_m; delta_m = 0"
+        } else {
+            ""
+        };
         let casenr = self.uniq;
         self.uniq += 1;
 
@@ -922,7 +946,7 @@ impl Walk<'_> {
             b.tm.extend_from_slice(
                 b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n\t\t",
             );
-            b.tm.extend_from_slice(format!("_m = {weight}; goto P999;\n\n").as_bytes());
+            b.tm.extend_from_slice(format!("_m = {weight}{delta_m}; goto P999;\n\n").as_bytes());
         }
 
         // pan.b: the whole step is undone by `sv_restor()`.
@@ -1443,9 +1467,16 @@ impl Walk<'_> {
             }
         }
 
+        // `-m` message loss (pangen2.c:1826): a send's settr weight carries the lost-
+        // message delta (`+delta_m; delta_m = 0`), zeroed after use. Sends only.
+        let delta_m = if self.m_loss && matches!(&e.node, ElNode::Stmt(Stmt::Send { .. })) {
+            "+delta_m; delta_m = 0"
+        } else {
+            ""
+        };
         b.tm.extend_from_slice(
             format!(
-                "_m = {}; goto P999; /* {} */\n",
+                "_m = {}{delta_m}; goto P999; /* {} */\n",
                 getweight(&e.node),
                 bup.yzcnt
             )

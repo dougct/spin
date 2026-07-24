@@ -66,6 +66,66 @@ pub fn parse_time_warnings(prog: &Program, fname: &str) -> String {
     scan.out
 }
 
+/// The `-m` message-loss `xs` incompatibility warning (`setaccess`, sym.c:354): an `xs`
+/// (exclusive-send) tag under `-m` prints
+/// `spin: <file>:<line>, warning, xs tag not compatible with -m (message loss)`. C emits
+/// it during parsing, so it precedes the `ltl` echoes / gensrc output; the caller
+/// prepends this to gen.txt / sim stdout ONLY when `m_loss` is set (the flag is unknown
+/// at parse time in the port). An `xr` (exclusive-receive) tag does NOT warn. Empty
+/// unless the model has an `xs` tag. Steps are visited in source order, recursing into
+/// nested compound statements (an `xs` can sit inside an atomic/if/…). Placement relative
+/// to the [`parse_time_warnings`] group is a documented residual (no gate combines them).
+pub fn xs_tag_m_loss_warnings(prog: &Program, fname: &str) -> String {
+    let mut out = String::new();
+    for u in &prog.0 {
+        let body = match u {
+            Unit::Proc(p) => Some(&p.body),
+            Unit::Init(i) => Some(&i.body),
+            Unit::Never(n) => Some(&n.body),
+            Unit::Trace(t) => Some(&t.body),
+            _ => None,
+        };
+        if let Some(b) = body {
+            xs_scan_seq(b, fname, &mut out);
+        }
+    }
+    out
+}
+
+/// Visit a sequence's steps for `xs` tags, recursing into nested compound statements.
+fn xs_scan_seq(seq: &Sequence, fname: &str, out: &mut String) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Xu { is_send: true, .. } => {
+                let file = step.file.as_deref().unwrap_or(fname);
+                out.push_str(&format!(
+                    "spin: {}:{}, warning, xs tag not compatible with -m (message loss)\n",
+                    file, step.line
+                ));
+            }
+            StepKind::Stmt(s) => xs_scan_stmt(s, fname, out),
+            StepKind::Xu { .. } | StepKind::Decl(_) => {}
+        }
+    }
+}
+
+/// A single statement that may nest sequences carrying an `xs` tag.
+fn xs_scan_stmt(s: &Stmt, fname: &str, out: &mut String) {
+    match s {
+        Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+            opts.iter().for_each(|o| xs_scan_seq(o, fname, out))
+        }
+        Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => xs_scan_seq(b, fname, out),
+        Stmt::Unless { body, escape } => {
+            xs_scan_stmt(body, fname, out);
+            xs_scan_stmt(escape, fname, out);
+        }
+        Stmt::For { body, .. } => xs_scan_seq(body, fname, out),
+        Stmt::Label { body: Some(b), .. } => xs_scan_stmt(b, fname, out),
+        _ => {}
+    }
+}
+
 /// Recover a block-local variable's source name from the port's parse-time-mangled
 /// form. The parser prepends the scope prefix `_<seq>_<seq>_..._` to a name declared
 /// in a nested block (`declare_scoped`, mirroring C's `disambiguate`); C only does

@@ -76,9 +76,7 @@ impl GenOpts {
     /// byte-identical corpus path — is accepted; all six real flags are still gated.
     pub(crate) fn unsupported(&self) -> Option<&'static str> {
         let d = GenOpts::default();
-        if self.m_loss != d.m_loss {
-            return Some("-m (message loss)"); // T5.2
-        }
+        // `-m` message loss is implemented (T5.2): no gate.
         // `-o4` rvopt is implemented (T5.3): no gate.
         if self.separate != d.separate {
             return Some("-S1/-S2 (separate compilation)"); // T5.1

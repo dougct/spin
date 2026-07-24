@@ -955,7 +955,14 @@ impl<'a> Sim<'a> {
                 Exec::Blocked
             }
         } else if full {
-            Exec::Blocked
+            // `-m` message loss: `a_snd` returns before the store loop on a full queue
+            // (mesg.c:310-316), so the send "succeeds" by DROPPING the message (nothing
+            // enqueued) instead of blocking.
+            if self.m_loss {
+                Exec::Done
+            } else {
+                Exec::Blocked
+            }
         } else {
             let ch = self.rt.channel_mut(q).unwrap();
             if sorted {
@@ -1944,9 +1951,11 @@ impl<'a> Sim<'a> {
             Stmt::Expr(e) => self.eval_enabled_expr(pid, e) != 0,
             Stmt::Send { chan, .. } => {
                 let q = self.getval(pid, chan);
+                // `-m` message loss: `a_snd` returns `m_loss` on a full queue (mesg.c:316),
+                // so a send is ALWAYS executable under -m (it drops instead of blocking).
                 self.rt
                     .channel(q)
-                    .is_some_and(|c| c.is_rendezvous() || !c.is_full())
+                    .is_some_and(|c| c.is_rendezvous() || !c.is_full() || self.m_loss)
             }
             Stmt::Recv {
                 chan, args, random, ..

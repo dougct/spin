@@ -310,7 +310,14 @@ pub fn generate_with_opts(
     // pipeline, so they are appended here. No corpus model emits any diagnostic; the
     // rare ltl-echo/gensrc-diagnostic interleaving (C re-reads _spin_nvr.tmp mid-
     // gensrc) is a documented residual that no gate exercises.
-    let mut gen_txt = gentxt::build_gen_txt(program, model_path);
+    let mut gen_txt = Vec::new();
+    // `-m` xs-tag warning (sym.c:354, T5.2): C prints it during parse, so it precedes the
+    // ltl echoes and gensrc diagnostics. Prepend when m_loss (the flag is unknown at
+    // parse time in the port). Off by default -> empty.
+    if opts.m_loss {
+        gen_txt.extend_from_slice(spin_ast::xs_tag_m_loss_warnings(program, model_path).as_bytes());
+    }
+    gen_txt.extend_from_slice(&gentxt::build_gen_txt(program, model_path));
     for d in gensrc_diags {
         gen_txt.extend_from_slice(d.render(model_path).as_bytes());
         gen_txt.push(b'\n');
@@ -368,24 +375,23 @@ mod smoke {
             generate_with_opts(&prog, "/tmp/model.pml", &GenOpts::default()).expect("with_opts");
         assert_eq!(a, b, "default_with_opts must byte-match generate");
 
-        // `-o4` rvopt is live (T5.3), so it generates rather than rejecting: on a
-        // channel-free model it is a no-op (no sync channel, no send).
-        assert!(generate_with_opts(
-            &prog,
-            "/tmp/model.pml",
-            &GenOpts {
+        // Live flags generate rather than rejecting: on this channel-free model `-o4`
+        // rvopt (T5.3) and `-m` message loss (T5.2) are both no-ops (no send).
+        for live in [
+            GenOpts {
                 rvopt: true,
                 ..Default::default()
-            }
-        )
-        .is_ok());
-
-        // Every not-yet-implemented Tier-5 flag is still gated.
-        for opts in [
+            },
             GenOpts {
                 m_loss: true,
                 ..Default::default()
             },
+        ] {
+            assert!(generate_with_opts(&prog, "/tmp/model.pml", &live).is_ok());
+        }
+
+        // Every not-yet-implemented Tier-5 flag is still gated.
+        for opts in [
             GenOpts {
                 separate: 1,
                 ..Default::default()

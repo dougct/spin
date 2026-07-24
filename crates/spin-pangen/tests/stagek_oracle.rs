@@ -4197,6 +4197,72 @@ fn label_placed_incorrectly_reject_text_matches_oracle() {
     );
 }
 
+/// T5.2 — D2 `-m` message loss (`m_loss`). A send to a FULL channel drops the message
+/// instead of blocking: the full-channel test becomes `{ nlost++; delta_m = 1; } else {`
+/// (pangen2.c:2612, closed after qsend at :2666), the settr weight carries `+delta_m;
+/// delta_m = 0` (pangen2.c:1826/1228), the pan.b undo guards `unsend` on `_m == 2`
+/// (pangen4.c:56), and the d_step first-statement guard test is `1` (pangen2.c:2590).
+/// The `#define M_LOSS` / `uchar delta_m` boilerplate is already byte-exact (static
+/// templates). Diffs `spin -a -m` vs `generate_with_opts(m_loss=true)` byte-exact.
+#[test]
+fn message_loss_matches_oracle() {
+    assert_gen_txt_opts(
+        "message_loss",
+        &["-m"],
+        &spin_pangen::GenOpts {
+            m_loss: true,
+            ..Default::default()
+        },
+        &[
+            // A buffered send: the full-channel test drops instead of blocking.
+            (
+                "ml_async",
+                "chan c = [2] of { byte };\n\
+                 active proctype S() { c!1; c!2; c!3 }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+            // Multiple channels + multiple sends: every send gets the m_loss form.
+            (
+                "ml_multi",
+                "chan a = [1] of { byte };\n\
+                 chan b = [3] of { int };\n\
+                 active proctype S() { a!1; b!2 }\n\
+                 active proctype R() { byte x; int y; a?x; b?y }\n",
+            ),
+            // A send inside d_step: the first-statement guard test becomes `1`, and the
+            // d_step settr weight carries the delta (pangen2.c:1228 first-node send).
+            (
+                "ml_dstep_send",
+                "chan c = [2] of { byte };\n\
+                 active proctype S() { d_step { c!1; c!2 } }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+            // A sorted send under -m.
+            (
+                "ml_sorted",
+                "chan c = [2] of { byte };\n\
+                 active proctype S() { c!!1 }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+            // A multi-field send (arg padding + the m_loss drop path together).
+            (
+                "ml_fields",
+                "chan c = [2] of { byte, int };\n\
+                 active proctype S() { c!1, 2 }\n\
+                 active proctype R() { byte x; int y; c?x, y }\n",
+            ),
+            // An `xs` (exclusive-send) tag under -m draws the gen.txt warning
+            // (sym.c:354); `xr` does NOT. The pan.* stay byte-exact.
+            (
+                "ml_xs_warn",
+                "chan c = [2] of { byte };\n\
+                 active proctype S() { xs c; c!1 }\n\
+                 active proctype R() { byte x; c?x }\n",
+            ),
+        ],
+    );
+}
+
 /// T5.3 — D3 `-o4` rendezvous optimization (`rvopt`). For a pure-rendezvous model
 /// (`u_sync && !u_async`) the oracle emits the `no_recvs()` helper into pan.c
 /// (pangen5.c:792) and an early `if (no_recvs(II)) continue;` in each send's forward

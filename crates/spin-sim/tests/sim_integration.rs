@@ -1636,3 +1636,78 @@ fn printf_char_zero_low_byte_is_dropped() {
     let out = spin_sim::simulate_bytes(&prog, 1, 200, "m.pml");
     assert_eq!(out, b"      ab\n1 process created\n");
 }
+
+// ---- T5.2: -m message loss (simulator) ------------------------------------
+// A send to a FULL async channel drops the message under `-m` instead of blocking
+// (`a_snd` returns `m_loss` before the enqueue loop, mesg.c:310-316). Byte-exact vs
+// `spin -n1 -u200 -m` (live oracle; skips if absent). Default `simulate_bytes`
+// (m_loss=false) is unchanged and covered by the corpus/multi-seed gates.
+#[test]
+fn message_loss_drop_in_sim() {
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("repo root")
+        .to_path_buf();
+    let oracle = root.join("Src/spin");
+    if !oracle.exists() {
+        eprintln!("message_loss_drop_in_sim: SKIPPED (no Src/spin oracle)");
+        return;
+    }
+    let cases = [
+        // Full [1] async chan: c!2/c!3 drop under -m (without -m they block/timeout).
+        "chan c = [1] of { byte };\n\
+         active proctype S() { c!1; c!2; c!3; printf(\"done\\n\") }\n\
+         active proctype R() { byte x; c?x; printf(\"got %d\\n\", x) }\n",
+        // Multi-field send dropping (the whole message is dropped, not padded).
+        "chan c = [1] of { byte, int };\n\
+         active proctype S() { c!1, 2; c!3, 4; printf(\"ok\\n\") }\n\
+         active proctype R() { byte x; int y; c?x, y }\n",
+        // A rendezvous [0] chan is unaffected by -m (only full async queues drop).
+        "chan c = [0] of { byte };\n\
+         active proctype S() { c!1; printf(\"s\\n\") }\n\
+         active proctype R() { byte x; c?x; printf(\"r %d\\n\", x) }\n",
+        // An `xs` tag under -m prints the sym.c:354 warning first (before any sim output).
+        "chan c = [1] of { byte };\n\
+         active proctype S() { xs c; c!1; c!2; printf(\"done\\n\") }\n\
+         active proctype R() { byte x; c?x }\n",
+    ];
+    for (i, src) in cases.iter().enumerate() {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("spinrs-mlsim-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("m.pml");
+        std::fs::write(&model, src).unwrap();
+        let abs = std::fs::canonicalize(&model).unwrap();
+
+        let out = Command::new(&oracle)
+            .arg("-n1")
+            .arg("-u200")
+            .arg("-m")
+            .arg(&abs)
+            .output()
+            .expect("run oracle");
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let port = spin_sim::simulate_with_opts(
+            &prog,
+            1,
+            200,
+            &abs.to_string_lossy(),
+            &spin_sim::SimOpts {
+                m_loss: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&port),
+            String::from_utf8_lossy(&out.stdout),
+            "case {i}: sim -m differs from oracle\nsrc:\n{src}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

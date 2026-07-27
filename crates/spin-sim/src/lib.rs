@@ -142,6 +142,19 @@ pub fn simulate_with_opts(
             s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
     }
+    // `sched()` prints its warnings in a fixed order (sched.c:636-666): the embedded-C
+    // "uninterpreted" warning FIRST, THEN never, THEN trace. Embedded C (`c_code`/
+    // `c_expr`) is uninterpreted in a `spin` simulation — printed but not executed — so a
+    // `has_code` model draws this once up front, in BOTH `-n` and `-t` (it precedes the
+    // `s_trail` branch in `sched`). `analyze` is always false in the simulator. (The
+    // c_code/c_expr fragments themselves are printed as they are reached — `exec_leaf`'s
+    // `Stmt::CCode` arm / `eval`'s `Expr::CExpr` arm.)
+    if spin_pangen::model_has_code(prog) {
+        s.out.extend_from_slice(
+            b"spin: warning: c_code fragments remain uninterpreted\n\
+              \x20     in random simulations with spin; use ./pan -r instead\n",
+        );
+    }
     // The "never/trace not used in random simulation" warnings, by contrast, are specific
     // to the RANDOM `sched` path: a guided-trail replay (`-t`) actually RUNS the claim
     // (via `start_claim`), so it never prints them.
@@ -154,19 +167,6 @@ pub fn simulate_with_opts(
             s.out
                 .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
         }
-    }
-
-    // Embedded C (`c_code`/`c_expr`/…) is UNINTERPRETED in a `spin` simulation — it is
-    // printed but not executed, so a `has_code` model draws this warning once up front,
-    // in BOTH the random (`-n`) and guided (`-t`) paths (`sched.c:637`, before the
-    // `s_trail` branch). `analyze` is always false in the simulator, so the guard is just
-    // `has_code`. (The c_code statements themselves are printed as they are reached, in
-    // `exec_leaf`'s `Stmt::CCode` arm.)
-    if spin_pangen::model_has_code(prog) {
-        s.out.extend_from_slice(
-            b"spin: warning: c_code fragments remain uninterpreted\n\
-              \x20     in random simulations with spin; use ./pan -r instead\n",
-        );
     }
 
     // An undefined-label `goto` (`get_lab(n, 1)`, run.c:74 / sched.c:395) aborts the
@@ -269,6 +269,29 @@ mod tests {
         }
         .unsupported()
         .is_none());
+    }
+
+    /// T5.6 review (opus): `sched()` prints the embedded-C "uninterpreted" warning BEFORE
+    /// the "never claim not used" warning (sched.c:637 precedes :663). A c_code + never
+    /// model exercises the order — no corpus/sim-corpus model has both, so this guards
+    /// the shared random-`-n` path directly.
+    #[test]
+    fn c_code_warning_precedes_never_warning_in_random_sim() {
+        let prog = parse_program(
+            "int x;\nnever { do :: true od }\nactive proctype P(){ c_code { now.x = 1; }; (false) }\n",
+        )
+        .expect("parse");
+        let out = simulate(&prog, 1, 10, "m.pml");
+        let unint = out.find("c_code fragments remain uninterpreted");
+        let never = out.find("never claim not used in random simulation");
+        assert!(
+            unint.is_some() && never.is_some(),
+            "both warnings present: {out:?}"
+        );
+        assert!(
+            unint < never,
+            "c_code warning must precede never warning:\n{out}"
+        );
     }
 
     #[test]

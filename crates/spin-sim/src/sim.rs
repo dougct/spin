@@ -56,8 +56,9 @@ pub struct Sim<'a> {
     cur_line: u32,
     /// The element executed in the current step (`LastStep`), for tracing.
     last_step: Option<usize>,
-    /// Debug: emit a per-step trace to stderr (set from `SPIN_TRACE`).
-    trace: bool,
+    /// Debug: emit a per-step trace to stderr (set from `SPIN_TRACE`). `pub(crate)` so
+    /// the trail replay ([`crate::trail`]) can log its merge-chain backstop the same way.
+    pub(crate) trace: bool,
     /// Label names referenced via `@label` in `ltl { }` formulas. Spin's remote
     /// label lookup registers each as a global symbol (value 0), so they appear
     /// in the `dumpglobals` block after the real globals, in first-use order.
@@ -75,8 +76,9 @@ pub struct Sim<'a> {
     /// A C `fatal()` (main.c:1260 -> `alldone(1)`) was raised mid-step: the enclosing
     /// statement must produce no further stdout (C aborts immediately, so e.g. a
     /// `printf(..., enabled(_pid))` never prints its line). Paired with `err` (the
-    /// message) and `suppress_wrapup` (no end-of-run dump).
-    fatal: bool,
+    /// message) and `suppress_wrapup` (no end-of-run dump). `pub(crate)` so guided-trail
+    /// replay ([`crate::trail`]) can stop like C's `alldone(1)` when a fatal fires mid-trail.
+    pub(crate) fatal: bool,
     /// `-m` message loss (`SimOpts.m_loss`, C's `m_loss`): a send to a FULL channel
     /// succeeds by dropping the message (`q_full` returns `m_loss`, mesg.c:316). Off by
     /// default; set by [`crate::simulate_with_opts`]. Consumed by the send path (T5.2).
@@ -181,6 +183,20 @@ impl<'a> Sim<'a> {
             Expr::PcValue(x) => {
                 let target = self.eval(pid, x) as i32;
                 self.pc_value_of(target)
+            }
+            // A `c_expr { ... }` embedded-C guard is UNINTERPRETED in simulation
+            // (run.c:456, `C_EXPR if (!analyze)`): C does not evaluate the C — it PRINTS
+            // `<name>:\t<body>` (`plunk_expr` = the raw body, no parens) and returns
+            // executable (1). Reached once per step on the `-t` path (via `exec_leaf`);
+            // the random scheduler evaluates a leaf guard once per step too. `analyze` is
+            // always false in the simulator. (Pairs with the `has_code` "uninterpreted"
+            // warning + the `Stmt::CCode` statement print.)
+            Expr::CExpr { name, body, .. } => {
+                if !self.fatal {
+                    self.out
+                        .extend_from_slice(format!("{name}:\t{body}\n").as_bytes());
+                }
+                1
             }
             // Remaining forms (remote vars, np_) arrive in later iterations.
             _ => 0,
@@ -2033,7 +2049,10 @@ impl<'a> Sim<'a> {
     fn eval_enabled_expr(&mut self, pid: usize, e: &Expr) -> i64 {
         match e {
             Expr::Run { name, .. } => {
-                (self.flow.procs.iter().any(|pe| pe.name == *name) && self.rt.nproc < 255) as i64
+                // Cap on the LIVE count (`nproc - nstop`), consistent with `enable`'s
+                // `runnable` gate (sched.c:240) — not the total ever created.
+                (self.flow.procs.iter().any(|pe| pe.name == *name)
+                    && self.rt.nproc - self.rt.nstop < 255) as i64
             }
             Expr::Bin(BinOp::And, l, r) => {
                 (self.eval_enabled_expr(pid, l) != 0 && self.eval_enabled_expr(pid, r) != 0) as i64

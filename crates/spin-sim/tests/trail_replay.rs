@@ -156,6 +156,10 @@ fn probes() -> Vec<(&'static str, &'static str)> {
             "embeddedc",
             "int x;\nactive proctype P(){ c_code { now.x = 1; }; assert(x==99) }\n",
         ),
+        (
+            "cexpr",
+            "active proctype P(){ c_expr { 1 } -> assert(false) }\n",
+        ),
     ]
 }
 

@@ -73,6 +73,11 @@ impl<'a> Sim<'a> {
             }
         };
 
+        // `Tval = 1` (guided.c:189): timeouts may be part of the trail, so `timeout`
+        // evaluates TRUE throughout replay (the verifier only takes a timeout transition
+        // when no other move is enabled, and the trail records exactly that move).
+        self.rt.tval = 1;
+
         // `hookup()` (guided.c:57-67) pre-scans atomic/d_step starts via `huntstart`,
         // whose result is discarded (`(void) huntstart(e)`) — it is side-effect-free on
         // valid input, so there is nothing to replay here.
@@ -91,12 +96,14 @@ impl<'a> Sim<'a> {
         let mut visited: HashSet<usize> = HashSet::new();
 
         let mut merger_active = false; // set by a `-4` record (guided.c:211)
-        let mut depth: i32 = 0;
         let mut lines = TrailReader::new(&contents);
 
         'records: while let Some(rec) = lines.next_triple() {
             let (d, prno, nst) = rec;
-            depth = d;
+            // C's `depth` is the global set by `fscanf` at the top of each iteration
+            // (guided.c:199); every downstream printf (`lost_trail`, `trail ends`, the
+            // wrapup state lines) reads it, so set it up front — not just before a step.
+            self.rt.depth = d;
 
             // ---- control records (guided.c:200-234) --------------------------
             if d == -2 {
@@ -233,8 +240,7 @@ impl<'a> Sim<'a> {
                 }
             };
 
-            // ---- execute the step --------------------------------------------
-            self.rt.depth = d;
+            // ---- execute the step (`self.rt.depth` was set at the loop top) --------
             if matches!(
                 self.flow.els[dothis].node,
                 ElNode::Seq {
@@ -246,11 +252,18 @@ impl<'a> Sim<'a> {
             } else {
                 self.replay_stmt(pidx, dothis, info, merger_active);
             }
+            // A C `fatal()` mid-step (div/mod-by-zero, `enabled(_pid==thisproc)`) is
+            // `alldone(1)` — an immediate exit. Mirror it: stop the replay with no
+            // further output (`wrapup` is already a no-op via `suppress_wrapup`, and the
+            // "trail ends" line below is guarded), so we never print past C's exit point.
+            if self.fatal {
+                return;
+            }
         }
 
+        let ends = self.rt.depth;
         self.out
-            .extend_from_slice(format!("spin: trail ends after {depth} steps\n").as_bytes());
-        self.rt.depth = depth;
+            .extend_from_slice(format!("spin: trail ends after {ends} steps\n").as_bytes());
         self.wrapup();
     }
 
@@ -283,7 +296,19 @@ impl<'a> Sim<'a> {
         info: &TrailInfo,
         merger_active: bool,
     ) {
-        for _ in 0..100_000 {
+        // A merge chain is bounded by the proctype's element count; this cap is a pure
+        // backstop against a linkage bug looping forever. If it ever trips, trace it (like
+        // the scheduler's `SPIN_TRACE` backstop) so a real bug can't hide behind a silent
+        // truncation.
+        const MERGE_CAP: usize = 100_000;
+        for iter in 0..MERGE_CAP {
+            if iter == MERGE_CAP - 1 && self.trace {
+                eprintln!(
+                    "spin-rs: trail merge chain exceeded {MERGE_CAP} steps at depth {} \
+                     — possible merge-linkage bug (output may be truncated)",
+                    self.rt.depth
+                );
+            }
             // `a = merge_start ? merge_start : merge` (guided.c:349-351), gated on the
             // `-4`-driven merger (merge fields are 0 before `ana_src` in C).
             let a = if merger_active {
@@ -339,26 +364,31 @@ impl<'a> Sim<'a> {
             }
             visited.insert(e);
             match &self.flow.els[e].node {
-                // atomic / d_step / {} — recurse the body (`e->n->sl->this`).
+                // atomic / d_step / {} — recurse the body (C's `e->n->sl->this`).
                 ElNode::Seq { body, .. } => {
                     let n = self.find_min(*body, minel, visited);
+                    m = m.min(n);
+                }
+                // `e->sub` — if/do option branches (guided.c:101-105).
+                ElNode::Branch { options, .. } => {
+                    m = m.min(self.flow.els[e].global);
+                    for &os in options.clone().iter() {
+                        let n = self.find_min(os, minel, visited);
+                        m = m.min(n);
+                    }
+                }
+                // C distributes `unless` inline (the normal is in the frst/nxt chain, the
+                // escapes live in `e->esc`, which `find_min` never walks). The port keeps
+                // the normal as a sub-sequence on the node, so recurse it to reach the same
+                // elements C does — and, like C, do NOT descend into the escape.
+                ElNode::Unless { normal, .. } => {
+                    m = m.min(self.flow.els[e].global);
+                    let n = self.find_min(*normal, minel, visited);
                     m = m.min(n);
                 }
                 _ => {
                     m = m.min(self.flow.els[e].global);
                 }
-            }
-            // `e->sub` — if/do option branches (guided.c:101-105).
-            if let ElNode::Branch { options, .. } = &self.flow.els[e].node {
-                for &os in options {
-                    let n = self.find_min(os, minel, visited);
-                    m = m.min(n);
-                }
-            }
-            // `unless` escapes are distributed onto the element (`e->esc`).
-            for &es in &self.flow.els[e].esc {
-                let n = self.find_min(es, minel, visited);
-                m = m.min(n);
             }
             cur = self.flow.els[e].nxt;
         }
@@ -375,57 +405,61 @@ impl<'a> Sim<'a> {
     }
 
     /// `lost_trail` (guided.c:408-417): drain the remaining `%d:%d:%d:%d` records,
-    /// printing each, then `wrapup(1)`.
+    /// printing each (with `whichproc` — the live process's name for pid `p`, if any),
+    /// then `wrapup(1)`. Only reached on a malformed / spec-mismatched trail.
     fn lost_trail(&mut self, lines: &mut TrailReader) {
         while let Some((d, p, n, l)) = lines.next_quad() {
-            self.out
-                .extend_from_slice(format!("step {d}: proc  {p} (state {n}) - d {l}\n").as_bytes());
+            // `whichproc(p)` (guided.c:30-39): `(name) ` for the run-list entry whose pid
+            // is `p`, else nothing.
+            let who = self
+                .rt
+                .run_lst
+                .iter()
+                .find(|&&pid| self.rt.procs.get(pid).map(|q| q.pid) == Some(p))
+                .and_then(|&pid| self.rt.procs.get(pid))
+                .map(|q| format!("({}) ", q.name))
+                .unwrap_or_default();
+            self.out.extend_from_slice(
+                format!("step {d}: proc  {p} {who}(state {n}) - d {l}\n").as_bytes(),
+            );
         }
         self.wrapup();
     }
 
-    /// Locate the trail file (guided.c:148-183): `-k` file, else `<model>.trailN` /
-    /// `<model>.trail`, with the `.tra` and stripped-extension fallbacks. Returns the
+    /// Locate the trail file (guided.c:148-183). The primary name is `-k`'s explicit
+    /// filename, else `<model>[N].trail`; C then applies the SAME fallback chain — the
+    /// `.tra` truncation, then model-derived names (stripping the model's FIRST-dot
+    /// extension). Crucially the model-derived fallback fires even for a `-k` path whose
+    /// file is missing (C keys the fallback off `oFname`, not `snap`). Returns the
     /// resolved path (for the `newer` warning) and its bytes, or `None`.
     fn locate_trail(&self, loc: &TrailLoc) -> Option<(String, Vec<u8>)> {
         let read = |p: &str| std::fs::read(p).ok().map(|b| (p.to_string(), b));
-
-        if let Some(tf) = loc.trailfile {
-            // guided.c:148-153: an explicit name is used verbatim (with the `.tra` retry).
-            if let Some(r) = read(tf) {
-                return Some(r);
+        let named = |base: &str| -> String {
+            if loc.ntrail != 0 {
+                format!("{base}{}.trail", loc.ntrail)
+            } else {
+                format!("{base}.trail")
             }
-            if tf.len() >= 2 {
-                if let Some(r) = read(&tf[..tf.len() - 2]) {
-                    return Some(r);
-                }
-            }
-            return None;
-        }
-
-        let base = &self.fname;
-        let primary = if loc.ntrail != 0 {
-            format!("{base}{}.trail", loc.ntrail)
-        } else {
-            format!("{base}.trail")
+        };
+        // 1. the primary name (guided.c:148-159): `-k` verbatim, else `<model>[N].trail`.
+        let primary = match loc.trailfile {
+            Some(tf) => tf.to_string(),
+            None => named(&self.fname),
         };
         if let Some(r) = read(&primary) {
             return Some(r);
         }
-        // `.tra` (strip the last two chars of `.trail`).
+        // 2. `.tra` — strip the last two chars of the primary (guided.c:162).
         if primary.len() >= 2 {
             if let Some(r) = read(&primary[..primary.len() - 2]) {
                 return Some(r);
             }
         }
-        // strip the model's extension (`leader.pml` → `leader.trail` / `leader.tra`).
-        if let Some(dot) = base.rfind('.') {
-            let stem = &base[..dot];
-            let alt = if loc.ntrail != 0 {
-                format!("{stem}{}.trail", loc.ntrail)
-            } else {
-                format!("{stem}.trail")
-            };
+        // 3-4. model-derived (guided.c:164-179): strip the model's FIRST-dot extension
+        // (C's `strchr(oFname->name, '.')`), then `<stem>[N].trail` and its `.tra` — this
+        // fires even for a `-k` path whose file is missing.
+        if let Some(dot) = self.fname.find('.') {
+            let alt = named(&self.fname[..dot]);
             if let Some(r) = read(&alt) {
                 return Some(r);
             }

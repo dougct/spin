@@ -678,3 +678,16 @@ large ports.
     `-v` per-step trace (`comment()` + `<merge>` annotations). (4) Permuted trails
     (`-5..-8`) → the exact `used search permutation` message + stop (this one IS ported,
     not just scoped). Each is a distinct sub-item; the default `-t` exit criterion is met.
+  - **Adversarial review: TWO full dual rounds (opus isolated-worktree + codex/gpt-5.5).**
+    Round 1 (`3c7b700`): warning-order (c_code before never/trace, sched.c:637<663 — a real
+    random-`-n` divergence), `Tval=1` (guided.c:189), `c_expr` (run.c:456), `-k` fallback,
+    `find_min` dropping the `e->esc` walk (C never walks esc). Round 2 (`e84a8de`):
+    `enabled()` s_trail short-circuit (run.c:416, was a spurious `enabled(thisproc)` fatal),
+    `Tval=1` moved AFTER `startup()` (initializers must read `timeout==0`), `-k` first-dot
+    strip, `model_has_code`/`trail_info` de-dup, tightened corpus claim-skip filter. Both
+    round-2 reviewers enumerated a large NON-diverging surface. All fixed + probed (16
+    probes + 23 corpus).
+  - **Full gap audit:** `plans/SPIN-RS-REMAINING-GAPS.md` (independent Opus sweep) — zero
+    `todo!()`/wrong-bytes on the default path; 5 genuine valid-input feature gaps remain
+    port-wide, top being A5 (nested struct-array-with-chan-field, `pang.rs`, a
+    silent-wrong-bytes risk that should be re-bailed).

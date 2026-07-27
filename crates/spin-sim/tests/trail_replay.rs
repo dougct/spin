@@ -44,14 +44,27 @@ fn replay_pair(dir: &Path, model_abs: &str, spin: &str) -> Option<(Vec<u8>, Vec<
     if !dir.join("pan.c").exists() {
         return None; // the oracle rejected the model / couldn't run here → nothing to replay
     }
-    let cc_ok = Command::new(cc())
+    // Wrap `cc` in a timeout: gcc's optimizer is superlinear on SPIN's giant move-switch,
+    // so a large model's `pan.c` can take minutes at -O1 (compile_verifier guards the same
+    // way). Without this a single big corpus model wedges the whole gate. On timeout /
+    // failure, skip the model (there is no error trail to replay through it anyway).
+    let cc_timeout = std::env::var("VERIFY_CC_TIMEOUT").unwrap_or_else(|_| "60".into());
+    let cc_ok = Command::new("timeout")
         .current_dir(dir)
-        .args(["-O1", "-DMEMLIM=1024", "-o", "pan", "pan.c"])
+        .args([
+            &cc_timeout,
+            &cc(),
+            "-O1",
+            "-DMEMLIM=1024",
+            "-o",
+            "pan",
+            "pan.c",
+        ])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !cc_ok {
-        return None; // compiler missing / model too big for -O1 within the harness
+        return None; // compiler missing / timed out / model too big for -O1 in the harness
     }
     let _ = Command::new("timeout")
         .current_dir(dir)

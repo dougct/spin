@@ -160,6 +160,17 @@ fn probes() -> Vec<(&'static str, &'static str)> {
             "cexpr",
             "active proctype P(){ c_expr { 1 } -> assert(false) }\n",
         ),
+        (
+            // `enabled()` must return 1 under `-t` (run.c:416) — the deadlock (Q blocked)
+            // produces the trail; the assert would spuriously fail without the fix.
+            "enabled",
+            "byte x=0;\nactive proctype P(){ x=1; assert(enabled(0)) }\nactive proctype Q(){ (x==9) }\n",
+        ),
+        (
+            // `timeout` in an initializer must read 0 (initializers run before Tval=1).
+            "timeoutinit",
+            "active proctype P(){ byte y = timeout; assert(y==0); assert(false) }\n",
+        ),
     ]
 }
 
@@ -245,11 +256,17 @@ fn trail_replay_corpus_matches_oracle() {
         let Ok(src) = std::fs::read_to_string(&src_path) else {
             continue;
         };
-        // Never-claim / ltl trails are scoped (the `-2` path); skip them.
-        if src.contains("never")
-            || src.lines().any(|l| l.trim_start().starts_with("ltl"))
-            || src.contains("trace")
-        {
+        // Never-claim / ltl / (n)trace trails are scoped (the `-2 start_claim` path); skip
+        // them. Match a DECLARATION at a line start — not a mere mention in a comment or
+        // string — so a genuine no-claim safety model that references these words in prose
+        // is still exercised.
+        if src.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with("never")
+                || t.starts_with("ltl ")
+                || t.starts_with("trace")
+                || t.starts_with("notrace")
+        }) {
             skipped_claim += 1;
             continue;
         }

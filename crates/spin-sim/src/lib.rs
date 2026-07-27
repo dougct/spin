@@ -142,6 +142,17 @@ pub fn simulate_with_opts(
             s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
     }
+    // Guided-trail replay needs the per-element merge linkage + `has_code` from the
+    // generator's analysis (`spin_pangen::trail_info` = C's `ana_src(0,1)`); the random
+    // path needs only `has_code`. Compute whichever ONCE here so `-t` does not run the
+    // model analysis twice (once for the warning, once for the merge linkage).
+    let tinfo = opts
+        .s_trail
+        .then(|| spin_pangen::trail_info(prog, &flow, &sym));
+    let has_code = match &tinfo {
+        Some(info) => info.has_code,
+        None => spin_pangen::model_has_code(prog),
+    };
     // `sched()` prints its warnings in a fixed order (sched.c:636-666): the embedded-C
     // "uninterpreted" warning FIRST, THEN never, THEN trace. Embedded C (`c_code`/
     // `c_expr`) is uninterpreted in a `spin` simulation — printed but not executed — so a
@@ -149,7 +160,7 @@ pub fn simulate_with_opts(
     // `s_trail` branch in `sched`). `analyze` is always false in the simulator. (The
     // c_code/c_expr fragments themselves are printed as they are reached — `exec_leaf`'s
     // `Stmt::CCode` arm / `eval`'s `Expr::CExpr` arm.)
-    if spin_pangen::model_has_code(prog) {
+    if has_code {
         s.out.extend_from_slice(
             b"spin: warning: c_code fragments remain uninterpreted\n\
               \x20     in random simulations with spin; use ./pan -r instead\n",
@@ -191,13 +202,12 @@ pub fn simulate_with_opts(
 
     // Guided-trail replay (`-t`, T5.6) drives step selection from a `.trail` file via
     // `match_trail` (guided.c); the default path runs the random scheduler.
-    if opts.s_trail {
-        let info = spin_pangen::trail_info(prog, &flow, &sym);
+    if let Some(info) = &tinfo {
         let loc = trail::TrailLoc {
             trailfile: opts.trailfile.as_deref(),
             ntrail: opts.ntrail,
         };
-        s.replay_trail(cutoff, &info, &loc);
+        s.replay_trail(cutoff, info, &loc);
     } else {
         s.run(cutoff);
     }

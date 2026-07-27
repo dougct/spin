@@ -177,6 +177,14 @@ impl<'a> Sim<'a> {
             Expr::RemotePc { proc, index } => self.remote_pc(pid, proc, index.as_deref()) as i64,
             Expr::RemoteLabelNum { proc, label } => self.remote_label_num(proc, label) as i64,
             Expr::Enabled(x) => {
+                // Guided-trail replay: `enabled()` returns 1 unconditionally (run.c:416,
+                // `case ENABLED: if (s_trail) return 1;`) — BEFORE evaluating the argument
+                // (so a side-effecting arg like `enabled(run P())` is not run), and BEFORE
+                // `pc_enabled`, which would raise the `enabled(_pid==thisproc)` fatal. The
+                // trail already encodes the schedule, so the enabledness question is moot.
+                if self.s_trail {
+                    return 1;
+                }
                 let target = self.eval(pid, x) as i32;
                 self.pc_enabled(pid, target)
             }

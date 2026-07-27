@@ -73,17 +73,21 @@ impl<'a> Sim<'a> {
             }
         };
 
-        // `Tval = 1` (guided.c:189): timeouts may be part of the trail, so `timeout`
-        // evaluates TRUE throughout replay (the verifier only takes a timeout transition
-        // when no other move is enabled, and the trail records exactly that move).
-        self.rt.tval = 1;
-
         // `hookup()` (guided.c:57-67) pre-scans atomic/d_step starts via `huntstart`,
         // whose result is discarded (`(void) huntstart(e)`) — it is side-effect-free on
         // valid input, so there is nothing to replay here.
 
         // Process startup (`runnable` for each active proc — same as the random path).
+        // C runs `runnable`/`setlocals` during PARSE (spin.y:149/195), BEFORE `sched()`
+        // reaches `match_trail`, so local/global initializers evaluate with `Tval == 0`.
         let _ = self.startup();
+
+        // `Tval = 1` (guided.c:189): set only AFTER startup, so `timeout` evaluates TRUE
+        // during the replay itself but NOT in the initializers (the verifier takes a
+        // timeout transition only when no other move is enabled, and the trail records
+        // exactly that move). Placing it before `startup` would make a `byte y = timeout`
+        // initializer read 1 instead of 0.
+        self.rt.tval = 1;
 
         // No-claim path: `Have_claim`/`Skip_claim` are 0 (never-claim trails scoped).
         let have_claim = 0i32;
@@ -489,8 +493,15 @@ const HAS_CODE_WARNING: &[u8] = concat!(
 .as_bytes();
 
 /// A line-based reader over the trail file, yielding `depth:prno:nst` triples (and, for
-/// `lost_trail`, `d:p:n:l` quads) — the port of C's `fscanf` loop. A line that does not
-/// parse ends the iteration (as `fscanf`'s match count would).
+/// `lost_trail`, `d:p:n:l` quads) — a port of C's `fscanf("%d:%d:%d\n", …)` loop. A line
+/// whose three (four) colon-separated fields do not all parse as `i32` ends the iteration,
+/// as `fscanf`'s match-count `< 3` (`< 4`) would. This is faithful for every real `pan`
+/// trail (`%d:%d:%d` per line). It is NOT a bit-exact `fscanf` emulator on MALFORMED input
+/// — `fscanf` would skip a blank line and read the next record, wrap an out-of-`i32`-range
+/// integer to 32 bits, and partially assign a truncated record; here those all terminate
+/// the read instead. None occurs in verifier-written trails, and neither path panics
+/// (Rust `parse` degrades gracefully). Malformed-trail byte-fidelity is a documented
+/// non-goal (T5.6 review).
 pub(crate) struct TrailReader<'a> {
     lines: std::str::Lines<'a>,
 }

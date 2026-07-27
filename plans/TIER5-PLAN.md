@@ -634,4 +634,47 @@ large ports.
     are set); rejected `Unsupported` (never mis-emits). The `-S2` forbidden-reject uses the
     core `Fatal` message, omitting the exact 2-line stdout + the rare `Ntimeouts &&
     Etimeouts` timeout exception (documented in code).
-- [ ] **T5.6** D6 `-t` guided-trail replay
+- [x] **T5.6** D6 `-t` guided-trail replay — **DEFAULT (non-claim) DONE**, this commit
+  - **Mechanism.** New `crates/spin-sim/src/trail.rs` = a port of `guided.c`'s
+    `match_trail` (guided.c:122-406), reached via `SimOpts.s_trail` from
+    `simulate_with_opts`. It reuses the SAME statement engine as the random simulator
+    (`eval_sub`/`exec_leaf`/`dumpglobals`/`wrapup`) — only step SELECTION is
+    trail-driven. Each `depth:prno:nst` record resolves `nst` to the element with
+    `global == nst` (C's `e->Seqno`), maps `prno` to a live process by walking `run_lst`
+    (`i = nproc-nstop`), validates `nst ∈ [find_min .. find_max]`, sets the pc, and
+    executes via the `d_step` do-while (guided.c:321) or the `keepgoing` merge loop
+    (guided.c:348). Statement merging is honored via `spin_pangen::trail_info` (C's
+    `ana_src(0,1)`, reusing the generator's `MergeFacts` — faithful, since in C
+    `match_trail` itself calls `ana_src`); the `merge`/`merge_start` linkage + a 3-arg
+    `huntele_stopat` drive the chain. `find_min`/`find_max` (+the `512` visited bit +
+    `minel` memo) are ported into the sim (not the shared FlowGraph).
+  - **Shared-engine fixes (mirror C exactly).** (a) `complete_rendez` returns success
+    immediately under `s_trail` (`if (s_trail) return 1`, sched.c:800) — a rendezvous
+    send just leaves its message in the 0-slot queue for the matching receive, which the
+    trail schedules as a SEPARATE step (fixed p105.1/p117). (b) `enable`'s process cap is
+    the LIVE count `nproc-nstop >= 255` (sched.c:240), NOT total `nproc` — a latent bug
+    that blocked recursive-`run` models like p108 (736 total / ≤43 live); also emits the
+    `too many processes` message. (c) `state_line` prints just `proc N (name:prio) ` with
+    NO `file:line` when the pc is null (`p_talk`'s `if (e)`, sched.c:1093), not
+    `file:0 (state 0)` (fixed wordcount). (d) `newer` compares whole-SECOND `st_mtime`
+    (guided.c:52). All shared-engine changes are guarded/proven no-op on the random path
+    (corpus_sim + multi-seed unchanged).
+  - **Bonus (M6 embedded-C gap closed for BOTH paths).** `c_code` statements are now
+    printed (`<name>:\t{ <body> }`, run.c:450 `plunk_inline`) in `exec_leaf`, and the
+    `c_code fragments remain uninterpreted` warning (sched.c:637) is emitted up front —
+    so `spin -n` AND `spin -t` are byte-exact on embedded-C models (`model_has_code`).
+  - **Gate.** `crates/spin-sim/tests/trail_replay.rs` (`#[ignore]`, opt-in
+    `VERIFY_TRAIL=1`): 13 hand-written probes (straight/if/do/atomic/d_step/merge/
+    chan/deadlock/timeout/rendezvous/terminate/recursive-run/embedded-C) **13/13** +
+    a MANIFEST corpus differential **23/23** (20 claim models skipped). find_min/find_max
+    are exercised by the atomic/d_step/branch/recursive corpus models (the range check
+    never fires for a valid trail, so byte-exact replay of all 36 = no spurious reject;
+    the frozen `Src/` cannot be instrumented, so this differential is the faithful proof).
+  - **SCOPED (documented, honest — NOT silently wrong).** (1) Never-claim / `ltl`
+    trails: a `-2 start_claim` record → `-t replay of never-claim trails is not yet
+    supported` and stop (needs `start_claim` + `Have_claim` pid-shift + the
+    `Never claim moves to line N [comment]` output — which needs `comment()`, shared with
+    verbose). (2) Acceptance-cycle trails: a `-1` record → analogous note. (3) Verbose
+    `-v` per-step trace (`comment()` + `<merge>` annotations). (4) Permuted trails
+    (`-5..-8`) → the exact `used search permutation` message + stop (this one IS ported,
+    not just scoped). Each is a distinct sub-item; the default `-t` exit criterion is met.

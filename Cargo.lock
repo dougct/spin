@@ -264,6 +264,7 @@ dependencies = [
  "spin-ast",
  "spin-flow",
  "spin-lexer",
+ "spin-pangen",
  "spin-parser",
  "spin-sym",
 ]

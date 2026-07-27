@@ -173,6 +173,29 @@ else
     fi
 fi
 
+step "5c guided-trail replay -t (T5.6) byte-for-byte vs oracle (opt-in: VERIFY_TRAIL=1)"
+if [ "${VERIFY_TRAIL:-0}" = 0 ]; then
+    printf '  [SKIP] set VERIFY_TRAIL=1 to compile verifiers, capture .trail files, and diff spin -t\n'
+else
+    # For each probe + non-claim corpus error model: spin -a -> cc pan.c -> ./pan (writes
+    # the .trail) -> diff `spin -t` (oracle) vs the port's `simulate_with_opts(s_trail)`.
+    if cargo test -p spin-sim --test trail_replay -- --ignored --nocapture \
+        >"$LOG/trail.log" 2>&1; then
+        pr=$(grep -oE "trail_replay probes: [0-9]+/[0-9]+ match" "$LOG/trail.log" | tail -1)
+        co=$(grep -oE "trail_replay_corpus: [0-9]+/[0-9]+ match" "$LOG/trail.log" | tail -1)
+        p1=$(printf '%s' "$pr" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        c1=$(printf '%s' "$co" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$p1" ] && [ "${p1%/*}" = "${p1#*/}" ] && [ -n "$c1" ] && [ "${c1%/*}" = "${c1#*/}" ]; then
+            pass "$pr; $co"
+        else
+            bad "trail-replay gate: ${pr:-no probes} / ${co:-no corpus} -> $LOG/trail.log"
+        fi
+    else
+        bad "guided-trail replay (-t) -> $LOG/trail.log"
+        grep -E "diffs:|line [0-9]+:|panicked|no trail" "$LOG/trail.log" | head
+    fi
+fi
+
 step "third-party differential corpus (opt-in: THIRDPARTY_GEN=1)"
 if [ "${THIRDPARTY_GEN:-0}" = 0 ]; then
     printf '  [SKIP] set THIRDPARTY_GEN=1 to diff the third-party corpora vs the oracle\n'

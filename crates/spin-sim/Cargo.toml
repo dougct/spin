@@ -9,6 +9,9 @@ spin-ast = { path = "../spin-ast" }
 spin-sym = { path = "../spin-sym" }
 spin-flow = { path = "../spin-flow" }
 spin-parser = { path = "../spin-parser" }
+# Guided-trail replay (`-t`, T5.6) reuses the generator's statement-merge analysis
+# (`ana_src`), mirroring C where `match_trail` (guided.c) calls `ana_src` (pangen5.c).
+spin-pangen = { path = "../spin-pangen" }
 
 [dev-dependencies]
 spin-lexer = { path = "../spin-lexer" }

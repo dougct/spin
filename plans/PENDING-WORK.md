@@ -191,17 +191,17 @@ a flat-array queue rewrite. INVALID input, no corpus/fuzzer exposure; tracked se
 | **W16** | array `= {list}` at non-`init_ok`: multi-occurrence **count** + LIFO **order** | single occurrence byte-exact; per-`putstmnt` re-emit count / walk order diverge | `spin-flow/src/build.rs` (`FlowGraph::warnings`) | **SCOPED** — needs a diagnostic collector threaded through the codegen walk. |
 | **W17** | Local `c_state` array-init warning | moot — the underlying **pan.* for a Local c_state array-init also diverges** | `spin-pangen/src/cstate.rs` | **SCOPED** — NOT diagnostic-only; must close the Local c_state pan.* gap FIRST. |
 
-### Tier 5 — OUT OF SCOPE by design (needs a CLI/API flag that does not exist)
+### Tier 5 — CLI/flag-gated options (IN SCOPE; see `plans/TIER5-PLAN.md`)
 
-Do NOT chase without an explicit decision to add the flag surface. Source:
-`REMAINING-WORK-PLAN.md:91-102`, `FINISH-PORT-PLAN.md:97-101`.
+The flag surface now exists (`GenOpts`/`SimOpts` + `*_with_opts`, T5.0); every flag is
+OFF by default so the `spin -a`/`spin -n` corpus path is byte-identical. Status:
 
-- **D1** `separate` / `-S1` / `-S2` separate compilation (`pan_s.*`/`pan_t.*`; `Src/main.c` separate branches).
-- **D2** `-m` message-loss generation (`pangen2.c:2612`).
-- **D3** `-r` rendezvous optimization (`pangen2.c:2622`).
-- **D4** `-o*` optimizer toggles.
-- **D5** verifier compile variants `-DSAFETY`/`-DBFS`/`-DBITSTATE` — non-gating M7.3 harness exists (`compile_verifier_variants.rs`, `#[ignore]`); largely tautological on the byte-exact corpus.
-- **D6** guided-trail `-t` replay + the `512` visited-marker bit (`guided.c:79`).
+- **D1 `-S1`/`-S2`** separate compilation — **DONE** (T5.1; `pan_s.*`/`pan_t.*` byte-exact).
+- **D2 `-m`** message-loss generation + sim — **DONE** (T5.2).
+- **D3 `-o4`** rendezvous optimization (`no_recvs`) — **DONE** (T5.3).
+- **D4 `-o1`/`-o3`/`-o2`** optimizer toggles — **DONE** (T5.4a/b); `-o5`/`-o6`/`-o7` SCOPED OUT (legacy/niche, ON-path unported; reject `Unsupported`).
+- **D5 `-DSAFETY`/`-DBFS`/`-DBITSTATE`** variant smoke — **DONE** (T5.5, opt-in non-gating).
+- **D6 `-t`** guided-trail replay + `find_min`/`find_max` + the `512` visited bit — **DEFAULT (non-claim) DONE** (T5.6; `crates/spin-sim/src/trail.rs`, gate `VERIFY_TRAIL=1`). SCOPED sub-items: never-claim/`ltl` trails (`-2 start_claim`), acceptance cycles (`-1`), and the verbose `-v` per-step trace (all need `comment()` + claim scheduling). Permuted trails (`-5..-8`) ARE handled (exact message + stop).
 
 ---
 

@@ -43,6 +43,7 @@ mod templates;
 mod walk;
 
 pub use opts::GenOpts;
+pub use pant::{model_has_code, trail_info, TrailInfo};
 
 /// The seven artifacts of `spin -a`. Each is intended to be byte-identical to the
 /// oracle golden; coverage is being filled in step by step (see the crate docs).

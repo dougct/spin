@@ -60,6 +60,64 @@ use crate::globals::{self, ProcMeta};
 use crate::putstmnt::{ept_pair, CaseBackup, PutCtx};
 use crate::templates::TAIL;
 
+/// Per-element data the guided-trail simulator ([`spin_sim`], `-t`) needs to replay a
+/// `.trail` without re-running the whole generator: the statement-merge linkage and
+/// whether the model embeds C code.
+#[derive(Debug, Clone)]
+pub struct TrailInfo {
+    /// `(e->merge, e->merge_start)` per [`ElId`] (indexed by position in
+    /// `flow.els`) — the seqno the replay's `keepgoing` loop huntele's toward
+    /// (`match_trail`, guided.c:349-351). All-zero when the model does not merge.
+    pub merge: Vec<(i32, i32)>,
+    /// `has_code` (pangen2.c:58): the spec contains embedded C — `match_trail` prints
+    /// the "statements will not be executed" warning (guided.c:128-137).
+    pub has_code: bool,
+}
+
+/// Whether the model embeds C code (`has_code`, pangen2.c:58 — any `c_code`/`c_expr`/
+/// `c_decl`/`c_state`/`c_track`). The simulator ([`spin_sim`], both `-n` and `-t`) uses
+/// it to print the "c_code fragments remain uninterpreted" warning (sched.c:637), since
+/// embedded C is NOT executed in a `spin` simulation. Delegates to [`ModelFacts`] so the
+/// value is identical to the generator's.
+pub fn model_has_code(program: &Program) -> bool {
+    ModelFacts::analyze(program, &crate::opts::GenOpts::default()).has_code
+}
+
+/// Compute the [`TrailInfo`] for guided-trail replay — the port of C's `match_trail`
+/// → `ana_src(0, 1)` (guided.c:212), which recomputes the statement-merge linkage on
+/// replay. Runs `MergeFacts` with `merger=1, dataflow=0` (the exact arguments
+/// guided.c passes) over the SAME `flow` the simulator drives, so the returned
+/// `merge`/`merge_start` are indexed by the simulator's `ElId`. The model force-offs
+/// (`provided`/remote-var ref) are honored inside `MergeFacts` — a proc that never
+/// merges yields all-zero linkage, which matches a trail that carries no `-4` record.
+pub fn trail_info(program: &Program, flow: &FlowGraph, sym: &SymbolTable) -> TrailInfo {
+    // `ModelFacts` supplies `u_sync` (rendezvous eligibility) + `has_code`/`deadvar`
+    // for `ProcMeta`. Default `GenOpts` = the flags `spin -t` runs with.
+    let facts = ModelFacts::analyze(program, &crate::opts::GenOpts::default());
+    let check2 = collect_check2(program, flow);
+    let meta = ProcMeta::build(
+        program,
+        flow,
+        sym,
+        facts.has_code,
+        facts.deadvar && facts.separate == 0,
+    );
+    // `ana_src(0, 1)`: dataflow=0 (guided.c passes 0 — replay does not dead-reset),
+    // merger=1. The merge linkage is populated by the merger pass regardless of the
+    // dataflow flag, so only `merge`/`merge_start` are read below.
+    let merge = MergeFacts::analyze(flow, sym, &meta, true, false, facts.u_sync, &check2);
+    let links = (0..flow.els.len())
+        .map(|eid| {
+            let f = merge.get(eid);
+            (f.merge, f.merge_start)
+        })
+        .collect();
+    TrailInfo {
+        merge: links,
+        has_code: facts.has_code,
+    }
+}
+
 /// Emit pan.t/pan.m/pan.b for the model, or leave them empty if any element kind
 /// is not yet supported. Returns the final `uniq` (the post-walk transition-case
 /// counter, `3 + #transitions`) so the caller can emit pan.h's `_T5`/`_T2` (H6a);

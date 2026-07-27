@@ -34,8 +34,10 @@ pub struct Sim<'a> {
     /// multi-byte UTF-8 encoding (a `String` cannot hold a lone `0x80..=0xFF`).
     pub out: Vec<u8>,
     /// A fatal error recorded during a step (assertion, div-by-zero, …); the
-    /// scheduler turns this into the oracle's error output.
-    pub err: Option<String>,
+    /// scheduler turns this into the oracle's error output. `pub(crate)` so the
+    /// guided-trail replay ([`crate::trail`]) can emit it inline after `eval_sub`
+    /// (C's `non_fatal` prints during the statement, not deferred).
+    pub(crate) err: Option<String>,
     /// pids currently blocked since the last successful step (`is_blocked`);
     /// when all live processes are blocked, a timeout/deadlock is detected.
     blocked: std::collections::HashSet<i32>,
@@ -79,6 +81,12 @@ pub struct Sim<'a> {
     /// succeeds by dropping the message (`q_full` returns `m_loss`, mesg.c:316). Off by
     /// default; set by [`crate::simulate_with_opts`]. Consumed by the send path (T5.2).
     pub m_loss: bool,
+    /// `-t` guided-trail replay (`s_trail`, T5.6): set by [`Sim::replay_trail`]. In this
+    /// mode a rendezvous send does NOT search for a receiver — `complete_rendez` returns
+    /// success immediately (`if (s_trail) return 1`, sched.c:800), leaving the message in
+    /// the 0-slot queue for the matching receive, which the trail schedules as a SEPARATE
+    /// step. Off on the random path.
+    pub(crate) s_trail: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -103,6 +111,7 @@ impl<'a> Sim<'a> {
             materialized_structs: std::collections::HashSet::new(),
             fatal: false,
             m_loss: false,
+            s_trail: false,
         }
     }
 
@@ -826,6 +835,20 @@ impl<'a> Sim<'a> {
                 self.set_priority(target, prio);
                 Exec::Done
             }
+            // A `c_code { ... }` embedded-C statement is UNINTERPRETED in `spin`
+            // simulation (run.c:450, `C_CODE if (!analyze)`): it is not executed, only
+            // PRINTED as `<name>:\t{ <body> }` (`plunk_inline(fd, name, 0, 1)`,
+            // spinlex.c:997-1014 → `{ ` + raw body + ` }\n`), then reported executable.
+            // The state is therefore unchanged — hence the `has_code` "uninterpreted"
+            // warning `simulate_with_opts` emits up front. `analyze` is always false in
+            // the simulator.
+            Stmt::CCode { name, body, .. } => {
+                if !self.fatal {
+                    self.out
+                        .extend_from_slice(format!("{name}:\t{{ {body} }}\n").as_bytes());
+                }
+                Exec::Done
+            }
             // No-effect / deferred statements (run, set_priority, …) are
             // executable; effects beyond the above arrive in later iterations.
             _ => Exec::Done,
@@ -980,6 +1003,13 @@ impl<'a> Sim<'a> {
     /// one whose current statement can synchronously receive the offered message;
     /// if found, advance that receiver and report success (`complete_rendez`).
     fn complete_rendez(&mut self, sender: usize) -> bool {
+        // Guided-trail replay (`-t`): the trail schedules the matching receive as its own
+        // step, so the send does NOT search for a receiver — it just succeeds, leaving the
+        // message in the 0-slot queue (`if (s_trail) return 1`, sched.c:800, the very first
+        // line of `complete_rendez`, before `Rvous` is set).
+        if self.s_trail {
+            return true;
+        }
         let len = self.rt.run_lst.len();
         if len == 0 {
             return false;
@@ -1450,8 +1480,21 @@ impl<'a> Sim<'a> {
     /// Skip silent elements (`.`, `goto`, `break`, `unless`) from `e` to the
     /// next real element (`huntele`). `o & ATOM` stops the walk before leaving an
     /// atomic chain.
-    fn huntele(&self, mut e: usize, o: u32) -> usize {
+    fn huntele(&self, e: usize, o: u32) -> usize {
+        self.huntele_stopat(e, o, -1)
+    }
+
+    /// `huntele` (pangen1.c:1229) with the `stopat` seqno the merge loop passes
+    /// (`match_trail`, guided.c:355): follow `goto`/`.`/`break`/`unless` links to the
+    /// next real element, stopping early when `e->seqno == stopat` (the merge-chain
+    /// boundary) or at an atomic boundary when `o & ATOM`. `stopat == -1` (the
+    /// [`Sim::huntele`] default) never matches a real seqno, so the random-scheduler
+    /// path is byte-identical.
+    pub(crate) fn huntele_stopat(&self, mut e: usize, o: u32, stopat: i32) -> usize {
         for _ in 0..500 {
+            if self.flow.els[e].seqno == stopat {
+                return e;
+            }
             let g = match &self.flow.els[e].node {
                 ElNode::Goto {
                     target: Some(t), ..
@@ -1467,7 +1510,7 @@ impl<'a> Sim<'a> {
                 }
                 ElNode::Unless { normal, .. } => {
                     return match self.flow.seqs[*normal].frst {
-                        Some(f) => self.huntele(f, o),
+                        Some(f) => self.huntele_stopat(f, o, stopat),
                         None => e,
                     };
                 }
@@ -1509,7 +1552,7 @@ impl<'a> Sim<'a> {
     /// Execute one step of process `pid` starting at element `e`: resolve
     /// silent moves / compound nodes and execute the reached leaf, returning the
     /// next pc, or `None` if blocked (`eval_sub`).
-    fn eval_sub(&mut self, pid: usize, e: usize) -> Option<usize> {
+    pub(crate) fn eval_sub(&mut self, pid: usize, e: usize) -> Option<usize> {
         match self.flow.els[e].node.clone() {
             ElNode::Goto { target, .. } => {
                 if self.rvous {
@@ -1637,9 +1680,12 @@ impl<'a> Sim<'a> {
 
     // ---- scheduler (`sched` / `pickproc`) ---------------------------------
 
-    /// Run the simulation to the step bound `cutoff` (`-u`), producing output in
-    /// [`Sim::out`]. Ports `sched`'s main loop (default, non-interactive path).
-    pub fn run(&mut self, cutoff: i32) {
+    /// Process startup shared by the random scheduler ([`Sim::run`]) and guided-trail
+    /// replay ([`Sim::replay_trail`]): evaluate non-constant global initializers, then
+    /// `runnable` each initial process (huntele its body start, run its local/global
+    /// initializers with C's `run_lst`/`nproc` timing). Returns the head pid of the run
+    /// list (C's `X_lst = run_lst`), or `None` if no process is runnable.
+    pub(crate) fn startup(&mut self) -> Option<usize> {
         // Evaluate non-constant scalar global initializers (e.g. `mtype mutex =
         // free`), which need the mtype table available only here. Done before
         // process startup so process-local initializers can read them.
@@ -1674,13 +1720,18 @@ impl<'a> Sim<'a> {
         }
         self.rt.run_lst = full_run_lst;
         self.rt.nproc = full_nproc;
-        if self.rt.run_lst.is_empty() {
+        self.rt.run_lst.first().copied()
+    }
+
+    /// Run the simulation to the step bound `cutoff` (`-u`), producing output in
+    /// [`Sim::out`]. Ports `sched`'s main loop (default, non-interactive path).
+    pub fn run(&mut self, cutoff: i32) {
+        let Some(mut x) = self.startup() else {
             self.wrapup();
             return;
-        }
+        };
         // The current process is tracked by pid (`x`), not list position, so a
         // `run` that prepends to the run list doesn't invalidate it.
-        let mut x = self.rt.run_lst[0]; // X_lst = run_lst (head)
         self.pickproc(&mut x);
         // `notbeyond` (sched.c): once an L_ATOM boundary is crossed, the atomic
         // chain ends after the next non-switching step.
@@ -2009,7 +2060,13 @@ impl<'a> Sim<'a> {
         let Some(tn) = self.flow.procs.iter().position(|pe| pe.name == name) else {
             return 0;
         };
-        if self.rt.nproc >= 255 {
+        // C's cap is on the LIVE process count (`nproc - nstop >= MAXP`, sched.c:240),
+        // NOT the total ever created — a model with heavy LIFO churn (e.g. recursive
+        // `run`, p108's Ackermann) creates hundreds total while never exceeding 255 live.
+        // On overflow C prints and fails the `run` (returns 0).
+        if self.rt.nproc - self.rt.nstop >= 255 {
+            self.out
+                .extend_from_slice(b"spin: too many processes (255 max)\n");
             return 0;
         }
         // pid = nproc - nstop (`runnable`): freed pids are reused because
@@ -2109,7 +2166,7 @@ impl<'a> Sim<'a> {
     /// `#processes:` block (count + globals dump + per-process state lines —
     /// the state lines need source line numbers, a later iteration), then the
     /// `N process(es) created` line.
-    fn wrapup(&mut self) {
+    pub(crate) fn wrapup(&mut self) {
         if self.suppress_wrapup {
             return;
         }
@@ -2133,24 +2190,24 @@ impl<'a> Sim<'a> {
     /// plus ` <valid end state>` when the pc is a valid end state.
     fn state_line(&mut self, pidx: usize) {
         let p = &self.rt.procs[pidx];
-        let (file, line, seqno, endstate) = match p.pc {
-            Some(pc) => {
-                let e = &self.flow.els[pc];
-                (
-                    e.file.as_deref().unwrap_or(&self.fname),
-                    e.line,
-                    e.seqno,
-                    e.status & ENDSTATE != 0,
-                )
-            }
-            None => (self.fname.as_str(), 0, 0, false),
-        };
+        // `whoruns` (sched.c:1040): `%3d:\tproc %2d (name:prio) ` — always ends with a
+        // trailing space. `p_talk` (sched.c:1092) then appends `file:line (state N)`
+        // ONLY when the pc is non-null (`if (e)`). A process whose pc is null (e.g. an
+        // `init` that ran off the end of its body without a terminal `@` on the trail)
+        // prints just the `whoruns` prefix with nothing after — NOT `file:0 (state 0)`.
         let mut s = format!(
-            "{:3}:\tproc {:2} ({}:{}) {}:{} (state {})",
-            self.rt.depth, p.pid, p.name, p.priority, file, line, seqno
+            "{:3}:\tproc {:2} ({}:{}) ",
+            self.rt.depth, p.pid, p.name, p.priority
         );
-        if endstate {
-            s.push_str(" <valid end state>");
+        if let Some(pc) = p.pc {
+            let e = &self.flow.els[pc];
+            let file = e.file.clone().unwrap_or_else(|| self.fname.clone());
+            let (line, seqno) = (e.line, e.seqno);
+            let endstate = e.status & ENDSTATE != 0;
+            s.push_str(&format!("{file}:{line} (state {seqno})"));
+            if endstate {
+                s.push_str(" <valid end state>");
+            }
         }
         s.push('\n');
         self.emit(&s);

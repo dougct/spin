@@ -11,6 +11,7 @@ mod ltl;
 mod rng;
 mod sim;
 mod state;
+mod trail;
 
 pub use rng::Rng;
 pub use sim::{Exec, Sim};
@@ -44,16 +45,10 @@ impl SimOpts {
     /// [`spin_pangen::GenOpts::unsupported`]). Each milestone deletes its line here:
     /// `m_loss` at T5.2, the trail fields at T5.6.
     fn unsupported(&self) -> Option<&'static str> {
-        // `-m` message loss is implemented (T5.2): no gate.
-        if self.s_trail {
-            return Some("-t (guided-trail replay)"); // T5.6
-        }
-        if self.ntrail != 0 {
-            return Some("-tN (trail number)"); // T5.6
-        }
-        if self.trailfile.is_some() {
-            return Some("-k (trail file)"); // T5.6
-        }
+        // `-m` message loss is implemented (T5.2); `-t`/`-tN`/`-k` guided-trail
+        // replay is implemented (T5.6): no gate. A `-tN`/`-k` without `-t` is
+        // meaningless (the file selectors only apply on the replay path), but the
+        // replay path reads them only when `s_trail`, so it is harmless.
         None
     }
 }
@@ -139,19 +134,39 @@ pub fn simulate_with_opts(
     }
     s.out
         .extend_from_slice(spin_ast::parse_time_warnings(prog, fname).as_bytes());
+    // The `ltl {}` echo is a PARSE-time diagnostic (emitted as the formula is translated
+    // to a never claim), so it appears in every mode — random `-n` AND guided `-t`.
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
             s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
     }
-    if prog.0.iter().any(|u| matches!(u, Unit::Never(_))) {
-        s.out
-            .extend_from_slice(b"warning: never claim not used in random simulation\n");
+    // The "never/trace not used in random simulation" warnings, by contrast, are specific
+    // to the RANDOM `sched` path: a guided-trail replay (`-t`) actually RUNS the claim
+    // (via `start_claim`), so it never prints them.
+    if !opts.s_trail {
+        if prog.0.iter().any(|u| matches!(u, Unit::Never(_))) {
+            s.out
+                .extend_from_slice(b"warning: never claim not used in random simulation\n");
+        }
+        if prog.0.iter().any(|u| matches!(u, Unit::Trace(_))) {
+            s.out
+                .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
+        }
     }
-    if prog.0.iter().any(|u| matches!(u, Unit::Trace(_))) {
-        s.out
-            .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
+
+    // Embedded C (`c_code`/`c_expr`/…) is UNINTERPRETED in a `spin` simulation — it is
+    // printed but not executed, so a `has_code` model draws this warning once up front,
+    // in BOTH the random (`-n`) and guided (`-t`) paths (`sched.c:637`, before the
+    // `s_trail` branch). `analyze` is always false in the simulator, so the guard is just
+    // `has_code`. (The c_code statements themselves are printed as they are reached, in
+    // `exec_leaf`'s `Stmt::CCode` arm.)
+    if spin_pangen::model_has_code(prog) {
+        s.out.extend_from_slice(
+            b"spin: warning: c_code fragments remain uninterpreted\n\
+              \x20     in random simulations with spin; use ./pan -r instead\n",
+        );
     }
 
     // An undefined-label `goto` (`get_lab(n, 1)`, run.c:74 / sched.c:395) aborts the
@@ -174,7 +189,18 @@ pub fn simulate_with_opts(
         return s.out;
     }
 
-    s.run(cutoff);
+    // Guided-trail replay (`-t`, T5.6) drives step selection from a `.trail` file via
+    // `match_trail` (guided.c); the default path runs the random scheduler.
+    if opts.s_trail {
+        let info = spin_pangen::trail_info(prog, &flow, &sym);
+        let loc = trail::TrailLoc {
+            trailfile: opts.trailfile.as_deref(),
+            ntrail: opts.ntrail,
+        };
+        s.replay_trail(cutoff, &info, &loc);
+    } else {
+        s.run(cutoff);
+    }
     s.out
 }
 
@@ -222,11 +248,12 @@ mod tests {
         Runtime::new(&prog, &flow, seed)
     }
 
-    /// T5.0 review (opus+codex): `SimOpts::unsupported()` flags every non-default field
-    /// that is not yet wired, so `simulate_with_opts` can guard against half-wired
-    /// output. Default + `m_loss` (T5.2) are supported; the trail fields are gated (T5.6).
+    /// Every `SimOpts` field is now wired: `m_loss` (T5.2) and the `s_trail`/`ntrail`/
+    /// `trailfile` guided-trail fields (T5.6). `unsupported()` therefore returns `None`
+    /// for all combinations — the guard remains as a forward tripwire for any FUTURE
+    /// half-wired option.
     #[test]
-    fn simopts_unsupported_gates_unwired_flags() {
+    fn simopts_all_fields_wired() {
         assert!(SimOpts::default().unsupported().is_none());
         assert!(SimOpts {
             m_loss: true,
@@ -236,26 +263,12 @@ mod tests {
         .is_none());
         assert!(SimOpts {
             s_trail: true,
+            ntrail: 3,
+            trailfile: Some("m.pml.trail".into()),
             ..Default::default()
         }
         .unsupported()
-        .is_some());
-    }
-
-    #[test]
-    #[should_panic(expected = "not yet wired")]
-    fn simulate_with_unwired_simopts_panics_in_debug() {
-        let prog = parse_program("init { skip }\n").expect("parse");
-        let _ = simulate_with_opts(
-            &prog,
-            1,
-            10,
-            "m.pml",
-            &SimOpts {
-                s_trail: true,
-                ..Default::default()
-            },
-        );
+        .is_none());
     }
 
     #[test]

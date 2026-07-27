@@ -65,6 +65,22 @@ pub fn preamble(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
     // lifted from Src by the template tool (S1) and guard-checked against drift ---
     emit_lines(b, PANH_BFS);
 
+    // `-S2` (claim side): `genheader` emits only NFAIR + (HAS_LAST/HAS_PRIORITY) then
+    // `goto doless` (pangen2.c:325-337), skipping DELTA, MA/W_XPT, and every model
+    // feature flag (they belong to the model side). NB: the NFAIR `#define` here has NO
+    // leading tab, unlike the default MA/W_XPT/NFAIR block below (pangen2.c:331 vs :357).
+    if f.separate == 2 {
+        b.extend_from_slice(b"#ifndef NFAIR\n#define NFAIR\t2\t/* must be >= 2 */\n#endif\n");
+        if f.has_last > 0 {
+            define(b, "HAS_LAST", f.has_last);
+        }
+        if f.has_priority > 0 && !OLD_PRIORITY_RULES {
+            define(b, "HAS_PRIORITY", f.has_priority);
+        }
+        preamble_doless(b, f);
+        return;
+    }
+
     // DELTA (pangen2.c:340) — compile constant 500.
     b.extend_from_slice(b"#define DELTA\t500\n");
 
@@ -174,6 +190,15 @@ pub fn preamble(b: &mut Vec<u8>, f: &ModelFacts, source: &str) {
         b.extend_from_slice(b"#define MERGED\t1\n");
     }
 
+    preamble_doless(b, f);
+}
+
+/// The `doless:` tail of `gensrc`'s header (pangen2.c:418-459): the HAS_LAST/BCS and
+/// BCS/BITSTATE shims, the `#ifdef NP` block, the NOCLAIM/NP shim, the claim
+/// NCLAIMS/VERI block, the event-trace `#define`s, and the `S_F_MAP` typedef. Shared by
+/// the default path and the `-S2` `goto doless` shortcut (which reaches it after the
+/// NFAIR/HAS_LAST/HAS_PRIORITY subset).
+fn preamble_doless(b: &mut Vec<u8>, f: &ModelFacts) {
     // --- doless: HAS_LAST/BCS + BCS/BITSTATE shims (pangen2.c:418-429) ---
     b.extend_from_slice(
         b"#if !defined(HAS_LAST) && defined(BCS)\n\
@@ -274,6 +299,15 @@ pub fn states(
             writeln!(b, "#define _endstate{tn}\t{endstate}").unwrap();
             continue;
         }
+        // `-S2` (claim side): the MIRROR — every NON-claim proc's tables live on the
+        // model side, so the claim side only forward-declares its `src_ln`/`loopstate`
+        // (putproc's separate==2 early return, pangen2.c:987-991); the claim itself falls
+        // through to the FULL state defines below.
+        if separate == 2 && !is_claim {
+            writeln!(b, "extern short src_ln{tn}[];").unwrap();
+            writeln!(b, "extern uchar *loopstate{tn};").unwrap();
+            continue;
+        }
         writeln!(b, "\n#define _nstates{tn}\t{maxel}\t/* {} */", p.name).unwrap();
         writeln!(b, "#define minseq{tn}\t{min}").unwrap();
         writeln!(b, "#define maxseq{tn}\t{max}").unwrap();
@@ -303,7 +337,14 @@ pub fn states(
         b.extend_from_slice(b"#ifndef ELSE_IN_GUARD\n\t#define ELSE_IN_GUARD\n#endif\n");
     }
 
-    // Post-loop extern source-map decls (pangen2.c:606-612), `ready` order.
+    // Post-loop extern source-map decls (pangen2.c:606-612), `ready` order. `-S2`
+    // (claim side) skips this whole block (`separate != 2`, pangen2.c:606): the
+    // non-claim `extern src_ln`/`loopstate` came from the per-proc loop above, and the
+    // claim's `src_ln{tn}`/`src_file{tn}` are real arrays defined in pan_t.c (used only
+    // there), so no `extern` is needed.
+    if separate == 2 {
+        return;
+    }
     b.push(b'\n');
     for tn in (0..g.procs.len()).rev() {
         writeln!(b, "extern short src_ln{tn}[];").unwrap();
@@ -344,6 +385,12 @@ pub fn header_defs(
     if separate != 1 {
         writeln!(b, "#define _T5\t{uniq}").unwrap();
         writeln!(b, "#define _T2\t{}", uniq + 1).unwrap();
+    }
+    // `-S2` (claim side): `genheader`'s `goto here` (pangen1.c:80-82) skips the
+    // WS/SYNC/ASYNC + NCORE block (it belongs to the model side); pan_t.h ends this
+    // section at `_T5`/`_T2`.
+    if separate == 2 {
+        return;
     }
     // WS = sizeof(void*) on the 64-bit oracle (pangen1.c:85, plan D6); SYNC/ASYNC are
     // the rendezvous/buffered channel counts.
@@ -472,17 +519,24 @@ pub fn state_vector(
     syms: &SymbolTable,
     hidden: &HashSet<String>,
 ) {
-    // Head0/Header templates via C's `ntimes(fd_th, 0, 1, …)` (pangen1.c:194-198).
+    // Head0 template via C's `ntimes(fd_th, 0, 1, …)` (pangen1.c:194).
     ntimes(b, 0, 1, HEAD0);
-    ntimes(b, 0, 1, HEADER);
-    // `#define StackSize (` + `c_stack_size()` + `)` (spinlex.c:645) + `c_add_stack`
-    // (spinlex.c:660): `(WS)` with no unmatched c_track; else `( <sizes> )` plus a
-    // `uchar c_stack[StackSize];` member (pangen1.c:199-203).
-    b.extend_from_slice(b"#define StackSize\t(");
-    crate::cstate::stack_size(b, f);
-    b.extend_from_slice(b")\n");
-    crate::cstate::add_stack(b, f);
-    ntimes(b, 0, 1, HEADER0);
+    // `-S2` (claim side): `genheader` emits just `extern char *emalloc(...)` in place of
+    // the Header template + `#define StackSize` + `c_add_stack` + Header0 (pangen1.c:196-207)
+    // — the stack/State-size machinery is the model side's. Then the shared Head1 follows.
+    if f.separate == 2 {
+        b.extend_from_slice(b"extern char *emalloc(unsigned long);\n");
+    } else {
+        ntimes(b, 0, 1, HEADER);
+        // `#define StackSize (` + `c_stack_size()` + `)` (spinlex.c:645) + `c_add_stack`
+        // (spinlex.c:660): `(WS)` with no unmatched c_track; else `( <sizes> )` plus a
+        // `uchar c_stack[StackSize];` member (pangen1.c:199-203).
+        b.extend_from_slice(b"#define StackSize\t(");
+        crate::cstate::stack_size(b, f);
+        b.extend_from_slice(b")\n");
+        crate::cstate::add_stack(b, f);
+        ntimes(b, 0, 1, HEADER0);
+    }
     ntimes(b, 0, 1, HEAD1);
 
     // doglobal("", PUTV) (pangen1.c:210-211): global variables as `State` members.
@@ -522,8 +576,11 @@ pub fn state_vector(
     // (or an obsolete tracked c_state); 0 on the no-embedded-C corpus.
     writeln!(b, "#define HAS_TRACK\t{}", f.has_track as i32).unwrap();
 
-    // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK.
-    dohidden(b, syms, hidden);
+    // dohidden (pangen1.c:248-249): hidden globals after HAS_TRACK. `-S2` (claim side)
+    // skips it (`separate != 2`, pangen1.c:248): hidden globals are the model side's.
+    if f.separate != 2 {
+        dohidden(b, syms, hidden);
+    }
 }
 
 /// pan.h H10-H12: the `gensrc` tail after `genheader` — the move-file macros, the
@@ -554,6 +611,12 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
               #define TRANSITIONS\t\"pan_s.t\"\n\
               extern void ini_claim(int, int);\n",
         );
+    } else if separate == 2 {
+        b.extend_from_slice(
+            b"#define FORWARD_MOVES\t\"pan_t.m\"\n\
+              #define BACKWARD_MOVES\t\"pan_t.b\"\n\
+              #define TRANSITIONS\t\"pan_t.t\"\n",
+        );
     } else {
         b.extend_from_slice(
             b"#define FORWARD_MOVES\t\"pan.m\"\n\
@@ -569,9 +632,12 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
     write!(b, "#define _endstate{nr_rdy}\t2 /* np_ */\n\n").unwrap();
     writeln!(b, "#define _start{nr_rdy}\t0 /* np_ */").unwrap();
     for (tn, p) in g.procs.iter().enumerate().rev() {
+        let is_claim = matches!(p.kind, ProcKind::Never);
         // `-S1`: the claim's `put_pinit` returns before emitting `#define _start`
         // (pangen1.c:1125-1130), so the model side omits the claim's start define.
-        if separate == 1 && matches!(p.kind, ProcKind::Never) {
+        // `-S2` (claim side): the MIRROR — every NON-claim proc's `put_pinit` returns
+        // early (pangen1.c:1132-1134), so only the claim gets a `_start` define here.
+        if (separate == 1 && is_claim) || (separate == 2 && !is_claim) {
             continue;
         }
         let ini = proc_start_seqno(g, p.body);
@@ -581,6 +647,25 @@ pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uni
         if matches!(p.kind, ProcKind::ETrace | ProcKind::NTrace) {
             writeln!(b, "#define start_event\t{ini}").unwrap();
         }
+    }
+
+    // `-S2` (claim side): `genother`'s `case 2` returns early (pangen1.c:389) before
+    // ACCEPT_LAB/PROG_LAB, and `genaddqueue`/`genconditionals`/NTRANS/Is_Recv all sit
+    // inside gensrc's `separate != 2` block (pangen2.c:655) — so pan_t.h jumps straight
+    // from the `_start` defines to the BFS_PAR/NCORE block + end guard.
+    if separate == 2 {
+        b.extend_from_slice(
+            b"#if defined(BFS_PAR) || NCORE>1\n\
+              \tvoid e_critical(int);\n\
+              \tvoid x_critical(int);\n\
+              \t#ifdef BFS_PAR\n\
+              \t\tvoid bfs_main(int, int);\n\
+              \t\tvoid bfs_report_mem(void);\n\
+              \t#endif\n\
+              #endif\n\
+              \n\n/* end of PAN_H */\n#endif\n",
+        );
+        return;
     }
 
     // genother fd_th: ACCEPT_LAB (i = acceptors) then PROG_LAB (i = progressors).

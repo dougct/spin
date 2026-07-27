@@ -97,6 +97,11 @@ pub(crate) struct PutCtx<'a> {
     /// order — the walker appends each as ` || (x_y3_ == <ref>)` to the pan.c
     /// `in_r_scope` macro after the trace proc's transition walk (pangen2.c:2690).
     pub(crate) in_r_clauses: Vec<Vec<u8>>,
+    /// C global `separate` (`-S1`/`-S2`). Under `-S2` (claim side) the claim's forward
+    /// moves are compiled into `step_claim(int o_pm, int tau, …)`, which takes `o_pm`/
+    /// `tau` as BARE parameters — so `else`/`timeout`/`np_` render `o_pm`/`tau` without
+    /// the `trpt->` prefix (pangen2.c:2423/2498/3119). 0/1 keep the `trpt->` form.
+    pub(crate) separate: u8,
 }
 
 /// The per-case backup state machine — one struct (S3) for what C keeps as the
@@ -254,7 +259,15 @@ impl<'a> PutCtx<'a> {
             is_event: false,
             is_claim: false,
             in_r_clauses: Vec::new(),
+            separate: 0,
         }
+    }
+
+    /// Mark this context as compiled for `-S2` (claim side): `else`/`timeout`/`np_`
+    /// read bare `o_pm`/`tau` (the `step_claim` params) instead of `trpt->o_pm`/`tau`.
+    pub(crate) fn with_separate(mut self, separate: u8) -> Self {
+        self.separate = separate;
+        self
     }
 
     /// Render a varref as C's `putname` under `terse = 1` (vars.c:234-236): plain
@@ -475,9 +488,13 @@ impl<'a> PutCtx<'a> {
                 self.expr(b, f);
                 b.extend_from_slice(b") )");
             }
-            // separate != 2 form (the default): `((trpt->tau)&1)`.
+            // `((trpt->tau)&1)`, or bare `((tau)&1)` under `-S2` (pangen2.c:2423).
+            Expr::Timeout if self.separate == 2 => b.extend_from_slice(b"((tau)&1)"),
             Expr::Timeout => b.extend_from_slice(b"((trpt->tau)&1)"),
-            // `(!(trpt->o_pm&4) && !(trpt->tau&128))`.
+            // `(!(trpt->o_pm&4) && !(trpt->tau&128))`, bare under `-S2` (pangen2.c:2498).
+            Expr::Nonprogress if self.separate == 2 => {
+                b.extend_from_slice(b"(!(o_pm&4) && !(tau&128))")
+            }
             Expr::Nonprogress => b.extend_from_slice(b"(!(trpt->o_pm&4) && !(trpt->tau&128))"),
             Expr::Enabled(x) => {
                 b.extend_from_slice(b"enabled(II, ");
@@ -932,13 +949,17 @@ impl<'a> PutCtx<'a> {
                 b.extend_from_slice(b"))\n\t\t\t");
                 self.bailout(b, "");
             }
-            // else (pangen2.c:3119): `/* else */` inside a d_step (GenCode); otherwise
-            // `if (trpt->o_pm&1)\n\t\t\t<Bailout>` (separate != 2).
+            // else (pangen2.c:3117-3126): `/* else */` inside a d_step (GenCode);
+            // otherwise `if (trpt->o_pm&1)\n\t\t\t<Bailout>`, or bare `o_pm` under `-S2`.
             Stmt::Else => {
                 if self.gen_code {
                     b.extend_from_slice(b"/* else */");
                 } else {
-                    b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\t");
+                    if self.separate == 2 {
+                        b.extend_from_slice(b"if (o_pm&1)\n\t\t\t");
+                    } else {
+                        b.extend_from_slice(b"if (trpt->o_pm&1)\n\t\t\t");
+                    }
                     self.bailout(b, "");
                 }
             }

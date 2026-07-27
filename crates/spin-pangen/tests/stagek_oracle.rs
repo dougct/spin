@@ -226,13 +226,16 @@ fn assert_separate(feature: &str, sep: u8, cases: &[(&str, &str)]) {
         std::fs::write(&model, src).unwrap();
         let abs = std::fs::canonicalize(&model).unwrap();
 
-        Command::new(&oracle)
+        let out = Command::new(&oracle)
             .current_dir(&odir)
             .arg("-a")
             .arg(format!("-S{sep}"))
             .arg(&abs)
             .output()
             .unwrap();
+        // The oracle's stdout is the `gen.txt` captured artifact (the `-S2` `has_remote`
+        // warning, pangen2.c:326, lands here — so diff it too, not just the columns).
+        let oracle_gen = out.stdout;
         // Oracle: the five column files + pan.p.
         let mut oracle_arts: Vec<Vec<u8>> = cols
             .iter()
@@ -261,10 +264,16 @@ fn assert_separate(feature: &str, sep: u8, cases: &[(&str, &str)]) {
                 "{feature}/{name}: {lbl} differs from oracle (-S{sep})"
             );
         }
+        assert!(
+            oracle_gen == pan.gen_txt,
+            "{feature}/{name}: gen.txt differs (-S{sep})\n oracle: {:?}\n port:   {:?}",
+            String::from_utf8_lossy(&oracle_gen),
+            String::from_utf8_lossy(&pan.gen_txt),
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
     eprintln!(
-        "stagek {feature}: {} probes byte-exact ({stem}.* + pan.p) vs oracle -S{sep}",
+        "stagek {feature}: {} probes byte-exact ({stem}.* + pan.p + gen.txt) vs oracle -S{sep}",
         cases.len()
     );
 }
@@ -4557,6 +4566,125 @@ fn separate_s1_model_side_matches_oracle() {
                  active proctype Q() { M: g--; goto M }\n\
                  active proctype Mon() { (Q@M) -> skip }\n\
                  ltl a { [] (P@L) }\n",
+            ),
+        ],
+    );
+}
+
+/// Tier-5 T5.1 increment 2 — `-S2` (claim side) byte-exact. The oracle's `spin -a -S2`
+/// emits the claim-only `pan_t.*` column (`Cfile[i].nm[2]`, pangen2.c:197-205): the
+/// `set_claim` transition table, the `step_claim`/`rev_claim`/`ini_claim` wrappers, the
+/// claim's forward/backward moves (with BARE `o_pm`/`tau` params — `step_claim`, not
+/// `trpt->`), and a `goto doless`/`goto here`/`goto shortcut`-pruned pan_t.h. Every
+/// non-claim proc is skipped (its tables live on the S1 model side). Diffs the five
+/// `pan_t.*` column files + `pan.p` byte-exact vs `generate_with_opts(separate=2)`.
+///
+/// Exit criterion (verified out-of-band): the port's `pan_s.*` (S1) + `pan_t.*` (S2)
+/// compile and link into a working verifier with the SPIN-6.5.2-era `cc -fcommon`
+/// (SPIN's separate output has tentative globals in both files; the oracle's own output
+/// needs the same flag — so a naive `cc` "multiple definition" is SPIN's design, not a
+/// port defect).
+#[test]
+fn separate_s2_claim_side_matches_oracle() {
+    assert_separate(
+        "separate-S2",
+        2,
+        &[
+            // ltl claim + a proc with a do-loop (the canonical claim side).
+            (
+                "s2_ltl",
+                "byte g;\n\
+                 active proctype P() { do :: g < 3 -> g++ :: else -> break od }\n\
+                 ltl bound { [] (g < 5) }\n",
+            ),
+            // an explicit never claim.
+            (
+                "s2_never",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 never { do :: g > 0 -> break :: else od }\n",
+            ),
+            // a `proc[i]@label` remote ref INSIDE the claim (decomposed to `Q[0]._p == n`):
+            // under -S2 the claim IS walked, so `remote::decompose` must fire on it.
+            (
+                "s2_remote",
+                "byte g;\n\
+                 active proctype Q() { byte q; L: q = 1; goto L }\n\
+                 never { do :: (Q[0]@L) -> break :: else od }\n",
+            ),
+            // multi-claim: two ltl formulas (nclaims == 2). -S2 emits BOTH claims' tables
+            // + the aggregate `multi_init`/`select_claim` machinery in ini_claim. All-ltl,
+            // so the default claim `q` is ltl-derived -> the multi_claims `spin -search`
+            // line names `_spin_nvr.tmp` (Fname = the reparsed claim file).
+            (
+                "s2_multi",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 ltl a { [] (g < 5) }\n\
+                 ltl b { <> (g == 1) }\n",
+            ),
+            // multi-claim with an EXPLICIT never (nclaims == 2): the default claim `q` is the
+            // explicit never (nevers sort last in `ready`), so the multi_claims `spin -search`
+            // line names the MODEL path, not `_spin_nvr.tmp` — the case that catches a naive
+            // `separate == 2 -> _spin_nvr.tmp` shortcut. Also exercises the ltl-echo +
+            // explicit-never enumeration in the claim list ("a, never_0").
+            (
+                "s2_ltl_never",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 ltl a { [] (g < 5) }\n\
+                 never { do :: g >= 0 -> skip od }\n",
+            ),
+            // two real procs + a claim (the non-claim procs contribute only `extern`
+            // src_ln/loopstate stubs to pan_t.h; their tables are the model side's).
+            (
+                "s2_two",
+                "byte g; byte h;\n\
+                 active proctype P() { g++ }\n\
+                 active proctype Q() { h++ }\n\
+                 ltl bound { [] (g < 5 && h < 5) }\n",
+            ),
+            // a user `accept` label in the claim (end_labs `accpstate` on the claim side).
+            (
+                "s2_useraccept",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 never { accept_all: do :: g < 9 -> skip :: else od }\n",
+            ),
+            // a `progress` label in the claim (end_labs `progstate`), placed VALIDLY on
+            // the `do` (labeling a do-option GUARD is "placed incorrectly", a separate W18
+            // diagnostic — not what this shape is testing).
+            (
+                "s2_progress",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 never { progress_x: do :: g < 9 :: else -> break od }\n",
+            ),
+            // a nested `if` + an `assert` inside the claim (exercises branch/leaf walk
+            // + `spin_assert` on the claim side; `assert`/nested control flow are allowed
+            // under separate — only i/o, side-effect assigns, and `timeout` are forbidden).
+            (
+                "s2_nested",
+                "byte g;\n\
+                 active proctype P() { g++ }\n\
+                 never { do :: if :: g < 3 :: g >= 3 -> break fi :: assert(g < 10) :: else od }\n",
+            ),
+            // an anonymous `ltl { !(...) }` — its claim `else` renders BARE `if (o_pm&1)`
+            // under -S2 (pangen2.c:3119) and drives the np_ demon's bare `o_pm`/`tau`.
+            (
+                "s2_np",
+                "byte g;\n\
+                 active proctype P() { do :: g < 3 -> g++ :: else -> break od }\n\
+                 ltl { !( [] (g < 5)) }\n",
+            ),
+            // NO claim: the oracle still emits a real np_-demon-only claim side under -S2
+            // (`set_claim` = just the np_ demon, empty `genother` claim loops, `ini_claim`
+            // gets only the np_ case). The port matches it (nclaims==0 handled) — NOT
+            // rejected (unlike no-claim -S1, which needs the unported `_:never_template:_`).
+            (
+                "s2_noclaim",
+                "byte g;\n\
+                 active proctype P() { do :: g < 3 -> g++ :: else -> break od }\n",
             ),
         ],
     );

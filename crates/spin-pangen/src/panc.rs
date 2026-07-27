@@ -99,11 +99,13 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str, g: &FlowGraph) {
         _ => b.extend_from_slice(b"#include \"pan.h\"\n"),
     }
 
-    // C4 — global verifier vars (pangen2.c:474-494, separate != 2 branch).
+    // C4 — global verifier vars (pangen2.c:474-494). `-S2` (claim side) omits the
+    // `TrailFile`/`trailfilename` pair (owned by the model side, pangen2.c:474-477).
+    if f.separate != 2 {
+        b.extend_from_slice(b"char *TrailFile = PanSource; /* default */\nchar *trailfilename;\n");
+    }
     b.extend_from_slice(
-        b"char *TrailFile = PanSource; /* default */\n\
-          char *trailfilename;\n\
-          #ifdef LOOPSTATE\n\
+        b"#ifdef LOOPSTATE\n\
           double cnt_loops;\n\
           #endif\n\
           State\tA_Root;\t/* seed-state for cycles */\n\
@@ -126,35 +128,48 @@ pub fn head(b: &mut Vec<u8>, f: &ModelFacts, source: &str, g: &FlowGraph) {
     // (a c_state/c_track) selects `#define C_States 1`; else `#undef C_States`. With
     // no c_track the c_update/c_revert bodies are empty — byte-identical to the
     // no-embedded-C corpus. The `\n` in the printf strings is generated C source.
-    crate::cstate::add_hidden(b, f);
-    for c in plunk_order(f, false) {
-        plunk_frag(b, &c.name, &c.body);
-    }
-    if f.has_state {
-        b.extend_from_slice(b"#define C_States\t1\n");
+    if f.separate == 2 {
+        // `-S2`: `plunk_c_fcts` short-circuits to `c_add_def`'s early return (hastrack is
+        // still its initial 1 when called, spinlex.c:878-882) — just the `#if`/`#endif`
+        // wrapper. The C_States define, globinit, proc_offset extern, and locinits all
+        // belong to the model side.
+        crate::cstate::add_def_sep2(b);
     } else {
-        b.extend_from_slice(b"#undef C_States\n");
-    }
-    crate::cstate::add_def(b, f);
-    crate::cstate::add_globinit(b, f);
-    b.extend_from_slice(
-        b"#if VECTORSZ>32000\n\
-          \textern int \n\
-          #else\n\
-          \textern short \n\
-          #endif\n\
-          \t*proc_offset, *q_offset;\n",
-    );
-    // do_locinits per-proctype (pangen1.c:331-333): the `ready` list is iterated
-    // in reverse definition order, so locinits emit highest tn first. Local c_state
-    // initializers land in the matching proctype's `locinit<tn>` (c_add_locinit).
-    for tn in (0..f.nr_rdy).rev() {
-        crate::cstate::add_locinit(b, f, tn, proc_name(g, tn));
+        crate::cstate::add_hidden(b, f);
+        for c in plunk_order(f, false) {
+            plunk_frag(b, &c.name, &c.body);
+        }
+        if f.has_state {
+            b.extend_from_slice(b"#define C_States\t1\n");
+        } else {
+            b.extend_from_slice(b"#undef C_States\n");
+        }
+        crate::cstate::add_def(b, f);
+        crate::cstate::add_globinit(b, f);
+        b.extend_from_slice(
+            b"#if VECTORSZ>32000\n\
+              \textern int \n\
+              #else\n\
+              \textern short \n\
+              #endif\n\
+              \t*proc_offset, *q_offset;\n",
+        );
+        // do_locinits per-proctype (pangen1.c:331-333): the `ready` list is iterated
+        // in reverse definition order, so locinits emit highest tn first. Local c_state
+        // initializers land in the matching proctype's `locinit<tn>` (c_add_locinit).
+        for tn in (0..f.nr_rdy).rev() {
+            crate::cstate::add_locinit(b, f, tn, proc_name(g, tn));
+        }
     }
 
-    // C4/C5 tail templates (pangen2.c:499-500).
-    ntimes(b, 0, 1, PREAMBLE);
-    ntimes(b, 0, 1, SEPARATE);
+    // C4/C5 tail (pangen2.c:498-504): `Preamble`/`Separate` templates, or under `-S2`
+    // just `extern` decls for the model-side globals the claim engine reads.
+    if f.separate == 2 {
+        b.extend_from_slice(b"extern int verbose;\nextern long depth, depthfound;\n");
+    } else {
+        ntimes(b, 0, 1, PREAMBLE);
+        ntimes(b, 0, 1, SEPARATE);
+    }
 
     // C6 — Index bound-check macro (pangen2.c:506-510).
     b.extend_from_slice(

@@ -13,10 +13,12 @@ use spin_ast::{Ltl, LtlBin, LtlUn, MtypeTable, Program, Unit};
 use crate::comment::comwork_ltl;
 
 /// Build the `gen.txt` byte stream for a parsed model. `model_path` is the
-/// canonical source path (used in the multi-claim `spin -search` line).
-pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
+/// canonical source path (used in the multi-claim `spin -search` line). `separate` is
+/// the `-S{n}` mode: under `-S2` the `spin -search` line names `_spin_nvr.tmp` instead
+/// (C's `Fname` is the reparsed claim file on the claim side, sched.c:617).
+pub fn build_gen_txt(program: &Program, model_path: &str, separate: u8) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut names: Vec<String> = Vec::new(); // claim names in declaration order
+    let mut names: Vec<String> = Vec::new(); // ltl claim names in declaration order
     let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
 
     // Parse-time diagnostics (M7.5d) print during C's FIRST parse, before the `ltl`
@@ -64,28 +66,59 @@ pub fn build_gen_txt(program: &Program, model_path: &str) -> Vec<u8> {
         names.push(name);
     }
 
-    // multi_claims block (sched.c:602-619), only with >1 never claim. The claim
-    // list is `ready`-order = reverse of declaration order; the first name is
-    // printed with a leading space, the rest with ", "; the `defaults`/`spin
-    // -search` lines use the last-printed name = the first-declared claim.
-    if names.len() > 1 {
+    // multi_claims block (sched.c:602-619), only with >1 never claim. C iterates the
+    // `ready` ProcList for every N_CLAIM — which spans BOTH ltl-derived claims AND explicit
+    // `never {}` claims, not just ltls. `ready` order = reverse of the order claims were
+    // added: explicit nevers are added during the main parse, then the ltl claims are added
+    // during the `_spin_nvr.tmp` reparse (prepended after), so the printed order is the ltl
+    // names (reverse-declaration) followed by the explicit-never names (reverse-declaration)
+    // — verified vs `./Src/spin -a`: `ltl a` + `never {}` -> "a, never_0"; `ltl a`+`ltl b` ->
+    // "b, a". The `defaults`/`spin -search` lines name the last-printed claim (`q`).
+    let nevers: Vec<&str> = program
+        .0
+        .iter()
+        .filter_map(|u| match u {
+            Unit::Never(n) => Some(n.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let claims_ready: Vec<&str> = names
+        .iter()
+        .rev()
+        .map(String::as_str)
+        .chain(nevers.iter().rev().copied())
+        .collect();
+    if claims_ready.len() > 1 {
         out.extend_from_slice(b"  the model contains ");
-        out.extend_from_slice(names.len().to_string().as_bytes());
+        out.extend_from_slice(claims_ready.len().to_string().as_bytes());
         out.extend_from_slice(b" never claims:");
-        for (i, name) in names.iter().rev().enumerate() {
+        for (i, name) in claims_ready.iter().enumerate() {
             out.extend_from_slice(if i == 0 { b" " } else { b", " });
             out.extend_from_slice(name.as_bytes());
         }
         out.push(b'\n');
         out.extend_from_slice(b"  only one claim is used in a verification run\n");
-        let dflt = names[0].as_bytes(); // last printed = first declared
+        let dflt = claims_ready.last().copied().unwrap_or("--").as_bytes(); // C's `q`
         out.extend_from_slice(b"  choose which one with ./pan -a -N name (defaults to -N ");
         out.extend_from_slice(dflt);
         out.extend_from_slice(b")\n");
         out.extend_from_slice(b"  or use e.g.: spin -search -ltl ");
         out.extend_from_slice(dflt);
         out.push(b' ');
-        out.extend_from_slice(model_path.as_bytes());
+        // `multi_claims` prints the GLOBAL `Fname` (sched.c:617), which is left pointing at
+        // the source file of the LAST proc the gensrc `for (p = ready) putproc(p)` walk
+        // touched. Under `-S2`, `putproc` processes ONLY claims (non-claims return early,
+        // pangen2.c:987-991), so the walk ends on the last claim in `ready` = the default
+        // claim `q` (= `claims_ready.last()`); its file is `_spin_nvr.tmp` if `q` is
+        // ltl-derived (the reparsed claim file, main.c:1171) or the model if `q` is an
+        // explicit `never`. `q` is ltl-derived iff there is no explicit never (nevers sort
+        // last in `ready`, so `q` is a never whenever one exists). Under `-S1`/plain the
+        // walk ends on a model proctype (claims sort first in `ready`), so `Fname` = model.
+        if separate == 2 && nevers.is_empty() {
+            out.extend_from_slice(b"_spin_nvr.tmp");
+        } else {
+            out.extend_from_slice(model_path.as_bytes());
+        }
         out.push(b'\n');
     }
 
@@ -162,6 +195,6 @@ mod tests {
     #[test]
     fn no_ltl_yields_empty_gen_txt() {
         let prog = Program(Vec::new(), Default::default(), Vec::new(), Vec::new());
-        assert!(build_gen_txt(&prog, "/tmp/m.pml").is_empty());
+        assert!(build_gen_txt(&prog, "/tmp/m.pml", 0).is_empty());
     }
 }

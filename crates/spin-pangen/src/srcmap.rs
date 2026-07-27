@@ -106,7 +106,14 @@ impl SrcMap {
 /// `loopstate`, then `src_all[]` (per-proctype state→line tables) and `flref[]` (the
 /// file maps), both in `ready` (reverse-declaration) order. `ready_tns` is that order;
 /// `nr_rdy` is the np_ index (`g.procs.len()`).
-pub fn post_loop(b: &mut Vec<u8>, ready_tns: &[i32], nr_rdy: i32) {
+pub fn post_loop(b: &mut Vec<u8>, ready_tns: &[i32], nr_rdy: i32, separate: u8) {
+    // `-S2` (claim side): the np_ `reached`/`loopstate` and the `src_all[]`/`flref[]`
+    // model-side tables all live on the S1 model side; the claim side only forward-
+    // declares the np_ `reached` (gensrc's `separate == 2` branch, pangen2.c:631-633).
+    if separate == 2 {
+        writeln!(b, "extern uchar reached{nr_rdy}[3];  /* np_ */").unwrap();
+        return;
+    }
     writeln!(b, "uchar reached{nr_rdy}[3];  /* np_ */").unwrap();
     writeln!(b, "uchar *loopstate{nr_rdy};  /* np_ */").unwrap();
 
@@ -243,7 +250,7 @@ mod tests {
     #[test]
     fn post_loop_matches_hello_golden() {
         let mut b = Vec::new();
-        post_loop(&mut b, &[0], 1);
+        post_loop(&mut b, &[0], 1, 0);
         assert_eq!(
             String::from_utf8(b).unwrap(),
             "uchar reached1[3];  /* np_ */\n\

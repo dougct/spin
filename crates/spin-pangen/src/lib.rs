@@ -158,10 +158,13 @@ pub fn generate_with_opts(
 
     // `-S1` on a model with NO claim: C injects a synthetic `_:never_template:_` never
     // (empty body) so the model side compiles standalone (`separate == 1 && !claimproc`,
-    // pangen2.c:318-324). That injection also shifts `nr_rdy`/`claimnr` and emits a
-    // `P{tn}` claim struct while keeping `nclaims == 0` — a delicate facts adjustment not
-    // yet ported. Reject rather than emit wrong bytes (the four pillars); the with-claim
-    // S1 path is byte-exact. RESIDUAL: port the template injection (TIER5-PLAN T5.1).
+    // pangen2.c:318-324). That injection also shifts `nr_rdy`/`claimnr` and emits a `P{tn}`
+    // claim struct while keeping `nclaims == 0` — a delicate facts adjustment not yet
+    // ported. Reject rather than emit wrong bytes (the four pillars). RESIDUAL: port the
+    // template injection (TIER5-PLAN T5.1). NB: `-S2` on a no-claim model is NOT rejected —
+    // the oracle emits a real np_-demon-only claim side there, and the port matches it
+    // byte-for-byte (`emit_claim_side` handles `nclaims == 0`: `set_claim` is the np_ demon,
+    // `genother`'s claim loops are empty, `ini_claim` gets only the np_ case).
     if facts.separate == 1
         && !lowered
             .0
@@ -173,6 +176,35 @@ pub fn generate_with_opts(
                 .to_string(),
         ));
     }
+    // A claim compiled separately (`-S1`/`-S2`) may not contain i/o (`send`/`recv`), a
+    // side-effecting assignment, or a `timeout` — the model and claim sides would disagree
+    // on shared runtime state. C rejects such a claim with `fatal("incompatible with
+    // separate compilation")` during `ana_src` (main.c:1371-1408, gated on `separate`);
+    // reject here too so the port emits no artifacts for that invalid input (the four
+    // pillars). The channel-status polls (`len`/`empty`/`full`/`ch?[…]`/`nfull`/`nempty`)
+    // are ALLOWED (they only read), and so is `assert`; only the four side-effecting /
+    // state-coupled forms are forbidden. RESIDUAL: the exact 2-line stdout (`spin: never,
+    // saw …` + `Error: … near '<kw>'`) and the rare `Ntimeouts && Etimeouts` timeout
+    // exception (main.c:1382-1384) are not reproduced — this rejects with the core message.
+    // KNOWN RESIDUAL (both reviewers flagged; deliberately NOT ported — a faithful port
+    // is intricate and a partial one would be a hack): an ALLOWED channel-status op
+    // (`len`/`empty`/`full`/`nfull`/`nempty`/poll `ch?[…]`) in a claim under `-S2` makes C
+    // print `make sure that the S1 model also polls channel '<c>' in its claim` once per
+    // distinct channel (`xu&XX` dedup, main.c:1386-1396). Verified against `./Src/spin -a
+    // -S2`, the behaviour is NOT uniform: an explicit-`never` body's ops warn BEFORE the
+    // `ltl` echoes, an `ltl`-formula's `len` warns AFTER its echo, and an `ltl`-formula's
+    // `full` does not warn at all — two distinct per-source mechanisms with per-op and
+    // per-position nuances. `pan_t.*` stays byte-exact regardless; only this stdout warning
+    // is dropped, and no corpus/probe model exercises it (a claim polling a channel under
+    // `-S2` is a rare shape). Port faithfully in a dedicated follow-up if it ever matters.
+    if facts.separate != 0 {
+        if let Some(kw) = first_separate_forbidden(&lowered) {
+            return Err(Error::Fatal(format!(
+                "incompatible with separate compilation near '{kw}'"
+            )));
+        }
+    }
+
     // Decompose remote label refs `proc[i]@label` -> `EQ(_p, seqno)` (C's rem_lab),
     // before flow build so ElNodes carry the decomposed expr the settr/pan.m
     // renderers need. gen.txt echoes the ORIGINAL `program` (kept `@`); this only
@@ -329,7 +361,13 @@ pub fn generate_with_opts(
             facts.deadvar && facts.separate == 0,
             &program.1,
         );
-        pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
+        // `-S2` (claim side): the pan.c engine is the `ini_claim`/`step_claim`/`rev_claim`
+        // wrapper (`gensrc`'s `separate == 2` else-branch), NOT the full model engine.
+        if facts.separate == 2 {
+            pang::emit_claim_side(&mut bufs, &facts, &syms, &flow, &lowered, &meta);
+        } else {
+            pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
+        }
     }
 
     // pan.p — BFS_PAR boilerplate, byte-identical across all 78 corpus models
@@ -367,7 +405,17 @@ pub fn generate_with_opts(
     if opts.m_loss {
         gen_txt.extend_from_slice(spin_ast::xs_tag_m_loss_warnings(program, model_path).as_bytes());
     }
-    gen_txt.extend_from_slice(&gentxt::build_gen_txt(program, model_path));
+    gen_txt.extend_from_slice(&gentxt::build_gen_txt(program, model_path, facts.separate));
+    // `-S2` with remote refs: gensrc's header phase prints a 2-line "make sure the S1
+    // model includes the same remote references" warning to stdout (pangen2.c:326-329,
+    // inside the `separate == 2` block). It runs after the parse-time `ltl` echoes and
+    // before the walk-time gensrc diagnostics below, so it lands here. Only for `-S2`.
+    if facts.separate == 2 && facts.has_remote > 0 {
+        gen_txt.extend_from_slice(
+            b"spin: warning, make sure that the S1 model\n\
+              \x20\x20\x20\x20\x20\x20includes the same remote references\n",
+        );
+    }
     for d in gensrc_diags {
         gen_txt.extend_from_slice(d.render(model_path).as_bytes());
         gen_txt.push(b'\n');
@@ -384,6 +432,54 @@ pub fn generate_with_opts(
         pan_p: bufs.tp,
         gen_txt,
     })
+}
+
+/// The keyword of the first construct in any never claim that is forbidden under
+/// separate compilation (main.c:1373-1403): `send`/`recv` (`i/o stmnts`), a
+/// side-effecting assignment (`ASGN`), or a `timeout`. Returns `None` if the claim(s)
+/// are all clean. The status polls (`len`/`empty`/`full`/poll `ch?[…]`/`nfull`/`nempty`)
+/// and `assert` are NOT forbidden (they hit C's `forbidden = 0` cases), so they are not
+/// scanned here — only the four state-coupled forms. Scans the lowered claims (an `ltl`
+/// formula lowers to a never; an explicit `never` keeps its body).
+fn first_separate_forbidden(lowered: &spin_ast::Program) -> Option<String> {
+    use spin_ast::{Expr, Stmt};
+    for u in &lowered.0 {
+        let spin_ast::Unit::Never(nv) = u else {
+            continue;
+        };
+        // Statement-level: i/o (`send`/`recv`) and side-effecting assignments. The port's
+        // keyword is an approximation (the emitted `near '{kw}'` text is a documented
+        // residual, not byte-checked); C's `explain()` (spinlex.c) renders these as `send`
+        // / `recv` / `operator: =`, and prints them via a SEPARATE `printf` before the
+        // fatal anyway. Only the reject outcome (no artifacts) is verified.
+        let mut kw: Option<String> = None;
+        crate::walk::seq_visit_stmts(&nv.body, &mut |s| {
+            if kw.is_some() {
+                return;
+            }
+            kw = match s {
+                Stmt::Send { .. } => Some("!".to_string()),
+                Stmt::Recv { .. } => Some("?".to_string()),
+                Stmt::Assign(..) | Stmt::Incr(_) | Stmt::Decr(_) => Some("=".to_string()),
+                _ => None,
+            };
+        });
+        if let Some(kw) = kw {
+            return Some(kw);
+        }
+        // Expression-level: a `timeout` poll (the common case is forbidden; the rare
+        // `Ntimeouts && Etimeouts` exception is a documented residual).
+        let mut saw_timeout = false;
+        crate::walk::seq_visit(&nv.body, &mut |e| {
+            if matches!(e, Expr::Timeout) {
+                saw_timeout = true;
+            }
+        });
+        if saw_timeout {
+            return Some("timeout".to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -453,30 +549,39 @@ mod smoke {
             assert!(generate_with_opts(&prog, "/tmp/model.pml", &live).is_ok());
         }
 
-        // `-S1` (model side, T5.1) is implemented: on a model WITH a claim it generates
-        // (the no-claim `_:never_template:_` injection is a documented residual, rejected
-        // separately). Use a claim model so the accepted path is what's exercised here.
+        // `-S1` (model side) and `-S2` (claim side) are both implemented (T5.1): on a
+        // model WITH a claim each generates (the no-claim path is a documented residual,
+        // rejected separately). Use a claim model so the accepted path is exercised here.
         let claim_prog = spin_parser::parse_program(
             "byte g;\nactive proctype P() { g++ }\nltl a { [] (g < 5) }\n",
         )
         .expect("parse claim model");
-        assert!(generate_with_opts(
-            &claim_prog,
-            "/tmp/model.pml",
-            &GenOpts {
-                separate: 1,
-                ..Default::default()
-            }
-        )
-        .is_ok());
+        for sep in [1u8, 2u8] {
+            assert!(generate_with_opts(
+                &claim_prog,
+                "/tmp/model.pml",
+                &GenOpts {
+                    separate: sep,
+                    ..Default::default()
+                }
+            )
+            .is_ok());
+        }
+        // `-S3` (an invalid separate mode) is still rejected.
+        assert!(matches!(
+            generate_with_opts(
+                &claim_prog,
+                "/tmp/model.pml",
+                &GenOpts {
+                    separate: 3,
+                    ..Default::default()
+                }
+            ),
+            Err(Error::Unsupported(_))
+        ));
 
-        // Every not-yet-implemented / permanently-scoped Tier-5 flag is still gated
-        // (`-S2` claim side lands in T5.1 increment 2).
+        // Every not-yet-implemented / permanently-scoped Tier-5 flag is still gated.
         for opts in [
-            GenOpts {
-                separate: 2,
-                ..Default::default()
-            },
             GenOpts {
                 ccache: true,
                 ..Default::default()
@@ -497,6 +602,42 @@ mod smoke {
                 ),
                 "non-default flag must be rejected at T5.0: {opts:?}"
             );
+        }
+    }
+
+    /// T5.1: a claim containing i/o, a side-effecting assignment, or a `timeout` is
+    /// `incompatible with separate compilation` (main.c:1371-1408) — under BOTH `-S1`
+    /// and `-S2` the port rejects it with `Error::Fatal` (no artifacts), while the same
+    /// claim generates fine WITHOUT separate compilation. Status polls (`len`) and
+    /// `assert` are allowed, so a claim using them still generates under `-S{1,2}`.
+    #[test]
+    fn separate_forbidden_claim_constructs_are_rejected() {
+        let forbidden = [
+            // a `timeout` guard in the claim.
+            "byte g;\nactive proctype P() { g++ }\nnever { do :: timeout -> break :: else od }\n",
+            // a send in the claim (i/o).
+            "chan c = [1] of { byte };\nactive proctype P() { c!1 }\nnever { do :: c!2 :: else od }\n",
+            // a side-effecting assignment in the claim.
+            "byte g;\nactive proctype P() { g++ }\nnever { do :: g = 1 :: else od }\n",
+        ];
+        for src in forbidden {
+            let prog = spin_parser::parse_program(src).expect("parse");
+            // Default (no -S): generates fine (the constructs are legal in a claim).
+            assert!(generate(&prog, "/tmp/model.pml").is_ok(), "default: {src}");
+            // -S1 and -S2: rejected as Fatal (no artifacts).
+            for sep in [1u8, 2u8] {
+                let opts = GenOpts {
+                    separate: sep,
+                    ..Default::default()
+                };
+                assert!(
+                    matches!(
+                        generate_with_opts(&prog, "/tmp/model.pml", &opts),
+                        Err(Error::Fatal(_))
+                    ),
+                    "-S{sep} must reject forbidden claim construct: {src}"
+                );
+            }
         }
     }
 }

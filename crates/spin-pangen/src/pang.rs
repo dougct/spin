@@ -96,6 +96,128 @@ pub fn emit_engine(
     b.tc.extend_from_slice(b"\n/* end of pan.c */\n");
 }
 
+/// pan_t.c (`-S2`, claim side): the `gensrc` `separate == 2` else-branch (pangen2.c:
+/// 693-733) — everything the claim engine needs after the walk's source-map + `reached2`
+/// (emitted by [`crate::pant::emit_tables`]): `genheader`'s `spin_c_typ`, the model-side
+/// `extern` block, `ini_claim` (which calls `set_claim`, runs `genother`'s claim-only
+/// R0/R00/end_labs/R0a, then the `switch (n)` `genaddproc` claim/np_ cases), `step_claim`
+/// (its body `#include "pan_t.m"`), `rev_claim`, `#include TRANSITIONS`, `t_id_lkup`, and
+/// the end marker. Replaces [`emit_engine`] for `-S2` (writes `fd_tc` only).
+pub fn emit_claim_side(
+    b: &mut Buffers,
+    f: &ModelFacts,
+    syms: &SymbolTable,
+    g: &FlowGraph,
+    prog: &Program,
+    meta: &ProcMeta,
+) {
+    let nr_rdy = g.procs.len() as i32;
+    let inits = collect_inits(prog);
+    let visible = collect_visible_labels(prog, f.separate);
+
+    // genheader tail (pangen1.c:191): `spin_c_typ` — emitted to fd_tc right after
+    // `gencodetable` (which `-S2` skips), before the `extern` block.
+    genheader_tail(&mut b.tc, f.nclaims);
+
+    // The model-side externs the claim engine references (pangen2.c:698-711).
+    b.tc.extend_from_slice(
+        b"extern int Maxbody;\n\
+          #if VECTORSZ>32000\n\
+          \textern int *proc_offset;\n\
+          #else\n\
+          \textern short *proc_offset;\n\
+          #endif\n\
+          extern uchar *proc_skip;\n\
+          extern uchar *reached[];\n\
+          extern uchar *accpstate[];\n\
+          extern uchar *progstate[];\n\
+          extern uchar *loopstate[];\n\
+          extern uchar *stopstate[];\n\
+          extern uchar *visstate[];\n\n\
+          extern short *mapstate[];\n",
+    );
+
+    // ini_claim header (pangen2.c:713-719).
+    b.tc.extend_from_slice(
+        b"void\nini_claim(int n, int h)\n{\
+          \textern State now;\n\
+          \textern void set_claim(void);\n\n\
+          #ifdef PROV\n\
+          \t#include PROV\n\
+          #endif\n\
+          \tset_claim();\n",
+    );
+
+    // genother (pangen1.c:341-389, `case 2`): the claim's R0/R00 (property-grouped), a
+    // blank line, its `end_labs` accept/end/progress/visstate markers, then R0a
+    // (`retrans`). No `Code0`, no `do_reach`/`iniglobals` (the model side's).
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        if !matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
+        let tn = tn as i32;
+        ntimes(&mut b.tc, tn, tn + 1, R0);
+        b.tc.extend_from_slice(b"#ifdef HAS_CODE\n");
+        ntimes(&mut b.tc, tn, tn + 1, R00);
+        b.tc.extend_from_slice(b"#endif\n");
+    }
+    b.tc.extend_from_slice(b"\n");
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        if !matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
+        end_labs(&mut b.tc, g, prog, &visible, p, tn as i32);
+    }
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        if !matches!(p.kind, ProcKind::Never) {
+            continue;
+        }
+        ntimes(&mut b.tc, tn as i32, tn as i32 + 1, R0A);
+    }
+
+    // switch (n) { … } — genaddproc's `shortcut` path (pangen1.c:294-303): multi_init
+    // (nclaims>1), the np_ case (tc_predef_np), and each claim's `put_pinit` case (every
+    // non-claim `put_pinit` returns early under `-S2`). Then close ini_claim.
+    b.tc.extend_from_slice(b"\n\tswitch (n) {\n");
+    if f.nclaims > 1 {
+        multi_init(&mut b.tc, g, nr_rdy, f.nclaims);
+    }
+    tc_predef_np(&mut b.tc, nr_rdy, f.separate);
+    for (tn, p) in g.procs.iter().enumerate().rev() {
+        put_pinit(
+            &mut b.tc, syms, g, prog, meta, &inits, &f.chans, tn as i32, p, f.separate,
+        );
+    }
+    b.tc.extend_from_slice(b"\t}\n\n}\n");
+
+    // step_claim / rev_claim wrappers (pangen2.c:725-732).
+    b.tc.extend_from_slice(
+        b"int\nstep_claim(int o_pm, int tau, int tt, int ot, Trans *t)\n\
+          {\tint forw = t->forw; int _m = 0; extern char *noptr; int II=0;\n\
+          \textern State now;\n\
+          #define continue\treturn 0\n\
+          #include \"pan_t.m\"\n\
+          P999:\n\treturn _m;\n}\n\
+          #undef continue\n\
+          int\nrev_claim(int backw)\n{ return 0; }\n\
+          #include TRANSITIONS\n",
+    );
+
+    // t_id_lkup + end marker (pangen2.c:764-769). `globmax` is find_max's side effect,
+    // raised only by walked procs — under `-S2` that is the claim(s) only (non-claim
+    // putproc returns before find_max, pangen2.c:987-1000). No BFS_PAR include (`-S2`
+    // skips it, pangen2.c:766).
+    let globmax = g
+        .procs
+        .iter()
+        .filter(|p| matches!(p.kind, ProcKind::Never))
+        .map(|p| find_max(g, p.body))
+        .max()
+        .unwrap_or(0);
+    writeln!(b.tc, "\nTrans *t_id_lkup[{}];\n", globmax + 1).unwrap();
+    b.tc.extend_from_slice(b"\n/* end of pan.c */\n");
+}
+
 /// `genheader` tail (pangen1.c:170-176): `uchar spin_c_typ[NCLAIMS];`, wrapped in
 /// `#ifndef NOCLAIM` for the multi-claim aggregate case.
 fn genheader_tail(b: &mut Vec<u8>, nclaims: i32) {
@@ -254,6 +376,12 @@ fn put_pinit(
 ) {
     let ini = proc_ini(g, p.body);
     let name = &p.name;
+    // `-S2` (claim side): every NON-claim proc's init case lives on the model side; its
+    // `put_pinit` returns BEFORE emitting anything (pangen1.c:1132-1134). Check before
+    // the `case {tn}:` header so no stray case leaks into the claim's `ini_claim`.
+    if separate == 2 && p.kind != ProcKind::Never {
+        return;
+    }
     writeln!(b, "\tcase {tn}:\t/* {name} */").unwrap();
     // `-S1`: the claim proctype is initialized on the claim side; the model init switch
     // defers to `ini_claim` and stops (put_pinit's separate==1 early return,
@@ -2791,16 +2919,18 @@ fn collect_visible_labels(prog: &Program, separate: u8) -> HashSet<(String, Stri
     }
     for u in &prog.0 {
         match u {
-            Unit::Proc(p) => seq(&p.body, &mut out),
-            Unit::Init(i) => seq(&i.body, &mut out),
             // `-S1`: the claim's `putproc` returns before its body walk (pangen2.c:971-986),
             // so a `proc@label` ref that appears ONLY in the claim never runs `remotelab`
             // (sched.c:1132 → `find_lab` sets `visible`, flow.c:803) on the model side, and
             // `end_labs` emits no `visstate` for it. Skip the claim so the model side does
             // not mark visible states it never walks. (A trace IS walked under `-S1`, so it
             // still contributes — keep `Unit::Trace`.) Opus S1 review finding.
+            // `-S2` (claim side): the MIRROR — ONLY the claim's `putproc` runs, so ONLY refs
+            // in the claim body populate `visible`; skip proc/init/trace (not walked here).
+            Unit::Proc(p) if separate != 2 => seq(&p.body, &mut out),
+            Unit::Init(i) if separate != 2 => seq(&i.body, &mut out),
             Unit::Never(n) if separate != 1 => seq(&n.body, &mut out),
-            Unit::Trace(t) => seq(&t.body, &mut out),
+            Unit::Trace(t) if separate != 2 => seq(&t.body, &mut out),
             _ => {}
         }
     }

@@ -80,10 +80,7 @@ impl GenOpts {
         // `-o4` rvopt is implemented (T5.3): no gate.
         // `-o3` merger / `-o1` dataflow toggles are implemented (T5.4a): no gate.
         // `-o2` deadvar toggle is implemented (T5.4b): no gate.
-        // `-S1` (separate compilation, MODEL side) is implemented (T5.1): no gate.
-        if self.separate == 2 {
-            return Some("-S2 (separate compilation, claim side)"); // T5.1 (S2 pending)
-        }
+        // `-S1`/`-S2` (separate compilation, model + claim side) are implemented (T5.1): no gate.
         if self.separate > 2 {
             // Only `-S1`/`-S2` are valid modes (C's Cfile[] has 3 columns, 0/1/2).
             return Some("-S<n>: only -S1 and -S2 are valid");

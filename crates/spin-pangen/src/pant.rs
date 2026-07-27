@@ -159,6 +159,13 @@ pub fn emit_tables(
         if facts.separate == 1 && is_claim {
             continue;
         }
+        // `-S2` (claim side): the mirror — the walk emits ONLY the claim's tables; every
+        // non-claim proc's `putproc` returns early (pangen2.c:987-991) after emitting its
+        // `extern src_ln{tn}[]`/`loopstate{tn}` pan.h stubs (owned by `panh::states`), so
+        // it contributes no transitions/`uniq`/source-map here.
+        if facts.separate == 2 && !is_claim {
+            continue;
+        }
         let mut ctx = PutCtx::new(syms, tn as i32, Some(&p.name), tst_only, all_global, &meta)
             .with_chans(
                 facts.mpars,
@@ -168,7 +175,8 @@ pub fn emit_tables(
                 facts.m_loss,
             )
             .with_event(is_event)
-            .with_claim(is_claim);
+            .with_claim(is_claim)
+            .with_separate(facts.separate);
         walk.tn = tn as i32;
         // `Walk::iglob` (C's `mark_seq` set) is accumulated inline during the walk —
         // `put_sub`/`put_dstep` mark each global-referencing atomic/d_step body as they
@@ -182,28 +190,43 @@ pub fn emit_tables(
     let final_uniq = walk.uniq;
 
     // pan.c C7 post-loop (pangen2.c:614-630): the np_ `reached`/`loopstate`, then
-    // `src_all[]`/`flref[]`, in `ready` (reverse-declaration) order.
+    // `src_all[]`/`flref[]`, in `ready` (reverse-declaration) order. `-S2` emits only
+    // the `extern` np_ `reached` (the model side owns the tables).
     let ready_tns: Vec<i32> = (0..g.procs.len() as i32).rev().collect();
-    crate::srcmap::post_loop(&mut b.tc, &ready_tns, g.procs.len() as i32);
+    crate::srcmap::post_loop(&mut b.tc, &ready_tns, g.procs.len() as i32, facts.separate);
 
     // pan.c C7 (file order: right after the source-map): the `code_lookup[]` table
-    // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc).
-    crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_codes);
+    // (gencodetable) + `Air[]`/`procname[]`/`btypes`/`Btypes[]` (genheader fd_tc). `-S2`
+    // skips BOTH: `gencodetable` returns early (spinlex.c:240) and `genheader`'s `goto
+    // here` (pangen1.c:80-82) jumps past the Air/procname/btypes emission.
+    if facts.separate != 2 {
+        crate::panc::code_lookup_and_air(&mut b.tc, &g, facts.nclaims, &facts.c_codes);
+    }
 
     // post-loop: np_ demon (tm/tt_predef_np), switch/settable closes, Tail. The np_
-    // demon is gated `separate != 1` (pangen2.c:645) — it lives on the claim side.
+    // demon is gated `separate != 1` (pangen2.c:645) — it lives on the claim side; under
+    // `-S2` its forward move reads bare `o_pm`/`tau` (the `step_claim` params).
     if facts.separate != 1 {
-        np_demon(b);
+        np_demon(b, facts.separate);
     }
     b.tt.extend_from_slice(b"}\n\n");
     b.tm.extend_from_slice(b"#undef rand\n\t}\n\n");
     b.tb.extend_from_slice(b"\t}\n\n");
-    ntimes(&mut b.tt, 0, 1, TAIL);
+    // `-S2`: no `Tail` template — pan_t.t ends at `set_claim`'s closing brace
+    // (`ntimes(fd_tt, 0, 1, Tail)` is `separate != 2`, pangen2.c:655-656).
+    if facts.separate != 2 {
+        ntimes(&mut b.tt, 0, 1, TAIL);
+    }
 
     // The `provided()` enabler at the pan.t tail (pangen1.c:289 `if (has_provided)`):
     // gated on an actual `provided` clause, NOT merely `merger==0` — a remote-var ref
-    // also forces `merger=0` (main.c:1450) but must not emit this function.
-    if facts.has_provided {
+    // also forces `merger=0` (main.c:1450) but must not emit this function. `-S2`
+    // (claim side) skips it entirely: `genaddproc`'s `goto shortcut` (pangen1.c:257)
+    // jumps past the `provided()` header, and the `separate == 2` early return
+    // (pangen1.c:303) skips the footer — `provided()` belongs to the model side. (A
+    // provided proctype + claim under `-S2` is a documented residual: C emits dangling
+    // `put_pinit` provided cases with no enclosing function; the port emits none.)
+    if facts.has_provided && facts.separate != 2 {
         emit_provided(b, &g, syms, &meta, tst_only, facts.separate);
     }
     Some(final_uniq)
@@ -1924,11 +1947,18 @@ fn nrhops(
 
 /// `tm_predef_np`/`tt_predef_np` (pangen2.c:165-195). The `#define _T5/_T2` go to
 /// pan.h (not emitted here — pan.t/pan.m reference the symbols).
-fn np_demon(b: &mut Buffers) {
+fn np_demon(b: &mut Buffers, separate: u8) {
+    // `-S2`: the np_ demon's forward move lives in `step_claim`, which reads bare
+    // `o_pm`/`tau` params rather than `trpt->o_pm`/`tau` (tm_predef_np, pangen2.c:172-176).
+    // Only that one guard line differs, so branch on the prefix (like `putstmnt`'s else).
+    b.tm.extend_from_slice(b"\tcase  _T5:\t/* np_ */\n");
+    if separate == 2 {
+        b.tm.extend_from_slice(b"\t\tif (!((!(o_pm&4) && !(tau&128))))\n");
+    } else {
+        b.tm.extend_from_slice(b"\t\tif (!((!(trpt->o_pm&4) && !(trpt->tau&128))))\n");
+    }
     b.tm.extend_from_slice(
-        b"\tcase  _T5:\t/* np_ */\n\
-          \t\tif (!((!(trpt->o_pm&4) && !(trpt->tau&128))))\n\
-          \t\t\tcontinue;\n\
+        b"\t\t\tcontinue;\n\
           \t\t/* else fall through */\n\
           \tcase  _T2:\t/* true */\n\
           \t\t_m = 3; goto P999;\n",
@@ -1943,6 +1973,46 @@ fn np_demon(b: &mut Buffers) {
 }
 
 fn prologue(b: &mut Buffers, nr_rdy: i32, merger: bool, separate: u8) {
+    // `-S2` (claim side): a DISTINCT prologue (gensrc's else branch, pangen2.c:561-576).
+    // pan_t.t heads `set_claim(void)` with an `extern` `trans`/`settr` (the model side
+    // owns and allocates `trans`); pan_t.m switches on the BARE `forw`, with no
+    // `IfNotBlocked` (case 1) and a bare `o_pm` (case 2); pan_t.b's `switch (t->back)`
+    // has no `if (II == 0) goto R999`. `merger`/`nr_rdy` are not consulted here.
+    if separate == 2 {
+        b.tt.extend_from_slice(
+            b"#ifndef PEG\n\
+              \t#define tr_2_src(m,f,l)\n\
+              #endif\n\
+              void\n\
+              set_claim(void)\n\
+              {\tTrans *T;\n\
+              \textern Trans ***trans;\n\
+              \textern Trans *settr(int, int, int, int, int, char *, int, int, int);\n\n",
+        );
+        b.tm.extend_from_slice(
+            b"#define rand\tpan_rand\n\
+              #define pthread_equal(a,b)\t((a)==(b))\n\
+              #if defined(HAS_CODE) && defined(VERBOSE)\n\
+              \tcpu_printf(\"Pr: %d Tr: %d\\n\", II, forw);\n\
+              #endif\n\
+              \tswitch (forw) {\n\
+              \tdefault: Uerror(\"bad forward move\");\n\
+              \tcase 0:\t/* if without executable clauses */\n\
+              \t\tcontinue;\n\
+              \tcase 1: /* generic 'goto' or 'skip' */\n\
+              \t\t_m = 3; goto P999;\n\
+              \tcase 2: /* generic 'else' */\n\
+              \t\tif (o_pm&1) continue;\n\
+              \t\t_m = 3; goto P999;\n",
+        );
+        b.tb.extend_from_slice(
+            b"\tswitch (t->back) {\n\
+              \tdefault: Uerror(\"bad return move\");\n\
+              \tcase  0: goto R999; /* nothing to undo */\n",
+        );
+        return;
+    }
+
     b.tt.extend_from_slice(
         b"#ifdef PEG\n\
           struct T_SRC {\n\

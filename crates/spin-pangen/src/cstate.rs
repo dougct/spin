@@ -280,6 +280,17 @@ pub(crate) fn add_hidden(b: &mut Vec<u8>, f: &ModelFacts) {
 /// tracking routines, wrapped in `#if defined(C_States) && (HAS_TRACK==1)`. Their
 /// bodies `memcpy` each tracked region to/from `p_t_r`; with no c_track the bodies
 /// are empty (byte-identical to the no-embedded-C corpus form).
+/// `plunk_c_fcts` under `-S2` (spinlex.c:878-882): at the point it is called `hastrack`
+/// still holds its initial `1` (c_preview runs later), so `separate == 2 && hastrack` is
+/// true and it emits just `c_add_def`'s early-return form — the `#if … #endif` wrapper
+/// plus any `c_added` state externs (pangen `c_add_def`, spinlex.c:308-312). The corpus
+/// has no embedded C, so this is the bare two-line `#if`/`#endif` (matching pan_t.c). A
+/// `c_added` global c_state under `-S2` is a documented residual (the extern block, like
+/// the default `add_def`, is not modeled).
+pub(crate) fn add_def_sep2(b: &mut Vec<u8>) {
+    b.extend_from_slice(b"#if defined(C_States) && (HAS_TRACK==1)\n#endif\n");
+}
+
 pub(crate) fn add_def(b: &mut Vec<u8>, f: &ModelFacts) {
     b.extend_from_slice(b"#if defined(C_States) && (HAS_TRACK==1)\n");
     // The extern block (obsolete tracked c_state) — unsupported; none in practice.

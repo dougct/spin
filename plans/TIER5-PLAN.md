@@ -603,8 +603,8 @@ large ports.
 - [x] **T5.4b** D4 `-o2` deadvar toggle (assess) — `c5d8df2`/`a6e8e80`
 - [x] **T5.4c** D4 `-o5`/`-o6`/`-o7` — SCOPED OUT (documented)
 - [x] **T5.5** D5 `-DSAFETY`/`-DBFS`/`-DBITSTATE` variant smoke (opt-in, non-gating) — `81209fb`
-- [~] **T5.1** D1 `-S1`/`-S2` separate compilation — **S1 (model side) DONE** (`c9f30bb`
-  + review `793abb9`); S2 (claim side) pending
+- [x] **T5.1** D1 `-S1`/`-S2` separate compilation — **BOTH SIDES DONE** (S1 `c9f30bb`
+  + review `793abb9`; S2 core + probe + forbidden-reject, this commit)
   - **S1 (increment 1) DONE:** `-S1` byte-exact across ltl / never / multi-claim / remote /
     xr-xs / user-accept / never-first / trace / provided / claim-only-remote shapes (probe
     `separate_s1_model_side_matches_oracle`, 8 shapes). Walk skips the claim (case-number
@@ -612,7 +612,26 @@ large ports.
     ini_claim`, `ini_claim`/`step_claim` glue, deadvar auto-hide suppressed (sym.c:676).
     Dual review (opus+codex) found+fixed 2 real S1-only divergences: `provided()` claim
     case (codex) + claim-only `visstate` leak (opus, hit bakery/train/zune/petersonN).
-    **RESIDUAL:** a NO-claim `-S1` model needs the `_:never_template:_` injection
-    (pangen2.c:318) — currently rejected `Unsupported` (never mis-emits); port with S2.
-  - **S2 (increment 2, pending):** the claim-only emitter (`pan_t.*`); un-gate `-S2`.
+  - **S2 (increment 2) DONE:** `-S2` byte-exact (the claim-only `pan_t.*` emitter). Probe
+    `separate_s2_claim_side_matches_oracle` (9 shapes: ltl/never/remote/multi/two-proc/
+    user-accept/progress/nested-if+assert/anon-ltl) + corpus differential 18/18 real claim
+    models MATCH. Threaded `separate==2` through the shared emitters (preamble `goto doless`,
+    states claim-full+nonclaim-extern-stubs, header_defs T_ID/_T5-_T2-only, state_vector
+    `extern emalloc`+no-dohidden, tail move-macros+`_start`-claim-only, panc `extern
+    verbose/depth`+`c_add_def` early-return, `emit_tables` set_claim prologue/bare
+    switch(forw)/claim-only walk/reached2/skip-gencodetable+Tail, putstmnt bare `o_pm`/`tau`
+    for else/timeout/np_) + a dedicated `pang::emit_claim_side` (`ini_claim`/`step_claim`/
+    `rev_claim` wrapper). Also ported the `incompatible with separate compilation` reject
+    (main.c:1371-1408): a claim with i/o / side-effect-assign / `timeout` is rejected
+    `Fatal` under `-S1`/`-S2` (probe `separate_forbidden_claim_constructs_are_rejected`).
+    **Exit criterion met:** port `pan_s.*`+`pan_t.*` compile+link into a working verifier
+    with `cc -fcommon` (the SPIN-6.5.2-era default; the oracle's own output needs the same
+    flag — a naive `cc` "multiple definition" is SPIN's design, not a port defect).
+  - **No-claim `-S2`:** matches the oracle byte-exact — the np_-demon-only claim side
+    (`emit_claim_side` handles `nclaims == 0`); probe shape `s2_noclaim`. NOT rejected.
+  - **RESIDUAL:** a NO-claim model under `-S1` needs the `_:never_template:_` injection
+    (pangen2.c:318 — an empty never at `nrRdy`, `NCLAIMS` stays 0 while `claimproc`/VERI
+    are set); rejected `Unsupported` (never mis-emits). The `-S2` forbidden-reject uses the
+    core `Fatal` message, omitting the exact 2-line stdout + the rare `Ntimeouts &&
+    Etimeouts` timeout exception (documented in code).
 - [ ] **T5.6** D6 `-t` guided-trail replay

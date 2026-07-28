@@ -198,8 +198,9 @@ impl<'a> Dstep<'a> {
         // sequence only (`s->frst->n->sl->this`), dropping the escape entirely. The
         // recursion carries the SAME `nxt`/`seqno`/`just_guards`, so the d_step's own
         // guard/reached/body all come from the normal branch. (The port's generator emits
-        // no stderr diagnostics — the warning itself is a documented residual folded into
-        // M7.5d; the pan.* mechanism, normal-only emission, is what these gates check.)
+        // no stderr diagnostics — the "'unless' inside d_step - ignored" warning itself is
+        // the W14 residual, SPIN-RS-REMAINING-GAPS.md B1, still open; the pan.* mechanism,
+        // normal-only emission, is what these gates check.)
         if let ElNode::Unless { normal, .. } = self.g.el(frst).node {
             return self.putcode(tm, ctx, srcmap, normal, nxt, seqno, false);
         }
@@ -537,7 +538,7 @@ impl<'a> Dstep<'a> {
                 // handled by `put_sub`/`putcode`). C `putCode` codes it via its `e->sub`
                 // operands exactly like a blocking selection (dstep.c:397-415): the escape's
                 // interrupt semantics are dropped (walk_atomic warns "unless in d_step
-                // (ignored)", flow.c:1128 — W14/M7.5d, a stdout-only residual) and each of
+                // (ignored)", flow.c:1128 — the W14 residual, B1, a stdout-only gap) and each of
                 // the [normal, escape] operands becomes a selection option, closed by the
                 // same "blocking sel in d_step" Uerror as an if/do. W9. `enxt` is each
                 // option's exit (an unless is never a `do`).

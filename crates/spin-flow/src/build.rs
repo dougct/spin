@@ -785,7 +785,9 @@ impl Builder {
                     // element `a[0] = ,list` (spin.y:447 `add_seq(nn(zx, ASGN, zx, $4))`),
                     // rendered `a[0] = <first>` in codegen (pangen2.c:3168
                     // `putstmnt(now->rgt->lft)`) + a `non_fatal` (diagnostic-only, the
-                    // pan.* stay byte-exact — the warning is deferred to M7.5d). C's `zx`
+                    // pan.* stay byte-exact). The single-occurrence warning is ported
+                    // (M7.5d); only the multi-occurrence count/LIFO order remains (W16/
+                    // SPIN-RS-REMAINING-GAPS.md B3). C's `zx`
                     // is a BARE NAME (no index): `ana_var` records only bare refs
                     // (pangen5.c:548 `!now->lft`), so the write has no matching indexed
                     // read downstream and is UNCONDITIONALLY dead-after-write → C emits a

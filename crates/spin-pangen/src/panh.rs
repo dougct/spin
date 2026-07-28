@@ -593,9 +593,9 @@ pub fn state_vector(
 /// `walk_uniq` is the transition count from the table walk; `NTRANS` is that plus the
 /// two np_ demon transitions (`_T5`/`_T2`) the predef pass adds (pangen2.c:689).
 ///
-/// GAP (documented): per-channel `Q{n}` structs (`genaddqueue`, pangen1.c:1381-1418)
-/// are not yet emitted — only the generic `Q0`. So a model WITH channels does not reach
-/// whole-file pan.h here (its `NQS`/`Qn` block is incomplete); channel-free models do.
+/// Per-channel `Q{n}` structs (`genaddqueue`, pangen1.c:1381-1418) ARE emitted below
+/// (one `typedef struct Q{qid}` per queue in reverse-qid `qtab` order + the generic
+/// `Q0`), so channel-bearing models reach whole-file pan.h byte-exact (corpus 78/78).
 pub fn tail(b: &mut Vec<u8>, g: &FlowGraph, f: &ModelFacts, npars: i32, walk_uniq: i32) {
     let nr_rdy = g.procs.len() as i32;
     let separate = f.separate;

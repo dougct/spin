@@ -103,12 +103,10 @@ invalid-input lenience · **P4** test/harness · **P5** out-of-declared-scope.
 - **Close:** implement C's inline-rval mechanism (the `rv_` synthetic variable + the return→assign rewrite), then render `Stmt::Return`.
 - **Risk:** Medium mechanism, low exposure. Narrow valid-input feature; absent from the 78-model corpus and every fuzzer (the fuzzers emit no inlines). Because the walker bails to *empty* (not wrong bytes), a model using it silently produces a truncated verifier — worth a probe even if the feature is rarely used.
 
-#### A4 · Per-channel `Q{n}` message structs / per-channel `Docase` arms — DEFERRED (contested) — **P1** — **needs confirmation**
-- **Location:** `crates/spin-pangen/src/panh.rs:597-598` (`GAP (documented): per-channel Q{n} structs (genaddqueue, pangen1.c:1381-1418) not yet emitted — only the generic Q0`); `crates/spin-pangen/src/pang.rs:902` (`Per-channel Docase switch arms are deferred`); C `Src/pangen1.c:1381-1418`.
-- **Trigger:** a model with channels (per the comment, "a model WITH channels does not reach whole-file pan.h here").
-- **Contradiction:** `PENDING-WORK.md` reports pan.h byte-exact 78/78 (`FLOOR_PAN_H=78`) including channel-bearing corpus models, and §3.6 struct-field channels are marked CLOSED with per-instance queues. So either these comments are **scoped to a specific helper** (`panh::tail()` / a code path superseded by `genaddqueue` elsewhere) or **stale**. The bail-site sweep found no active enforcement making channel models bail.
-- **Close:** confirm whether any channel shape still hits only `Q0`; if genuinely stale, update the comments (§F). If a real sub-shape exists, port `genaddqueue`.
-- **Risk:** Low-to-unknown. Corpus is 78/78 on pan.h, so no *tested* channel model is affected; flagged for verification, not assumed broken.
+#### A4 · Per-channel `Q{n}` message structs / per-channel `Docase` arms — **RESOLVED 2026-07-28 (both comments were STALE; the code emits them)**
+- **Location:** `crates/spin-pangen/src/panh.rs` `tail` (queue structs) + `crates/spin-pangen/src/pang.rs` `genconditionals` (Docase arms); C `Src/pangen1.c:1381-1418`, `Src/pangen2.c:897-964`.
+- **Resolution:** confirmed by direct read + oracle: `panh::tail` emits one `typedef struct Q{qid}` per queue (reverse-qid `qtab` order) + the generic `Q0`, and `genconditionals` emits the per-channel `Docase` arms (top-level chans) and `walk2_struct` `done_case` arms (struct chan fields), iterating `all_names`. Both were byte-exact all along (corpus 78/78 on pan.h with channel-bearing models). The two "not yet emitted / deferred" comments were stale and are now corrected.
+- **Risk:** None.
 
 #### A5 · Nested struct-**array** field whose element type has a `chan` field — **RESOLVED 2026-07-28 (audit claim was STALE — feature already ported)**
 - **Location:** `crates/spin-pangen/src/pang.rs` `walk_struct_iniv`; C `Src/structs.c:313/342/442`.
@@ -332,13 +330,18 @@ holds. Listed because they actively mislead a reader auditing "what's left."
 
 | # | Location | Comment says | Reality |
 |---|----------|--------------|---------|
-| F1 | `crates/spin-pangen/src/pant.rs:28-31` | "Still gated (bail): d_step (WIP), random recv `??`, poll-into-var statement, STRUCT-typed send/recv args, unless, never-claim reporting" | **Stale.** d_step (dstep.rs putcode, W9/W9-tail CLOSED), random `??` recv (§3.2 CLOSED, `stmt_supported` handles all recv modes, pant.rs:508-516), struct-field chans (§3.6), unless (W9) all handled. The live gate is `node_supported`/`stmt_supported`/`expr_supported`; the only reachable leaf that trips it is `Stmt::Return` (A3). |
-| F2 | `crates/spin-pangen/src/putstmnt.rs:394` | "NextLab[0] … set by the blocking-sel bailout … not yet wired — the current dstep …" | **Stale.** The dstep putcode path landed (W9). |
-| F3 | `crates/spin-pangen/src/pant.rs:522-524` | "c_code INSIDE a d_step needs the GenCode plunk form — gate that out via `dstep_has_c_code`" | **Stale.** `Stmt::CCode => true` unconditionally (pant.rs:525); c_code-in-dstep is handled via dstep.rs GenCode. |
-| F4 | `crates/spin-pangen/src/pang.rs:1726-1727` | "Still bails: struct array whose element type has a chan field (`has_struct_array`, §3.13)" | **FIXED 2026-07-28.** Comment corrected: the feature is fully ported (per-element loops in the Nid/qid/INIV/LOGV/walk2/c_struct passes), byte-exact per the new A5 probes. No `has_struct_array` gate exists (removed M7.5b) and no divergence exists — see A5 (RESOLVED). |
-| F5 | `crates/spin-flow/src/build.rs:788` | "the warning is deferred to M7.5d" (array `={list}` non_fatal) | **Partly stale.** The single-occurrence warning IS ported (M7.5d); only the multi-occurrence count/order remains (W16/B3). |
-| F6 | `crates/spin-pangen/src/dstep.rs:201,540` | reference "M7.5d" as pending | **Stale label.** M7.5d is CLOSED; these are the W14 residual (B1), correctly still open but mis-labelled. |
-| F7 | `crates/spin-ast/src/stmt.rs:7` | "Embedded-C statements (c_code/c_expr) are not yet modelled" | **Partly stale.** `Stmt::CCode` codegen IS ported (§3.5); only *semantic execution* is absent (E6). |
+All seven **FIXED 2026-07-28** (docs/dead-code cleanup commit; each verified against
+current code before rewriting). F2 additionally *deleted* the dead `set_nextlab0`.
+
+| # | Location | Comment said | Fix applied |
+|---|----------|--------------|-------------|
+| F1 | `crates/spin-pangen/src/pant.rs:28-31` | "Still gated (bail): d_step (WIP), random recv `??`, poll-into-var statement, STRUCT-typed send/recv args, unless, never-claim reporting" | Rewritten: d_step (W9), all recv modes (pant.rs:508-516), unless (W9) are handled; the still-gated items are whole-STRUCT send/recv args (model-level `seq_has_struct_chan_arg`, live at pant.rs:143) and `Stmt::Return` (A3). |
+| F2 | `crates/spin-pangen/src/putstmnt.rs:394` | "NextLab[0] … set by the blocking-sel bailout … not yet wired" | `set_nextlab0` was genuinely DEAD (no callers; `push/pop_nextlab` are used) — **deleted** it + the misleading comment. |
+| F3 | `crates/spin-pangen/src/pant.rs:522-524` | "c_code INSIDE a d_step needs the GenCode plunk form — gate that out via `dstep_has_c_code`" | Rewritten: `Stmt::CCode => true` unconditionally; c_code-in-dstep handled via dstep GenCode. (`dstep_has_c_code` doesn't exist.) |
+| F4 | `crates/spin-pangen/src/pang.rs` `walk_struct_iniv` | "Still bails: struct array whose element type has a chan field (`has_struct_array`)" | Fixed in the A5 commit — feature fully ported, byte-exact; no bail exists. See A5/A6 (RESOLVED). |
+| F5 | `crates/spin-flow/src/build.rs:788` | "the warning is deferred to M7.5d" (array `={list}` non_fatal) | Rewritten: single-occurrence warning IS ported (M7.5d); only multi-occurrence count/order remains (W16/B3). |
+| F6 | `crates/spin-pangen/src/dstep.rs:201,540` | reference "M7.5d" as pending | Relabelled to the W14 residual (B1), still open (M7.5d is closed). |
+| F7 | `crates/spin-ast/src/stmt.rs:7` | "Embedded-C statements (c_code/c_expr) are not yet modelled" | Rewritten: `Stmt::CCode` codegen IS ported (§3.5); only semantic execution is absent (E6). |
 
 Additional stale doc lines already noted in `PENDING-WORK.md` §"Doc-staleness" and
 confirmed here: `spin-sim/src/ltl.rs:31` is the generic `Err(_) => formula.clone()`

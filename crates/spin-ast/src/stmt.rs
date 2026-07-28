@@ -4,8 +4,9 @@
 //! Covers the linear statements (assignment, send/receive, the print/assert
 //! family, guards, labels, goto/break), control flow (`if`/`do`/`atomic`/
 //! `d_step`/`unless`/`for`/`select`/`return`), and inline calls, plus the
-//! sequence model. Embedded-C statements (`c_code`/`c_expr`) are not yet
-//! modelled.
+//! sequence model. Embedded-C statements (`c_code`/`c_expr`) ARE codegen-modelled
+//! (§3.5); only their runtime *semantic execution* is absent (they are printed,
+//! not interpreted, matching C's simulator — SPIN-RS-REMAINING-GAPS.md E6).
 
 use crate::{Decl, Expr, RecvArg, VarRef};
 

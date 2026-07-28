@@ -25,11 +25,12 @@
 //! (8.E11, C's `'R'` node — the guard/boolean form, distinct from the recv
 //! statement); and **atomic / `{…}` blocks** ([`Walk::put_sub`]).
 //!
-//! **Still gated (bail):** d_step (the `crate::dstep` `putcode` port is WIP), the
-//! *random* recv statement `??` and non-destructive `?<…>` poll-into-var *statement*
-//! (only the bracketed poll *expression* is done), STRUCT-typed send/recv args (need
-//! C's parse-time field expansion — gated by [`seq_has_struct_chan_arg`]), `unless`,
-//! and the never-claim per-state reporting block.
+//! d_step (`crate::dstep` `putcode`, W9), all recv modes (normal / non-destructive
+//! `?<…>` / *random* `??`, [`stmt_supported`]'s `Stmt::Recv`), and `unless` (W9) are
+//! now handled. **Still gated (bail):** whole-STRUCT send/recv args (need C's parse-time
+//! field expansion — bailed at the *model* level by [`seq_has_struct_chan_arg`]), and
+//! `return <expr>` inside an inline (`Stmt::Return` trips [`stmt_supported`]'s catch-all,
+//! SPIN-RS-REMAINING-GAPS.md A3).
 //!
 //! Rendezvous (`u_sync`) send/recv now emit the full `boq` handshake (8.E10), so
 //! rendezvous models match pan.t/pan.b/pan.m; only models with other unported
@@ -519,9 +520,9 @@ fn stmt_supported(s: &Stmt) -> bool {
         Stmt::Else => true,
         // `set_priority(a, b)` (8.E9, C's SET_P): both args must be renderable.
         Stmt::SetPriority(a, b) => expr_supported(a) && expr_supported(b),
-        // `c_code { ... }` embedded-C statement: rendered verbatim (§3.5). Only
-        // outside a `d_step` (GenCode=0) is ported; a c_code INSIDE a d_step needs
-        // the GenCode plunk form — gate that out via `dstep_has_c_code` in the walk.
+        // `c_code { ... }` embedded-C statement: rendered verbatim (§3.5), both outside
+        // a `d_step` and inside one (the d_step walk emits the GenCode plunk form via
+        // `crate::dstep`). Unconditionally supported.
         Stmt::CCode { .. } => true,
         // Other leaf kinds (send/recv, …) have no renderer arm yet; admitting one
         // would panic the walker (C1). Gate them out.

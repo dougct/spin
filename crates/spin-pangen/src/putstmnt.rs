@@ -391,13 +391,6 @@ impl<'a> PutCtx<'a> {
     pub(crate) fn pop_nextlab(&mut self) {
         self.nextlab.pop();
     }
-    // `NextLab[0]` is the d_step body's overall exit; set by the blocking-sel bailout
-    // in the `putCode` branch recursion (D.1, not yet wired — the current `dstep`
-    // emitter only pushes/pops per-option labels).
-    #[allow(dead_code)]
-    pub(crate) fn set_nextlab0(&mut self, lab: String) {
-        self.nextlab[0] = lab;
-    }
 
     /// Attach the model's channel facts (`Mpars`/`u_async`/`u_sync`) plus the send-codegen
     /// CLI-flag globals (`rvopt`/`m_loss`) the send renderer reads right alongside them.

@@ -898,8 +898,9 @@ fn unrecv_case(b: &mut Vec<u8>, qid: usize, q: &ChanFacts) {
 }
 
 /// `genconditionals` (pangen2.c:897-964) — the `q_cond` PO-reduction helper. The
-/// pan.h `LOCAL`..`ALPHA_F` defines are owned by panh. Per-channel `Docase`
-/// switch arms are deferred (channel models).
+/// pan.h `LOCAL`..`ALPHA_F` defines are owned by panh. Per-channel `Docase` arms
+/// (top-level chans) and `walk2_struct` `done_case` arms (struct chan fields) ARE
+/// emitted below, iterating `all_names` in declaration order (channel models 78/78).
 fn genconditionals(b: &mut Vec<u8>, f: &ModelFacts, syms: &SymbolTable, g: &FlowGraph) {
     b.extend_from_slice(b"int\nq_cond(short II, Trans *t)\n{\tint i = 0;\n");
     b.extend_from_slice(b"\tfor (i = 0; i < 6; i++)\n\t{\tif (t->ty[i] == TIMEOUT_F) return ");

@@ -176,6 +176,30 @@ fn a5_nested_struct_array_chan_partial_dump() {
     );
 }
 
+/// A3 (SPIN-RS-REMAINING-GAPS.md §2.A) — `return e` inside an inline called as `x = f(...)`
+/// rewrites to `x = e` (C's `return_statement`, spinlex.c:298). At runtime the l-value gets
+/// the returned value: `x = f(10)` with `return a+1` yields `x == 11`. Ground truth:
+/// `spin -n1 -u200`.
+#[test]
+fn a3_inline_return_rval_in_sim() {
+    let out = run(
+        "t.pml",
+        "inline f(a) { return a + 1 }\nactive proctype P() { int x; x = f(10); printf(\"x=%d\\n\", x) }\n",
+    );
+    assert_eq!(out, "      x=11\n1 process created\n");
+}
+
+/// A3 — `return` is NOT control flow: code after it in the inline body still runs. Here
+/// `return a` assigns `x = 3`, then `printf("after")` runs, then the caller prints `x=3`.
+#[test]
+fn a3_inline_return_not_control_flow_in_sim() {
+    let out = run(
+        "t.pml",
+        "inline f(a) { return a; printf(\"after\\n\") }\nactive proctype P() { int x; x = f(3); printf(\"x=%d\\n\", x) }\n",
+    );
+    assert_eq!(out, "      after\n      x=3\n1 process created\n");
+}
+
 #[test]
 fn mtype_value_printing() {
     let out = run(

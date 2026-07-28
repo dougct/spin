@@ -46,11 +46,20 @@ pub struct Program(
     /// UN-decomposed (holds `RemoteLabel`, like a source body). Unlike `.1/.2` this is
     /// PRESERVED through lowering (the codegen passes above run on the lowered program).
     pub Vec<(String, Vec<Expr>)>,
+    /// `.4` — the body contexts (proctype name / `:init:` / never / trace) in which a
+    /// `return e` was rewritten to `x = e` (an inline used as an r-value, `x = f(...)`,
+    /// A3). C's `return_statement` does `lookup("rv_")` (spinlex.c:304), which registers a
+    /// type-0 `rv_` local in that context — it emits no state slot / init / logval but
+    /// bumps `dolocal`'s local count `k` (sym.c:132, pangen1.c:579), so the proctype gets
+    /// an (otherwise empty) `#ifdef VAR_RANGES` block even with no other locals. The
+    /// generator's `k` gate (`put_pinit`) reads this, alongside the other type-0 k-bumpers
+    /// (forward `run` targets, remote refs). PRESERVED through lowering, like `.3`.
+    pub std::collections::HashSet<String>,
 );
 
 // Equality ignores the derived side-tables (`.1` inline-actual reads, `.2` parse
-// diagnostics, `.3` inline call-site actuals), so structural comparisons and tests are
-// unaffected by them.
+// diagnostics, `.3` inline call-site actuals, `.4` return-inline contexts), so structural
+// comparisons and tests are unaffected by them.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

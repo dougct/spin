@@ -3103,6 +3103,74 @@ fn struct_chan_comma_group_nid_matches_oracle() {
     );
 }
 
+/// A3 (SPIN-RS-REMAINING-GAPS.md §2.A) — `return <expr>` inside an inline used as an
+/// r-value (`x = f(...)`). C's `return_statement` (spinlex.c:298) rewrites `return e`
+/// to an assignment `x = e` to the call's l-value target (`Inline_stub->rval`, set by
+/// `pickup_inline` on the `varref ASGN INAME(args)` rule, spin.y:745). `return` is NOT a
+/// real control-flow return — code after it still runs; multiple returns just re-assign.
+/// So the generated code is a plain assignment (no new codegen). Byte-exact vs oracle.
+#[test]
+fn a3_inline_return_rval_matches_oracle() {
+    assert_all(
+        "a3_inline_return_rval",
+        &[
+            // basic: `x = f()` where f returns a const → `x = 5`.
+            (
+                "const",
+                "inline f() { return 5 }\nactive proctype P() { int x; x = f() }\n",
+            ),
+            // return uses a parameter → `x = 10 + 1`.
+            (
+                "param",
+                "inline f(a) { return a + 1 }\nactive proctype P() { int x; x = f(10) }\n",
+            ),
+            // code AFTER the return still runs (return is not control flow).
+            (
+                "after",
+                "inline f(a) { return a; x = x + 1 }\nactive proctype P() { int x; x = f(3) }\n",
+            ),
+            // the l-value target is a global var.
+            (
+                "global_lhs",
+                "int g;\ninline f() { return 7 }\nactive proctype P() { g = f() }\n",
+            ),
+            // return expression reads another variable.
+            (
+                "expr_read",
+                "inline f() { return y * 2 }\nactive proctype P() { int x; int y = 4; x = f() }\n",
+            ),
+        ],
+    );
+}
+
+/// A3/C4 — a `return` that is NOT inside an inline used as an r-value is invalid: C's
+/// `return_statement` (spinlex.c:307) `fatal`s `return statement outside inline` for a
+/// `return` in a plain-call inline, and SEGFAULTS on a bare top-level `return` (a null
+/// `Inline_stub[0]`). Either way the oracle writes no pan.c. The port rejects cleanly at
+/// parse time (no crash, no truncated verifier) — the exact fatal text/file:line is a
+/// documented residual (C4, same class as B6), so only the core message is asserted.
+#[test]
+fn a3_return_outside_inline_rejects() {
+    assert_rejects(
+        "a3_return_outside_inline",
+        &[
+            // `return` in a plain-call inline (no r-value target) — C fatals.
+            (
+                "plain_call",
+                "inline f() { return 5 }\nactive proctype P() { f() }\n",
+                "return statement outside inline",
+            ),
+            // bare `return` at top level in a proctype — C segfaults (null stub); the port
+            // rejects cleanly instead of crashing.
+            (
+                "top_level",
+                "active proctype P() { return 5 }\n",
+                "return statement outside inline",
+            ),
+        ],
+    );
+}
+
 /// finding 019: a struct/typedef FIELD with a scalar/array default
 /// (`typedef T { byte x = 3 }`) is copied into each instance at startup (C's
 /// `ini_struct` copies the field template, structs.c). The port had dropped every

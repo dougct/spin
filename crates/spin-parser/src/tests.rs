@@ -670,11 +670,18 @@ fn nested_if_inside_do() {
 }
 
 #[test]
-fn return_and_unless() {
-    assert_eq!(
-        s("return x + 1"),
-        Stmt::Return(Box::new(bin(BinOp::Add, v("x"), c(1))))
-    );
+fn return_outside_inline_rejected() {
+    // A3/C4: `return` is only valid inside an inline used as an r-value (`x = f(...)`),
+    // where C's `return_statement` (spinlex.c:298) rewrites it to `x = e`. A bare `return`
+    // outside such a context is rejected (C fatals / segfaults on it). There is no
+    // `Stmt::Return` AST node — the rewrite/reject happens at parse time, mirroring C. The
+    // valid r-value rewrite is covered byte-exact by the stagek + sim `a3_*` probes.
+    assert!(parse_stmt("return x + 1").is_err());
+    assert!(parse_stmt("return 5").is_err());
+}
+
+#[test]
+fn unless_at_step_level() {
     // unless lives at step level, so test it through a body
     let seq = parse_body("{ a unless b }").unwrap();
     assert!(matches!(seq.0[0].kind, StepKind::Stmt(Stmt::Unless { .. })));

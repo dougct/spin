@@ -91,7 +91,7 @@ fn stmt_direct_exprs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
             vref_scan(chan, f);
             args.iter().for_each(|a| rarg_scan(a, f));
         }
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_scan(e, f),
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => expr_scan(e, f),
         Stmt::Print { args, .. } => args.iter().for_each(|a| expr_scan(a, f)),
         Stmt::SetPriority(a, b) => {
             expr_scan(a, f);
@@ -213,7 +213,7 @@ fn stmt_scan_exprs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
             vref_scan(chan, f);
             args.iter().for_each(|a| rarg_scan(a, f));
         }
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_scan(e, f),
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => expr_scan(e, f),
         Stmt::Print { args, .. } => args.iter().for_each(|a| expr_scan(a, f)),
         Stmt::SetPriority(a, b) => {
             expr_scan(a, f);

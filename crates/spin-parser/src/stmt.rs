@@ -121,6 +121,10 @@ impl Parser {
             ));
         }
         let st = self.stmt()?;
+        // A `return e` just rewritten to `x = e` (A3) is stamped at `x`'s CALL SITE, not
+        // the re-lexed body's def line captured above (C's `nn(h, ASGN, …)`). Overrides
+        // `line`/`file` for this one statement; consumed so it never leaks to the next.
+        let return_loc = self.pending_return_loc.take();
         // A bare-expression guard (`c`), `assert`, `printf`, `printm`, and `set_priority`
         // take their line from the `nn` first-arg, not the statement head — C's
         // `nn(ZN, t, expr, ZN)` (spin.y:685/712) uses the expr's origin, `nn($3=STRING,
@@ -172,6 +176,14 @@ impl Parser {
         if let Some((dsl, dsf)) = wrapper {
             step.line = dsl;
             step.file = dsf;
+        }
+        // A3: a `return`-rewritten assign takes the call site's line/file (C's
+        // `nn(h, ASGN, …)`), overriding the re-lexed body's def line. `head_line` too, so a
+        // preceding if/do in the body joins at the call site (one line per node in C).
+        if let Some((rl, rf)) = return_loc {
+            step.line = rl;
+            step.head_line = rl;
+            step.file = rf;
         }
         Ok(step)
     }
@@ -303,8 +315,30 @@ impl Parser {
                 Ok(Stmt::Block(body, end_line, end_file))
             }
             Tok::Return => {
+                // C's `return_statement` (spinlex.c:298): `return e` is NOT control flow —
+                // inside an inline called as `x = f(...)` it rewrites to the assignment
+                // `x = e` (the call's r-value target), so code after it still runs and the
+                // generated code is a plain assignment. Outside such a context (a plain-call
+                // inline, or top level) C raises `return statement outside inline` (A3/C4;
+                // for the top-level case the oracle actually segfaults on a null stub — the
+                // port rejects cleanly instead of crashing).
                 self.bump();
-                Ok(Stmt::Return(Box::new(self.expr(0)?)))
+                let e = self.expr(0)?;
+                match self.inline_rval.last() {
+                    Some(Some((target, line, file))) => {
+                        // Stamp the assign at the call site (C's `nn(h, ASGN, …)`), not the
+                        // re-lexed body's def line — `step` consumes `pending_return_loc`.
+                        self.pending_return_loc = Some((*line, file.clone()));
+                        // C's `lookup("rv_")` (spinlex.c:304) registers a type-0 `rv_` local
+                        // in the enclosing body context — record it so the generator's `k`
+                        // gate emits that proctype's empty `#ifdef VAR_RANGES` block (A3).
+                        if let Some(ctx) = &self.cur_ctx {
+                            self.return_inline_ctxs.insert(ctx.clone());
+                        }
+                        Ok(Stmt::Assign(target.clone(), Box::new(e)))
+                    }
+                    _ => Err("return statement outside inline".to_string()),
+                }
             }
             Tok::For => self.for_stmt(),
             Tok::Select => self.select_stmt(),
@@ -323,12 +357,13 @@ impl Parser {
                 })
             }
 
-            // an inline call `name(args)` (name classified as an inline)
+            // an inline call `name(args)` (name classified as an inline) — a plain call,
+            // no r-value target (C's `pickup_inline(..., ZN)`, spin.y:740).
             Tok::Name(n)
                 if self.is_kind(&n, crate::NameKind::Inline)
                     && *self.peek_at(1) == Tok::Char('(') =>
             {
-                self.inline_call()
+                self.inline_call(None)
             }
             Tok::Name(_) => self.varref_led_stmt(),
             // run / constants / probes / (expr) / !expr ... used as a guard
@@ -344,7 +379,7 @@ impl Parser {
     /// out; the raw IArg token-text splice (not AST re-rendering) makes W22 (inner parens
     /// kept, no auto-parenthesizing) fall out; and the retained actuals drive W20 call-site
     /// feature accounting. See `plans/INLINE-PARSETIME-PLAN.md` (M3-M8).
-    fn inline_call(&mut self) -> Result<Stmt, String> {
+    fn inline_call(&mut self, rval: Option<(VarRef, u32, Option<String>)>) -> Result<Stmt, String> {
         let name = self.name()?;
         // Capture each actual's raw token text (C's `IArg_cont`, spinlex.c:1965): begin
         // BEFORE the `(` so the outer call paren is the nest-0 opener (reset + dropped);
@@ -422,10 +457,15 @@ impl Parser {
         // (W23), so it never collides with the caller's labels or another inline's.
         let saved_uiid = self.cur_uiid;
         self.cur_uiid = self.inline_uiids.get(&name).copied().unwrap_or(0);
+        // C's `Inline_stub[Inlining]->rval` (spinlex.c:301): while this body is re-lexed, a
+        // `return e` inside it rewrites to `rval = e` (`return_statement`). Push the target
+        // (Some for `x = f(...)`, None for a plain call) so nested calls see their own.
+        self.inline_rval.push(rval);
         // Parse the `{ … }` block (drives live scope via `bump`; rejects an empty
         // spliced body `{ }` exactly as C does). Use the def's own closing line/file for
         // the wrapper (as the old expander did), not the computed one.
         let body_result = self.body_end_loc();
+        self.inline_rval.pop();
         self.cur_uiid = saved_uiid; // restore on every path (incl. the errors below)
                                     // A substitution fatal (cyclic / formal-as-struct-field, `inline_actual_for`)
                                     // raised while re-lexing the body is deferred into the lexer error slot
@@ -683,6 +723,21 @@ impl Parser {
         match self.peek().clone() {
             Tok::Asgn => {
                 self.bump();
+                // `x = f(...)` where `f` is an inline: the inline-call-as-r-value form
+                // (C's `varref ASGN INAME l_par args r_par`, spin.y:745). Expand the body
+                // in-scope with `x` as the r-value target so each `return e` inside becomes
+                // `x = e` (`pickup_inline(sym, args, $1)` → `return_statement`). The result
+                // is the inlined body block, NOT a `Stmt::Assign` of the whole call. Carry
+                // `x`'s call-site line/file so the rewritten assign is stamped there (C's
+                // `nn(h, ASGN, …)`), not at the re-lexed body's def line.
+                if let Tok::Name(n) = self.peek().clone() {
+                    if self.is_kind(&n, crate::NameKind::Inline)
+                        && *self.peek_at(1) == Tok::Char('(')
+                    {
+                        let head_file = self.peek_file();
+                        return self.inline_call(Some((vr, head_line, head_file)));
+                    }
+                }
                 Ok(Stmt::Assign(vr, Box::new(self.expr(0)?)))
             }
             Tok::Incr => {

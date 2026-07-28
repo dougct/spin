@@ -26,11 +26,10 @@
 //! statement); and **atomic / `{…}` blocks** ([`Walk::put_sub`]).
 //!
 //! d_step (`crate::dstep` `putcode`, W9), all recv modes (normal / non-destructive
-//! `?<…>` / *random* `??`, [`stmt_supported`]'s `Stmt::Recv`), and `unless` (W9) are
+//! `?<…>` / *random* `??`, [`stmt_supported`]'s `Stmt::Recv`), `unless` (W9), and
+//! `return e` inside an inline-as-r-value (rewritten to `x = e` at parse time, A3) are
 //! now handled. **Still gated (bail):** whole-STRUCT send/recv args (need C's parse-time
-//! field expansion — bailed at the *model* level by [`seq_has_struct_chan_arg`]), and
-//! `return <expr>` inside an inline (`Stmt::Return` trips [`stmt_supported`]'s catch-all,
-//! SPIN-RS-REMAINING-GAPS.md A3).
+//! field expansion — bailed at the *model* level by [`seq_has_struct_chan_arg`]).
 //!
 //! Rendezvous (`u_sync`) send/recv now emit the full `boq` handshake (8.E10), so
 //! rendezvous models match pan.t/pan.b/pan.m; only models with other unported
@@ -1861,7 +1860,7 @@ fn stmt_has_struct_run_arg(s: &Stmt, is_struct: &dyn Fn(&VarRef) -> bool) -> boo
         if args.iter().any(|a| matches!(a, Expr::Var(vr) if is_struct(vr))))
     };
     match s {
-        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => run_args(e),
+        Stmt::Expr(e) | Stmt::Assign(_, e) => run_args(e),
         _ => false,
     }
 }

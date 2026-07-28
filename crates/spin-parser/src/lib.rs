@@ -34,7 +34,7 @@ pub use unit::{
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use spin_ast::{Expr, InlineDef, MtypeTable};
+use spin_ast::{Expr, InlineDef, MtypeTable, VarRef};
 use spin_lexer::{Lexer, Tok, Token};
 
 /// How a declared name should be classified when later referenced — the
@@ -182,6 +182,25 @@ struct Parser {
     /// declaration order as each `inline` is parsed. The value is used only for
     /// equality partitioning of labels, so a per-def-unique 1-based id is faithful.
     inline_uiids: HashMap<String, u32>,
+    /// C's `Inline_stub[Inlining]->rval` (spinlex.c:301): the l-value target of the
+    /// inline call currently being expanded — `Some((x, line, file))` for `x = f(...)`
+    /// (the `varref ASGN INAME` rule, spin.y:745), `None` for a plain call `f(...)`. One
+    /// entry per active (possibly nested) inline call, pushed/popped by
+    /// [`Self::inline_call`]. A `return e` inside the body reads the top: `Some` rewrites
+    /// it to `x = e` (`return_statement`, spinlex.c:298); `None`/empty is `return outside
+    /// inline` (A3). The `line`/`file` are the CALL SITE's (where `x` was parsed) — C's
+    /// `nn(h, ASGN, h, n)` stamps the assign with `h`'s (the target's) origin, not the
+    /// re-lexed body's def line — surfaced via [`Self::pending_return_loc`].
+    inline_rval: Vec<Option<(VarRef, u32, Option<String>)>>,
+    /// Call-site `(line, file)` to stamp on the assignment a `return e` was just rewritten
+    /// into (set in [`Self::stmt`]'s `Return` arm, consumed by [`Self::step`]). Mirrors C's
+    /// `nn(h, ASGN, …)` taking the r-value target's line, not the body-relex line.
+    pending_return_loc: Option<(u32, Option<String>)>,
+    /// Body contexts (proctype/`:init:`/never/trace) in which a `return e` was rewritten to
+    /// an assignment (C's `lookup("rv_")`, spinlex.c:304, which registers a type-0 `rv_`
+    /// local there). Moved onto `Program.4` by `parse_program`; the generator's `k` gate
+    /// counts it so such a proctype gets the empty `#ifdef VAR_RANGES` block (A3).
+    return_inline_ctxs: HashSet<String>,
 }
 
 /// One label declaration reduced at parse time — C's `labtab` entry (flow.c:628).
@@ -299,6 +318,9 @@ impl Parser {
             label_decls: Vec::new(),
             cur_uiid: 0,
             inline_uiids: HashMap::new(),
+            inline_rval: Vec::new(),
+            pending_return_loc: None,
+            return_inline_ctxs: HashSet::new(),
         }
     }
 

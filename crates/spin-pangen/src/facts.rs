@@ -977,7 +977,13 @@ mod tests {
     #[test]
     fn empty_program_has_no_processes_and_merger_on() {
         let f = ModelFacts::analyze(
-            &Program(Vec::new(), Default::default(), Vec::new(), Vec::new()),
+            &Program(
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+            ),
             &crate::GenOpts::default(),
         );
         assert_eq!(f.nr_rdy, 0);

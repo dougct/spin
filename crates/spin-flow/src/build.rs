@@ -239,7 +239,7 @@ fn stmt_remote_refs(s: &Stmt, out: &mut Vec<(String, String)>) {
                 recv_arg_remote_refs(a, out);
             }
         }
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => {
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => {
             expr_remote_refs(e, out);
         }
         Stmt::Print { args, .. } => {

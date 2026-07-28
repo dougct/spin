@@ -83,8 +83,6 @@ pub enum Stmt {
     DStep(Sequence, u32, Option<String>),
     /// A bare `{ ... }` sub-sequence (NON_ATOMIC). The line is the closing `}`.
     Block(Sequence, u32, Option<String>),
-    /// `return expr`.
-    Return(Box<Expr>),
     /// `stmt unless stmt` — `escape` interrupts `body`.
     Unless { body: Box<Stmt>, escape: Box<Stmt> },
     /// `for (var : lo .. hi) { ... }` or `for (var in array) { ... }`. `end_line`/

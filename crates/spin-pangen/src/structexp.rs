@@ -95,7 +95,7 @@ fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
         // returned. The SAME Expand_Ok also fires around a poll `ch?[args]`'s rargs
         // (spin.y `'R'` rule), so a struct poll arg is leaf-expanded too — both handled
         // by the recursive [`expand_expr`] (a poll can be nested in any guard). (§3.7)
-        Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(e) => expand_expr(e, syms, ctx),
+        Stmt::Expr(e) | Stmt::Assign(_, e) => expand_expr(e, syms, ctx),
         // Recurse into compound statements (a send/recv can be nested anywhere).
         Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
             opts.iter_mut().for_each(|o| expand_seq(o, syms, ctx))

@@ -112,7 +112,13 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     // call-site actuals) IS preserved: the codegen passes that reproduce a remote actual's
     // per-caller effects (`collect_check2`, `body_refs_remote`, `proc_makes_remote_label_ref`)
     // run on the lowered program (W20, M6).
-    Program(units, program.1.clone(), Vec::new(), program.3.clone())
+    Program(
+        units,
+        program.1.clone(),
+        Vec::new(),
+        program.3.clone(),
+        program.4.clone(),
+    )
 }
 
 /// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).

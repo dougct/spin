@@ -80,11 +80,7 @@ fn decompose_seq(seq: &mut Sequence) {
 
 fn decompose_stmt(s: &mut Stmt) {
     match s {
-        Stmt::Assign(_, e)
-        | Stmt::Assert(e)
-        | Stmt::Expr(e)
-        | Stmt::Printm(e)
-        | Stmt::Return(e) => decompose_expr(e),
+        Stmt::Assign(_, e) | Stmt::Assert(e) | Stmt::Expr(e) | Stmt::Printm(e) => decompose_expr(e),
         Stmt::SetPriority(a, b) => {
             decompose_expr(a);
             decompose_expr(b);

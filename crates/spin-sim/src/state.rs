@@ -516,7 +516,7 @@ fn stmt_has_priority(s: &Stmt) -> bool {
         Stmt::Incr(v) | Stmt::Decr(v) => v.name == "_priority",
         Stmt::Send { args, .. } => args.iter().any(expr_has_priority),
         Stmt::Recv { args, .. } => args.iter().any(recvarg_has_priority),
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_has_priority(e),
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => expr_has_priority(e),
         Stmt::Print { args, .. } => args.iter().any(expr_has_priority),
         Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
             opts.iter().any(|seq| seq.0.iter().any(step_has_priority))

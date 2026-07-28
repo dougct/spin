@@ -54,6 +54,7 @@ pub fn parse_program(src: &str) -> Result<Program, String> {
     // context-tagged, for W20 feature accounting.
     prog.1 = std::mem::take(&mut p.inline_reads);
     prog.3 = std::mem::take(&mut p.inline_actuals);
+    prog.4 = std::mem::take(&mut p.return_inline_ctxs);
     Ok(prog)
 }
 
@@ -98,6 +99,7 @@ pub fn parse_program_with_origin_seeded(
     // has no inline definitions, so these are empty here.)
     prog.1 = std::mem::take(&mut p.inline_reads);
     prog.3 = std::mem::take(&mut p.inline_actuals);
+    prog.4 = std::mem::take(&mut p.return_inline_ctxs);
     Ok(prog)
 }
 
@@ -131,6 +133,7 @@ impl Parser {
             Default::default(),
             std::mem::take(&mut self.diags),
             Vec::new(),
+            Default::default(),
         ))
     }
 

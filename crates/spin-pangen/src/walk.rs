@@ -75,7 +75,7 @@ fn stmt_visit(s: &Stmt, visit: &mut impl FnMut(&Expr)) {
             vref_visit(chan, visit);
             args.iter().for_each(|a| rarg_visit(a, visit));
         }
-        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => expr_visit(e, visit),
+        Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => expr_visit(e, visit),
         Stmt::Print { args, .. } => args.iter().for_each(|a| expr_visit(a, visit)),
         Stmt::SetPriority(a, b) => {
             expr_visit(a, visit);

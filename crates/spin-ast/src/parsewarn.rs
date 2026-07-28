@@ -249,7 +249,7 @@ impl ParseWarnScan<'_> {
                 self.vref(chan);
                 args.iter().for_each(|a| self.rarg(a));
             }
-            Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) | Stmt::Return(e) => self.expr(e),
+            Stmt::Assert(e) | Stmt::Printm(e) | Stmt::Expr(e) => self.expr(e),
             Stmt::Print { args, .. } => args.iter().for_each(|a| self.expr(a)),
             Stmt::SetPriority(a, b) => {
                 self.expr(a);

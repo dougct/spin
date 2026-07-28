@@ -786,7 +786,7 @@ fn reads_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, reads: &mut HashS
                 reads_recvarg(syms, ctx, a, reads);
             }
         }
-        Stmt::Assert(e) | Stmt::Return(e) => reads_expr(syms, ctx, e, reads),
+        Stmt::Assert(e) => reads_expr(syms, ctx, e, reads),
         // PRINT sets realread=0 around its args (spin.y:681-682) -> nothing is read.
         Stmt::Print { .. } => {}
         // PRINTM does NOT reset realread (spin.y:683), so the *index* of a `printm(arr[g])`

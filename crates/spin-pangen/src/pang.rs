@@ -433,7 +433,10 @@ fn put_pinit(
     let k = context_sym_count(syms, name) > 0
         || seq_bumps_k(g, p.body)
         || interns_forward_run(prog, name)
-        || body_refs_remote(prog, name);
+        || body_refs_remote(prog, name)
+        // A return-inline (`x = f(...)`) in this body ran C's `lookup("rv_")`, a type-0
+        // local that bumps `k` but emits nothing (spinlex.c:304 / A3).
+        || prog.4.contains(name);
     if k {
         b.extend_from_slice(b"#ifdef VAR_RANGES\n");
         dolocal_logv(b, syms, name, tn);
@@ -1993,7 +1996,7 @@ fn collect_run_targets(seq: &spin_ast::Sequence, out: &mut Vec<String>) {
     }
     fn stmt(s: &Stmt, out: &mut Vec<String>) {
         match s {
-            Stmt::Expr(e) | Stmt::Assert(e) | Stmt::Return(e) => expr(e, out),
+            Stmt::Expr(e) | Stmt::Assert(e) => expr(e, out),
             Stmt::Assign(_, e) => expr(e, out),
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
                 opts.iter().for_each(|o| collect_run_targets(o, out))
@@ -2895,11 +2898,7 @@ fn collect_visible_labels(prog: &Program, separate: u8) -> HashSet<(String, Stri
     }
     fn stmt(s: &Stmt, out: &mut HashSet<(String, String)>) {
         match s {
-            Stmt::Assign(_, e)
-            | Stmt::Assert(e)
-            | Stmt::Expr(e)
-            | Stmt::Printm(e)
-            | Stmt::Return(e) => expr(e, out),
+            Stmt::Assign(_, e) | Stmt::Assert(e) | Stmt::Expr(e) | Stmt::Printm(e) => expr(e, out),
             Stmt::SetPriority(a, bx) => {
                 expr(a, out);
                 expr(bx, out);

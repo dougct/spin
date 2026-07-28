@@ -105,12 +105,11 @@ invalid-input lenience · **P4** test/harness · **P5** out-of-declared-scope.
 - **Close:** confirm whether any channel shape still hits only `Q0`; if genuinely stale, update the comments (§F). If a real sub-shape exists, port `genaddqueue`.
 - **Risk:** Low-to-unknown. Corpus is 78/78 on pan.h, so no *tested* channel model is affected; flagged for verification, not assumed broken.
 
-#### A5 · Nested struct-**array** field whose element type has a `chan` field — DOCUMENTED-RESIDUAL (silent divergence) — **P1 (elevated risk)**
-- **Location:** `crates/spin-pangen/src/pang.rs:1726-1727` (comment claims `Still bails … has_struct_array, §3.13`) + `walk_struct_iniv` `pang.rs:1728-1754`; C `Src/structs.c:313/342/442`.
+#### A5 · Nested struct-**array** field whose element type has a `chan` field — **RESOLVED 2026-07-28 (audit claim was STALE — feature already ported)**
+- **Location:** `crates/spin-pangen/src/pang.rs` `walk_struct_iniv`; C `Src/structs.c:313/342/442`.
 - **Trigger:** `typedef T { chan c = [1] of {int} }; typedef U { T arr[2] }; U u;` — a struct field that is itself an array of structs carrying a chan field, with per-element queue materialization.
-- **Reality:** there is **no active bail** here anymore (the `has_struct_array` gate was removed at M7.5b; grep finds only this one comment, no live identifier). `walk_struct_iniv` *does* loop nested struct-array fields (`pang.rs:1747-1750`), but the per-element `cpnn` Nids/queue cloning for a chan field two levels deep is unported. So this shape would produce **silent divergence (wrong bytes)**, not a clean bail or a correct reject.
-- **Close:** port the per-element `ini_struct`/`cpnn` clone for a chan field inside a nested struct-array (structs.c:442); add a probe; then either close or re-instate an explicit bail so it can never silently diverge.
-- **Risk:** **Elevated** relative to the other items because it is the one gap that can emit wrong bytes rather than refuse. Mitigated only by zero corpus/fuzzer exposure and the fuzzer never emitting chan fields inside typedefs (harness note D8). Highest-priority item to either close or convert to an explicit bail.
+- **Resolution:** the audit's "silent divergence" claim was **wrong** — it was written from the stale `has_struct_array` comment + `walk_struct_iniv` alone. The per-element `cpnn` Nid/queue mechanism was **already ported at M7.5b**: `struct_field_chan_nids::assign` (the Nid pass) loops `f.nel` for nested struct-array fields, `push_struct_chan_queues` (the qid pass) loops `f.nel`, and the INIV/LOGV/walk2_struct/c_struct walkers all loop `nel`. Proven byte-exact on all six generator artifacts by the new `a5_nested_struct_array_chan_matches_oracle` probe (6 cases incl. the highest-risk NEVER-TOUCHED global, verified non-vacuous: the oracle emits per-element `addqueue(...,1,0)`/`addqueue(...,2,0)` + `q_cond` arms + c_chandump), and on the simulator by `a5_nested_struct_array_chan_never_touched_dump`/`_partial_dump` (dump-time `ini_struct` materialization of a never-referenced global). The stale `pang.rs` comment (F4) was corrected.
+- **Risk:** None. No silent divergence exists; the shape is now pinned by dedicated probes on both the generator and simulator sides.
 
 ---
 
@@ -324,7 +323,7 @@ holds. Listed because they actively mislead a reader auditing "what's left."
 | F1 | `crates/spin-pangen/src/pant.rs:28-31` | "Still gated (bail): d_step (WIP), random recv `??`, poll-into-var statement, STRUCT-typed send/recv args, unless, never-claim reporting" | **Stale.** d_step (dstep.rs putcode, W9/W9-tail CLOSED), random `??` recv (§3.2 CLOSED, `stmt_supported` handles all recv modes, pant.rs:508-516), struct-field chans (§3.6), unless (W9) all handled. The live gate is `node_supported`/`stmt_supported`/`expr_supported`; the only reachable leaf that trips it is `Stmt::Return` (A3). |
 | F2 | `crates/spin-pangen/src/putstmnt.rs:394` | "NextLab[0] … set by the blocking-sel bailout … not yet wired — the current dstep …" | **Stale.** The dstep putcode path landed (W9). |
 | F3 | `crates/spin-pangen/src/pant.rs:522-524` | "c_code INSIDE a d_step needs the GenCode plunk form — gate that out via `dstep_has_c_code`" | **Stale.** `Stmt::CCode => true` unconditionally (pant.rs:525); c_code-in-dstep is handled via dstep.rs GenCode. |
-| F4 | `crates/spin-pangen/src/pang.rs:1726-1727` | "Still bails: struct array whose element type has a chan field (`has_struct_array`, §3.13)" | **Stale + masks A5.** No `has_struct_array` gate exists (removed M7.5b). This shape would *silently diverge*, not bail — see A5. |
+| F4 | `crates/spin-pangen/src/pang.rs:1726-1727` | "Still bails: struct array whose element type has a chan field (`has_struct_array`, §3.13)" | **FIXED 2026-07-28.** Comment corrected: the feature is fully ported (per-element loops in the Nid/qid/INIV/LOGV/walk2/c_struct passes), byte-exact per the new A5 probes. No `has_struct_array` gate exists (removed M7.5b) and no divergence exists — see A5 (RESOLVED). |
 | F5 | `crates/spin-flow/src/build.rs:788` | "the warning is deferred to M7.5d" (array `={list}` non_fatal) | **Partly stale.** The single-occurrence warning IS ported (M7.5d); only the multi-occurrence count/order remains (W16/B3). |
 | F6 | `crates/spin-pangen/src/dstep.rs:201,540` | reference "M7.5d" as pending | **Stale label.** M7.5d is CLOSED; these are the W14 residual (B1), correctly still open but mis-labelled. |
 | F7 | `crates/spin-ast/src/stmt.rs:7` | "Embedded-C statements (c_code/c_expr) are not yet modelled" | **Partly stale.** `Stmt::CCode` codegen IS ported (§3.5); only *semantic execution* is absent (E6). |
@@ -363,12 +362,14 @@ handles. Do **not** chase these.
 Ranked by *risk × value*, honouring the four pillars (Correctness > Simplicity >
 Elegance > NO HACKS) and the inviolable "default path stays byte-exact" constraint.
 
-1. **A5 — nested struct-array-with-chan-field: close it or re-instate an explicit
-   bail.** This is the only item that can emit *silent wrong bytes* (every other
-   gap either rejects or bails-to-empty). Even if closing the feature is
-   deferred, add back an explicit detectable bail so it can never silently
-   diverge, and delete the stale `has_struct_array` comment (F4). *Highest
-   priority despite zero current exposure — it violates "never wrong bytes."*
+1. **A5 — nested struct-array-with-chan-field.** ✅ **DONE 2026-07-28.** Investigated
+   and found the audit claim was STALE: the feature was already fully ported at
+   M7.5b (per-element `ini_struct`/`cpnn` loops in every walker + the Nid/qid
+   passes). Proven byte-exact by new probes on both the generator
+   (`a5_nested_struct_array_chan_matches_oracle`, 6 cases incl. never-touched
+   global) and simulator (`a5_nested_struct_array_chan_never_touched_dump`/
+   `_partial_dump`); the stale F4 comment was corrected. No silent divergence
+   existed. *(No feature port or bail was needed.)*
 
 2. **F1-F7 — comment cleanup.** Low effort, high clarity value: the `pant.rs`
    walker header (F1), the two "not yet wired/M7.5d" labels (F2, F5, F6), the

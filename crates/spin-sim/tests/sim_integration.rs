@@ -143,6 +143,39 @@ fn struct_field_channel_send_recv() {
     assert_eq!(out, "      got 10\n      got 20\n1 process created\n");
 }
 
+/// A5 (SPIN-RS-REMAINING-GAPS.md §2.A) — a NEVER-TOUCHED global whose typedef field is a
+/// struct ARRAY carrying a `chan` field (`typedef T { chan c }; typedef U { T arr[2] }; U
+/// u;`). At end-of-run (`timeout`), C's `dumpglobals` → `dump_struct` → `ini_struct`
+/// materializes each element's queue and `doq` dumps it in declaration order (structs.c:
+/// 489/507). The port must materialize u.arr[0].c / u.arr[1].c at dump time even though no
+/// statement ever referenced `u`, displaying each by its leaf name `c`. Ground truth:
+/// `spin -n1 -u200`.
+#[test]
+fn a5_nested_struct_array_chan_never_touched_dump() {
+    let out = run(
+        "t.pml",
+        "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nU u;\nactive proctype P() { (false) }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\t\tqueue 1 (c): \n\t\tqueue 2 (c): \n  0:\tproc  0 (P:1) t.pml:4 (state 1)\n1 process created\n"
+    );
+}
+
+/// A5 — same shape, one element's queue holds a value (`u.arr[1].c!7`): the untouched
+/// sibling `u.arr[0].c` still materializes empty, and the touched element dumps `[7]`.
+#[test]
+fn a5_nested_struct_array_chan_partial_dump() {
+    let out = run(
+        "t.pml",
+        "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nU u;\nactive proctype P() { u.arr[1].c!7; (false) }\n",
+    );
+    assert_eq!(
+        out,
+        "      timeout\n#processes: 1\n\t\tqueue 1 (c): \n\t\tqueue 2 (c): [7]\n  1:\tproc  0 (P:1) t.pml:4 (state 2)\n1 process created\n"
+    );
+}
+
 #[test]
 fn mtype_value_printing() {
     let out = run(

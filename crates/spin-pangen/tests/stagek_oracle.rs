@@ -1970,9 +1970,9 @@ fn struct_field_chan_matches_oracle() {
 }
 
 /// §3.6 tail: a struct *array* whose element type contains a channel field needs a
-/// per-element channel Nid + queue (`ini_struct`'s `for i` loop, structs.c:313). That is
-/// unported; the walker must keep its clean bail (empty `pan.t`), never emit wrong bytes.
-/// `pan.t` index in `ARTIFACTS` is 2.
+/// per-element channel Nid + queue (`ini_struct`'s `for i` loop, structs.c:313). This is
+/// ported (M5.2/M7.5b): the walkers loop the field's `nel`, so `pan.t` is byte-exact. The
+/// `init {}` variant here complements `struct_array_chan_field_matches_oracle`.
 #[test]
 fn struct_field_chan_array_matches_oracle() {
     // §3.13 (M5.2): a struct-ARRAY with a chan field is now byte-exact (was a clean
@@ -2999,6 +2999,57 @@ fn nested_struct_array_field_matches_oracle() {
             (
                 "scalar_array_inside",
                 "typedef In { byte a[2]; short q };\ntypedef T { In inr[2] };\nT foo;\ninit { foo.inr[0].a[1] = 3; foo.inr[1].q = 7 }\n",
+            ),
+        ],
+    );
+}
+
+/// A5 (SPIN-RS-REMAINING-GAPS.md §2.A) — the exact audit shape: a *scalar* struct
+/// variable whose typedef field is itself a struct ARRAY whose element type carries a
+/// `chan` field (`typedef T { chan c }; typedef U { T arr[2] }; U u;`). The audit
+/// flagged this as a possible SILENT divergence (the stale `has_struct_array` comment
+/// at pang.rs implied a bail that no longer exists). These probes prove the per-element
+/// `ini_struct`/`cpnn` Nid + queue cloning (structs.c:313/342/442) is byte-exact on all
+/// six artifacts — including the highest-risk NEVER-TOUCHED global, materialized only at
+/// genheader `ini_struct` time (a shape none of the `nested_struct_array_field` cases,
+/// which all `init{}`-touch their chans, exercised). Complements
+/// `nested_struct_array_field_matches_oracle` and `struct_array_chan_field_matches_oracle`.
+#[test]
+fn a5_nested_struct_array_chan_matches_oracle() {
+    assert_all(
+        "a5_nested_struct_array_chan",
+        &[
+            // the audit's exact shape, NEVER touched (no init, no reference to `u`): the
+            // per-element queues + Nids exist only via genheader `ini_struct`.
+            (
+                "untouched",
+                "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nU u;\nactive proctype P() { skip }\n",
+            ),
+            // same shape, one element touched (send into u.arr[0].c).
+            (
+                "touched",
+                "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nU u;\nactive proctype P() { u.arr[0].c ! 1 }\n",
+            ),
+            // both elements touched + a struct-typed message field in the queue.
+            (
+                "struct_msg",
+                "typedef Pt { int x; int y };\ntypedef T { chan c = [2] of { int } };\ntypedef U { T arr[2] };\nU u;\ninit { u.arr[0].c!1; u.arr[1].c!2 }\n",
+            ),
+            // never-touched, larger array + a queued (nslots>1) chan.
+            (
+                "untouched_three",
+                "typedef T { chan c = [3] of { byte } };\ntypedef U { T arr[3] };\nU u;\ninit { skip }\n",
+            ),
+            // proctype-LOCAL of the audit shape, never touched.
+            (
+                "local_untouched",
+                "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nproctype P() { U u; skip }\ninit { run P() }\n",
+            ),
+            // two U variables: pins that each variable's per-element Nids/qids continue
+            // the global counter distinctly (u.arr[*].c vs v.arr[*].c).
+            (
+                "two_vars",
+                "typedef T { chan c = [1] of { int } };\ntypedef U { T arr[2] };\nU u;\nU v;\ninit { u.arr[1].c!5; v.arr[0].c!6 }\n",
             ),
         ],
     );

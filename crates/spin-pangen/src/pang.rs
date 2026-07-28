@@ -1723,8 +1723,11 @@ fn field_symbol(field: &spin_sym::Field, full: String, context: Option<&str>) ->
 /// queue (`ini_struct`/`cpnn` clone it, `do_init` emits `addqueue(...)`, §3.6): its
 /// `chan_init` is threaded to [`do_var_iniv`]'s CHAN branch, which looks the field's qid up
 /// by full path and emits `addqueue(...)`. A bare `chan c;` field carries no init and keeps
-/// the scalar `= 0` default. (Still bails: a struct *array* whose element type has a chan
-/// field — per-element Nids/queues unported, `has_struct_array`, §3.13.)
+/// the scalar `= 0` default. A nested struct-*array* field whose element type has a chan
+/// field (`typedef T { chan c }; typedef U { T arr[2] }`) is fully handled (§3.13, M7.5b):
+/// the `for ix in 0..nel` loop below recurses per element, and each element's per-instance
+/// Nid/queue comes from [`struct_field_chan_nids`]/`push_struct_chan_queues`, which loop the
+/// field's own `nel`. (There is no `has_struct_array` bail — it was removed at M7.5b.)
 fn walk_struct_iniv(
     b: &mut Vec<u8>,
     ctx: &mut PutCtx,

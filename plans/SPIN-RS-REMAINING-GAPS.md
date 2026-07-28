@@ -51,10 +51,15 @@ below). The rest are correct rejects, defensive safety nets, invalid-input
 lenience, diagnostic-only text, or documented flag scope-outs.
 
 **The single most important finding:** there are **zero** `todo!()`/
-`unimplemented!()` macros and **zero** known wrong-bytes on the default path. The
-one item that can produce *silent wrong bytes* (rather than a clean bail or a
-correct reject) is **A5 (nested struct-array-with-chan-field)** — a no-corpus,
-no-fuzzer shape where a stale comment claims a bail that no longer exists.
+`unimplemented!()` macros and **zero** known wrong-bytes on the default path.
+_(Update 2026-07-28: **A5 is RESOLVED** — the feared silent divergence never
+existed; the feature was ported at M7.5b, now proven byte-exact + pinned. The A5
+adversarial review did surface one genuine adjacent byte-divergence, **A6**
+(comma-group struct-chan `Nid` reversal), off the default path and
+verdict-equivalent — now **FIXED & pinned**. The "zero wrong-bytes on the default
+path" claim still holds.)_ The original audit-time concern was **A5
+(nested struct-array-with-chan-field)** — a no-corpus, no-fuzzer shape where a
+stale comment claimed a bail that no longer existed.
 
 **Structural reality worth stating plainly:** the user-facing program does not
 exist yet. `crates/spin-cli/src/main.rs` is a **12-line stub** that prints only
@@ -110,6 +115,13 @@ invalid-input lenience · **P4** test/harness · **P5** out-of-declared-scope.
 - **Trigger:** `typedef T { chan c = [1] of {int} }; typedef U { T arr[2] }; U u;` — a struct field that is itself an array of structs carrying a chan field, with per-element queue materialization.
 - **Resolution:** the audit's "silent divergence" claim was **wrong** — it was written from the stale `has_struct_array` comment + `walk_struct_iniv` alone. The per-element `cpnn` Nid/queue mechanism was **already ported at M7.5b**: `struct_field_chan_nids::assign` (the Nid pass) loops `f.nel` for nested struct-array fields, `push_struct_chan_queues` (the qid pass) loops `f.nel`, and the INIV/LOGV/walk2_struct/c_struct walkers all loop `nel`. Proven byte-exact on all six generator artifacts by the new `a5_nested_struct_array_chan_matches_oracle` probe (6 cases incl. the highest-risk NEVER-TOUCHED global, verified non-vacuous: the oracle emits per-element `addqueue(...,1,0)`/`addqueue(...,2,0)` + `q_cond` arms + c_chandump), and on the simulator by `a5_nested_struct_array_chan_never_touched_dump`/`_partial_dump` (dump-time `ini_struct` materialization of a never-referenced global). The stale `pang.rs` comment (F4) was corrected.
 - **Risk:** None. No silent divergence exists; the shape is now pinned by dedicated probes on both the generator and simulator sides.
+
+#### A6 · Comma-group struct-channel `Nid` reversal — **FOUND & FIXED 2026-07-28 (surfaced by the A5 adversarial review — a genuine pre-existing byte-divergence)**
+- **Location:** `crates/spin-pangen/src/pang.rs` `struct_field_chan_nids::assign` Phase 1; `crates/spin-sym/src/structs.rs` `Field::group`/`lower_fields`; C `Src/structs.c:335-342` (`cpnn`).
+- **Trigger:** two or more `chan` fields in ONE comma-separated declaration inside a typedef (`typedef T { chan a, b }`), poll-referenced (`nfull(t.a)`/`nempty(t.a)`) — including inside a nested struct-array element (the A5 shape). NOT the corpus: every corpus typedef declares one chan per line.
+- **Bug:** C's `cpnn` assigns per-instance channel `Nid`s in POST-order over the cloned field list (recurses `->rgt` before assigning the node's Nid), so within one comma group the fields REVERSE (`chan a, b` → `a`>`b`), while separate declarations stay forward. The port's Phase 1 iterated the flattened field list forward, emitting the wrong `q_cond` `Done_case` `case N:` label in pan.c. **Byte-only, verdict-equivalent** (both reviewers confirmed: `q_cond` dispatches on the clone Nid, but `t->qu[i]` derives from the template Nid via `getNid`, so for struct fields these arms are unreachable in BOTH oracle and port). Still fixed for byte-fidelity (four pillars: port C's real mechanism).
+- **Fix:** added `Field::group` (the comma-group index, set in `lower_fields`); Phase 1 now iterates groups forward and reverses chan Nids within each group, mirroring `cpnn`. Pinned by `struct_chan_comma_group_nid_matches_oracle` (4 cases: partial/full/mixed/nested-array). Full suite ALL CHECKS PASSED.
+- **Risk:** None (fixed + pinned).
 
 ---
 

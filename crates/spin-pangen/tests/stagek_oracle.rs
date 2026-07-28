@@ -3055,6 +3055,54 @@ fn a5_nested_struct_array_chan_matches_oracle() {
     );
 }
 
+/// Per-instance struct-channel Nid ordering WITHIN a comma-group. C's `cpnn`
+/// (structs.c:335-342) assigns `++Nid_nr` in POST-order over the cloned field list, so
+/// two or more `chan` fields declared in ONE comma-separated declaration (`chan a, b`)
+/// get their per-instance Nids in REVERSE, while fields in separate declarations stay
+/// forward. The Nid is the `q_cond` `Done_case` `case N:` label (walk2_struct →
+/// Done_case, pangen2.c:845), so the reversal is emitted verbatim into pan.c/pan.t.
+/// `struct_field_chan_nids` originally iterated the flat field list forward (correct only
+/// when every comma-group holds ≤1 chan — which every corpus typedef does), so this was a
+/// latent divergence. Verified byte-exact after the comma-group-reversal fix.
+#[test]
+fn struct_chan_comma_group_nid_matches_oracle() {
+    assert_all(
+        "struct_chan_comma_group_nid",
+        &[
+            // partial: `chan a, b` reversed (a>b), `chan c` forward.
+            (
+                "partial",
+                "typedef T { chan a, b; chan c };\nT foo;\nactive proctype P() { do :: nempty(foo.a) -> break :: nempty(foo.b) :: nempty(foo.c) od }\n",
+            ),
+            // full 3-chan group reversal (a>b>c).
+            (
+                "all_one",
+                "typedef T { chan a, b, c };\nT foo;\nactive proctype P() { do :: nempty(foo.a) -> break :: nempty(foo.b) :: nempty(foo.c) od }\n",
+            ),
+            // mixed: `chan a` forward; `chan b, c` reversed.
+            (
+                "mixed",
+                "typedef T { chan a; chan b, c };\nT foo;\nactive proctype P() { do :: nempty(foo.a) -> break :: nempty(foo.b) :: nempty(foo.c) od }\n",
+            ),
+            // a comma-group inside a NESTED struct-array element (A5 × comma-group).
+            (
+                "nested_array",
+                "typedef In { chan a, b };\ntypedef T { In inr[2] };\nT foo;\nactive proctype P() { do :: nempty(foo.inr[0].a) -> break :: nempty(foo.inr[1].b) od }\n",
+            ),
+            // a comma-group in a struct-ARRAY VARIABLE (per-element × within-group reverse).
+            (
+                "array_var",
+                "typedef T { chan a, b };\nT foo[2];\nactive proctype P() { do :: nempty(foo[0].a) -> break :: nempty(foo[1].b) od }\n",
+            ),
+            // a comma-group in a proctype-LOCAL struct.
+            (
+                "local",
+                "typedef T { chan a, b; chan c };\nproctype P() { T foo; do :: nempty(foo.a) -> break :: nempty(foo.b) :: nempty(foo.c) od }\ninit { run P() }\n",
+            ),
+        ],
+    );
+}
+
 /// finding 019: a struct/typedef FIELD with a scalar/array default
 /// (`typedef T { byte x = 3 }`) is copied into each instance at startup (C's
 /// `ini_struct` copies the field template, structs.c). The port had dropped every

@@ -999,14 +999,31 @@ fn struct_field_chan_nids(
         // so a nested struct's chan Nids come AFTER all of the enclosing struct's own
         // chan fields, even a direct chan declared *after* the nested struct. (The qid
         // order is different — plain walk order — see `push_struct_chan_queues`.)
-        // Phase 1: this struct's direct chan fields, in declaration order.
-        for f in &sd.fields {
-            if f.type_code == CHAN {
-                *nid += 1;
-                map.insert(
-                    (ctx.map(str::to_string), format!("{path}.{}", f.name)),
-                    *nid,
-                );
+        //
+        // Phase 1: this struct's direct chan fields. `cpnn` assigns Nids in POST-order
+        // (it recurses `->rgt` before assigning the current node's Nid, structs.c:336
+        // before 341-342), which REVERSES the fields within ONE comma-separated
+        // declaration (a `var_list` `->rgt` chain, e.g. `chan a, b`) while keeping
+        // separate declarations forward. So iterate comma-groups (`Field::group`) in
+        // forward order, but the chan fields WITHIN each group in reverse. A group is
+        // same-type, so reversing the whole group and filtering chans == reversing the
+        // chans (a comma-grouped chan can't carry a queue init — that's a C syntax
+        // error — so this only affects the poll-referenced `q_cond` `Done_case` Nid).
+        let mut i = 0;
+        while i < sd.fields.len() {
+            let g = sd.fields[i].group;
+            let start = i;
+            while i < sd.fields.len() && sd.fields[i].group == g {
+                i += 1;
+            }
+            for f in sd.fields[start..i].iter().rev() {
+                if f.type_code == CHAN {
+                    *nid += 1;
+                    map.insert(
+                        (ctx.map(str::to_string), format!("{path}.{}", f.name)),
+                        *nid,
+                    );
+                }
             }
         }
         // Phase 2: recurse into struct fields. A struct-ARRAY field materializes one

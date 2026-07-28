@@ -44,6 +44,13 @@ pub struct Field {
     /// (pangen1.c:868) fatals `cannot hide non-globals` on a `hidden` field — the port
     /// mirrors that via `pang::check_fatals` (M7.5c). Almost always `Vis::None`.
     pub vis: spin_ast::Vis,
+    /// Index of the comma-separated declaration this field came from (`chan a, b;` →
+    /// both fields share a group; `chan a; chan b;` → distinct groups). Needed because
+    /// C's per-instance `cpnn` (structs.c:335-342) assigns channel `Nid`s in POST-order
+    /// over the cloned field list, which REVERSES the fields WITHIN one comma group (a
+    /// `var_list` `->rgt` chain) while keeping separate declarations (`->lft`) forward.
+    /// `struct_field_chan_nids` reads this to reverse chan Nids within each group.
+    pub group: u32,
 }
 
 /// A typedef's field layout, in declaration order.
@@ -57,7 +64,7 @@ pub struct StructDef {
 /// records its list from the type's `:name` subtype (default `_unnamed_`).
 pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
     let mut fields = Vec::new();
-    for d in decls {
+    for (group, d) in decls.iter().enumerate() {
         for v in &d.vars {
             // Same lowering as top-level symbols, so fields and symbols can't
             // drift (B1 `unsigned` width default + B2 array-bound folding).
@@ -89,6 +96,7 @@ pub fn lower_fields(decls: &[Decl]) -> Vec<Field> {
                 chan_init,
                 scalar_init,
                 vis: d.vis,
+                group: group as u32,
             });
         }
     }

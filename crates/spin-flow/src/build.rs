@@ -84,7 +84,6 @@ pub fn build(prog: &Program) -> FlowGraph {
                 });
             }
             Unit::Never(n) => {
-                let t0 = b.for_temp;
                 // C's `-S1` no-claim `_:never_template:_` (pangen2.c:318-324) is injected
                 // as a bare `Sequence` with `minel = -1` — an EMPTY claim that bypasses the
                 // normal `close_seq` (no `-end-`/`@` element), so `maxel == 0` and
@@ -95,6 +94,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                 let (body, synth_locals, labels) = if n.body.0.is_empty() {
                     (b.g.add_seq(Sequence::default()), Vec::new(), HashMap::new())
                 } else {
+                    let t0 = b.for_temp;
                     let body = b.build_body(&n.name, &n.body, n.end_line, n.end_file.clone());
                     (body, synth_local_names(t0, b.for_temp), b.labels.clone())
                 };

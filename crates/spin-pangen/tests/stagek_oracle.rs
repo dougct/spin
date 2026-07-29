@@ -4744,7 +4744,8 @@ fn separate_s1_model_side_matches_oracle() {
                  chan c = [1] of { byte };\n\
                  active proctype P() { c!1; g++ }\n",
             ),
-            // NO claim, two procs + a buffered channel read: the template lands at tn=2.
+            // NO claim, two procs + `init` + a buffered channel read: the template lands
+            // at tn=3 (P=0, Q=1, init=2, template=3, np_=4) → `VERI 3`, `_nstates3 0`.
             (
                 "s1_noclaim_multi",
                 "byte g;\n\

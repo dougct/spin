@@ -29,7 +29,11 @@ pub fn build(prog: &Program) -> FlowGraph {
         array_lens: collect_array_lens(prog),
         ..Default::default()
     };
+    // One boundary per unit (in source order) so the `gensrc` array-list warnings can be
+    // reordered to C's ready-list LIFO below (B3).
+    let mut seg_bounds: Vec<usize> = Vec::with_capacity(prog.0.len() + 1);
     for unit in &prog.0 {
+        seg_bounds.push(b.g.warnings.len());
         match unit {
             Unit::Proc(p) => {
                 let t0 = b.for_temp;
@@ -135,6 +139,19 @@ pub fn build(prog: &Program) -> FlowGraph {
                 });
             }
             _ => {}
+        }
+    }
+    // C emits the `gensrc` array-list `= {list}` warnings (pangen2.c:3170) while walking
+    // the READY list, which `mk_rdy` builds LIFO (each prepends → reverse declaration
+    // order). So reverse the per-unit warning SEGMENTS here (within a unit they stay
+    // forward). The within-unit and re-emit cases were already byte-exact; only this
+    // cross-unit order diverged (B3). A single unit with warnings → one segment → no-op.
+    if b.g.warnings.len() > 1 {
+        seg_bounds.push(b.g.warnings.len());
+        let all = std::mem::take(&mut b.g.warnings);
+        for i in (0..seg_bounds.len() - 1).rev() {
+            b.g.warnings
+                .extend_from_slice(&all[seg_bounds[i]..seg_bounds[i + 1]]);
         }
     }
     // `np_` used OUTSIDE a never claim is a PARSE-time fatal in C (`nn`, main.c:1413) —

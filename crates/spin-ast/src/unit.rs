@@ -102,39 +102,39 @@ pub enum ActiveCountFatal {
     NeedConst(String),
 }
 
-/// C's `active [NAME]` validation (spin.y:177-188), the invalid half of [`active_count`]:
-/// a bare `active`, a folded constant expression, and a NAME resolving to a global scalar
-/// with a constant initializer are all valid (`None`); a NAME that is undeclared or a
-/// declared global with a non-constant initializer is fatal (C5). An unfoldable non-NAME
-/// expression (which C's `const_expr` production would fold or reject at parse) is not
-/// reproduced — a documented residual, `None` here.
-pub fn active_count_fatal(e: &Expr, prog: &Program) -> Option<ActiveCountFatal> {
+/// C's `active [NAME]` validation (spin.y:177-188), the invalid half of [`active_count`].
+/// `prior_units` are the top-level units DECLARED BEFORE the proctype (C resolves the NAME
+/// at the parse-time reduction of the header, so only earlier globals are visible — a
+/// forward reference is undeclared). Matching C exactly: `active [const_expr]` (a foldable
+/// literal expression IN the clause) is valid; a NAME not declared as a global before the
+/// clause is `!sym->type` → `undeclared variable %s`; a declared NAME whose initializer is
+/// not a literal `CONST` node is `ini->ntyp != CONST` → `need constant initializer for %s`
+/// (C does NOT fold a variable initializer, so `3+4`/`-3`/`Y` are all non-const; parens
+/// create no AST node, so `(3)` IS a `Const`); a declared NAME that is uninitialized (C's
+/// `ini` defaults to `CONST 0`) or has a literal `CONST` initializer is valid. (C5,
+/// tightened per the adversarial review: the earlier fold-based check wrongly ACCEPTED a
+/// foldable arithmetic init `int Z = 3+4`, and a whole-program scan wrongly accepted a
+/// forward reference.)
+pub fn active_count_fatal(e: &Expr, prior_units: &[Unit]) -> Option<ActiveCountFatal> {
     if fold_const(e).is_some() {
         return None;
     }
     if let Expr::Var(vr) = e {
         if vr.index.is_none() && vr.field.is_none() {
-            // A declared global scalar with a foldable const initializer: valid (W3).
-            if global_scalar_init_const(prog, &vr.name).is_some() {
-                return None;
-            }
-            return Some(if is_declared_global_var(prog, &vr.name) {
-                ActiveCountFatal::NeedConst(vr.name.clone())
-            } else {
-                ActiveCountFatal::Undeclared(vr.name.clone())
+            // The FIRST global scalar decl of `name` among the units before the proctype.
+            let decl_init = prior_units.iter().find_map(|u| match u {
+                Unit::Decl(d) => d.vars.iter().find(|v| v.name == vr.name).map(|v| &v.init),
+                _ => None,
             });
+            return match decl_init {
+                None => Some(ActiveCountFatal::Undeclared(vr.name.clone())), // !sym->type
+                Some(None) => None, // uninitialized -> `CONST 0` (valid)
+                Some(Some(Init::Scalar(inner))) if matches!(**inner, Expr::Const(_)) => None,
+                Some(Some(_)) => Some(ActiveCountFatal::NeedConst(vr.name.clone())), // non-CONST ini
+            };
         }
     }
     None
-}
-
-/// Is `name` declared as a GLOBAL variable (any type/init form)? Distinguishes C's
-/// `undeclared variable` (no symbol at all) from `need constant initializer` (declared,
-/// non-const init) for [`active_count_fatal`].
-fn is_declared_global_var(prog: &Program, name: &str) -> bool {
-    prog.0
-        .iter()
-        .any(|u| matches!(u, Unit::Decl(d) if d.vars.iter().any(|v| v.name == name)))
 }
 
 /// The constant value of a GLOBAL scalar variable's initializer. An `= expr`

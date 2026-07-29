@@ -2397,12 +2397,14 @@ pub(crate) fn mtype_dup_fatal(prog: &Program, model_path: &str) -> Result<(), cr
 /// (`Proctype::active_line`), so `spin -a` emits no artifacts for the invalid input (C5).
 pub(crate) fn active_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Error> {
     use spin_ast::ActiveCountFatal;
-    for u in &prog.0 {
+    for (i, u) in prog.0.iter().enumerate() {
         let Unit::Proc(p) = u else { continue };
         let Some(e) = p.active.as_deref() else {
             continue;
         };
-        match spin_ast::active_count_fatal(e, prog) {
+        // C resolves `active [NAME]` at the header's parse reduction, so only globals
+        // DECLARED BEFORE this proctype are visible (a forward reference is undeclared).
+        match spin_ast::active_count_fatal(e, &prog.0[..i]) {
             None => {}
             Some(ActiveCountFatal::Undeclared(name)) => {
                 return Err(crate::Error::fatal_at(

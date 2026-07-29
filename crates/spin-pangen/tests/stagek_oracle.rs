@@ -1786,18 +1786,11 @@ fn invalid_input_fatals_match_oracle() {
                 "active proctype P() {\nL0: goto L1;\nL1: goto L0\n}\n",
                 "confusing control structure",
             ),
-            // C3: `cross_dsteps` (flow.c:87) — a goto that crosses a d_step boundary, in
-            // either direction ("jump into d_step sequence"). Was accepted + wrong pan.*.
-            (
-                "goto_into_dstep",
-                "active proctype P() {\n  goto L;\n  d_step { skip; L: skip }\n}\n",
-                "jump into d_step sequence",
-            ),
-            (
-                "goto_out_of_dstep",
-                "active proctype P() {\n  d_step { skip; goto L };\nL: skip\n}\n",
-                "jump into d_step sequence",
-            ),
+            // C3 (`cross_dsteps` / `Rjumpslocal` "jump into / non_local jump in d_step
+            // sequence") is a DOCUMENTED RESIDUAL — a blanket boundary test false-rejects
+            // valid Promela (a goto out of a d_step nested in a `{…}`/`atomic` block is
+            // accepted by C), so the port keeps the pre-existing lenience. See
+            // `fsm::check_goto_fatals` + SPIN-RS-REMAINING-GAPS C3. No reject probe here.
             // C5: `active [NAME]` with an undeclared / non-const-initialized count
             // (spin.y:177-188). The const-init path (`byte Z=5; active[Z]`) stays valid.
             ("active_undeclared", "active[undeclared] proctype P() { skip }\n", "undeclared variable undeclared"),
@@ -1833,14 +1826,9 @@ fn reject_text_matches_oracle() {
                 "cycle",
                 "active proctype P() {\nL0: goto L1;\nL1: goto L0\n}\n",
             ),
-            (
-                "into_dstep",
-                "active proctype P() {\n  goto L;\n  d_step { skip; L: skip }\n}\n",
-            ),
-            (
-                "out_dstep",
-                "active proctype P() {\n  d_step { skip; goto L };\nL: skip\n}\n",
-            ),
+            // (C3 cross_dsteps "jump into d_step" is a documented residual — a blanket
+            // boundary test false-rejects valid Promela; the port keeps the pre-existing
+            // lenience. See check_goto_fatals / SPIN-RS-REMAINING-GAPS C3. No probe here.)
             // active[NAME] (C5) — line is the `active` clause's line (single & multi-line).
             (
                 "active_undecl",
@@ -1853,6 +1841,19 @@ fn reject_text_matches_oracle() {
             (
                 "active_need_const",
                 "byte g;\nbyte z = g + 1;\nactive[z] proctype P() { skip }\n",
+            ),
+            // C5 review follow-up: C does NOT fold a variable initializer, so a foldable
+            // ARITHMETIC init (`int Z = 3+4`) is still "need constant initializer" — the
+            // check keys on a literal CONST node, not `fold_const`.
+            (
+                "active_foldable_arith",
+                "int Z = 3+4;\nactive [Z] proctype P() { skip }\n",
+            ),
+            // C5 review follow-up: a FORWARD reference (Z declared after the clause) is
+            // "undeclared variable" — C sees only globals declared before the header.
+            (
+                "active_forward_ref",
+                "active [Z] proctype P() { skip }\nint Z = 5;\n",
             ),
             // recv double-store (W4) — line is the recv statement's line.
             (
@@ -1896,6 +1897,37 @@ fn reject_text_matches_oracle() {
             ),
         ],
     );
+}
+
+/// C3 regression guard (no oracle needed): a `goto` OUT of a `d_step` from inside a nested
+/// `{…}`/`atomic` block is VALID Promela — the oracle accepts it and emits pan.*. An
+/// earlier over-eager `cross_dsteps` port (a blanket `D_ATOM`-boundary test) FALSE-REJECTED
+/// these; the check was reverted (see `fsm::check_goto_fatals`). This locks in that the port
+/// still GENERATES (returns `Ok`) for them. (Their pan.m has a separate, pre-existing
+/// d_step-nested-block-goto codegen divergence — a documented residual — so byte-exactness
+/// is NOT asserted here; the point is only that no valid model is rejected.)
+#[test]
+fn goto_out_of_dstep_in_block_not_rejected() {
+    for (name, src) in [
+        (
+            "nested-block",
+            "active proctype P() {\n  d_step { { goto OUT } };\nOUT: skip\n}\n",
+        ),
+        (
+            "nested-block-midseq",
+            "active proctype P() { byte x;\n  d_step { x=1; { goto OUT }; x=2 };\nOUT: skip\n}\n",
+        ),
+        (
+            "nested-atomic",
+            "active proctype P() { byte x;\n  d_step { x=1; atomic { goto OUT }; x=2 };\nOUT: skip\n}\n",
+        ),
+    ] {
+        let prog = spin_parser::parse_program(src).unwrap_or_else(|e| panic!("{name}: parse: {e}"));
+        assert!(
+            spin_pangen::generate(&prog, "/tmp/m.pml").is_ok(),
+            "{name}: port must NOT reject a valid goto-out-of-d_step-in-block model"
+        );
+    }
 }
 
 /// W10: an UNUSED inline is accepted even when its body would not parse. C raw-
@@ -2594,8 +2626,7 @@ fn missing_diagnostics_match_oracle() {
         &[
             // A single array `= {list}` declared at a non-init_ok point (after a
             // statement) is emitted as an inline element AND warns (pangen2.c:3170).
-            // The line is the decl's own. (Multi-occurrence count/LIFO order is a
-            // documented codegen-emission residual — see gen_fuzz.sh.)
+            // The line is the decl's own.
             (
                 "single",
                 "active proctype P() {\n  byte g;\n  g = 1;\n  int arr[3] = {7,8,9};\n  g = arr[0]\n}\n",
@@ -2604,6 +2635,19 @@ fn missing_diagnostics_match_oracle() {
             (
                 "two-same-proc",
                 "active proctype P() {\n  byte g;\n  g = 1;\n  int a[2] = {1,2};\n  int b[2] = {3,4};\n  g = a[0] + b[0]\n}\n",
+            ),
+            // B3: ACROSS proctypes, C walks the ready list LIFO (mk_rdy prepends), so the
+            // LATER-declared proctype's warning comes FIRST. The flow builder reverses the
+            // per-unit warning segments to match (within a unit stays forward).
+            (
+                "cross-proc-lifo",
+                "inline foo() { byte a[2] = {1,2}; a[0]=5 }\ninline bar() { byte b[2] = {3,4}; b[0]=6 }\nactive proctype P() { foo() }\nactive proctype Q() { bar() }\n",
+            ),
+            // B3: mixed — proctype P has TWO (forward within P), then Q has one; across
+            // the two units the order is Q's segment first, then P's (both forward inside).
+            (
+                "cross-proc-mixed",
+                "inline foo() { byte a[2]={1,2}; byte c[2]={5,6}; a[0]=c[0] }\ninline bar() { byte b[2]={3,4}; b[0]=6 }\nactive proctype P() { foo() }\nactive proctype Q() { bar() }\n",
             ),
             // control: a single-element `{c}` is a scalar CONST, no `,`-node, no warning.
             (

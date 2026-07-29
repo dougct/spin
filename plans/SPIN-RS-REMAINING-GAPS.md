@@ -65,6 +65,56 @@ _(Update 2026-07-29: **A3, A4/F1-F7, A6, D1/D2 and now A2 are all DONE.** The
 longer refuses; the genuine valid-input feature gaps are down to **A1 (scoped-out)**
 only.)_
 
+_(Update 2026-07-29 session 2 — diagnostic/reject-parity sweep. Each item was
+**re-verified empirically against the oracle first** (the audit had stale/misclassified
+entries again). **DONE (byte-exact, probed):**_
+- _**B6** — `Error::Fatal { msg, loc }` + `spin: <file>:<line>, Error:` prefix, threaded
+  for the flow `non_fatal` family (undefined-label goto / misplaced break / np_) + recv
+  double-store + the new C1/C5 fatals. Commit `00c3e84`._
+- _**C1** — `fsm::check_goto_fatals`: self-loop "infinite goto loop" + non-self cycle
+  "confusing control structure" (huntele, pangen1.c:1240-1272). Commit `00c3e84`._
+- _**C5** — `active [NAME]` undeclared / non-const fatals (spin.y:177-188), tightened
+  after review: literal-`CONST` check (not `fold_const`) + declaration-order visibility.
+  Commits `00c3e84` + review-fix._
+- _**C7** — inline label-in-block W18 line = call site (rval inline) vs def line (plain).
+  Commit `00c3e84`._
+- _**B12** — a duplicate name in ONE `mtype = {...}` is a REJECT ("name %s appears twice",
+  sym.c:442) — the audit's "keep dup + non_fatal" was WRONG. Commit `2a4a028`._
+- _**B5** — do/if-option label = C's `close_seq(6)` NON-fatal warning (pan.* byte-exact,
+  the 11-line block to gen.txt, parse-time so before ltl echoes). Commit `2a4a028`._
+- _**B3** — the array `={list}` cross-proctype order now matches C's ready-list LIFO
+  (per-unit segment reversal); within-proctype / re-emit were already byte-exact. Commit
+  `2a4a028`._
+
+_**Reclassified from the audit:** C2 (scalar recv-dup already rejected; C excludes
+array/struct) and C4 (A3 made `return`-outside-inline a parse reject) collapse into B6._
+
+_**Reverted / documented residuals** (invalid-input or diagnostic-only, exotic/ungated,
+none on the corpus byte-exact path or verdict; a faithful port needs infra disproportionate
+to the value, and a partial one would be a hack — see §2.B/§2.C for detail):_
+- _**C3** (cross_dsteps "jump into d_step" / Rjumpslocal "non_local jump") — the initial
+  blanket `D_ATOM` port FALSE-REJECTED valid Promela (goto out of a d_step nested in a
+  `{}`/`atomic` block, which C accepts); reverted to the pre-existing lenience. Guard test
+  `goto_out_of_dstep_in_block_not_rejected`._
+- _**B1** (W14 unless-in-d_step): the `dstep.c:214` half fires at a codegen-walk `lineno`
+  not in the AST._
+- _**B2** (W15 else+i/o suffix): the `yychar` reduction-point lookahead (`saw '}'` vs
+  `statement separator`) — needs bison lookahead modelling; the `yytext` half is byte-exact._
+- _**B4** (Local c_state array-init): a latent embedded-C Local pan.* gap must be closed first._
+- _**B7/B8/B10/B9** (`-S1`/`-S2` reject/warning polish, `-m` xs-tag order): flag-gated,
+  low exposure; B8 is deliberately unported (a partial per-source warning would be a hack)._
+- _**B11** (gen.txt parse-warning vs `program.2` order): needs a unified reduction-order
+  diagnostic side-table; the common orderings are already byte-exact._
+- _**C6** (sim `enabled`/`pc_value` in a local init → C's line-0 fatal): sim invalid-input._
+- _**Remote unknown-label reject text**: C prints a 2-line `spin: label '<l>' (proctype P)`
+  + `unknown label '<l>' near '<l>'` block; the port rejects with the bare core message._
+- _**d_step-nested-block-goto pan.m**: a pre-existing codegen divergence on the (valid but
+  exotic) goto-out-of-d_step-in-block shape — verdict-equivalent, ungated._
+
+_**Remaining after this sweep = E-class (structural, needs a project-goal decision) + A1
+(permanently scoped-out).** All B/C residuals above are honestly bounded, not silently
+wrong.)_
+
 **Structural reality worth stating plainly:** the user-facing program does not
 exist yet. `crates/spin-cli/src/main.rs` is a **12-line stub** that prints only
 the version string; all differential testing calls the library entry points

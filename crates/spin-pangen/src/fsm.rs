@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use spin_ast::{Expr, Stmt};
-use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, D_ATOM, L_ATOM};
+use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, L_ATOM};
 use spin_sym::{SymbolTable, CHAN, STRUCT};
 
 use crate::globals;
@@ -221,27 +221,28 @@ pub(crate) fn huntele(g: &FlowGraph, f: ElId, o: u32, stopat: i32) -> ElId {
 
 /// C's `huntele` goto-chain fatals (pangen1.c:1240-1272), surfaced as a pre-generation
 /// reject so the port emits NO artifacts on the invalid input the oracle `fatal()`s on
-/// (C1/C3) — instead of the plausible-but-wrong pan.* it used to emit. `huntele` follows
+/// (C1) — instead of the plausible-but-wrong pan.* it used to emit. `huntele` follows
 /// GOTO/`.`/`break`/`unless` chains to the next real element; each time it lands on a
-/// GOTO it checks two faults. First, `e == g` — `get_lab` resolved the goto's label to
-/// the goto element itself — is an "infinite goto loop" (pangen1.c:1244, e.g. `L: goto L`).
-/// Second, `cross_dsteps(e, g)` — the goto and its resolved target sit in different d_step
-/// nestings (`a->indstep != b->indstep`, flow.c:87) — is a "jump into d_step sequence".
-/// The port's `D_ATOM` status bit is C's `indstep >= 0` (inside SOME d_step), so this
-/// catches every jump across a d_step boundary (outside↔inside, either direction); a jump
-/// between two DISTINCT sibling d_steps (both `D_ATOM`, different `indstep`) is an
-/// unmodelled exotic residual — the port tracks membership, not the d_step id.
-///
-/// The walk itself is bounded: a chain that never reaches a real element within 500 steps
-/// (a non-self goto cycle, `L0: goto L1; L1: goto L0`) is a "confusing control structure"
-/// (pangen1.c:1272). Every valid model resolves each goto to a real element far under 500,
-/// so this never false-rejects a valid model.
+/// GOTO, `e == g` — `get_lab` resolved the goto's label to the goto element itself — is
+/// an "infinite goto loop" (pangen1.c:1244, e.g. `L: goto L`). The walk itself is bounded:
+/// a chain that never reaches a real element within 500 steps (a non-self goto cycle,
+/// `L0: goto L1; L1: goto L0`) is a "confusing control structure" (pangen1.c:1272). Every
+/// valid model resolves each goto to a real element far under 500, so this never
+/// false-rejects a valid model.
 ///
 /// Started from every GOTO element (in C every goto is reached by some `ana_seq` huntele
 /// call); the first failing goto in element (≈ source) order wins, mirroring C's
-/// first-fatal-aborts. Cross-fatal precedence for a model with multiple distinct goto
-/// faults is not gated. C's `s_trail` (sim replay) suppresses only the cross_dsteps fatal;
-/// `spin -a` (this path) always raises it.
+/// first-fatal-aborts. Cross-fatal precedence for multiple distinct goto faults is not gated.
+///
+/// SCOPED OUT — `cross_dsteps` ("jump into d_step sequence", flow.c:87) / `Rjumpslocal`
+/// ("non_local jump in d_step sequence", flow.c:216) are NOT ported (C3). A blanket
+/// `D_ATOM`-membership test FALSE-REJECTS valid Promela — C only fires `cross_dsteps`
+/// during specific `huntele`/`putproc` traversals, NOT for a goto out of a d_step nested
+/// in a `{…}`/`atomic` block (`putCode` resolves that target directly, dstep.c:339), and a
+/// top-level non-last d_step-exit goto is instead `Rjumpslocal`'s DIFFERENT message. A
+/// faithful port needs both mechanisms at C's exact call sites; since this is invalid-input
+/// only, the port keeps the pre-existing lenience (accepts a boundary-crossing goto) rather
+/// than risk rejecting a valid model. Documented residual (SPIN-RS-REMAINING-GAPS C3).
 pub(crate) fn check_goto_fatals(g: &FlowGraph, model_path: &str) -> Result<(), crate::Error> {
     for (start, sel) in g.els.iter().enumerate() {
         if !matches!(
@@ -276,14 +277,6 @@ pub(crate) fn check_goto_fatals(g: &FlowGraph, model_path: &str) -> Result<(), c
                             "infinite goto loop",
                             model_path,
                             sel.line,
-                        ));
-                    }
-                    // cross_dsteps: goto and target differ in d_step membership.
-                    if (g.el(e).status & D_ATOM) != (g.el(t).status & D_ATOM) {
-                        return Err(crate::Error::fatal_at(
-                            "jump into d_step sequence",
-                            model_path,
-                            g.el(e).line,
                         ));
                     }
                     if (o & ATOM != 0) && (g.el(t).status & ATOM == 0) {

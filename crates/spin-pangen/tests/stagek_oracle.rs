@@ -1878,6 +1878,22 @@ fn reject_text_matches_oracle() {
                 "c7_direct_block",
                 "active proctype P() {\n  { L: skip }\n}\n",
             ),
+            // B12: a duplicate name in one `mtype = {...}` list (setmtype, sym.c:442). The
+            // line is the list's FIRST name (`m->ln`): line 1 single-line, the first-name
+            // line multi-line. (A name repeated across SEPARATE mtype decls is instead a
+            // syntax error — the 2nd occurrence lexes as a constant — a distinct case.)
+            (
+                "b12_mtype_dup",
+                "mtype = { a, b, a };\nactive proctype P() { skip }\n",
+            ),
+            (
+                "b12_mtype_dup_ml",
+                "mtype = {\n  a,\n  b,\n  a\n};\nactive proctype P() { skip }\n",
+            ),
+            (
+                "b12_mtype_dup_named",
+                "mtype:foo = { a, a };\nactive proctype P() { skip }\n",
+            ),
         ],
     );
 }
@@ -2611,6 +2627,31 @@ fn missing_diagnostics_match_oracle() {
             (
                 "eq-nowarn",
                 "int y;\nactive proctype P() { c_expr { now.y == 5 }; }\n",
+            ),
+        ],
+    );
+    // B5: a label on the FIRST statement of a do/if option — C's `close_seq(6)`
+    // (flow.c:196) prints the 11-line "placed incorrectly" block but CONTINUES (nottop 6
+    // skips `alldone`), so pan.* is byte-exact and only the block lands in gen.txt. It
+    // prints at PARSE time, so it precedes any `ltl` echo (verified both source orders).
+    assert_gen_txt(
+        "diag-label-on-option",
+        &[
+            ("do", "active proctype P() {\n  do\n  :: L: skip\n  od\n}\n"),
+            ("if", "active proctype P() {\n  if\n  :: L: skip\n  fi\n}\n"),
+            // ordering: the warning precedes the ltl echo regardless of source order.
+            (
+                "with-ltl-after",
+                "active proctype P() {\n  do\n  :: L: skip\n  od\n}\nltl foo { [] true }\n",
+            ),
+            (
+                "with-ltl-before",
+                "ltl foo { [] true }\nactive proctype P() {\n  do\n  :: L: skip\n  od\n}\n",
+            ),
+            // control: a label NOT on the first statement (guard first) does NOT warn.
+            (
+                "guard-first-nowarn",
+                "active proctype P() {\n  byte x;\n  do\n  :: x>0 -> L: skip; goto L\n  od\n}\n",
             ),
         ],
     );

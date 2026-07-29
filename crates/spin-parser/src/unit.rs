@@ -460,12 +460,13 @@ impl Parser {
             self.bump(); // optional `=`
         }
         self.expect_char('{')?;
+        let line = self.peek_line(); // the first name's line (C's `m->ln`, B12)
         let names = self.nlst()?;
         self.expect_char('}')?;
         for n in &names {
             self.declare(n, NameKind::Mtype);
         }
-        Ok(Mtype { name, names })
+        Ok(Mtype { name, names, line })
     }
 
     /// `nlst : NAME (','? NAME)*` — the mtype name list (commas optional). At

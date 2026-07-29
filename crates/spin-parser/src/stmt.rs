@@ -602,6 +602,18 @@ impl Parser {
             // Record the `::` marker line on the option's first step (its C `lineno`
             // after the previous option, for a trailing nested if/do's join target).
             seq.0[0].opt_marker = Some(marker);
+            // C's `close_seq(6)` (flow.c:161/196): a label on the FIRST statement of a
+            // do/if option is "placed incorrectly" — a WARNING that CONTINUES (nottop 6
+            // skips `alldone`, unlike the fatal nottop 1-5), so pan.* stays byte-exact and
+            // only the block lands in `gen.txt`. Recorded here (parse time, in source
+            // order) on `program.2` so it renders before the `ltl` echoes, matching C (B5).
+            if let StepKind::Stmt(Stmt::Label { name, .. }) = &seq.0[0].kind {
+                self.diags.push(spin_ast::Diagnostic::LabelOnOption {
+                    line: seq.0[0].line,
+                    file: seq.0[0].file.clone(),
+                    name: name.clone(),
+                });
+            }
             opts.push(seq);
         }
         if opts.is_empty() {

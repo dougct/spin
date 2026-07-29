@@ -286,6 +286,11 @@ pub struct InlineDef {
 pub struct Mtype {
     pub name: Option<String>,
     pub names: Vec<String>,
+    /// Source line of the list's FIRST name (C's `m->ln` — the head list node's line,
+    /// which `setmtype` restores into `lineno` for the "name %s appears twice in mtype
+    /// declaration" fatal, sym.c:412/442). `0` if the list is empty. Used only for that
+    /// reject (B12).
+    pub line: u32,
 }
 
 /// A `proctype` (or `D_proctype`) definition (`proc`, 129).

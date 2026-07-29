@@ -918,7 +918,8 @@ fn mtype_value_declaration() {
         u,
         Unit::Mtype(Mtype {
             name: None,
-            names: vec!["red".into(), "green".into(), "blue".into()]
+            names: vec!["red".into(), "green".into(), "blue".into()],
+            line: 1,
         })
     );
     // commas are optional

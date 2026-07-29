@@ -2362,6 +2362,32 @@ fn recv_dup_fatal(
     Ok(())
 }
 
+/// C's `setmtype` duplicate-name check (sym.c:430-444): a name appearing more than once
+/// within ONE `mtype = {...}` list is `non_fatal("name %s appears twice in mtype
+/// declaration")` — and, no artifacts being emitted, that is a reject. (A name repeated
+/// across SEPARATE mtype decls is a different error: its second occurrence already lexes
+/// as an mtype CONSTANT, so `{ constant }` is a syntax error — the parser handles that.)
+/// The port's `MtypeTable` silently drops dups; reject here (parse-time precedence) so
+/// `spin -a` emits no artifacts like the oracle. The line is the list's first name (C's
+/// `m->ln`, sym.c:412), reported for the SECOND occurrence in source (cnt) order. B12.
+pub(crate) fn mtype_dup_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Error> {
+    for u in &prog.0 {
+        let Unit::Mtype(m) = u else { continue };
+        let mut seen: Vec<&str> = Vec::new();
+        for name in &m.names {
+            if seen.contains(&name.as_str()) {
+                return Err(crate::Error::fatal_at(
+                    format!("name {name} appears twice in mtype declaration"),
+                    model_path,
+                    m.line,
+                ));
+            }
+            seen.push(name);
+        }
+    }
+    Ok(())
+}
+
 /// C's `active [NAME]` parse-time fatals (spin.y:177-188): a NAME count index that is not
 /// a usable constant. `active [NAME]` where NAME is undeclared → `undeclared variable %s`;
 /// where NAME is a declared global with a non-`CONST` initializer → `need constant

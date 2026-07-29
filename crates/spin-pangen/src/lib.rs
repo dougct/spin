@@ -185,9 +185,12 @@ pub fn generate_with_opts(
         return Err(Error::Unsupported(what.to_string()));
     }
 
-    // C's `active [NAME]` fatals (spin.y:177-188) fire mid-parse, before any codegen —
-    // so an undeclared / non-const active count is rejected here, ahead of the flow/goto/
-    // hidden/param fatals below (C5).
+    // C's parse-time fatals (they fire mid-parse, before any codegen) — rejected here,
+    // ahead of the flow/goto/hidden/param codegen fatals below. A duplicate mtype name
+    // (`setmtype`, sym.c:442, B12) and an undeclared / non-const `active [NAME]` count
+    // (spin.y:177-188, C5). Cross-precedence between the two (a model with BOTH faults) is
+    // not gated — C's is source order; mtype decls usually precede proctypes, so mtype first.
+    pang::mtype_dup_fatal(program, model_path)?;
     pang::active_fatal(program, model_path)?;
 
     let mut bufs = emit::Buffers::default();

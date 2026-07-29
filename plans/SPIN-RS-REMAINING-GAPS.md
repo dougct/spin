@@ -251,11 +251,11 @@ all cite their Src lines and were validated in Tier 1). The items below are the
 These do not change any output; they weaken the safety net (a future regression
 in an unexercised area could go undetected).
 
-#### D1 · Simulator fuzzer not wired into `run-tests.sh` — TEST-GAP — **P4**
-- `tools/oracle/sim_fuzz.sh` is never invoked by `run-tests.sh` (only `ltl_fuzz`, `ltl_echo_fuzz`, `gen_fuzz` are). The canonical suite does **not** fuzz the simulator at all — random-sim fidelity is pinned only by the fixed 78-model corpus (seed 1), stagek probes, and the opt-in `SIM_SEEDS` multi-seed lane.
+#### D1 · Simulator fuzzer not wired into `run-tests.sh` — **RESOLVED 2026-07-28 (commit pending)**
+- `tools/oracle/sim_fuzz.sh` is now wired as an opt-in lane (step 6b, `SIM_FUZZ_N=100 ./run-tests.sh`), modeled on the gen_fuzz lane: parses `FUZZ: M/N match`, FAILS on any mismatch, skips cleanly without the oracle/python3. Default OFF (keeps the default run fast), like `SIM_SEEDS`/`THIRDPARTY_GEN`. Validated 60/60 match at N=20×3.
 
-#### D2 · Inline fuzzer not wired into `run-tests.sh` — TEST-GAP — **P4**
-- `tools/oracle/inline_fuzz.sh` (~1.6k inline models, the differential coverage for the raw-text re-lex machinery) is never invoked by the canonical suite; must be run manually. The `gen_fuzz` generator emits **no inlines**, so inline coverage is entirely off the default gate.
+#### D2 · Inline fuzzer not wired into `run-tests.sh` — **RESOLVED 2026-07-28 (commit pending)**
+- `tools/oracle/inline_fuzz.sh` is now wired as an opt-in lane (step 6c, `INLINE_FUZZ_N=40 ./run-tests.sh`): parses `INLINE FUZZ: M/N match`, FAILS on any mismatch, skips cleanly without the oracle/python3. Default OFF. Validated 49/49 match (1 oracle-rejected) at N=10×5. The `gen_fuzz` generator still emits no inlines, so this lane is the inline expander's only differential coverage.
 
 #### D3 · Default suite compiles/runs no verifier — TEST-GAP — **P4**
 - Stage J (`VERIFY_PAN`), search-mode variants (`VERIFY_PAN_VARIANTS`), and trail replay (`VERIFY_TRAIL`) are all opt-in. A plain `./run-tests.sh` verifies pan.* *bytes* but never confirms the generated C builds and verifies (gen_fuzz diffs artifacts only, does not compile). Verdict-equivalence is only proven when `VERIFY_PAN=1`.

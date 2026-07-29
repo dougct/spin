@@ -19,6 +19,8 @@
 #   FUZZ_N=2000 ./run-tests.sh    # heavier fuzz pass
 #   VERIFY_PAN=1 ./run-tests.sh   # also compile+run all 78 verifiers (Stage J)
 #   VERIFY_PAN_VARIANTS=1 ./run-tests.sh  # also the -DSAFETY/-DBFS/-DBITSTATE smoke
+#   SIM_FUZZ_N=100 ./run-tests.sh # also differential-fuzz the simulator (D1)
+#   INLINE_FUZZ_N=40 ./run-tests.sh # also differential-fuzz the inline expander (D2)
 #
 # Exits non-zero if any step fails. Per-step logs are written under /tmp.
 set -uo pipefail
@@ -237,6 +239,51 @@ else
             pass "$gres"
         else
             bad "gen fuzzer mismatch: ${gres:-no output} (see /tmp/spinrs-gen-fuzz + plans/HARNESS-FINDINGS.md)"
+        fi
+    fi
+fi
+
+step "6b simulator differential fuzzer (§6.B, opt-in: SIM_FUZZ_N)"
+# The simulator has NO fuzz coverage in the default suite — random-sim fidelity is
+# pinned only by the fixed 78-model seed-1 corpus, the stagek probes, and the opt-in
+# SIM_SEEDS lane. tools/oracle/sim_fuzz.sh generates random VALID models and diffs
+# spin_sim::simulate vs `spin -n1 -u200` byte-for-byte (D1). Opt-in; a mismatch is a
+# REAL sim bug on a novel model, so it FAILS. Skips cleanly without the oracle/python3.
+SIM_FUZZ_N="${SIM_FUZZ_N:-0}"
+if [ "$SIM_FUZZ_N" = 0 ]; then
+    printf '  [SKIP] set SIM_FUZZ_N=100 to differential-fuzz the simulator vs the oracle\n'
+else
+    sres=$(bash tools/oracle/sim_fuzz.sh "$SIM_FUZZ_N" 1 2 3 2>&1 | grep -E "FUZZ:" | tail -1)
+    if printf '%s' "$sres" | grep -q "SKIP"; then
+        printf '  [SKIP] %s\n' "$sres"
+    else
+        sm=$(printf '%s' "$sres" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$sm" ] && [ "${sm%/*}" = "${sm#*/}" ]; then
+            pass "SIM $sres"
+        else
+            bad "sim fuzzer mismatch: ${sres:-no output} (see FOUND_DIVERGENCES.md)"
+        fi
+    fi
+fi
+
+step "6c inline differential fuzzer (W10/W2 raw-text re-lex, opt-in: INLINE_FUZZ_N)"
+# gen_fuzz emits NO inlines, so the parse-time inline expander (prep_inline/ReDiRect)
+# has no fuzz coverage in the default suite. tools/oracle/inline_fuzz.sh generates
+# random VALID inline models and diffs ALL SEVEN artifacts vs the oracle (D2). Opt-in;
+# a MISMATCH is a real port bug, so it FAILS. Skips cleanly without the oracle/python3.
+INLINE_FUZZ_N="${INLINE_FUZZ_N:-0}"
+if [ "$INLINE_FUZZ_N" = 0 ]; then
+    printf '  [SKIP] set INLINE_FUZZ_N=40 to differential-fuzz the inline expander vs the oracle\n'
+else
+    ires=$(bash tools/oracle/inline_fuzz.sh "$INLINE_FUZZ_N" 1 2 3 4 5 2>&1 | grep -E "INLINE FUZZ:" | tail -1)
+    if printf '%s' "$ires" | grep -q "SKIP"; then
+        printf '  [SKIP] %s\n' "$ires"
+    else
+        im=$(printf '%s' "$ires" | grep -oE '[0-9]+/[0-9]+' | head -1)
+        if [ -n "$im" ] && [ "${im%/*}" = "${im#*/}" ]; then
+            pass "$ires"
+        else
+            bad "inline fuzzer mismatch: ${ires:-no output} (see /tmp/spinrs-inline-fuzz)"
         fi
     fi
 fi

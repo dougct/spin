@@ -338,6 +338,25 @@ else
             grep -E "^DIFF" "$LOG/cli_$mode.log" | head
         fi
     done
+    # E3 part 2b: `-p -g` (globals dumped each step). Verbose flag COMBINATIONS are gated by
+    # a LIVE-oracle diff (the oracle is tracked in-repo, like the LTL/gen fuzz lanes) rather
+    # than frozen goldens, to avoid combinatorial golden bloat. Skips for_example.pml (the
+    # for-loop lowering residual, see the sim-p note above).
+    if [ -x tools/oracle/spin-oracle ]; then
+        gfail=0; gtot=0
+        while read -r f; do
+            case "$f" in ''|\#*) continue;; esac
+            [ "$(basename "$f")" = for_example.pml ] && continue
+            gtot=$((gtot+1)); m="$(pwd)/$f"
+            diff <(timeout 60 tools/oracle/spin-oracle -p -g -n1 -u200 "$m" 2>&1) \
+                 <(timeout 60 "$SPIN_BIN" -p -g -n1 -u200 "$m" 2>&1) >/dev/null 2>&1 || gfail=$((gfail+1))
+        done < tests/corpus/MANIFEST.txt
+        if [ "$gfail" = 0 ]; then
+            pass "CLI sim -p -g (live oracle): $gtot/$gtot match (for_example skipped)"
+        else
+            bad "CLI sim -p -g: $gfail/$gtot DIFFER"
+        fi
+    fi
 fi
 
 step "summary"

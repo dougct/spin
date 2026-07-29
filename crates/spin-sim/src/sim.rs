@@ -487,15 +487,26 @@ impl<'a> Sim<'a> {
     /// Write a variable reference (process-local first, else global), masking to
     /// the cell's width (`setval`/`cast_val`).
     pub fn setval(&mut self, pid: usize, vr: &VarRef, v: i32) {
+        // C `r->setat = depth` on every write (sched.c:1033) — drives the `-g`/`-l`
+        // per-step "changed this step" gate.
+        let depth = self.rt.depth;
         if vr.field.is_some() {
             let key = self.dotted_key(pid, vr);
             self.ensure_field_cell(pid, vr);
             let (type_code, truncated, masked) =
                 if let Some(cell) = self.rt.procs[pid].locals.get_mut(&key) {
+                    let old = cell.vals[0];
                     let t = cell.set(0, v);
+                    if cell.vals[0] != old {
+                        cell.setat = depth;
+                    }
                     (cell.type_code, t, cell.vals[0])
                 } else if let Some(cell) = self.rt.globals.get_mut(&key) {
+                    let old = cell.vals[0];
                     let t = cell.set(0, v);
+                    if cell.vals[0] != old {
+                        cell.setat = depth;
+                    }
                     (cell.type_code, t, cell.vals[0])
                 } else {
                     return;
@@ -523,11 +534,22 @@ impl<'a> Sim<'a> {
             None => return,
         };
         let proc = &mut self.rt.procs[pid];
+        // C `setglobal`/`Lval_struct` update `setat` ONLY when the value actually changes
+        // (`if (oval != nval)`, vars.c:208 / structs.c:230) — a `turn = _pid` that rewrites
+        // the same value must NOT re-flag the variable as changed this step.
         let (type_code, truncated, masked) = if let Some(cell) = proc.locals.get_mut(&vr.name) {
+            let old = cell.vals[idx];
             let t = cell.set(idx, v);
+            if cell.vals[idx] != old {
+                cell.setat = depth;
+            }
             (cell.type_code, t, cell.vals[idx])
         } else if let Some(cell) = self.rt.globals.get_mut(&vr.name) {
+            let old = cell.vals[idx];
             let t = cell.set(idx, v);
+            if cell.vals[idx] != old {
+                cell.setat = depth;
+            }
             (cell.type_code, t, cell.vals[idx])
         } else {
             return;
@@ -1897,7 +1919,12 @@ impl<'a> Sim<'a> {
                                 self.talk_step(pidx, l);
                             }
                         }
-                        // `-g`/`-l` per-step var dumps land in E3 part 2b.
+                        // `if (verbose&1) dumpglobals(); if (verbose&2) dumplocal(X_lst,0)`
+                        // (sched.c:716-717). `-g` (bit 1) lands here (E3 part 2b); `-l`
+                        // (bit 2) is still gated (it needs C's access-order `r->symtab`).
+                        if self.verbose & 1 != 0 {
+                            self.dumpglobals(true);
+                        }
                     }
                     // `if (oX != X_lst || (pc->status & (ATOM|D_ATOM)))
                     //      e = silent_moves(e)` — collapse goto/`.`/atomic-splice
@@ -2319,7 +2346,7 @@ impl<'a> Sim<'a> {
         if self.rt.nproc != self.rt.nstop {
             let live = self.rt.nproc - self.rt.nstop;
             self.emit(&format!("#processes: {live}\n"));
-            self.dumpglobals();
+            self.dumpglobals(false);
             // One `p_talk` state line per live process, in run-list order
             // (newest-first).
             for pidx in self.rt.run_lst.clone() {
@@ -2408,7 +2435,17 @@ impl<'a> Sim<'a> {
 
     /// Dump global variables (`dumpglobals`): `\t\t<name>[idx] = <value>` per
     /// scalar/array slot (mtype values as their names), and channel contents.
-    fn dumpglobals(&mut self) {
+    /// Dump the global variables (C `dumpglobals`, vars.c:244). `step` selects the `-g`
+    /// per-step mode: a scalar/array global is shown only when it was written THIS step
+    /// (`setat == depth`) unless `-w` (verbose&64), a STRUCT global is never shown (C sets
+    /// `setat` on the leaf field, not the root — structs.c:232 — so `sp->setat` stays 0),
+    /// and the `@label` pseudo-globals (setat 0) are omitted. Channels dump every step once
+    /// created (C `doq` has no non-xspin setat gate). `step == false` is the wrapup dump
+    /// (everything). [E3 part 2b]
+    fn dumpglobals(&mut self, step: bool) {
+        let depth = self.rt.depth;
+        // C `(verbose&4) && !(verbose&64) && sp->setat < depth` skip (vars.c:263/277).
+        let gate = step && (self.verbose & 64) == 0;
         // Snapshot the globals' static facts (declaration order) to avoid
         // borrowing `self.sym` while writing `self.out`.
         struct GlobalFacts {
@@ -2441,6 +2478,12 @@ impl<'a> Sim<'a> {
                 user_type,
             } = g;
             if type_code == spin_sym::STRUCT {
+                // Per-step (-g): a struct root's `setat` is never updated (field writes set
+                // the LEAF's setat, structs.c:232), so `sp->setat < depth` always holds ->
+                // the struct is skipped every step. Wrapup (step=false) dumps it.
+                if gate {
+                    continue;
+                }
                 // A struct global: dump each leaf as `o.field = v` (mirroring C
                 // `dump_struct`). Struct-array fields expand per element here — the
                 // dump path multiplies by `nel` (B3), unlike the channel-flatten
@@ -2491,6 +2534,11 @@ impl<'a> Sim<'a> {
                 Some(c) => c.clone(),
                 None => continue,
             };
+            // Per-step (-g): show a scalar/array only when written this step (per-variable
+            // `setat`, one per Cell — matches C's per-symbol `sp->setat`), unless `-w`.
+            if gate && cell.setat < depth {
+                continue;
+            }
             for j in 0..(nel.max(1) as usize) {
                 let v = cell.get(j.min(cell.vals.len() - 1));
                 let val = self.value_text(type_code, mtype_name.as_deref(), v);
@@ -2501,12 +2549,15 @@ impl<'a> Sim<'a> {
                 }
             }
         }
-        // Labels referenced via `@label` in LTL formulas become global symbols
-        // (value 0), dumped after the real globals.
-        for lbl in &self.ltl_labels {
-            // Direct field write (not `emit`) to keep the `&self.ltl_labels` borrow.
-            self.out
-                .extend_from_slice(format!("\t\t{lbl} = 0\n").as_bytes());
+        // Labels referenced via `@label` in LTL formulas become global symbols (value 0,
+        // setat 0), dumped after the real globals — but only in the full (wrapup) dump; a
+        // per-step -g omits them (setat 0 < depth).
+        if !gate {
+            for lbl in &self.ltl_labels {
+                // Direct field write (not `emit`) to keep the `&self.ltl_labels` borrow.
+                self.out
+                    .extend_from_slice(format!("\t\t{lbl} = 0\n").as_bytes());
+            }
         }
     }
 

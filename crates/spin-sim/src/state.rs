@@ -33,6 +33,12 @@ pub struct Cell {
     /// created **lazily on first access** (`vars.c::checkvar`), so the qid order
     /// matches the oracle's (access order, not declaration order).
     pub chan_init: Option<ChanInit>,
+    /// C's `Symbol.setat` (sched.c:1033): the scheduler depth at which this variable
+    /// was last written. The `-g`/`-l` per-step dumps (vars.c:263/277/357) show a scalar
+    /// variable only when `setat == depth` (changed this step) unless `-w` forces all.
+    /// Starts at 0 (the initial value's "depth"), so a never-written global is not shown
+    /// per-step. [E3 part 2b]
+    pub setat: i32,
 }
 
 impl Cell {
@@ -43,6 +49,7 @@ impl Cell {
             nbits,
             vals: vec![0; nel.max(1) as usize],
             chan_init: None,
+            setat: 0,
         }
     }
 

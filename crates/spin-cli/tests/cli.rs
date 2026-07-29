@@ -49,7 +49,8 @@ fn unknown_flag_usage() {
 }
 
 /// A recognized-but-not-yet-wired feature flag (E2/E3/E5) is rejected up front with a
-/// clear message — never a silently-wrong run. `-g` (E3 verbose) stands in for the family.
+/// clear message — never a silently-wrong run. `-l` (E3 verbose local-var dump, still gated
+/// pending part 2c) stands in for the family. (`-p`/`-g` are wired as of E3 part 2a/2b.)
 #[test]
 fn unsupported_feature_flag_rejected() {
     // A real (parseable) model so we reach the `unsupported()` gate, not a parse error.
@@ -57,7 +58,7 @@ fn unsupported_feature_flag_rejected() {
     let model = dir.join("m.pml");
     std::fs::write(&model, "active proctype P() { skip }\n").unwrap();
     spin()
-        .arg("-g")
+        .arg("-l")
         .arg(&model)
         .assert()
         .failure()

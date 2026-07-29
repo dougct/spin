@@ -64,15 +64,15 @@ impl SimOpts {
         // without `-t` is meaningless (the file selectors only apply on the replay path),
         // but the replay path reads them only when `s_trail`, so it is harmless.
         //
-        // E3 verbose display: `-p` (statement trace, bit 4) is wired (part 2a). The
-        // per-step var-dump bits (`-g`=1, `-l`=2), the send/recv-event bits (`-r`=8, `-s`=16),
-        // `-v` (32) — which ALSO enables the unused-variable warnings + d_step talk — and
-        // `-w` (64) are NOT yet wired; reject them so a half-supported verbose run never
-        // emits a subtly wrong trace (each un-gates as its part lands). `jumpsteps` only
-        // gates the (implemented) display, so it needs no gate.
-        const WIRED: u32 = 4;
+        // E3 verbose display: `-p` (statement trace, bit 4, part 2a) and `-g` (global
+        // var dump each step, bit 1, part 2b) are wired. Still NOT wired: `-l` (bit 2 —
+        // needs C's access-order `r->symtab`), the send/recv-event bits (`-r`=8, `-s`=16),
+        // `-v` (32 — also enables unused-variable warnings + d_step talk) and `-w` (64).
+        // Reject them so a half-supported verbose run never emits a subtly wrong trace.
+        // `jumpsteps` only gates the (implemented) display, so it needs no gate.
+        const WIRED: u32 = 4 | 1;
         if self.verbose & !WIRED != 0 {
-            return Some("-g / -l / -r / -s / -v / -w (verbose var dumps / io events) [E3]");
+            return Some("-l / -r / -s / -v / -w (verbose var dumps / io events) [E3]");
         }
         None
     }
@@ -393,6 +393,38 @@ mod tests {
              \x20 1:\tproc  0 (P:1) m.pml:4 (state 1)\t[((x==1))]\n\
              \x20 2:\tproc  0 (P:1) m.pml:4 (state 2)\t[x = 2]\n\
              \x20 3:\tproc  0 (P:1) m.pml:7 (state 6)\t[.(goto)]\n\
+             \x20 3:\tproc  0 (P:1)       terminates\n\
+             1 process created\n",
+            "got:\n{out}"
+        );
+    }
+
+    /// E3 part 2b: `-g` (verbose&1) dumps a global only on the step that CHANGES it
+    /// (`setat == depth`); rewriting the same value shows nothing (C `setglobal`'s
+    /// `if (oval != nval)`, vars.c:208). Oracle-verified (`spin -p -g -n1`).
+    #[test]
+    fn verbose_g_dumps_only_changed_globals() {
+        let src = "byte x;\nactive proctype P() {\n  x = 5;\n  x = 5;\n  x = 6\n}\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 4 | 1,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            out,
+            "  0:\tproc  - (:root:) creates proc  0 (P)\n\
+             \x20 1:\tproc  0 (P:1) m.pml:3 (state 1)\t[x = 5]\n\
+             \t\tx = 5\n\
+             \x20 2:\tproc  0 (P:1) m.pml:4 (state 2)\t[x = 5]\n\
+             \x20 3:\tproc  0 (P:1) m.pml:5 (state 3)\t[x = 6]\n\
+             \t\tx = 6\n\
              \x20 3:\tproc  0 (P:1)       terminates\n\
              1 process created\n",
             "got:\n{out}"

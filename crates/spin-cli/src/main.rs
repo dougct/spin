@@ -98,12 +98,6 @@ impl Cli {
         if self.verbose != 0 {
             return Some("-v / -g / -l / -p / -s / -r / -w (verbose sim display) [E3]");
         }
-        if self.no_wrapup {
-            return Some("-B (no final state details) [E3]");
-        }
-        if self.no_print {
-            return Some("-b (suppress printf in simulation) [E3]");
-        }
         if self.interactive {
             return Some("-i (interactive simulation) [E3]");
         }
@@ -170,6 +164,8 @@ impl Cli {
             s_trail: self.s_trail,
             ntrail: self.ntrail,
             trailfile: self.trailfile.clone(),
+            no_print: self.no_print,
+            no_wrapup: self.no_wrapup,
         }
     }
 }

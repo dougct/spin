@@ -64,7 +64,9 @@ pub struct Sim<'a> {
     /// in the `dumpglobals` block after the real globals, in first-use order.
     pub ltl_labels: Vec<String>,
     stdin_blocked: bool,
-    suppress_wrapup: bool,
+    /// Skip the end-of-run wrapup entirely. Set by the `-t` replay path AND by `-B`
+    /// (`SimOpts.no_wrapup`, E3) — `pub(crate)` so [`crate::simulate_with_opts`] can set it.
+    pub(crate) suppress_wrapup: bool,
     /// Struct variables whose channel fields have been materialized (C's `ini_struct`,
     /// structs.c:304). The FIRST access to any field of a struct instance creates ALL of
     /// its chan-field queues at once, in declaration order (depth-first, array-expanded) —
@@ -89,6 +91,9 @@ pub struct Sim<'a> {
     /// the 0-slot queue for the matching receive, which the trail schedules as a SEPARATE
     /// step. Off on the random path.
     pub(crate) s_trail: bool,
+    /// `-b` no_print (`SimOpts.no_print`): gate `printf`/`printm` OUTPUT (the step still
+    /// executes). Set by [`crate::simulate_with_opts`]; off by default. [E3]
+    pub(crate) no_print: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -114,6 +119,7 @@ impl<'a> Sim<'a> {
             fatal: false,
             m_loss: false,
             s_trail: false,
+            no_print: false,
         }
     }
 
@@ -816,8 +822,9 @@ impl<'a> Sim<'a> {
             Stmt::Print { fmt, args } => {
                 let s = self.interprint(pid, fmt, args);
                 // A fatal raised while evaluating an argument (C `alldone(1)`)
-                // aborts before the line is printed.
-                if !self.fatal {
+                // aborts before the line is printed. `-b` (no_print) suppresses the
+                // OUTPUT only — the step still executes (run.c:522).
+                if !self.fatal && !self.no_print {
                     self.out.extend_from_slice(&s);
                 }
                 Exec::Done
@@ -826,7 +833,7 @@ impl<'a> Sim<'a> {
                 let v = self.eval(pid, e) as i32;
                 let name = self.mtype_text(pid, e, v);
                 let t = self.tagged(pid, name.as_bytes());
-                if !self.fatal {
+                if !self.fatal && !self.no_print {
                     self.out.extend_from_slice(&t);
                 }
                 Exec::Done

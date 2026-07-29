@@ -35,6 +35,12 @@ pub struct SimOpts {
     pub ntrail: i32,
     /// `-k file` explicit trail filename (`trailfilename`, main.c:925). [T5.6]
     pub trailfile: Option<String>,
+    /// `-b` no_print: a `printf`/`printm` executes but emits NO output (`run.c:494/522`
+    /// gate `printm`/`interprint` on `!no_print`). The step still advances. [E3]
+    pub no_print: bool,
+    /// `-B` no_wrapup: suppress the entire end-of-run wrapup — the `final state` details
+    /// AND the `N processes created` line (C `goto short_cut`, sched.c:349). [E3]
+    pub no_wrapup: bool,
 }
 
 impl SimOpts {
@@ -45,10 +51,10 @@ impl SimOpts {
     /// [`spin_pangen::GenOpts::unsupported`]). Each milestone deletes its line here:
     /// `m_loss` at T5.2, the trail fields at T5.6.
     fn unsupported(&self) -> Option<&'static str> {
-        // `-m` message loss is implemented (T5.2); `-t`/`-tN`/`-k` guided-trail
-        // replay is implemented (T5.6): no gate. A `-tN`/`-k` without `-t` is
-        // meaningless (the file selectors only apply on the replay path), but the
-        // replay path reads them only when `s_trail`, so it is harmless.
+        // `-m` message loss (T5.2), `-t`/`-tN`/`-k` guided-trail replay (T5.6), and
+        // `-b`/`-B` no_print/no_wrapup (E3) are all implemented: no gate. A `-tN`/`-k`
+        // without `-t` is meaningless (the file selectors only apply on the replay path),
+        // but the replay path reads them only when `s_trail`, so it is harmless.
         None
     }
 }
@@ -105,6 +111,10 @@ pub fn simulate_with_opts(
     // Guided-trail replay (`opts.s_trail`, `-t`) is a separate scheduler that lands in
     // T5.6; until then only the random path runs (guarded above).
     s.m_loss = opts.m_loss;
+    // `-b` gates printf/printm output; `-B` suppresses the whole end-of-run wrapup
+    // (reusing `suppress_wrapup`, which the `-t` replay path may also set). [E3]
+    s.no_print = opts.no_print;
+    s.suppress_wrapup = opts.no_wrapup;
     s.ltl_labels = collect_ltl_labels(prog);
 
     // Output produced before the simulation proper (all at C parse time, so it
@@ -279,6 +289,49 @@ mod tests {
         }
         .unsupported()
         .is_none());
+        assert!(SimOpts {
+            no_print: true,
+            no_wrapup: true,
+            ..Default::default()
+        }
+        .unsupported()
+        .is_none());
+    }
+
+    /// E3 `-b` (no_print) suppresses printf/printm OUTPUT while the step still executes;
+    /// `-B` (no_wrapup) suppresses the whole end-of-run wrapup ("N processes created").
+    #[test]
+    fn no_print_and_no_wrapup() {
+        let prog = spin_parser::parse_program(
+            "active proctype P() {\n  int i = 0;\n  do :: i < 2 -> printf(\"i=%d\\n\", i); i++ :: else -> break od\n}\n",
+        )
+        .unwrap();
+        let text =
+            |o: &SimOpts| String::from_utf8(simulate_with_opts(&prog, 1, 50, "m.pml", o)).unwrap();
+        // Default: the printf lines AND the wrapup are present.
+        let base = text(&SimOpts::default());
+        assert!(
+            base.contains("i=0") && base.contains("i=1"),
+            "base printf: {base:?}"
+        );
+        assert!(base.contains("process created"), "base wrapup: {base:?}");
+        // -b: no printf output, but the wrapup still prints.
+        let b = text(&SimOpts {
+            no_print: true,
+            ..Default::default()
+        });
+        assert!(!b.contains("i="), "-b must suppress printf: {b:?}");
+        assert!(b.contains("process created"), "-b keeps wrapup: {b:?}");
+        // -B: printf output present, but no wrapup line.
+        let cap = text(&SimOpts {
+            no_wrapup: true,
+            ..Default::default()
+        });
+        assert!(cap.contains("i=0"), "-B keeps printf: {cap:?}");
+        assert!(
+            !cap.contains("process created"),
+            "-B must suppress wrapup: {cap:?}"
+        );
     }
 
     /// T5.6 review (opus): `sched()` prints the embedded-C "uninterpreted" warning BEFORE

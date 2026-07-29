@@ -332,7 +332,9 @@ impl Parser {
     /// `proc : inst proctype NAME l_par decl r_par Opt_priority Opt_enabler body`.
     fn proctype_unit(&mut self) -> Result<Proctype, String> {
         // inst : /* empty */ | ACTIVE | ACTIVE '[' const_expr ']'
+        let mut active_line = 0;
         let active = if *self.peek() == Tok::Active {
+            active_line = self.peek_line(); // the `active` keyword's line (C's `lineno`, C5)
             self.bump();
             if *self.peek() == Tok::Char('[') {
                 self.bump();
@@ -375,6 +377,7 @@ impl Parser {
         self.cur_ctx = None;
         Ok(Proctype {
             active,
+            active_line,
             deterministic,
             name,
             params,

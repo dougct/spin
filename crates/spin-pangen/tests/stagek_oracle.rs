@@ -321,6 +321,83 @@ fn run_reject(name: &str, src: &str) -> Result<(bool, Option<String>), String> {
     Ok((oracle_rejected, port_error))
 }
 
+/// Like [`run_reject`] but capture the oracle's fatal STDOUT and the port's rendered
+/// fatal (its `Error` `Display`), for a byte-level reject-TEXT comparison (B6): the port
+/// must reproduce C's `spin: <file>:<line>, Error: <msg>` prefix (or W18 verbatim block),
+/// not just reject. Returns `(oracle_stdout, port_display)`; `port_display` is `None` when
+/// the port accepted. `Err("no oracle")` to skip.
+fn run_reject_text(name: &str, src: &str) -> Result<(String, Option<String>), String> {
+    let root = root();
+    let oracle = format!("{root}/Src/spin");
+    if !Path::new(&oracle).exists() {
+        return Err("no oracle".into());
+    }
+    let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!(
+        "spinrs-stagekt-{}-{seq}-{name}",
+        std::process::id()
+    ));
+    let odir = tmp.join("oracle");
+    std::fs::create_dir_all(&odir).map_err(|e| e.to_string())?;
+    let model = tmp.join(format!("{name}.pml"));
+    std::fs::write(&model, src).map_err(|e| e.to_string())?;
+    let abs = std::fs::canonicalize(&model).map_err(|e| e.to_string())?;
+
+    let out = Command::new(&oracle)
+        .current_dir(&odir)
+        .arg("-a")
+        .arg(&abs)
+        .output()
+        .map_err(|e| e.to_string())?;
+    // C prints fatals via `printf` (stdout); the misplaced-label W18 block too.
+    let oracle_stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+
+    let port_display = (|| -> Result<(), String> {
+        let pre = spin_lexer::preprocess(&abs, &[]).map_err(|e| format!("preprocess: {e}"))?;
+        let prog = spin_parser::parse_program(&pre)?;
+        spin_pangen::generate(&prog, &abs.to_string_lossy()).map_err(|e| format!("{e}"))?;
+        Ok(())
+    })()
+    .err();
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok((oracle_stdout, port_display))
+}
+
+/// Assert the port's rendered fatal matches the oracle's byte-for-byte (modulo the exact
+/// count of trailing newlines — C's `fatal` always appends one after the message, so the
+/// port's `Display` equals the oracle stdout once both are right-trimmed of `\n`). Gates
+/// the `spin: <file>:<line>, Error: <msg>` prefix (B6) and the goto/active/recv fatals
+/// (C1/C3/C5) end-to-end. Skips without the oracle.
+fn assert_reject_text(feature: &str, cases: &[(&str, &str)]) {
+    let mut skipped = false;
+    for (name, src) in cases {
+        match run_reject_text(name, src) {
+            Ok((oracle_stdout, port_display)) => {
+                let port = port_display.unwrap_or_else(|| {
+                    panic!("{feature}/{name}: port ACCEPTED invalid input the oracle rejects")
+                });
+                let o = oracle_stdout.trim_end_matches('\n');
+                let p = port.trim_end_matches('\n');
+                assert_eq!(
+                    o, p,
+                    "{feature}/{name}: reject text differs\n oracle: {o:?}\n port  : {p:?}"
+                );
+            }
+            Err(e) if e == "no oracle" => skipped = true,
+            Err(e) => panic!("{feature}/{name}: {e}"),
+        }
+    }
+    if skipped {
+        eprintln!("stagek {feature}: SKIPPED (no Src/spin oracle)");
+    } else {
+        eprintln!(
+            "stagek {feature}: {} probes reject byte-exact (file:line + msg)",
+            cases.len()
+        );
+    }
+}
+
 /// Assert every case is REJECTED by BOTH the oracle (no pan.c) and the port (a
 /// parse/generate error whose message contains `expect`). Skips without the oracle.
 fn assert_rejects(feature: &str, cases: &[(&str, &str, &str)]) {
@@ -1698,6 +1775,108 @@ fn invalid_input_fatals_match_oracle() {
                 "inline_run_actual_mangled",
                 "inline usepid(p) { assert(p >= 0) }\nproctype Q() { skip }\ninit { usepid(run Q() priority 3) }\n",
                 "expected ')'",
+            ),
+            // C1: `huntele` goto-chain fatals (pangen1.c:1240-1272). A goto whose resolved
+            // label is the goto itself is an "infinite goto loop"; a non-self goto cycle is
+            // a "confusing control structure". The port used to ACCEPT these and emit a
+            // plausible-but-wrong pan.* (find_target `None`); now it rejects like C.
+            ("goto_self_loop", "active proctype P() {\nL: goto L\n}\n", "infinite goto loop"),
+            (
+                "goto_cycle",
+                "active proctype P() {\nL0: goto L1;\nL1: goto L0\n}\n",
+                "confusing control structure",
+            ),
+            // C3: `cross_dsteps` (flow.c:87) — a goto that crosses a d_step boundary, in
+            // either direction ("jump into d_step sequence"). Was accepted + wrong pan.*.
+            (
+                "goto_into_dstep",
+                "active proctype P() {\n  goto L;\n  d_step { skip; L: skip }\n}\n",
+                "jump into d_step sequence",
+            ),
+            (
+                "goto_out_of_dstep",
+                "active proctype P() {\n  d_step { skip; goto L };\nL: skip\n}\n",
+                "jump into d_step sequence",
+            ),
+            // C5: `active [NAME]` with an undeclared / non-const-initialized count
+            // (spin.y:177-188). The const-init path (`byte Z=5; active[Z]`) stays valid.
+            ("active_undeclared", "active[undeclared] proctype P() { skip }\n", "undeclared variable undeclared"),
+            (
+                "active_need_const",
+                "byte g;\nbyte z = g + 1;\nactive[z] proctype P() { skip }\n",
+                "need constant initializer for z",
+            ),
+        ],
+    );
+}
+
+/// B6 (+ C1/C3/C5): the port reproduces C's `spin: <file>:<line>, Error: <msg>` fatal
+/// prefix BYTE-FOR-BYTE (modulo trailing-newline count) for the fatals whose line is a
+/// clean AST node — the goto family (`huntele`), the `active [NAME]` count, a double-store
+/// recv, and the shared flow `non_fatal`s (undefined-label goto / misplaced break / np_).
+/// The codegen-`lineno` fatals (`dohidden` hidden channel, `no runable process`, the
+/// `put_pinit` array param, `filterbad` remote-in-d_step) report C's global `lineno` at
+/// genheader/gensrc time — a documented B1-class residual, rendered without a line, so
+/// they are NOT in this byte-exact set (only in `invalid_input_fatals_match_oracle`).
+#[test]
+fn reject_text_matches_oracle() {
+    assert_reject_text(
+        "reject_text",
+        &[
+            // goto family (C1/C3) — line is the goto's own line.
+            ("self_loop", "active proctype P() {\nL: goto L\n}\n"),
+            (
+                "self_loop_deep",
+                "active proctype P() {\n  int x;\n  x++;\nL: goto L\n}\n",
+            ),
+            (
+                "cycle",
+                "active proctype P() {\nL0: goto L1;\nL1: goto L0\n}\n",
+            ),
+            (
+                "into_dstep",
+                "active proctype P() {\n  goto L;\n  d_step { skip; L: skip }\n}\n",
+            ),
+            (
+                "out_dstep",
+                "active proctype P() {\n  d_step { skip; goto L };\nL: skip\n}\n",
+            ),
+            // active[NAME] (C5) — line is the `active` clause's line (single & multi-line).
+            (
+                "active_undecl",
+                "active[undeclared] proctype P() { skip }\n",
+            ),
+            (
+                "active_undecl_ml",
+                "active[undeclared]\nproctype P() {\n  skip\n}\n",
+            ),
+            (
+                "active_need_const",
+                "byte g;\nbyte z = g + 1;\nactive[z] proctype P() { skip }\n",
+            ),
+            // recv double-store (W4) — line is the recv statement's line.
+            (
+                "recv_dup",
+                "chan c = [2] of { byte, byte };\nactive proctype P() {\n  byte v;\n  c?v,v\n}\n",
+            ),
+            // shared flow non_fatals — line already threaded (B6 easy win).
+            ("undef_goto", "active proctype P() {\n  goto NOWHERE\n}\n"),
+            ("misplaced_break", "active proctype P() {\n  break\n}\n"),
+            ("np_outside_claim", "active proctype P() {\n  np_\n}\n"),
+            // C7: a label inside an inline body — the W18 verbatim block, at the CALL SITE
+            // for a return-rewrite (rval) inline, at the DEF line for a plain-call inline.
+            (
+                "c7_inline_rval",
+                "inline f(y) { L: return y }\nactive proctype P() {\n  int x;\n  x = f(3)\n}\n",
+            ),
+            (
+                "c7_inline_plain",
+                "inline g() { L: skip }\nactive proctype P() {\n  g()\n}\n",
+            ),
+            // C7-adjacent: a direct labeled statement in a nested block (already byte-exact).
+            (
+                "c7_direct_block",
+                "active proctype P() {\n  { L: skip }\n}\n",
             ),
         ],
     );

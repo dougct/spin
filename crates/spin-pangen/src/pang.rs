@@ -2106,13 +2106,24 @@ pub(crate) fn struct_leaf_names(
 /// instead of a plausible-but-wrong pan.c. The undefined-label `goto` (shared flow)
 /// and the empty-block syntax error (shared parser) are rejected upstream; this
 /// covers the two `spin -a`-only fatals. No valid model (corpus/fuzzer) trips these.
-pub(crate) fn check_fatals(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+pub(crate) fn check_fatals(
+    prog: &Program,
+    syms: &SymbolTable,
+    model_path: &str,
+) -> Result<(), crate::Error> {
     // Roughly C's pipeline order: `gensrc`/`putproc` fatals (filterbad remote-in-
     // d_step W7, recv double-store W4) precede the `genheader` fatals (dohidden,
     // put_pinit, and the no-runable tail). Each probe exercises one in isolation, so
     // cross-fatal precedence is not gated; this order just mirrors C.
+    //
+    // B6 file:line prefix: only `recv_dup_fatal` threads a clean AST line (the recv
+    // statement's `Step.line`). The others report C's global `lineno` at CODEGEN time —
+    // a first-proctype line (`dohidden`), a proctype-closing/EOF line (`filterbad`
+    // remote-in-d_step, "no runable process"), or a proctype-declaration line the AST
+    // does not carry (`put_pinit` array param) — documented B1-class residuals, left as
+    // a bare `spin: Error: <msg>` rather than a corpus-fit line (no hacks).
     remote_in_dstep_fatal(prog)?;
-    recv_dup_fatal(prog, syms)?;
+    recv_dup_fatal(prog, syms, model_path)?;
     hidden_fatal(syms)?;
     param_fatal(prog, syms)?;
     no_runable_fatal(prog)?;
@@ -2243,7 +2254,7 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
             _ => continue,
         };
         if let Some(msg) = body.0.iter().find_map(step_violation) {
-            return Err(crate::Error::Fatal(msg.to_string()));
+            return Err(crate::Error::fatal(msg.to_string()));
         }
     }
     Ok(())
@@ -2254,12 +2265,18 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
 /// `c?v,w,v`) is fatal. C excludes `CONST`/`EVAL` match args, `STRUCT` vars, array
 /// elements (`sym->nel==1 && !isarray`), and `_`. A *send* (`c!v,v`) is allowed, as
 /// is a bare array recv (`c?arr,arr`, a different "missing array index" corner). W4.
-fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
+fn recv_dup_fatal(
+    prog: &Program,
+    syms: &SymbolTable,
+    model_path: &str,
+) -> Result<(), crate::Error> {
     use spin_ast::{RecvArg, StepKind, Stmt};
     fn check_recv(
         args: &[RecvArg],
         ctx: Option<&str>,
         syms: &SymbolTable,
+        model_path: &str,
+        line: u32,
     ) -> Result<(), crate::Error> {
         let mut seen: Vec<&str> = Vec::new();
         for a in args {
@@ -2279,32 +2296,41 @@ fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error
                 continue;
             }
             if seen.contains(&vr.name.as_str()) {
-                return Err(crate::Error::Fatal(format!(
-                    "cannot use var ('{}') in multiple msg fields",
-                    vr.name
-                )));
+                // The recv statement's line is a clean AST line (C's node `->ln`, the
+                // `lineno` at the pangen2.c:2923 fatal), so render C's full prefix (B6).
+                return Err(crate::Error::fatal_at(
+                    format!("cannot use var ('{}') in multiple msg fields", vr.name),
+                    model_path,
+                    line,
+                ));
             }
             seen.push(&vr.name);
         }
         Ok(())
     }
-    fn walk(s: &Stmt, ctx: Option<&str>, syms: &SymbolTable) -> Result<(), crate::Error> {
+    fn walk(
+        s: &Stmt,
+        ctx: Option<&str>,
+        syms: &SymbolTable,
+        model_path: &str,
+        line: u32,
+    ) -> Result<(), crate::Error> {
         match s {
-            Stmt::Recv { args, .. } => check_recv(args, ctx, syms)?,
+            Stmt::Recv { args, .. } => check_recv(args, ctx, syms, model_path, line)?,
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
                 for o in opts {
-                    walk_seq(&o.0, ctx, syms)?;
+                    walk_seq(&o.0, ctx, syms, model_path)?;
                 }
             }
             Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
-                walk_seq(&seq.0, ctx, syms)?
+                walk_seq(&seq.0, ctx, syms, model_path)?
             }
-            Stmt::For { body, .. } => walk_seq(&body.0, ctx, syms)?,
+            Stmt::For { body, .. } => walk_seq(&body.0, ctx, syms, model_path)?,
             Stmt::Unless { body, escape } => {
-                walk(body, ctx, syms)?;
-                walk(escape, ctx, syms)?;
+                walk(body, ctx, syms, model_path, line)?;
+                walk(escape, ctx, syms, model_path, line)?;
             }
-            Stmt::Label { body: Some(b), .. } => walk(b, ctx, syms)?,
+            Stmt::Label { body: Some(b), .. } => walk(b, ctx, syms, model_path, line)?,
             _ => {}
         }
         Ok(())
@@ -2313,10 +2339,11 @@ fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error
         steps: &[spin_ast::Step],
         ctx: Option<&str>,
         syms: &SymbolTable,
+        model_path: &str,
     ) -> Result<(), crate::Error> {
         for st in steps {
             if let StepKind::Stmt(s) = &st.kind {
-                walk(s, ctx, syms)?;
+                walk(s, ctx, syms, model_path, st.line)?;
             }
         }
         Ok(())
@@ -2330,7 +2357,43 @@ fn recv_dup_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error
             Unit::Never(n) => (&n.body, n.name.as_str()),
             _ => continue,
         };
-        walk_seq(&body.0, Some(ctx), syms)?;
+        walk_seq(&body.0, Some(ctx), syms, model_path)?;
+    }
+    Ok(())
+}
+
+/// C's `active [NAME]` parse-time fatals (spin.y:177-188): a NAME count index that is not
+/// a usable constant. `active [NAME]` where NAME is undeclared → `undeclared variable %s`;
+/// where NAME is a declared global with a non-`CONST` initializer → `need constant
+/// initializer for %s\n`. A bare `active`, a folded const expression, or a NAME with a
+/// const initializer (`byte Z = 5; active [Z]`, W3) all pass. C fatals mid-parse; the port
+/// rejects at generate time (its established fatal policy) at the `active` clause's line
+/// (`Proctype::active_line`), so `spin -a` emits no artifacts for the invalid input (C5).
+pub(crate) fn active_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Error> {
+    use spin_ast::ActiveCountFatal;
+    for u in &prog.0 {
+        let Unit::Proc(p) = u else { continue };
+        let Some(e) = p.active.as_deref() else {
+            continue;
+        };
+        match spin_ast::active_count_fatal(e, prog) {
+            None => {}
+            Some(ActiveCountFatal::Undeclared(name)) => {
+                return Err(crate::Error::fatal_at(
+                    format!("undeclared variable {name}"),
+                    model_path,
+                    p.active_line,
+                ));
+            }
+            Some(ActiveCountFatal::NeedConst(name)) => {
+                // C's format string carries a trailing newline (`\n`).
+                return Err(crate::Error::fatal_at(
+                    format!("need constant initializer for {name}\n"),
+                    model_path,
+                    p.active_line,
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -2355,7 +2418,7 @@ fn no_runable_fatal(prog: &Program) -> Result<(), crate::Error> {
         _ => false,
     });
     if !runnable {
-        return Err(crate::Error::Fatal("no runable process".to_string()));
+        return Err(crate::Error::fatal("no runable process".to_string()));
     }
     Ok(())
 }
@@ -2376,13 +2439,13 @@ fn hidden_fatal(syms: &SymbolTable) -> Result<(), crate::Error> {
                 continue;
             }
             if s.context.is_some() {
-                return Err(crate::Error::Fatal(format!(
+                return Err(crate::Error::fatal(format!(
                     "cannot hide non-globals ({})",
                     s.name
                 )));
             }
             if s.type_code == CHAN {
-                return Err(crate::Error::Fatal(format!(
+                return Err(crate::Error::fatal(format!(
                     "cannot hide channels ({})",
                     s.name
                 )));
@@ -2393,7 +2456,7 @@ fn hidden_fatal(syms: &SymbolTable) -> Result<(), crate::Error> {
         for sd in &syms.structs {
             for f in &sd.fields {
                 if f.vis == spin_ast::Vis::Hidden && f.type_code == ty {
-                    return Err(crate::Error::Fatal(format!(
+                    return Err(crate::Error::fatal(format!(
                         "cannot hide non-globals ({})",
                         f.name
                     )));
@@ -2424,14 +2487,14 @@ fn param_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
             };
             for v in &d.vars {
                 if v.array.is_some() {
-                    return Err(crate::Error::Fatal(format!(
+                    return Err(crate::Error::fatal(format!(
                         "array in parameter list, {}",
                         v.name
                     )));
                 }
                 if let Some(t) = ut {
                     if struct_leaf_names(syms, &v.name, t).is_none() {
-                        return Err(crate::Error::Fatal(format!(
+                        return Err(crate::Error::fatal(format!(
                             "hidden array in parameter {}",
                             v.name
                         )));

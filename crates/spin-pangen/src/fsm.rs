@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use spin_ast::{Expr, Stmt};
-use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, L_ATOM};
+use spin_flow::{ElId, ElNode, FlowGraph, SeqId, ATOM, D_ATOM, L_ATOM};
 use spin_sym::{SymbolTable, CHAN, STRUCT};
 
 use crate::globals;
@@ -217,6 +217,108 @@ pub(crate) fn huntele(g: &FlowGraph, f: ElId, o: u32, stopat: i32) -> ElId {
         e = next;
     }
     e
+}
+
+/// C's `huntele` goto-chain fatals (pangen1.c:1240-1272), surfaced as a pre-generation
+/// reject so the port emits NO artifacts on the invalid input the oracle `fatal()`s on
+/// (C1/C3) — instead of the plausible-but-wrong pan.* it used to emit. `huntele` follows
+/// GOTO/`.`/`break`/`unless` chains to the next real element; each time it lands on a
+/// GOTO it checks two faults. First, `e == g` — `get_lab` resolved the goto's label to
+/// the goto element itself — is an "infinite goto loop" (pangen1.c:1244, e.g. `L: goto L`).
+/// Second, `cross_dsteps(e, g)` — the goto and its resolved target sit in different d_step
+/// nestings (`a->indstep != b->indstep`, flow.c:87) — is a "jump into d_step sequence".
+/// The port's `D_ATOM` status bit is C's `indstep >= 0` (inside SOME d_step), so this
+/// catches every jump across a d_step boundary (outside↔inside, either direction); a jump
+/// between two DISTINCT sibling d_steps (both `D_ATOM`, different `indstep`) is an
+/// unmodelled exotic residual — the port tracks membership, not the d_step id.
+///
+/// The walk itself is bounded: a chain that never reaches a real element within 500 steps
+/// (a non-self goto cycle, `L0: goto L1; L1: goto L0`) is a "confusing control structure"
+/// (pangen1.c:1272). Every valid model resolves each goto to a real element far under 500,
+/// so this never false-rejects a valid model.
+///
+/// Started from every GOTO element (in C every goto is reached by some `ana_seq` huntele
+/// call); the first failing goto in element (≈ source) order wins, mirroring C's
+/// first-fatal-aborts. Cross-fatal precedence for a model with multiple distinct goto
+/// faults is not gated. C's `s_trail` (sim replay) suppresses only the cross_dsteps fatal;
+/// `spin -a` (this path) always raises it.
+pub(crate) fn check_goto_fatals(g: &FlowGraph, model_path: &str) -> Result<(), crate::Error> {
+    for (start, sel) in g.els.iter().enumerate() {
+        if !matches!(
+            sel.node,
+            ElNode::Goto {
+                target: Some(_),
+                ..
+            }
+        ) {
+            continue;
+        }
+        // `o` = the calling context's status (C passes the element's status), driving
+        // huntele's atomic-boundary early-stop.
+        let o = sel.status;
+        let mut e = start;
+        let mut cnt = 0u32;
+        // `true` once the walk reaches a real element / boundary (C's `return e`); `false`
+        // if it exhausts 500 iterations without terminating (C's `cnt >= 500`).
+        let terminated = loop {
+            if cnt >= 500 {
+                break false;
+            }
+            cnt += 1;
+            match &g.el(e).node {
+                ElNode::Goto {
+                    target: Some(t), ..
+                } => {
+                    let t = *t;
+                    // e == g (self-loop): infinite goto loop, at the goto's line.
+                    if t == e {
+                        return Err(crate::Error::fatal_at(
+                            "infinite goto loop",
+                            model_path,
+                            sel.line,
+                        ));
+                    }
+                    // cross_dsteps: goto and target differ in d_step membership.
+                    if (g.el(e).status & D_ATOM) != (g.el(t).status & D_ATOM) {
+                        return Err(crate::Error::fatal_at(
+                            "jump into d_step sequence",
+                            model_path,
+                            g.el(e).line,
+                        ));
+                    }
+                    if (o & ATOM != 0) && (g.el(t).status & ATOM == 0) {
+                        break true;
+                    }
+                    e = t;
+                }
+                ElNode::Goto { target: None, .. } => break true, // unresolved (handled upstream)
+                ElNode::Nop | ElNode::Break => match g.el(e).nxt {
+                    Some(n) => {
+                        if (o & ATOM != 0) && (g.el(n).status & ATOM == 0) {
+                            break true;
+                        }
+                        e = n;
+                    }
+                    None => break true,
+                },
+                ElNode::Unless { normal, .. } => match g.seq(*normal).frst {
+                    Some(fr) => e = fr,
+                    None => break true,
+                },
+                // leaf / branch / seq-wrapper / stop: a real element — chain terminates.
+                _ => break true,
+            }
+        };
+        if !terminated {
+            // C's `cnt >= 500` overrun uses `f->n->ln` — the STARTING element's line.
+            return Err(crate::Error::fatal_at(
+                "confusing control structure",
+                model_path,
+                sel.line,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// An option whose guard is a constant-false `(0)` with no escape — C skips the FSM

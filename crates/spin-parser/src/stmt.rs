@@ -241,7 +241,17 @@ impl Parser {
             // `#line`/included-file label; equals the model path for a single-file model).
             let (body_line, body_file) = match self.inline_wrapper_loc.take() {
                 Some((dsl, dsf)) => (dsl, dsf),
-                None => (inner_line, inner_file),
+                // A label whose body is a `return e` just rewritten to `x = e` (A3): C
+                // stamps the assign at the CALL SITE (`nn(h, ASGN, …)`), and its `close_seq`
+                // W18 fatal follows that line — not the def line the re-lexed body carries.
+                // `pending_return_loc` (peeked, `step` consumes it) holds that call site.
+                // A plain-call inline body's label (`inline g(){ L: skip }`) has no rewrite,
+                // so it keeps the def line, matching C (C7). `body_line` feeds only the W18
+                // fatal, so this never affects valid codegen.
+                None => match &self.pending_return_loc {
+                    Some((rl, rf)) => (*rl, rf.clone()),
+                    None => (inner_line, inner_file),
+                },
             };
             // C's `set_lab` reduces here (after the labeled statement), so the lookahead
             // for the redeclare diagnostic's `saw`/`near` suffix is now in `peek()`. W23.

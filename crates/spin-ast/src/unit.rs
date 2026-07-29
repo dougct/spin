@@ -91,6 +91,52 @@ pub fn active_count(e: &Expr, prog: &Program) -> i32 {
     1
 }
 
+/// The `active [NAME]` fatal C raises when the count index is not a usable constant
+/// (spin.y:177-188). Reported by [`active_count_fatal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveCountFatal {
+    /// `NAME` is not a declared symbol — C's `!sym->type` (`undeclared variable %s`).
+    Undeclared(String),
+    /// `NAME` is a declared global variable whose initializer is not a `CONST`
+    /// (`need constant initializer for %s\n` — note C's trailing newline).
+    NeedConst(String),
+}
+
+/// C's `active [NAME]` validation (spin.y:177-188), the invalid half of [`active_count`]:
+/// a bare `active`, a folded constant expression, and a NAME resolving to a global scalar
+/// with a constant initializer are all valid (`None`); a NAME that is undeclared or a
+/// declared global with a non-constant initializer is fatal (C5). An unfoldable non-NAME
+/// expression (which C's `const_expr` production would fold or reject at parse) is not
+/// reproduced — a documented residual, `None` here.
+pub fn active_count_fatal(e: &Expr, prog: &Program) -> Option<ActiveCountFatal> {
+    if fold_const(e).is_some() {
+        return None;
+    }
+    if let Expr::Var(vr) = e {
+        if vr.index.is_none() && vr.field.is_none() {
+            // A declared global scalar with a foldable const initializer: valid (W3).
+            if global_scalar_init_const(prog, &vr.name).is_some() {
+                return None;
+            }
+            return Some(if is_declared_global_var(prog, &vr.name) {
+                ActiveCountFatal::NeedConst(vr.name.clone())
+            } else {
+                ActiveCountFatal::Undeclared(vr.name.clone())
+            });
+        }
+    }
+    None
+}
+
+/// Is `name` declared as a GLOBAL variable (any type/init form)? Distinguishes C's
+/// `undeclared variable` (no symbol at all) from `need constant initializer` (declared,
+/// non-const init) for [`active_count_fatal`].
+fn is_declared_global_var(prog: &Program, name: &str) -> bool {
+    prog.0
+        .iter()
+        .any(|u| matches!(u, Unit::Decl(d) if d.vars.iter().any(|v| v.name == name)))
+}
+
 /// The constant value of a GLOBAL scalar variable's initializer. An `= expr`
 /// initializer folds to its constant; an uninitialized numeric global is 0 in C
 /// (`sym->ini` defaults to `CONST 0`). `None` when `name` is not a global scalar
@@ -247,6 +293,10 @@ pub struct Mtype {
 pub struct Proctype {
     /// `None` = passive; `Some(n)` = `active [n]` (a bare `active` is `Some(1)`).
     pub active: Option<Box<Expr>>,
+    /// Source line of the `active` keyword (C's `lineno` while reducing the `inst`
+    /// production, spin.y:171-188), `0` when passive. Used to attribute the `active [NAME]`
+    /// undeclared / non-const-initializer fatals to the clause's line (C5 / B6).
+    pub active_line: u32,
     /// `true` for `D_proctype` (deterministic).
     pub deterministic: bool,
     pub name: String,

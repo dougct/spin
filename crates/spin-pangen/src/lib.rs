@@ -72,11 +72,19 @@ pub enum Error {
     /// flag whose codegen has not landed yet (see [`GenOpts::unsupported`]).
     Unsupported(String),
     /// The model is invalid input that the oracle `fatal()`s on (C prints
-    /// `spin: <file>:<line>, Error: <msg>` and emits no artifacts). The payload is
-    /// the bare `<msg>` (e.g. `cannot hide channels (c)`); it lets the port REJECT
-    /// what the oracle rejects instead of emitting a plausible-but-wrong pan.c
-    /// (M7.5c). Detected in `generate` before any artifact is written.
-    Fatal(String),
+    /// `spin: <file>:<line>, Error: <msg>` and emits no artifacts). `msg` is the bare
+    /// `<msg>` (e.g. `cannot hide channels (c)`); it lets the port REJECT what the
+    /// oracle rejects instead of emitting a plausible-but-wrong pan.c (M7.5c). Detected
+    /// in `generate` before any artifact is written.
+    ///
+    /// `loc` carries C's `<file>:<line>` prefix WHEN the fatal's `lineno` is a clean
+    /// AST-node line the port can reproduce faithfully (the offending recv/param/goto/
+    /// active clause — B6). It is `None` for the fatals whose C `lineno` is a codegen-walk
+    /// artifact not in the AST (`dohidden`'s hidden-channel/non-global and `gensrc`'s
+    /// "no runable process" report C's global `lineno` at genheader/gensrc time — a
+    /// first-proctype / proctype-closing line the port does not thread; a documented
+    /// B1-class residual, NOT corpus-fit). `None` renders `spin: Error: <msg>`.
+    Fatal { msg: String, loc: Option<SrcLoc> },
     /// Invalid input rejected with a VERBATIM stdout block (no `spin: … Error:`
     /// prefix) — C's bespoke `printf` fatals like `close_seq`'s multi-line "label
     /// placed incorrectly" (flow.c:162-207, W18). The payload is the exact text C
@@ -84,11 +92,46 @@ pub enum Error {
     FatalVerbatim(String),
 }
 
+/// The `<file>:<line>` source location C prints in its `spin: <file>:<line>, Error: …`
+/// fatal prefix (B6). `file` is the source path the port was invoked with (the oracle's
+/// `Fname`, == `generate`'s `model_path` for the single-file corpus); `line` is the
+/// offending AST node's line (C's global `lineno` at the fatal, when it is a real node).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrcLoc {
+    pub file: String,
+    pub line: u32,
+}
+
+impl Error {
+    /// A fatal with no reproducible source line — renders `spin: Error: <msg>`.
+    pub(crate) fn fatal(msg: impl Into<String>) -> Error {
+        Error::Fatal {
+            msg: msg.into(),
+            loc: None,
+        }
+    }
+    /// A fatal at a known AST-node line — renders `spin: <file>:<line>, Error: <msg>` (B6).
+    pub(crate) fn fatal_at(msg: impl Into<String>, file: &str, line: u32) -> Error {
+        Error::Fatal {
+            msg: msg.into(),
+            loc: Some(SrcLoc {
+                file: file.to_string(),
+                line,
+            }),
+        }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unsupported(what) => write!(f, "spin -a: unsupported feature: {what}"),
-            Error::Fatal(msg) => write!(f, "spin: Error: {msg}"),
+            // C's `fatal()` prints `spin: <file>:<line>, Error: <msg>` when a source
+            // line is known, else `spin: Error: <msg>` (B6).
+            Error::Fatal { msg, loc: Some(l) } => {
+                write!(f, "spin: {}:{}, Error: {msg}", l.file, l.line)
+            }
+            Error::Fatal { msg, loc: None } => write!(f, "spin: Error: {msg}"),
             // Verbatim: the payload already carries C's exact text + trailing newline.
             Error::FatalVerbatim(text) => write!(f, "{text}"),
         }
@@ -141,6 +184,11 @@ pub fn generate_with_opts(
     if let Some(what) = opts.unsupported() {
         return Err(Error::Unsupported(what.to_string()));
     }
+
+    // C's `active [NAME]` fatals (spin.y:177-188) fire mid-parse, before any codegen —
+    // so an undeclared / non-const active count is rejected here, ahead of the flow/goto/
+    // hidden/param fatals below (C5).
+    pang::active_fatal(program, model_path)?;
 
     let mut bufs = emit::Buffers::default();
 
@@ -204,7 +252,9 @@ pub fn generate_with_opts(
     // `-S2` is a rare shape). Port faithfully in a dedicated follow-up if it ever matters.
     if facts.separate != 0 {
         if let Some(kw) = first_separate_forbidden(&lowered) {
-            return Err(Error::Fatal(format!(
+            // B7 residual: C's exact 2-line stdout (`spin: never, saw …` + line/near)
+            // is not reproduced, so no clean AST line is threaded here yet.
+            return Err(Error::fatal(format!(
                 "incompatible with separate compilation near '{kw}'"
             )));
         }
@@ -262,9 +312,21 @@ pub fn generate_with_opts(
             spin_flow::Fatal::LabelPlaced { .. } => {
                 Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
             }
-            spin_flow::Fatal::NonFatal { msg, .. } => Error::Fatal(msg.clone()),
+            // A flow `NonFatal` (e.g. an undefined-label `goto`) carries the offending
+            // node's line (`get_lab`'s `lineno`), a clean AST line — render C's full
+            // `spin: <file>:<line>, Error: <msg>` prefix (B6).
+            spin_flow::Fatal::NonFatal { msg, line } => {
+                Error::fatal_at(msg.clone(), model_path, *line)
+            }
         });
     }
+    // The rest of the goto family (C's `huntele`, pangen1.c:1240-1272), once every label
+    // target is resolved (undefined-label fatal above ran first, matching C's earlier
+    // `get_lab` failure): a self-referential `goto` (`infinite goto loop`), a `goto` that
+    // crosses a d_step boundary (`cross_dsteps` → `jump into d_step sequence`), or a
+    // non-self goto cycle (`confusing control structure`). Rejected here so the port emits
+    // no artifacts, exactly like the oracle (C1/C3). Precedes remote-label/hidden/param.
+    fsm::check_goto_fatals(&flow, model_path)?;
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
@@ -285,11 +347,17 @@ pub fn generate_with_opts(
     // "unknown labelname", sched.c:1133) — the sibling of the plain-goto undefined-
     // label fatal above, for `proc[i]@label`. `meta` carries the resolved label table.
     if let Some((_proc, label)) = remote::first_unknown_label(&lowered, &meta) {
-        return Err(Error::Fatal(format!("unknown labelname: {label}")));
+        // RESIDUAL (remote-label reject text): C prints a two-line block —
+        // `spin: label '<l>' (proctype <P>)` then `spin: <file>:<line>, Error: unknown
+        // label '<l>' near '<l>'` (`remotelab`, sched.c:1133). The port rejects with a
+        // bare core message (no artifacts, verdict-equivalent); the exact 2-line form is a
+        // B6-family residual (needs the remote ref's proctype + line threaded through
+        // `first_unknown_label`). Tracked with the other reject-text residuals.
+        return Err(Error::fatal(format!("unknown labelname: {label}")));
     }
     // Then `dohidden` (a `hidden` channel / non-global) and `genaddproc`→`put_pinit`
     // (an array / struct-with-array proctype parameter).
-    pang::check_fatals(&lowered, &syms)?;
+    pang::check_fatals(&lowered, &syms, model_path)?;
     // `ELSE_IN_GUARD` (dstep.c:262-270): a d_step whose first statement is an `else`
     // guard makes C emit the pan.h define. Detected as a pre-pass (pan.h precedes the
     // transition walk that hits the arm) and emitted between the proctype state defines
@@ -638,7 +706,7 @@ mod smoke {
                 assert!(
                     matches!(
                         generate_with_opts(&prog, "/tmp/model.pml", &opts),
-                        Err(Error::Fatal(_))
+                        Err(Error::Fatal { .. })
                     ),
                     "-S{sep} must reject forbidden claim construct: {src}"
                 );

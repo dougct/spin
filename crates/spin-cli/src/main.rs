@@ -94,9 +94,11 @@ impl Cli {
         if self.columns != 0 {
             return Some("-c / -M (message-sequence-chart / column output) [E2]");
         }
-        // E3 — simulator display / interaction flags.
-        if self.verbose != 0 {
-            return Some("-v / -g / -l / -p / -s / -r / -w (verbose sim display) [E3]");
+        // E3 — simulator display / interaction flags. `-p` (statement trace, bit 4) is
+        // wired (part 2a); the per-step var-dump (`-g`=1/`-l`=2), io-event (`-r`=8/`-s`=16),
+        // `-v` (32) and `-w` (64) bits are not yet (each un-gates as its part lands).
+        if self.verbose & !4 != 0 {
+            return Some("-g / -l / -r / -s / -v / -w (verbose sim display) [E3]");
         }
         if self.interactive {
             return Some("-i (interactive simulation) [E3]");
@@ -104,8 +106,11 @@ impl Cli {
         if self.like_java {
             return Some("-J (reverse unless eval order) [E3]");
         }
-        if self.jumpsteps != 0 {
-            return Some("-j (skip N trail steps) [E3]");
+        // `-j` (jumpsteps) gates the per-step display on the RANDOM path (wired via
+        // `SimOpts.jumpsteps`); the `-t` replay path does not honor it yet, so reject the
+        // combination rather than silently ignore it.
+        if self.jumpsteps != 0 && self.s_trail {
+            return Some("-j with -t (skip N trail steps) [E3]");
         }
         if self.seedy {
             return Some("-h (print seed at end of run) [E3]");
@@ -166,6 +171,8 @@ impl Cli {
             trailfile: self.trailfile.clone(),
             no_print: self.no_print,
             no_wrapup: self.no_wrapup,
+            verbose: self.verbose,
+            jumpsteps: self.jumpsteps,
         }
     }
 }

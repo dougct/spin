@@ -45,6 +45,34 @@ mod walk;
 pub use opts::GenOpts;
 pub use pant::{model_has_code, trail_info, TrailInfo};
 
+/// Render one flow-graph element as C's `comment()` does (`Src/pangen3.c:539` →
+/// `comwork`, terse), appending to `b`. This is the exact statement text the verbose
+/// simulator prints in its per-step trace (`spin -p`: `comment(stdout, LastStep->n, 0)`,
+/// sched.c:713) — the SAME renderer the generator uses for the `settr "txt"` field, so
+/// the two are guaranteed consistent. `context` is the running process's proctype name
+/// (for the struct-track / printm-list checks); `in_settr` is `false` on the display path
+/// (a `printm` list then renders `, "list"` with double quotes, not the settr `'list'`).
+pub fn render_comment(
+    b: &mut Vec<u8>,
+    node: &spin_flow::ElNode,
+    syms: &spin_sym::SymbolTable,
+    context: Option<&str>,
+) {
+    // The sim's flow keeps struct message / `run` / poll args UNEXPANDED (the sim expands
+    // them at send/enable time); C's parser expands them at parse time (`structexp`), so the
+    // settr `"txt"` — and hence the `-p` trace — is the scalar-leaf form (`x!foo.b,foo.i,foo.c`,
+    // not `x!foo`). Expand a CLONED leaf statement here so the trace matches pan.t; the
+    // generator path calls `comment_node` directly with args C already expanded. A no-op for
+    // a non-struct statement.
+    if let spin_flow::ElNode::Stmt(s) = node {
+        let mut s2 = s.clone();
+        structexp::expand_stmt(&mut s2, syms, context);
+        pant::comment_node(b, &spin_flow::ElNode::Stmt(s2), syms, context, false);
+    } else {
+        pant::comment_node(b, node, syms, context, false);
+    }
+}
+
 /// The seven artifacts of `spin -a`. Each is intended to be byte-identical to the
 /// oracle golden; coverage is being filled in step by step (see the crate docs).
 ///

@@ -1,0 +1,139 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting userprc with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (userprc)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:14 (state 1)	[(run userprc(0))]
+Starting userprc with pid 2
+  2:	proc  0 (:init::1) creates proc  2 (userprc)
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:14 (state 2)	[(run userprc(1))]
+Starting present with pid 3
+  3:	proc  0 (:init::1) creates proc  3 (present)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:15 (state 3)	[(run present(0))]
+Starting present with pid 4
+  4:	proc  0 (:init::1) creates proc  4 (present)
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:15 (state 4)	[(run present(1))]
+Starting session with pid 5
+  5:	proc  0 (:init::1) creates proc  5 (session)
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:16 (state 5)	[(run session(0))]
+Starting session with pid 6
+  6:	proc  0 (:init::1) creates proc  6 (session)
+  6:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:16 (state 6)	[(run session(1))]
+Starting fserver with pid 7
+  7:	proc  0 (:init::1) creates proc  7 (fserver)
+  7:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:17 (state 7)	[(run fserver(0))]
+Starting fserver with pid 8
+  8:	proc  0 (:init::1) creates proc  8 (fserver)
+  8:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:17 (state 8)	[(run fserver(1))]
+  9:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:18 (state 9)	[flow_to_ses[0] = ses_to_flow[1]]
+ 10:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:19 (state 10)	[flow_to_ses[1] = ses_to_flow[0]]
+ 11:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:7 (state 1)	[use_to_pres[n]!transfer]
+ 12:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:11 (state 6)	[use_to_pres[n]!abort]
+ 13:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:7 (state 1)	[use_to_pres[n]!transfer]
+ 14:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:11 (state 6)	[use_to_pres[n]!abort]
+ 15:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:10 (state 1)	[use_to_pres[n]?transfer]
+ 16:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:10 (state 1)	[use_to_pres[n]?transfer]
+ 17:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:11 (state 2)	[uabort = 0]
+ 18:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:12 (state 3)	[goto :b0]
+ 19:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:18 (state 9)	[pres_to_ses[n]!transfer]
+ 20:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:11 (state 7)	[goto Aborted]
+ 21:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:11 (state 7)	[goto Aborted]
+ 22:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:38 (state 29)	[.(goto)]
+ 23:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:11 (state 2)	[uabort = 0]
+ 24:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:12 (state 3)	[goto :b0]
+ 25:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:20 (state 10)	[use_to_pres[n]?abort]
+ 26:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:22 (state 11)	[(!(uabort))]
+ 27:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:18 (state 9)	[pres_to_ses[n]!transfer]
+ 28:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:11 (state 1)	[pres_to_ses[n]?type]
+ 29:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:38 (state 29)	[.(goto)]
+ 30:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:23 (state 12)	[uabort = 1]
+ 31:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:11 (state 1)	[pres_to_ses[n]?type]
+ 32:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:13 (state 2)	[((type==transfer))]
+ 33:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:20 (state 10)	[use_to_pres[n]?abort]
+ 34:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:14 (state 3)	[goto DATA_OUT]
+ 35:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:22 (state 11)	[(!(uabort))]
+ 36:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:13 (state 2)	[((type==transfer))]
+ 37:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:23 (state 12)	[uabort = 1]
+ 38:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:24 (state 13)	[pres_to_ses[n]!abort]
+ 39:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:14 (state 3)	[goto DATA_OUT]
+ 40:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:24 (state 13)	[pres_to_ses[n]!abort]
+ 41:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:56 (state 44)	[ses_to_fsrv[n]!open]
+ 41:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:18 (state 14)	[ses_to_fsrv[n]?open]
+ 42:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:28 (state 17)	[.(goto)]
+ 43:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:38 (state 29)	[.(goto)]
+ 44:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:56 (state 44)	[ses_to_fsrv[n]!open]
+ 44:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:18 (state 14)	[ses_to_fsrv[n]?open]
+ 45:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:28 (state 17)	[.(goto)]
+ 46:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:21 (state 16)	[fsrv_to_ses[n]!accept]
+ 46:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:61 (state 48)	[fsrv_to_ses[n]?accept]
+ 47:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:20 (state 15)	[fsrv_to_ses[n]!reject]
+ 47:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:58 (state 45)	[fsrv_to_ses[n]?reject]
+ 48:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:59 (state 46)	[ses_to_pres[n]!reject,FATAL]
+ 49:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:60 (state 47)	[goto endIDLE]
+ 50:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:38 (state 29)	[.(goto)]
+ 51:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:11 (state 1)	[pres_to_ses[n]?type]
+ 52:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:30 (state 20)	[ses_to_pres[n]?reject,status]
+ 53:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:62 (state 49)	[(1)]
+ 54:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:32 (state 21)	[(((status==FATAL)||uabort))]
+ 55:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:81 (state 51)	[.(goto)]
+ 56:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:33 (state 22)	[goto FAIL]
+ 57:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:15 (state 4)	[((type!=transfer))]
+ 58:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:17 (state 6)	[.(goto)]
+ 59:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:25 (state 14)	[.(goto)]
+ 60:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:42 (state 33)	[pres_to_use[n]!reject]
+ 61:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:43 (state 34)	[goto endIDLE]
+ 62:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:16 (state 12)	[pres_to_use[n]?reject]
+ 63:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:81 (state 52)	[ses_to_flow[n]!connect,0]
+ 64:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:17 (state 7)	[flow_to_ses[n]?type,0]
+ 65:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:19 (state 8)	[((type==connect))]
+ 66:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:16 (state 13)	[goto Done]
+ 67:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:19 (state 16)	[(1)]
+ 68:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:20 (state 9)	[goto DATA_IN]
+ 69:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:26 (state 16)	[ses_to_fsrv[n]!create]
+ 69:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:8 (state 1)	[ses_to_fsrv[n]?create]
+ 70:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:10 (state 2)	[fsrv_to_ses[n]!reject]
+ 70:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:28 (state 17)	[fsrv_to_ses[n]?reject]
+ 71:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:29 (state 18)	[ses_to_flow[n]!reject,0]
+ 72:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:30 (state 19)	[goto endIDLE]
+ 73:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:83 (state 53)	[flow_to_ses[n]?reject,0]
+ 74:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:84 (state 54)	[ses_to_fsrv[n]!close]
+ 74:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:24 (state 19)	[ses_to_fsrv[n]?close]
+ 75:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:22 (state 25)	[break]
+ 76:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:28 (state 27)	[.(goto)]
+ 77:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:29 (state 29)	[.(goto)]
+ 78:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:85 (state 55)	[ses_to_pres[n]!reject,FATAL]
+ 79:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:30 (state 20)	[ses_to_pres[n]?reject,status]
+ 80:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:32 (state 21)	[(((status==FATAL)||uabort))]
+ 81:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:33 (state 22)	[goto FAIL]
+ 82:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:86 (state 56)	[goto endIDLE]
+ 83:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:42 (state 33)	[pres_to_use[n]!reject]
+ 84:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:43 (state 34)	[goto endIDLE]
+ 85:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:11 (state 1)	[pres_to_ses[n]?type]
+ 86:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:15 (state 4)	[((type!=transfer))]
+ 87:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:16 (state 12)	[pres_to_use[n]?reject]
+ 88:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:17 (state 6)	[.(goto)]
+ 89:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:16 (state 13)	[goto Done]
+ 90:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:25 (state 14)	[.(goto)]
+ 91:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:19 (state 16)	[(1)]
+      timeout
+#processes: 9
+		queue 7 (use_to_pres[0]): 
+		queue 8 (use_to_pres[1]): 
+		queue 9 (pres_to_use[0]): 
+		queue 10 (pres_to_use[1]): 
+		queue 3 (pres_to_ses[0]): 
+		queue 4 (pres_to_ses[1]): 
+		queue 11 (ses_to_pres[0]): 
+		queue 12 (ses_to_pres[1]): 
+		queue 1 (ses_to_flow[0]): 
+		queue 2 (ses_to_flow[1]): 
+		queue 2 (flow_to_ses[0]): 
+		queue 1 (flow_to_ses[1]): 
+ 91:	proc  8 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:7 (state 28) <valid end state>
+ 91:	proc  7 (fserver:1) /home/dougct/Spin/Examples/Book_1991/p337.fserver.h:7 (state 28) <valid end state>
+ 91:	proc  6 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:10 (state 13) <valid end state>
+ 91:	proc  5 (session:1) /home/dougct/Spin/Examples/Book_1991/p337.session.h:10 (state 13) <valid end state>
+ 91:	proc  4 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:9 (state 6) <valid end state>
+ 91:	proc  3 (present:1) /home/dougct/Spin/Examples/Book_1991/App.F.present.h:9 (state 6) <valid end state>
+ 91:	proc  2 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:20 (state 17) <valid end state>
+ 91:	proc  1 (userprc:1) /home/dougct/Spin/Examples/Book_1991/p337.user.h:20 (state 17) <valid end state>
+ 91:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p337.pftp.ses.pml:21 (state 12) <valid end state>
+9 processes created

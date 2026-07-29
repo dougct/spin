@@ -59,6 +59,8 @@ esac
 case "$MODE" in
   pp)  ( cd "$tmp" && timeout "$TIMEOUT" "$CAND" -pp < "$MDL"           > out 2>&1 || true ); ref="$golden/pp.txt";;
   sim) ( cd "$tmp" && timeout "$TIMEOUT" "$CAND" -n1 -u200 "$MDL" </dev/null > out 2>&1 || true ); ref="$golden/sim.txt";;
+  # -p verbose per-step statement trace (E3 part 2a): same bounded seed as `sim`, plus -p.
+  sim-p) ( cd "$tmp" && timeout "$TIMEOUT" "$CAND" -p -n1 -u200 "$MDL" </dev/null > out 2>&1 || true ); ref="$golden/sim-p.txt";;
   gen) ( cd "$tmp" && timeout "$TIMEOUT" "$CAND" -a "$MDL" </dev/null >/dev/null 2>&1 || true; mv -f pan.c out 2>/dev/null || : ); ref="$golden/pan.c";;
   *) echo "unknown mode $MODE"; exit 2;;
 esac

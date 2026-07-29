@@ -30,6 +30,8 @@ while read -r f; do
     timeout "$TIMEOUT" "$ORACLE" -pp < "$ROOT/$f"           > pp.txt  2>&1 || true
     # Bounded, fixed-seed random simulation for determinism.
     timeout "$TIMEOUT" "$ORACLE" -n1 -u200 "$ROOT/$f" </dev/null > sim.txt 2>&1 || true
+    # Same, plus -p verbose per-step statement trace (E3 part 2a).
+    timeout "$TIMEOUT" "$ORACLE" -p -n1 -u200 "$ROOT/$f" </dev/null > sim-p.txt 2>&1 || true
     # Verifier generation: emits pan.c (+ pan.h/.t/.b/.m) into the CWD.
     timeout "$TIMEOUT" "$ORACLE" -a "$ROOT/$f" </dev/null   > gen.txt 2>&1 || true
     rm -f pan.pre _spin_nvr.tmp   # transient preprocessor / never-claim artifacts

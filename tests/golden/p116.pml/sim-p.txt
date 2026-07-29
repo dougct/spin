@@ -1,0 +1,17 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting A with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (A)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p116.pml:11 (state 1)	[(run A())]
+  2:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:4 (state 1)	[((state==1))]
+Starting B with pid 2
+  3:	proc  0 (:init::1) creates proc  2 (B)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p116.pml:11 (state 2)	[(run B())]
+  4:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:4 (state 2)	[state = (state+1)]
+  5:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:5 (state 3)	[assert((state==2))]
+      timeout
+#processes: 3
+		state = 2
+  5:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:8 (state 1)
+  5:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p116.pml:6 (state 4) <valid end state>
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p116.pml:11 (state 3) <valid end state>
+3 processes created

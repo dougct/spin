@@ -1,0 +1,311 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting ack with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (ack)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p108.pml:53 (state 1)	[(run ack(3,3,ch))]
+  2:	proc  1 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+  3:	proc  1 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 2
+  4:	proc  1 (ack:1) creates proc  2 (ack)
+  4:	proc  1 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+  5:	proc  2 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+  6:	proc  2 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 3
+  7:	proc  2 (ack:1) creates proc  3 (ack)
+  7:	proc  2 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+  8:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+  9:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 4
+ 10:	proc  3 (ack:1) creates proc  4 (ack)
+ 10:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 11:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 12:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 5
+ 13:	proc  4 (ack:1) creates proc  5 (ack)
+ 13:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+ 14:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 15:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 6
+ 16:	proc  5 (ack:1) creates proc  6 (ack)
+ 16:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 17:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 18:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 19:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 7
+ 20:	proc  6 (ack:1) creates proc  7 (ack)
+ 20:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+ 21:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 22:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 23:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 8
+ 24:	proc  7 (ack:1) creates proc  8 (ack)
+ 24:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 25:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 26:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 9
+ 27:	proc  8 (ack:1) creates proc  9 (ack)
+ 27:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+ 28:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 29:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 30:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 31:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 32:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 33:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 34:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 35:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 35:	proc  9 (ack:1)                                           terminates
+ 36:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 9
+ 37:	proc  7 (ack:1) creates proc  9 (ack)
+ 37:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+ 38:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 39:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 40:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 41:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 42:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 42:	proc  9 (ack:1)                                           terminates
+ 43:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 43:	proc  8 (ack:1)                                       terminates
+ 44:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 45:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 46:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 47:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 47:	proc  7 (ack:1)                                   terminates
+ 48:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 49:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 7
+ 50:	proc  5 (ack:1) creates proc  7 (ack)
+ 50:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+ 51:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 52:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 53:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 8
+ 54:	proc  7 (ack:1) creates proc  8 (ack)
+ 54:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 55:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 56:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 9
+ 57:	proc  8 (ack:1) creates proc  9 (ack)
+ 57:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 58:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 59:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 10
+ 60:	proc  9 (ack:1) creates proc 10 (ack)
+ 60:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+ 61:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+ 62:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 11
+ 63:	proc 10 (ack:1) creates proc 11 (ack)
+ 63:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+ 64:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 65:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 66:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 67:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 67:	proc 11 (ack:1)                                                   terminates
+ 68:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 69:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 70:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 71:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 71:	proc 10 (ack:1)                                               terminates
+ 72:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 10
+ 73:	proc  9 (ack:1) creates proc 10 (ack)
+ 73:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+ 74:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 75:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 76:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 77:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 78:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 79:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 79:	proc 10 (ack:1)                                               terminates
+ 80:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 81:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 81:	proc  9 (ack:1)                                           terminates
+ 82:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 9
+ 83:	proc  8 (ack:1) creates proc  9 (ack)
+ 83:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+ 84:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 85:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 86:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 87:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 88:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 89:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+ 89:	proc  9 (ack:1)                                           terminates
+ 90:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 91:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 92:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 9
+ 93:	proc  7 (ack:1) creates proc  9 (ack)
+ 93:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+ 94:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+ 95:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+ 96:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+ 97:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+ 98:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+ 98:	proc  9 (ack:1)                                           terminates
+ 99:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+100:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+101:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+101:	proc  8 (ack:1)                                       terminates
+102:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+102:	proc  7 (ack:1)                                   terminates
+102:	proc  6 (ack:1)                               terminates
+103:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+104:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+104:	proc  5 (ack:1)                           terminates
+105:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+106:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+107:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+107:	proc  4 (ack:1)                       terminates
+108:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 4
+109:	proc  3 (ack:1) creates proc  4 (ack)
+109:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+110:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+111:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+112:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 5
+113:	proc  4 (ack:1) creates proc  5 (ack)
+113:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+114:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+115:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 6
+116:	proc  5 (ack:1) creates proc  6 (ack)
+116:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+117:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+118:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 7
+119:	proc  6 (ack:1) creates proc  7 (ack)
+119:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+120:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+121:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 8
+122:	proc  7 (ack:1) creates proc  8 (ack)
+122:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+123:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+124:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 9
+125:	proc  8 (ack:1) creates proc  9 (ack)
+125:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+126:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+127:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 10
+128:	proc  9 (ack:1) creates proc 10 (ack)
+128:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+129:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+130:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+131:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 11
+132:	proc 10 (ack:1) creates proc 11 (ack)
+132:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+133:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+134:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 12
+135:	proc 11 (ack:1) creates proc 12 (ack)
+135:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+136:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+137:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+138:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+139:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+140:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+141:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+141:	proc 12 (ack:1)                                                       terminates
+142:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+143:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+143:	proc 11 (ack:1)                                                   terminates
+144:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 11
+145:	proc 10 (ack:1) creates proc 11 (ack)
+145:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+146:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+147:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+148:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+149:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+150:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+150:	proc 11 (ack:1)                                                   terminates
+151:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+152:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+153:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+153:	proc 10 (ack:1)                                               terminates
+154:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+155:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+156:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+156:	proc  9 (ack:1)                                           terminates
+157:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 9
+158:	proc  8 (ack:1) creates proc  9 (ack)
+158:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+159:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+160:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+161:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 10
+162:	proc  9 (ack:1) creates proc 10 (ack)
+162:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+163:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+164:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 11
+165:	proc 10 (ack:1) creates proc 11 (ack)
+165:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+166:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+167:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:40 (state 6)	[((b!=0))]
+Starting ack with pid 12
+168:	proc 11 (ack:1) creates proc 12 (ack)
+168:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:41 (state 7)	[(run ack(a,(b-1),ch2))]
+169:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:36 (state 3)	[((a!=0))]
+170:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:38 (state 4)	[((b==0))]
+Starting ack with pid 13
+171:	proc 12 (ack:1) creates proc 13 (ack)
+171:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:39 (state 5)	[(run ack((a-1),1,ch2))]
+172:	proc 13 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+173:	proc 13 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+174:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+175:	proc 13 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+176:	proc 13 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+177:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+178:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+178:	proc 13 (ack:1)                                                           terminates
+179:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+180:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+180:	proc 12 (ack:1)                                                       terminates
+Starting ack with pid 12
+181:	proc 11 (ack:1) creates proc 12 (ack)
+181:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+182:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+183:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+184:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+185:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+186:	proc 12 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+187:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+187:	proc 12 (ack:1)                                                       terminates
+188:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+189:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+189:	proc 11 (ack:1)                                                   terminates
+190:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+Starting ack with pid 11
+191:	proc 10 (ack:1) creates proc 11 (ack)
+191:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)	[(run ack((a-1),ans,ch2))]
+192:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:34 (state 1)	[((a==0))]
+193:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 11)	[.(goto)]
+194:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:35 (state 2)	[ans = (b+1)]
+195:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+196:	proc 11 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+197:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)	[ch2?ans]
+197:	proc 11 (ack:1)                                                   terminates
+198:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 14)	[.(goto)]
+199:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:47 (state 15)	[ch1!ans]
+200:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)	[ch2?ans]
+-------------
+depth-limit (-u200 steps) reached
+#processes: 11
+200:	proc 10 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:48 (state 16) <valid end state>
+200:	proc  9 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:43 (state 9)
+200:	proc  8 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)
+200:	proc  7 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  6 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  5 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  4 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  3 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:45 (state 12)
+200:	proc  2 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  1 (ack:1) /home/dougct/Spin/Examples/Book_1991/p108.pml:42 (state 8)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p108.pml:54 (state 2)
+36 processes created

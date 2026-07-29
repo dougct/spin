@@ -53,7 +53,7 @@ fn expand_seq(seq: &mut Sequence, syms: &SymbolTable, ctx: Option<&str>) {
     }
 }
 
-fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
+pub(crate) fn expand_stmt(s: &mut Stmt, syms: &SymbolTable, ctx: Option<&str>) {
     match s {
         Stmt::Send { args, .. } => {
             let mut out: Vec<Expr> = Vec::with_capacity(args.len());

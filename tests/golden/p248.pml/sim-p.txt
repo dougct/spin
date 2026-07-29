@@ -1,0 +1,101 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting fact with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (fact)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p248.pml:17 (state 1)	[(run fact(12,child))]
+  2:	proc  1 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 2
+  3:	proc  1 (fact:1) creates proc  2 (fact)
+  3:	proc  1 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+  4:	proc  2 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 3
+  5:	proc  2 (fact:1) creates proc  3 (fact)
+  5:	proc  2 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+  6:	proc  3 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 4
+  7:	proc  3 (fact:1) creates proc  4 (fact)
+  7:	proc  3 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+  8:	proc  4 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 5
+  9:	proc  4 (fact:1) creates proc  5 (fact)
+  9:	proc  4 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 10:	proc  5 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 6
+ 11:	proc  5 (fact:1) creates proc  6 (fact)
+ 11:	proc  5 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 12:	proc  6 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 7
+ 13:	proc  6 (fact:1) creates proc  7 (fact)
+ 13:	proc  6 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 14:	proc  7 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 8
+ 15:	proc  7 (fact:1) creates proc  8 (fact)
+ 15:	proc  7 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 16:	proc  8 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 9
+ 17:	proc  8 (fact:1) creates proc  9 (fact)
+ 17:	proc  8 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 18:	proc  9 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 10
+ 19:	proc  9 (fact:1) creates proc 10 (fact)
+ 19:	proc  9 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 20:	proc 10 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 11
+ 21:	proc 10 (fact:1) creates proc 11 (fact)
+ 21:	proc 10 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 22:	proc 11 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:7 (state 3)	[((n>=2))]
+Starting fact with pid 12
+ 23:	proc 11 (fact:1) creates proc 12 (fact)
+ 23:	proc 11 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:8 (state 4)	[(run fact((n-1),child))]
+ 24:	proc 12 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:6 (state 1)	[((n<=1))]
+ 25:	proc 12 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:6 (state 2)	[p!1]
+ 26:	proc 12 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 26:	proc 12 (fact:1)                                                       terminates
+ 27:	proc 11 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 28:	proc 11 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 29:	proc 10 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 30:	proc 10 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 31:	proc  9 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 32:	proc 10 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 33:	proc 11 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 34:	proc  9 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 35:	proc  8 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 35:	proc 11 (fact:1)                                                   terminates
+ 36:	proc  9 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 36:	proc 10 (fact:1)                                               terminates
+ 36:	proc  9 (fact:1)                                           terminates
+ 37:	proc  8 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 38:	proc  7 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 39:	proc  7 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 40:	proc  6 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 41:	proc  8 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 41:	proc  8 (fact:1)                                       terminates
+ 42:	proc  7 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 43:	proc  6 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 44:	proc  5 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 45:	proc  5 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 46:	proc  6 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 47:	proc  4 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 48:	proc  4 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 48:	proc  7 (fact:1)                                   terminates
+ 49:	proc  3 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 49:	proc  6 (fact:1)                               terminates
+ 50:	proc  5 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 51:	proc  4 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 52:	proc  3 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 53:	proc  3 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 53:	proc  5 (fact:1)                           terminates
+ 53:	proc  4 (fact:1)                       terminates
+ 54:	proc  2 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 54:	proc  3 (fact:1)                   terminates
+ 55:	proc  2 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 56:	proc  1 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:9 (state 5)	[child?result]
+ 57:	proc  1 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:10 (state 6)	[p!(n*result)]
+ 58:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p248.pml:18 (state 2)	[child?result]
+ 59:	proc  1 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+      result: 479001600
+ 60:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p248.pml:19 (state 3)	[printf('result: %d\\n',result)]
+ 61:	proc  2 (fact:1) /home/dougct/Spin/Examples/Book_1991/p248.pml:12 (state 8)	[.(goto)]
+ 61:	proc  2 (fact:1)               terminates
+ 61:	proc  1 (fact:1)           terminates
+ 61:	proc  0 (:init::1)       terminates
+13 processes created

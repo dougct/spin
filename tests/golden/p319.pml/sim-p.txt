@@ -1,0 +1,50 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting station with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (station)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:36 (state 1)	[(run station(0,up[2],down[2]))]
+Starting station with pid 2
+  2:	proc  0 (:init::1) creates proc  2 (station)
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:37 (state 2)	[(run station(1,up[0],down[0]))]
+Starting station with pid 3
+  3:	proc  0 (:init::1) creates proc  3 (station)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:38 (state 3)	[(run station(2,up[1],down[1]))]
+Starting station with pid 4
+  4:	proc  0 (:init::1) creates proc  4 (station)
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:40 (state 4)	[(run station(0,down[0],up[0]))]
+Starting station with pid 5
+  5:	proc  0 (:init::1) creates proc  5 (station)
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:41 (state 5)	[(run station(1,down[1],up[1]))]
+Starting station with pid 6
+  6:	proc  0 (:init::1) creates proc  6 (station)
+  6:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:42 (state 6)	[(run station(2,down[2],up[2]))]
+  7:	proc  5 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 15)	[(!(busy[id]))]
+  8:	proc  5 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 16)	[busy[id] = 1]
+  9:	proc  6 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 15)	[(!(busy[id]))]
+ 10:	proc  6 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 16)	[busy[id] = 1]
+ 11:	proc  4 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 15)	[(!(busy[id]))]
+ 12:	proc  4 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:22 (state 16)	[busy[id] = 1]
+ 13:	proc  4 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:23 (state 18)	[out!start]
+ 14:	proc  2 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:13 (state 1)	[inp?start]
+ 15:	proc  5 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:23 (state 18)	[out!start]
+ 16:	proc  3 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:13 (state 1)	[inp?start]
+ 17:	proc  6 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:23 (state 18)	[out!start]
+ 18:	proc  1 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:13 (state 1)	[inp?start]
+      timeout
+#processes: 7
+		busy[0] = 1
+		busy[1] = 1
+		busy[2] = 1
+		queue 1 (up[0]): 
+		queue 2 (up[1]): 
+		queue 3 (up[2]): 
+		queue 4 (down[0]): 
+		queue 5 (down[1]): 
+		queue 6 (down[2]): 
+ 18:	proc  6 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  5 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  4 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:24 (state 19)
+ 18:	proc  3 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  2 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  1 (station:1) /home/dougct/Spin/Examples/Book_1991/p319.pml:14 (state 4)
+ 18:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p319.pml:44 (state 8) <valid end state>
+7 processes created

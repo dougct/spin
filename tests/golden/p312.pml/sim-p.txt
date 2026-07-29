@@ -1,0 +1,77 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting transfer with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (transfer)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:42 (state 1)	[(run transfer(AtoB,BtoC))]
+Starting channel with pid 2
+  2:	proc  0 (:init::1) creates proc  2 (channel)
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:43 (state 2)	[(run channel(BtoC,CtoA))]
+Starting transfer with pid 3
+  3:	proc  0 (:init::1) creates proc  3 (transfer)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:44 (state 3)	[(run transfer(CtoA,AtoB))]
+  4:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:10 (state 1)	[o = (9+1)]
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:46 (state 5)	[AtoB!err,0]
+  6:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:10 (state 1)	[o = (9+1)]
+  7:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+  8:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+  9:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:21 (state 13)	[chin?err,i]
+ 10:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:22 (state 14)	[chout!nak,o]
+ 11:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:29 (state 1)	[inp?mt,md]
+ 12:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:31 (state 2)	[out!mt,md]
+ 13:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 14:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:34 (state 5)	[.(goto)]
+ 15:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:12 (state 2)	[chin?nak,i]
+ 16:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:35 (state 7)	[.(goto)]
+ 17:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:13 (state 3)	[assert((i==(last_i+1)))]
+ 18:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:14 (state 4)	[chout!ack,o]
+ 19:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:15 (state 5)	[chin?ack,i]
+ 20:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 6)	[((o<12))]
+ 21:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 7)	[o = (o+1)]
+ 22:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 23:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 11)	[.(goto)]
+ 24:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 12)	[chout!ack,o]
+ 25:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 26:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:29 (state 1)	[inp?mt,md]
+ 27:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:31 (state 2)	[out!mt,md]
+ 28:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:34 (state 5)	[.(goto)]
+ 29:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:35 (state 7)	[.(goto)]
+ 30:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:15 (state 5)	[chin?ack,i]
+ 31:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 6)	[((o<12))]
+ 32:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 7)	[o = (o+1)]
+ 33:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 11)	[.(goto)]
+ 34:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 12)	[chout!ack,o]
+ 35:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:15 (state 5)	[chin?ack,i]
+ 36:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 37:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 6)	[((o<12))]
+ 38:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 7)	[o = (o+1)]
+ 39:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 11)	[.(goto)]
+ 40:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 12)	[chout!ack,o]
+ 41:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 42:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:29 (state 1)	[inp?mt,md]
+ 43:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:31 (state 2)	[out!mt,md]
+ 44:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:34 (state 5)	[.(goto)]
+ 45:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:35 (state 7)	[.(goto)]
+ 46:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:15 (state 5)	[chin?ack,i]
+ 47:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 6)	[((o<12))]
+ 48:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:17 (state 7)	[o = (o+1)]
+ 49:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 11)	[.(goto)]
+ 50:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 12)	[chout!ack,o]
+ 51:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 52:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:15 (state 5)	[chin?ack,i]
+ 53:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:18 (state 8)	[((o>=12))]
+ 54:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:18 (state 9)	[o = 99]
+ 55:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 11)	[.(goto)]
+ 56:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:20 (state 12)	[chout!ack,o]
+ 57:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)	[.(goto)]
+ 58:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:29 (state 1)	[inp?mt,md]
+ 59:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:32 (state 3)	[out!err,0]
+ 60:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:21 (state 13)	[chin?err,i]
+ 61:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:22 (state 14)	[chout!nak,o]
+ 62:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:12 (state 2)	[chin?nak,i]
+spin: /home/dougct/Spin/Examples/Book_1991/p312.pml:13, Error: assertion violated
+spin: text of failed assertion: assert((i==(last_i+1)))
+#processes: 4
+ 63:	proc  3 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:24 (state 16)
+ 63:	proc  2 (channel:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:34 (state 5)
+ 63:	proc  1 (transfer:1) /home/dougct/Spin/Examples/Book_1991/p312.pml:13 (state 3)
+ 63:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p312.pml:47 (state 6) <valid end state>
+4 processes created

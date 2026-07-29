@@ -1,0 +1,10 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting split with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (split)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p104.1.pml:19 (state 1)	[(run split())]
+      timeout
+#processes: 2
+		queue 1 (inp): 
+  1:	proc  1 (split:1) /home/dougct/Spin/Examples/Book_1991/p104.1.pml:11 (state 8)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p104.1.pml:19 (state 2) <valid end state>
+2 processes created

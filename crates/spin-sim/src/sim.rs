@@ -94,6 +94,13 @@ pub struct Sim<'a> {
     /// `-b` no_print (`SimOpts.no_print`): gate `printf`/`printm` OUTPUT (the step still
     /// executes). Set by [`crate::simulate_with_opts`]; off by default. [E3]
     pub(crate) no_print: bool,
+    /// `-p`/`-v`/… verbose display bitset (C's global `verbose`). `0` (off) keeps the
+    /// default `spin -n` path byte-identical. Consumed by the per-step trace in [`Sim::run`]
+    /// and the parse-time "creates proc" lines. [E3 part 2a]
+    pub(crate) verbose: u32,
+    /// `-jN` jumpsteps: suppress the verbose display for the first N steps (`depth >=
+    /// jumpsteps`, sched.c:705). [E3 part 2a]
+    pub(crate) jumpsteps: i32,
 }
 
 impl<'a> Sim<'a> {
@@ -120,6 +127,8 @@ impl<'a> Sim<'a> {
             m_loss: false,
             s_trail: false,
             no_print: false,
+            verbose: 0,
+            jumpsteps: 0,
         }
     }
 
@@ -1041,6 +1050,10 @@ impl<'a> Sim<'a> {
         if self.s_trail {
             return true;
         }
+        // C `s_was = LastStep` (sched.c:789) at entry — the send element, which the Stmt
+        // path recorded before `exec_leaf`. The receiver scan below overwrites `last_step`,
+        // so save it now for the sender's verbose step line.
+        let s_was = self.last_step;
         let len = self.rt.run_lst.len();
         if len == 0 {
             return false;
@@ -1068,6 +1081,20 @@ impl<'a> Sim<'a> {
             if cand != sender && self.provided_allows(cand) {
                 if let Some(pc) = self.rt.procs[cand].pc {
                     if let Some(e) = self.eval_sub(cand, pc) {
+                        // Verbose rendezvous display (sched.c:816-829): the SENDER's step
+                        // line then the RECEIVER's, both at the current depth. C prints them
+                        // here (inside `complete_rendez`) instead of the main loop, which
+                        // then skips them because `X_lst != oX` after the switch (our
+                        // `rvous_done` guard). `-p`/`-v`-gated. `eval_sub(cand)` set
+                        // `last_step` to the receiver's element.
+                        if self.verbose & (4 | 32) != 0 && self.rt.depth >= self.jumpsteps {
+                            if let Some(sw) = s_was.or(self.rt.procs[sender].pc) {
+                                self.talk_step(sender, sw);
+                            }
+                            if let Some(rl) = self.last_step.or(Some(pc)) {
+                                self.talk_step(cand, rl);
+                            }
+                        }
                         let nxt = self.silent_moves(e);
                         self.rt.procs[cand].pc = Some(nxt);
                         found = true;
@@ -1637,11 +1664,14 @@ impl<'a> Sim<'a> {
                     return Some(g);
                 }
                 self.cur_line = self.flow.els[e].line;
+                // C sets `LastStep = e` for a toplevel statement BEFORE `eval` (run.c:287-
+                // 297) — so a rendezvous send's element is already recorded when
+                // `complete_rendez` (called from within the send) displays the sender step.
+                // A blocked statement's `LastStep = e` is harmless (a blocked step shows no
+                // trace, and `LastStep` is reset each scheduler iteration).
+                self.last_step = Some(e);
                 match self.exec_leaf(pid, &s) {
-                    Exec::Done => {
-                        self.last_step = Some(e);
-                        self.flow.els[e].nxt
-                    }
+                    Exec::Done => self.flow.els[e].nxt,
                     Exec::Blocked => None,
                 }
             }
@@ -1682,6 +1712,10 @@ impl<'a> Sim<'a> {
             self.rt.rng.rand_mod(j as i64) as usize
         };
         let mut has_else: Option<usize> = None;
+        // C's `bas_else` (run.c:87): the `else` guard element itself. When the loop falls
+        // through to the else (no other option executable), `LastStep = bas_else` so the
+        // verbose trace shows `[else]` at the else's own state — NOT the enclosing `IF`.
+        let mut bas_else: Option<usize> = None;
         let mut zi = 0usize;
         let mut i = 0usize;
         while i < j + k {
@@ -1691,6 +1725,7 @@ impl<'a> Sim<'a> {
                 .map(|f| matches!(self.flow.els[f].node, ElNode::Stmt(Stmt::Else)))
                 .unwrap_or(false);
             if is_else {
+                bas_else = frst;
                 has_else = if self.rvous {
                     None
                 } else {
@@ -1706,6 +1741,10 @@ impl<'a> Sim<'a> {
             zi = if zi + 1 < j { zi + 1 } else { 0 };
             i += 1;
         }
+        // C `LastStep = bas_else; return has_else` (run.c:217-218): record the else element
+        // as the executed step (or `None` when the branch simply blocks — harmless, since
+        // a blocked branch shows no trace line).
+        self.last_step = bas_else;
         has_else
     }
 
@@ -1808,12 +1847,22 @@ impl<'a> Sim<'a> {
             let d_atom = pc
                 .map(|p| self.flow.els[p].status & D_ATOM != 0)
                 .unwrap_or(false);
-            let prio_blocked =
-                self.rt.has_priority && !d_atom && pc.is_some() && !self.x_can_run(pidx);
-            let result = if !prio_blocked && self.provided_allows(pidx) {
-                pc.and_then(|p| self.eval_sub(pidx, p))
-            } else {
+            // C `go = 1; if (pc && !(pc->status&D_ATOM) && !x_can_run()) { <<Not Enabled>>;
+            // go = 0 }` (sched.c:694-703). `x_can_run()` = the `provided` clause AND (under
+            // priority rules) `pc_highest`, so BOTH an unmet `provided` and a
+            // priority-outranked process yield `go = 0` — and, under `-p`/`-v`, a
+            // `<<Not Enabled>>` step line at the incremented depth, then a re-pick. (The
+            // prior `has_priority`-only gate suppressed the `provided`-blocked case.)
+            let cant_run = pc.is_some() && !d_atom && !self.x_can_run(pidx);
+            if cant_run && self.verbose & (4 | 32) != 0 && self.rt.depth >= self.jumpsteps {
+                let line = self.p_talk(pidx, pc);
+                self.out.extend_from_slice(line.as_bytes());
+                self.out.extend_from_slice(b"\t<<Not Enabled>>\n");
+            }
+            let result = if cant_run {
                 None
+            } else {
+                pc.and_then(|p| self.eval_sub(pidx, p))
             };
 
             if self.trace && result.is_some() {
@@ -1833,6 +1882,23 @@ impl<'a> Sim<'a> {
 
             match result {
                 Some(mut e) => {
+                    // Verbose per-step trace (sched.c:705-715), BEFORE `silent_moves` so the
+                    // shown element's `D_ATOM` status is the RAW `eval_sub` result, exactly as
+                    // C reads `e->status`. Gated on `depth >= jumpsteps` and the `-p` bit.
+                    if self.rt.depth >= self.jumpsteps && self.verbose & (4 | 32) != 0 {
+                        // C `if (X_lst == oX)`: a rendezvous switch printed the step line
+                        // inside `complete_rendez`, so skip it here. `!(e->status & D_ATOM) ||
+                        // verbose&32`: individual d_step interior steps are silent under `-p`.
+                        let e_status = self.flow.els[e].status;
+                        if !self.rvous_done && (e_status & D_ATOM == 0 || self.verbose & 32 != 0) {
+                            // C `if (!LastStep) LastStep = X_lst->pc` — a pure silent move
+                            // (goto/`.`) left `last_step` unset, so fall back to the pre-step pc.
+                            if let Some(l) = self.last_step.or(pc) {
+                                self.talk_step(pidx, l);
+                            }
+                        }
+                        // `-g`/`-l` per-step var dumps land in E3 part 2b.
+                    }
                     // `if (oX != X_lst || (pc->status & (ATOM|D_ATOM)))
                     //      e = silent_moves(e)` — collapse goto/`.`/atomic-splice
                     // links after a step taken inside an atomic chain (or after a
@@ -1876,6 +1942,15 @@ impl<'a> Sim<'a> {
                         .map(|p| self.flow.els[p].status & D_ATOM != 0)
                         .unwrap_or(false);
                     if is_stop && highest {
+                        // Verbose termination line (sched.c:754-757): `whoruns(1)` then
+                        // `dotag("terminates\n")` — the `whoruns` prefix (at the already
+                        // decremented depth) plus the per-pid indent. `-p`-gated.
+                        if self.verbose & 4 != 0 {
+                            let prefix = self.p_talk(pidx, None);
+                            self.out.extend_from_slice(prefix.as_bytes());
+                            let tag = self.tagged(pidx, b"terminates\n");
+                            self.out.extend_from_slice(&tag);
+                        }
                         // Process termination (only the highest live pid may end).
                         // `procs` holds only live processes, indexed by pid; the
                         // terminating one is the top of the stack, so pop it (its
@@ -1951,6 +2026,13 @@ impl<'a> Sim<'a> {
                     0
                 };
             }
+            // C `pickproc` (sched.c:453-457): when the scan finds NO runnable process,
+            // `X_lst` is left at the random START position (the loop advances exactly
+            // `nproc-nstop` times, wrapping back to it) — the main loop then shows that
+            // process `<<Not Enabled>>` and re-picks. `pos` has wrapped full circle, so it
+            // is that start position. (The prior "leave `x` unchanged" shortcut suppressed
+            // those verbose lines and diverged from C's re-pick loop.)
+            *x = self.rt.run_lst[pos];
             return;
         }
         let mut pos = self.run_pos(*x);
@@ -1980,11 +2062,17 @@ impl<'a> Sim<'a> {
     fn pc_highest(&mut self, pidx: usize) -> bool {
         let target = self.rt.procs[pidx].priority;
         for cand in self.rt.run_lst.clone() {
-            if self.rt.procs[cand].priority > target && self.enabled_proc(cand) {
-                return false;
+            if self.rt.procs[cand].priority > target {
+                let en = self.rt.procs[cand]
+                    .pc
+                    .is_some_and(|p| self.enabled0(cand, p))
+                    && self.provided_allows(cand);
+                if en {
+                    return false;
+                }
             }
         }
-        self.enabled_proc(pidx)
+        true
     }
 
     fn enabled_proc(&mut self, pidx: usize) -> bool {
@@ -2138,6 +2226,30 @@ impl<'a> Sim<'a> {
         self.rt.run_lst.insert(0, pid as usize); // prepend (newest-first)
         self.rt.nproc += 1;
         self.rt.priority_sum += prio;
+        // Verbose process-creation lines, emitted BEFORE the new proc's local inits (C
+        // order: `runnable` then `announce` then `setlocals`, sched.c:244-247). `runnable`
+        // prints `Starting {name} with pid {pid}` under `-p`/`-v` (verbose&4|32, since a
+        // run-created proc has `noparams == 0`, sched.c:52); `announce` then prints the
+        // creator's `whoruns` prefix + `creates proc {pid} ({name})` under `-p` only
+        // (verbose&4, sched.c:210). Both append a ` priority N` tail — `Starting` when the
+        // model uses priorities, `creates proc` when the new priority is > 1.
+        if self.verbose & (4 | 32) != 0 {
+            let mut s = format!("Starting {name} with pid {pid}");
+            if self.rt.has_priority {
+                s.push_str(&format!(" priority {prio}"));
+            }
+            s.push('\n');
+            self.out.extend_from_slice(s.as_bytes());
+        }
+        if self.verbose & 4 != 0 {
+            let mut s = self.p_talk(caller, None);
+            s.push_str(&format!("creates proc {pid:2} ({name})"));
+            if prio > 1 {
+                s.push_str(&format!(" priority {prio}"));
+            }
+            s.push('\n');
+            self.out.extend_from_slice(s.as_bytes());
+        }
         // Evaluate local initializers in the new process's context (after params).
         self.eval_proc_inits(pid as usize);
         pid as i64 // `run` returns the new pid (`enable`); nonzero in practice
@@ -2219,32 +2331,79 @@ impl<'a> Sim<'a> {
         self.emit(&format!("{n} process{suffix} created\n"));
     }
 
-    /// Emit one process's current-state line (`whoruns` + `p_talk`):
-    /// `{depth:3}:\tproc {pid:2} ({name}:{prio}) {file}:{line} (state {seqno})`,
-    /// plus ` <valid end state>` when the pc is a valid end state.
+    /// Emit one process's current-state line (`whoruns` + `p_talk`) at wrapup.
     fn state_line(&mut self, pidx: usize) {
+        let s = self.p_talk(pidx, self.rt.procs[pidx].pc);
+        self.emit(&s);
+        self.out.push(b'\n');
+    }
+
+    /// C's `whoruns(1)` + `p_talk(e, 1)` prefix (sched.c:1039-1116) — WITHOUT the trailing
+    /// newline (callers add `\n`, or the ` [comment]` tail on the verbose per-step path):
+    /// `{depth:3}:\tproc {pid:2} ({name}:{prio}) ` (`whoruns`, always ending with a space),
+    /// then — ONLY when `el` is `Some` (`p_talk`'s `if (e)`) — `{file}:{line} (state {seqno})`
+    /// plus ` <valid end state>` when the element is a valid end state (`status&ENDSTATE`,
+    /// which the flow also sets for `end…` labels — C's `has_lab(e,2)`). A process whose pc
+    /// is null prints just the `whoruns` prefix, NOT `file:0 (state 0)`.
+    fn p_talk(&self, pidx: usize, el: Option<usize>) -> String {
         let p = &self.rt.procs[pidx];
-        // `whoruns` (sched.c:1040): `%3d:\tproc %2d (name:prio) ` — always ends with a
-        // trailing space. `p_talk` (sched.c:1092) then appends `file:line (state N)`
-        // ONLY when the pc is non-null (`if (e)`). A process whose pc is null (e.g. an
-        // `init` that ran off the end of its body without a terminal `@` on the trail)
-        // prints just the `whoruns` prefix with nothing after — NOT `file:0 (state 0)`.
         let mut s = format!(
             "{:3}:\tproc {:2} ({}:{}) ",
             self.rt.depth, p.pid, p.name, p.priority
         );
-        if let Some(pc) = p.pc {
-            let e = &self.flow.els[pc];
-            let file = e.file.clone().unwrap_or_else(|| self.fname.clone());
-            let (line, seqno) = (e.line, e.seqno);
-            let endstate = e.status & ENDSTATE != 0;
-            s.push_str(&format!("{file}:{line} (state {seqno})"));
-            if endstate {
+        if let Some(e) = el {
+            let el = &self.flow.els[e];
+            let file = el.file.clone().unwrap_or_else(|| self.fname.clone());
+            s.push_str(&format!("{}:{} (state {})", file, el.line, el.seqno));
+            if el.status & ENDSTATE != 0 {
                 s.push_str(" <valid end state>");
             }
         }
-        s.push('\n');
-        self.emit(&s);
+        s
+    }
+
+    /// C's `announce(":root:")` for each initial (active/`init`) process (spin.y:150/196),
+    /// emitted at PARSE time under `-p` (verbose&4) — before the sched-start warnings. Each
+    /// line: `  0:\tproc  - (:root:) creates proc {pid} ({name})` (+ ` priority N` when the
+    /// weight is > 1), in creation (pid) order. Never claims are excluded (they are not in
+    /// `rt.procs`; C starts them via `start_claim`, not `runnable` at parse). Called from
+    /// [`crate::simulate_with_opts`]; a no-op unless `-p` is set, so the default path is
+    /// byte-identical.
+    pub(crate) fn emit_initial_creates(&mut self) {
+        if self.verbose & 4 == 0 {
+            return;
+        }
+        let rows: Vec<(i32, String, i64)> = self
+            .rt
+            .procs
+            .iter()
+            .map(|p| (p.pid, p.name.clone(), p.priority))
+            .collect();
+        for (pid, name, prio) in rows {
+            let mut s = format!("  0:\tproc  - (:root:) creates proc {pid:2} ({name})");
+            if prio > 1 {
+                s.push_str(&format!(" priority {prio}"));
+            }
+            s.push('\n');
+            self.out.extend_from_slice(s.as_bytes());
+        }
+    }
+
+    /// The verbose per-step trace line (`spin -p`/`-v`): `p_talk(LastStep)` then
+    /// `\t[<comment>]\n`, where `<comment>` is the executed statement rendered by C's
+    /// `comment()` (sched.c:709-714). `el` is `LastStep` (the executed leaf) — C uses the
+    /// running process's `X_lst->pc` when `eval_sub` left `LastStep` unset (a pure
+    /// silent move). `spin_pangen::render_comment` is the SAME renderer the generator uses
+    /// for the settr `"txt"`, so the trace text matches pan.t exactly.
+    fn talk_step(&mut self, pidx: usize, el: usize) {
+        let mut line = self.p_talk(pidx, Some(el));
+        line.push_str("\t[");
+        let bytes = line.into_bytes();
+        self.out.extend_from_slice(&bytes);
+        let context = self.rt.procs[pidx].context.clone();
+        let ctx = (!context.is_empty()).then_some(context.as_str());
+        spin_pangen::render_comment(&mut self.out, &self.flow.els[el].node, self.sym, ctx);
+        self.out.extend_from_slice(b"]\n");
     }
 
     /// Dump global variables (`dumpglobals`): `\t\t<name>[idx] = <value>` per

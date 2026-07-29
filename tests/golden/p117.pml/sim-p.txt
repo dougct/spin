@@ -1,0 +1,51 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting dijkstra with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (dijkstra)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:24 (state 1)	[(run dijkstra())]
+Starting monitor with pid 2
+  2:	proc  0 (:init::1) creates proc  2 (monitor)
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:24 (state 2)	[(run monitor())]
+Starting user with pid 3
+  3:	proc  0 (:init::1) creates proc  3 (user)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:25 (state 3)	[(run user())]
+Starting user with pid 4
+  4:	proc  0 (:init::1) creates proc  4 (user)
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:25 (state 4)	[(run user())]
+Starting user with pid 5
+  5:	proc  0 (:init::1) creates proc  5 (user)
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:25 (state 5)	[(run user())]
+  6:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 1)	[sema!0]
+  6:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:14 (state 1)	[sema?0]
+  7:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:15 (state 2)	[count = (count+1)]
+  8:	proc  2 (monitor:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:21 (state 1)	[assert(((count==0)||(count==1)))]
+  9:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:16 (state 3)	[(1)]
+ 10:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:17 (state 4)	[count = (count-1)]
+ 11:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:18 (state 5)	[sema!1]
+ 11:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 2)	[sema?1]
+ 12:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:19 (state 6)	[(1)]
+ 13:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 1)	[sema!0]
+ 13:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:14 (state 1)	[sema?0]
+ 14:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:15 (state 2)	[count = (count+1)]
+ 15:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:16 (state 3)	[(1)]
+ 16:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:17 (state 4)	[count = (count-1)]
+ 17:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:18 (state 5)	[sema!1]
+ 17:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 2)	[sema?1]
+ 18:	proc  5 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:19 (state 6)	[(1)]
+ 18:	proc  5 (user:1)                           terminates
+ 18:	proc  4 (user:1)                       terminates
+ 19:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 1)	[sema!0]
+ 19:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:14 (state 1)	[sema?0]
+ 20:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:15 (state 2)	[count = (count+1)]
+ 21:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:16 (state 3)	[(1)]
+ 22:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:17 (state 4)	[count = (count-1)]
+ 23:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:18 (state 5)	[sema!1]
+ 23:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:8 (state 2)	[sema?1]
+ 24:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:19 (state 6)	[(1)]
+ 24:	proc  3 (user:1)                   terminates
+ 24:	proc  2 (monitor:1)               terminates
+      timeout
+#processes: 2
+		count = 0
+ 24:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p117.pml:7 (state 3)
+ 24:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p117.pml:27 (state 7) <valid end state>
+6 processes created

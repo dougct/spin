@@ -1,0 +1,33 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting dijkstra with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (dijkstra)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:19 (state 1)	[(run dijkstra())]
+Starting user with pid 2
+  2:	proc  0 (:init::1) creates proc  2 (user)
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:20 (state 2)	[(run user())]
+Starting user with pid 3
+  3:	proc  0 (:init::1) creates proc  3 (user)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:20 (state 3)	[(run user())]
+Starting user with pid 4
+  4:	proc  0 (:init::1) creates proc  4 (user)
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:20 (state 4)	[(run user())]
+  5:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 1)	[sema!0]
+  5:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:12 (state 1)	[sema?0]
+  6:	proc  4 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:14 (state 2)	[sema!1]
+  6:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 2)	[sema?1]
+  7:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 1)	[sema!0]
+  7:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:12 (state 1)	[sema?0]
+  8:	proc  3 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:14 (state 2)	[sema!1]
+  8:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 2)	[sema?1]
+  8:	proc  4 (user:1)                       terminates
+  8:	proc  3 (user:1)                   terminates
+  9:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 1)	[sema!0]
+  9:	proc  2 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:12 (state 1)	[sema?0]
+ 10:	proc  2 (user:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:14 (state 2)	[sema!1]
+ 10:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:8 (state 2)	[sema?1]
+ 10:	proc  2 (user:1)               terminates
+      timeout
+#processes: 2
+ 10:	proc  1 (dijkstra:1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:7 (state 3)
+ 10:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p105.1.pml:22 (state 6) <valid end state>
+5 processes created

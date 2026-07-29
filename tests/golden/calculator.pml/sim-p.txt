@@ -1,0 +1,82 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:33 (state 1)	[f!operator,43]
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:34 (state 2)	[f!operator,47]
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:35 (state 3)	[f!value,84]
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:36 (state 4)	[f!value,2]
+  5:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:37 (state 5)	[f!operator,45]
+  6:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:38 (state 6)	[f!value,36]
+  7:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:39 (state 7)	[f!operator,42]
+  8:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:40 (state 8)	[f!value,3]
+  9:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:41 (state 9)	[f!value,4]
+Starting calc with pid 1
+ 10:	proc  0 (:init::1) creates proc  1 (calc)
+ 10:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:43 (state 10)	[(run calc(me))]
+ 11:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:14 (state 1)	[f?operator,s]
+Starting calc with pid 2
+ 12:	proc  1 (calc:1) creates proc  2 (calc)
+ 12:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 2)	[(run calc(me))]
+ 13:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:14 (state 1)	[f?operator,s]
+Starting calc with pid 3
+ 14:	proc  2 (calc:1) creates proc  3 (calc)
+ 14:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 2)	[(run calc(me))]
+ 15:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 19)	[f?value,s]
+ 16:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 20)	[you!s]
+ 16:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 3)	[me?lft]
+Starting calc with pid 4
+ 17:	proc  2 (calc:1) creates proc  4 (calc)
+ 17:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 4)	[(run calc(me))]
+ 18:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 19)	[f?value,s]
+ 19:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 20)	[you!s]
+ 19:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 5)	[me?rgt]
+ 19:	proc  4 (calc:1)                       terminates
+ 20:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:21 (state 12)	[((s==47))]
+ 21:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:21 (state 13)	[assert((rgt!=0))]
+ 21:	proc  3 (calc:1)                   terminates
+ 22:	proc  2 (calc:1) /home/dougct/Spin/Examples/calculator.pml:22 (state 14)	[you!(lft/rgt)]
+ 22:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 3)	[me?lft]
+Starting calc with pid 3
+ 23:	proc  1 (calc:1) creates proc  3 (calc)
+ 23:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 4)	[(run calc(me))]
+ 24:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:14 (state 1)	[f?operator,s]
+Starting calc with pid 4
+ 25:	proc  3 (calc:1) creates proc  4 (calc)
+ 25:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 2)	[(run calc(me))]
+ 26:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 19)	[f?value,s]
+ 27:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 20)	[you!s]
+ 27:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 3)	[me?lft]
+ 27:	proc  4 (calc:1)                       terminates
+Starting calc with pid 4
+ 28:	proc  3 (calc:1) creates proc  4 (calc)
+ 28:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 4)	[(run calc(me))]
+ 29:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:14 (state 1)	[f?operator,s]
+Starting calc with pid 5
+ 30:	proc  4 (calc:1) creates proc  5 (calc)
+ 30:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 2)	[(run calc(me))]
+ 31:	proc  5 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 19)	[f?value,s]
+ 32:	proc  5 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 20)	[you!s]
+ 32:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:15 (state 3)	[me?lft]
+Starting calc with pid 6
+ 33:	proc  4 (calc:1) creates proc  6 (calc)
+ 33:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 4)	[(run calc(me))]
+ 34:	proc  6 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 19)	[f?value,s]
+ 35:	proc  6 (calc:1) /home/dougct/Spin/Examples/calculator.pml:25 (state 20)	[you!s]
+ 35:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 5)	[me?rgt]
+ 35:	proc  6 (calc:1)                               terminates
+ 36:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:20 (state 10)	[((s==42))]
+ 36:	proc  5 (calc:1)                           terminates
+ 37:	proc  4 (calc:1) /home/dougct/Spin/Examples/calculator.pml:20 (state 11)	[you!(lft*rgt)]
+ 37:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 5)	[me?rgt]
+ 38:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:19 (state 8)	[((s==45))]
+ 39:	proc  3 (calc:1) /home/dougct/Spin/Examples/calculator.pml:19 (state 9)	[you!(lft-rgt)]
+ 39:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:16 (state 5)	[me?rgt]
+ 40:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:18 (state 6)	[((s==43))]
+ 40:	proc  4 (calc:1)                       terminates
+ 41:	proc  1 (calc:1) /home/dougct/Spin/Examples/calculator.pml:18 (state 7)	[you!(lft+rgt)]
+ 41:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:43 (state 11)	[me?result]
+ 41:	proc  3 (calc:1)                   terminates
+      result: 66
+ 42:	proc  0 (:init::1) /home/dougct/Spin/Examples/calculator.pml:44 (state 12)	[printf('result: %d\\n',result)]
+ 42:	proc  2 (calc:1)               terminates
+ 42:	proc  1 (calc:1)           terminates
+ 42:	proc  0 (:init::1)       terminates
+10 processes created

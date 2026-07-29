@@ -1,0 +1,2 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+      timeout

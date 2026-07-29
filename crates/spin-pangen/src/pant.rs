@@ -2185,7 +2185,7 @@ fn node_is_struct_track(node: &ElNode, syms: &SymbolTable, context: Option<&str>
     matches!(node, ElNode::Stmt(Stmt::Assign(lhs, _)) if is_struct_track(lhs, syms, context))
 }
 
-fn comment_node(
+pub(crate) fn comment_node(
     b: &mut Vec<u8>,
     node: &ElNode,
     syms: &SymbolTable,

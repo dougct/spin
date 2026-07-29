@@ -1,0 +1,9 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:11 (state 2)	[dummy!170]
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:13 (state 4)	[.(goto)]
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:11 (state 2)	[dummy!170]
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:13 (state 4)	[.(goto)]
+      timeout
+#processes: 1
+  4:	proc  0 (:init::1) /home/dougct/Spin/Examples/Exercises/ex_1f.pml:9 (state 3)
+1 process created

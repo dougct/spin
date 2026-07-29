@@ -1,0 +1,284 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting A with pid 1 priority 1
+  1:	proc  0 (:init::1) creates proc  1 (A)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/priorities.pml:18 (state 1)	[(run A())]
+Starting A with pid 2 priority 2
+  2:	proc  0 (:init::1) creates proc  2 (A) priority 2
+  2:	proc  0 (:init::1) /home/dougct/Spin/Examples/priorities.pml:19 (state 2)	[(run A())]
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/priorities.pml:20 (state 3)	<<Not Enabled>>
+              2
+  3:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+  4:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+  5:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+  6:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+  7:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+  8:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+  9:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 10:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 11:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 12:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 13:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 14:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 15:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 16:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 17:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 18:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 19:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 20:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 21:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 22:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 23:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 24:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 25:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 26:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 27:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 28:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 29:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 30:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 31:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 32:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 33:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 34:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 35:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 36:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 37:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 38:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 39:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 40:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 41:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 42:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 43:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 44:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 45:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 46:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 47:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 48:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 49:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 50:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 51:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 52:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 53:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 54:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 55:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 56:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 57:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 58:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 59:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 60:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 61:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 62:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 63:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 64:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 65:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 66:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 67:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 68:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 69:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 70:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 71:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 72:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 73:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 74:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 75:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 76:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 77:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 78:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 79:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 80:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 81:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 82:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 83:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 84:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 85:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 86:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 87:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 88:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 89:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 90:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 91:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 92:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 93:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 94:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 95:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 96:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+ 97:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+ 98:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+ 99:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+100:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+101:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+102:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+103:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+104:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+105:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+106:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+107:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+108:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+109:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+110:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+111:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+112:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+113:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+114:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+115:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+116:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+117:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+118:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+119:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+120:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+121:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+122:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+123:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+124:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+125:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+126:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+127:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+128:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+129:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+130:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+131:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+132:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+133:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+134:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+135:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+136:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+137:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+138:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+139:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+140:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+141:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+142:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+143:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+144:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+145:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+146:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+147:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+148:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+149:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+150:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+151:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+152:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+153:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+154:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+155:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+156:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+157:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+158:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+159:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+160:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+161:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+162:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+163:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+164:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+165:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+166:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+167:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+168:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+169:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+170:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+171:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+172:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+173:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+174:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+175:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+176:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+177:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+178:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+179:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+180:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+181:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+182:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+183:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+184:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+185:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+186:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+187:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+188:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+189:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+190:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+191:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+192:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+193:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+194:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+195:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+196:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+197:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+              2
+198:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 1)	[printf('%d\\n',_pid)]
+199:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:12 (state 2)	[a[_pid] = (a[_pid]+1)]
+200:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:14 (state 4)	[.(goto)]
+-------------
+depth-limit (-u200 steps) reached
+#processes: 3
+		a[0] = 0
+		a[1] = 0
+		a[2] = 66
+		a[3] = 0
+		a[4] = 0
+200:	proc  2 (A:2) /home/dougct/Spin/Examples/priorities.pml:11 (state 3)
+200:	proc  1 (A:1) /home/dougct/Spin/Examples/priorities.pml:11 (state 3)
+200:	proc  0 (:init::1) /home/dougct/Spin/Examples/priorities.pml:20 (state 3)
+3 processes created

@@ -1,0 +1,25 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+Starting A with pid 1
+  1:	proc  0 (:init::1) creates proc  1 (A)
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p320.pml:30 (state 1)	[(run A())]
+  2:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:10 (state 1)	[x = 1]
+Starting B with pid 2
+  3:	proc  0 (:init::1) creates proc  2 (B)
+  3:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p320.pml:30 (state 2)	[(run B())]
+  4:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:11 (state 2)	[t = 1]
+  5:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:20 (state 1)	[y = 1]
+  6:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:21 (state 2)	[t = 0]
+  7:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:12 (state 3)	[(((y==0)||(t==0)))]
+  8:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:13 (state 4)	[ain = 1]
+  9:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:14 (state 5)	[assert((bin==0))]
+ 10:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:15 (state 6)	[ain = 0]
+ 11:	proc  1 (A:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:16 (state 7)	[x = 0]
+ 12:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:22 (state 3)	[(((x==0)||(t==1)))]
+ 13:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:23 (state 4)	[bin = 1]
+ 14:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:24 (state 5)	[assert((ain==0))]
+ 15:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:25 (state 6)	[bin = 0]
+ 16:	proc  2 (B:1) /home/dougct/Spin/Examples/Book_1991/p320.pml:26 (state 7)	[y = 0]
+ 16:	proc  2 (B:1)               terminates
+ 16:	proc  1 (A:1)           terminates
+ 16:	proc  0 (:init::1)       terminates
+3 processes created

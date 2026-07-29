@@ -1,0 +1,5 @@
+  0:	proc  - (:root:) creates proc  0 (:init:)
+      hello world
+  1:	proc  0 (:init::1) /home/dougct/Spin/Examples/Book_1991/p95.1.pml:1 (state 1)	[printf('hello world\\n')]
+  1:	proc  0 (:init::1)       terminates
+1 process created

@@ -1,0 +1,361 @@
+  0:	proc  - (:root:) creates proc  0 (System)
+  0:	proc  - (:root:) creates proc  1 (top)
+  0:	proc  - (:root:) creates proc  2 (bot)
+ltl ltl_0: (! (! ([] (<> (((BS[a_id]@progress)) || ((BS[p_id]@progress))))))) || ([] ((! (<> (inp?[red]))) || (<> (out?[red]))))
+  1:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 1)	[inp!red]
+Starting P with pid 3
+  2:	proc  0 (System:1) creates proc  3 (P)
+  2:	proc  0 (System:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:131 (state 1)	[(run P(fa,fp))]
+Starting Q with pid 4
+  3:	proc  0 (System:1) creates proc  4 (Q)
+  3:	proc  0 (System:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:132 (state 2)	[(run Q(fa))]
+Starting MSC with pid 5
+  4:	proc  3 (P:1) creates proc  5 (MSC)
+  4:	proc  3 (P:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:112 (state 1)	[(run MSC(fa,fp,m))]
+Starting BS with pid 6
+  5:	proc  3 (P:1) creates proc  6 (BS)
+  5:	proc  3 (P:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:113 (state 2)	[p_id = run BS(fp,m,0)]
+Starting HC with pid 7
+  6:	proc  5 (MSC:1) creates proc  7 (HC)
+  6:	proc  5 (MSC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:59 (state 1)	[(run HC(l,m))]
+Starting CC with pid 8
+  7:	proc  5 (MSC:1) creates proc  8 (CC)
+  7:	proc  5 (MSC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:60 (state 2)	[(run CC(fa,fp,l))]
+  8:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+  8:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+Starting BS with pid 9
+  9:	proc  4 (Q:1) creates proc  9 (BS)
+  9:	proc  4 (Q:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:121 (state 1)	[a_id = run BS(fa,m,1)]
+Starting MS with pid 10
+ 10:	proc  4 (Q:1) creates proc 10 (MS)
+ 10:	proc  4 (Q:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:122 (state 2)	[(run MS(m))]
+ 11:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:69 (state 3)	[else]
+ 12:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:68 (state 1)	[(how)]
+ 13:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:68 (state 2)	[goto Active]
+ 14:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:69 (state 4)	[goto Passive]
+                                          MSC: ACTIVE
+ 15:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:73 (state 7)	[printf('MSC: ACTIVE\\n')]
+ 16:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:88 (state 25)	[.(goto)]
+ 17:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+ 17:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+ 18:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+ 18:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+                              MSC: PASSIVE
+ 19:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:89 (state 27)	[printf('MSC: PASSIVE\\n')]
+ 20:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+ 20:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+ 21:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+ 21:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+                                      MSC: HAND-OFF
+ 22:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+ 23:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 6)	[m_new!ho_acc]
+ 23:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)	[m?ho_acc]
+ 24:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 7)	[m = m_new]
+ 25:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 29)	[f!ho_com]
+ 25:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:36 (state 9)	[fp?ho_com]
+                                      MSC: CH_REL
+ 26:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:37 (state 10)	[printf('MSC: CH_REL\\n')]
+ 27:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:105 (state 10)	[.(goto)]
+ 28:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 11)	[fa!ch_rel]
+ 28:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:79 (state 16)	[f?ch_rel]
+                              MSC: ACTIVE
+ 29:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:73 (state 7)	[printf('MSC: ACTIVE\\n')]
+ 30:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:80 (state 17)	[f!m]
+ 30:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 12)	[fa?m_old]
+ 31:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:88 (state 25)	[.(goto)]
+ 32:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+                                          MSC: PASSIVE
+ 33:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:89 (state 27)	[printf('MSC: PASSIVE\\n')]
+ 34:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:39 (state 13)	[l!m_old]
+ 34:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+ 35:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 14)	[x = fa]
+ 36:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 15)	[fa = fp]
+ 37:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 16)	[fp = x]
+ 38:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:45 (state 21)	[.(goto)]
+ 39:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:46 (state 23)	[.(goto)]
+ 40:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+ 40:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+ 41:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+ 41:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+ 42:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+ 42:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+                                      MSC: HAND-OFF
+ 43:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+ 44:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+ 44:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+ 45:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+ 45:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+ 46:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 6)	[m_new!ho_acc]
+ 46:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)	[m?ho_acc]
+ 47:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 29)	[f!ho_com]
+ 47:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:36 (state 9)	[fp?ho_com]
+ 48:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 7)	[m = m_new]
+                                          MSC: ACTIVE
+ 49:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:73 (state 7)	[printf('MSC: ACTIVE\\n')]
+ 50:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:88 (state 25)	[.(goto)]
+ 51:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:105 (state 10)	[.(goto)]
+                                      MSC: CH_REL
+ 52:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:37 (state 10)	[printf('MSC: CH_REL\\n')]
+ 53:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+ 54:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 11)	[fa!ch_rel]
+ 54:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:79 (state 16)	[f?ch_rel]
+ 55:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:80 (state 17)	[f!m]
+ 55:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 12)	[fa?m_old]
+                              MSC: PASSIVE
+ 56:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:89 (state 27)	[printf('MSC: PASSIVE\\n')]
+ 57:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:39 (state 13)	[l!m_old]
+ 57:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+ 58:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 14)	[x = fa]
+ 59:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 15)	[fa = fp]
+ 60:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 16)	[fp = x]
+ 61:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:45 (state 21)	[.(goto)]
+ 62:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:46 (state 23)	[.(goto)]
+ 63:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+ 64:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 2)	[inp!white]
+                                      MSC: DATA
+ 65:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+ 66:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+ 66:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+ 67:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+ 67:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+ 68:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+ 69:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+ 69:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+                                      MSC: DATA
+ 70:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+ 71:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+ 71:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+ 72:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+ 73:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 1)	[out?red]
+ 74:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 3)	[inp!blue]
+ 75:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+ 75:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+ 76:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+ 76:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+ 77:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+ 78:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+ 78:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+ 79:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+ 79:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+ 80:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+ 80:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+ 81:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+ 81:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+ 82:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:141 (state 5)	[.(goto)]
+ 83:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+ 84:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+ 85:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+ 85:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+ 86:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 2)	[out?white]
+                                      MSC: HAND-OFF
+ 87:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+ 88:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+ 88:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+ 89:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+ 89:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+ 90:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:103 (state 8)	[m!ho_fail]
+ 90:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:82 (state 19)	[m?ho_fail]
+                                          MSC: FAILURE
+ 91:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:83 (state 20)	[printf('MSC: FAILURE\\n')]
+ 92:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:84 (state 21)	[f!ho_fail]
+ 92:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:41 (state 17)	[fa?ho_fail]
+                                      MSC: FAIL
+ 93:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:42 (state 18)	[printf('MSC: FAIL\\n')]
+ 94:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:43 (state 19)	[l!m_new]
+ 94:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+ 95:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+                                      MSC: DATA
+ 96:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+ 97:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 1)	[inp!red]
+ 98:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+ 98:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+ 99:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+ 99:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+100:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+100:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+101:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+101:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+102:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+102:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+103:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+103:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+104:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+104:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+105:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+106:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+                                      MSC: HAND-OFF
+107:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+108:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 3)	[out?blue]
+109:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:147 (state 5)	[.(goto)]
+110:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+110:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+111:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+111:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+112:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:103 (state 8)	[m!ho_fail]
+112:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:82 (state 19)	[m?ho_fail]
+                                          MSC: FAILURE
+113:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:83 (state 20)	[printf('MSC: FAILURE\\n')]
+114:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:84 (state 21)	[f!ho_fail]
+114:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:41 (state 17)	[fa?ho_fail]
+                                      MSC: FAIL
+115:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:42 (state 18)	[printf('MSC: FAIL\\n')]
+116:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:43 (state 19)	[l!m_new]
+116:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+117:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+                                      MSC: DATA
+118:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+119:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+119:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+120:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+120:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+121:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+121:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+122:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 2)	[inp!white]
+123:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+123:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+124:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+124:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+125:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+125:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+126:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+127:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+127:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+128:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+128:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+129:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 1)	[out?red]
+                                      MSC: HAND-OFF
+130:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+131:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+131:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+132:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:103 (state 8)	[m!ho_fail]
+132:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:82 (state 19)	[m?ho_fail]
+                                          MSC: FAILURE
+133:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:83 (state 20)	[printf('MSC: FAILURE\\n')]
+134:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:84 (state 21)	[f!ho_fail]
+134:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:41 (state 17)	[fa?ho_fail]
+                                      MSC: FAIL
+135:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:42 (state 18)	[printf('MSC: FAIL\\n')]
+136:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:43 (state 19)	[l!m_new]
+136:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+137:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+138:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 3)	[inp!blue]
+                                      MSC: DATA
+139:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+140:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:141 (state 5)	[.(goto)]
+141:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+141:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+142:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+142:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+143:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:29 (state 1)	[inp?v]
+                                      MSC: DATA
+144:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:30 (state 2)	[printf('MSC: DATA\\n')]
+145:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+145:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+146:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+146:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+147:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+148:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+149:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 3)	[fa!data]
+149:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 8)	[f?data]
+150:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 1)	[inp!red]
+151:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:31 (state 4)	[fa!v]
+151:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 9)	[f?v]
+152:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+152:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+153:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 2)	[out?white]
+154:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 10)	[m!data]
+154:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 1)	[m?data]
+155:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:75 (state 11)	[m!v]
+155:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 2)	[m?v]
+156:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+156:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+157:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:99 (state 3)	[out!v]
+158:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+159:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:145 (state 3)	[out?blue]
+160:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:147 (state 5)	[.(goto)]
+161:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+161:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+                                      MSC: HAND-OFF
+162:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+163:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+163:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+164:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+164:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+165:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 6)	[m_new!ho_acc]
+165:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)	[m?ho_acc]
+166:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 7)	[m = m_new]
+167:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 29)	[f!ho_com]
+167:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:36 (state 9)	[fp?ho_com]
+                                      MSC: CH_REL
+168:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:37 (state 10)	[printf('MSC: CH_REL\\n')]
+                              MSC: ACTIVE
+169:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:73 (state 7)	[printf('MSC: ACTIVE\\n')]
+170:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:88 (state 25)	[.(goto)]
+171:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:105 (state 10)	[.(goto)]
+172:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 11)	[fa!ch_rel]
+172:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:79 (state 16)	[f?ch_rel]
+173:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+174:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:80 (state 17)	[f!m]
+174:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 12)	[fa?m_old]
+175:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:39 (state 13)	[l!m_old]
+175:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+                                          MSC: PASSIVE
+176:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:89 (state 27)	[printf('MSC: PASSIVE\\n')]
+177:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 14)	[x = fa]
+178:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 15)	[fa = fp]
+179:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 16)	[fp = x]
+180:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 1)	[l!m]
+180:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:32 (state 5)	[l?m_new]
+181:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 6)	[fa!ho_cmd]
+181:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:76 (state 12)	[f?ho_cmd]
+182:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:33 (state 7)	[fa!m_new]
+182:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 13)	[f?v]
+183:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 14)	[m!ho_cmd]
+183:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 4)	[m?ho_cmd]
+184:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:77 (state 15)	[m!v]
+184:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:100 (state 5)	[m?m_new]
+                                      MSC: HAND-OFF
+185:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:34 (state 8)	[printf('MSC: HAND-OFF\\n')]
+186:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 6)	[m_new!ho_acc]
+186:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)	[m?ho_acc]
+187:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:102 (state 7)	[m = m_new]
+188:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 29)	[f!ho_com]
+188:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:36 (state 9)	[fp?ho_com]
+189:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:105 (state 10)	[.(goto)]
+                                          MSC: ACTIVE
+190:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:73 (state 7)	[printf('MSC: ACTIVE\\n')]
+                                      MSC: CH_REL
+191:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:37 (state 10)	[printf('MSC: CH_REL\\n')]
+192:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:106 (state 12)	[.(goto)]
+193:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:88 (state 25)	[.(goto)]
+194:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 11)	[fa!ch_rel]
+194:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:79 (state 16)	[f?ch_rel]
+195:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:80 (state 17)	[f!m]
+195:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:38 (state 12)	[fa?m_old]
+196:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:39 (state 13)	[l!m_old]
+196:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:51 (state 2)	[l?m]
+197:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 14)	[x = fa]
+                              MSC: PASSIVE
+198:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:89 (state 27)	[printf('MSC: PASSIVE\\n')]
+199:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 15)	[fa = fp]
+200:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:40 (state 16)	[fp = x]
+-------------
+depth-limit (-u200 steps) reached
+#processes: 11
+		a_id = 9
+		p_id = 6
+		queue 3 (inp): [red]
+		queue 4 (out): 
+		progress = 0
+200:	proc 10 (MS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:98 (state 11)
+200:	proc  9 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:74 (state 24)
+200:	proc  8 (CC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:45 (state 21)
+200:	proc  7 (HC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:50 (state 3)
+200:	proc  6 (BS:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:90 (state 28)
+200:	proc  5 (MSC:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:62 (state 4) <valid end state>
+200:	proc  4 (Q:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:124 (state 4) <valid end state>
+200:	proc  3 (P:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:115 (state 4) <valid end state>
+200:	proc  2 (bot:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:144 (state 4)
+200:	proc  1 (top:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:139 (state 2)
+200:	proc  0 (System:1) /home/dougct/Spin/Examples/LTL/mobile1.pml:134 (state 4) <valid end state>
+11 processes created

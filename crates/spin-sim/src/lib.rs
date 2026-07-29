@@ -41,6 +41,14 @@ pub struct SimOpts {
     /// `-B` no_wrapup: suppress the entire end-of-run wrapup — the `final state` details
     /// AND the `N processes created` line (C `goto short_cut`, sched.c:349). [E3]
     pub no_wrapup: bool,
+    /// `-p`/`-g`/`-l`/`-r`/`-s`/`-v`/`-w` verbose display bitset (C's global `verbose`,
+    /// main.c:918-1025): `1`=-g (globals each step), `2`=-l (locals), `4`=-p (statements),
+    /// `8`=-r (recv), `16`=-s (send), `32`=-v (all + d_step talk + no setat gate), `64`=-w
+    /// (very verbose — dump all vars regardless of setat). Off by default. [E3]
+    pub verbose: u32,
+    /// `-jN` jumpsteps (C's `jumpsteps`, main.c:923): suppress the per-step verbose
+    /// display for the first N steps (`depth >= jumpsteps` gates every talk/dump). [E3]
+    pub jumpsteps: i32,
 }
 
 impl SimOpts {
@@ -55,6 +63,17 @@ impl SimOpts {
         // `-b`/`-B` no_print/no_wrapup (E3) are all implemented: no gate. A `-tN`/`-k`
         // without `-t` is meaningless (the file selectors only apply on the replay path),
         // but the replay path reads them only when `s_trail`, so it is harmless.
+        //
+        // E3 verbose display: `-p` (statement trace, bit 4) is wired (part 2a). The
+        // per-step var-dump bits (`-g`=1, `-l`=2), the send/recv-event bits (`-r`=8, `-s`=16),
+        // `-v` (32) — which ALSO enables the unused-variable warnings + d_step talk — and
+        // `-w` (64) are NOT yet wired; reject them so a half-supported verbose run never
+        // emits a subtly wrong trace (each un-gates as its part lands). `jumpsteps` only
+        // gates the (implemented) display, so it needs no gate.
+        const WIRED: u32 = 4;
+        if self.verbose & !WIRED != 0 {
+            return Some("-g / -l / -r / -s / -v / -w (verbose var dumps / io events) [E3]");
+        }
         None
     }
 }
@@ -115,6 +134,10 @@ pub fn simulate_with_opts(
     // (reusing `suppress_wrapup`, which the `-t` replay path may also set). [E3]
     s.no_print = opts.no_print;
     s.suppress_wrapup = opts.no_wrapup;
+    // `-p`/`-v` verbose per-step display + `-j` jumpsteps (E3 part 2a). Off by default,
+    // so the default `spin -n` path is byte-identical.
+    s.verbose = opts.verbose;
+    s.jumpsteps = opts.jumpsteps;
     s.ltl_labels = collect_ltl_labels(prog);
 
     // Output produced before the simulation proper (all at C parse time, so it
@@ -146,6 +169,13 @@ pub fn simulate_with_opts(
         .extend_from_slice(spin_ast::parse_time_warnings(prog, fname).as_bytes());
     // The `ltl {}` echo is a PARSE-time diagnostic (emitted as the formula is translated
     // to a never claim), so it appears in every mode — random `-n` AND guided `-t`.
+    // `-p` (E3 part 2a): C's `announce(":root:")` prints a `creates proc` line for every
+    // initial (active/`init`) process at PARSE time (spin.y:150/196). This runs during the
+    // MAIN parse, so it precedes the ltl echoes below — a `ltl {}` block is DEFERRED to a
+    // temp file (`put_deferred`, spinlex.c:1398) and re-parsed only AFTER the main parse, so
+    // its echo trails every creates-proc line even when the `ltl` is first in the source. A
+    // no-op unless `-p` is set.
+    s.emit_initial_creates();
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
@@ -332,6 +362,65 @@ mod tests {
             !cap.contains("process created"),
             "-B must suppress wrapup: {cap:?}"
         );
+    }
+
+    /// E3 part 2a: `-p` (verbose&4) verbose per-step statement trace. Checks the whole
+    /// shape against a hand-verified expectation (matches the oracle `spin -p -n1`): the
+    /// parse-time `creates proc` line, one `depth:\tproc pid (name:prio) file:line (state N)
+    /// \t[<comment>]` line per step (statement rendered by C's `comment()`, incl. the
+    /// `((guard))` double-paren and the `else` step at its own state), and the `terminates`
+    /// line. The default (`verbose == 0`) path stays byte-identical (guarded elsewhere).
+    #[test]
+    fn verbose_p_statement_trace() {
+        let src = "byte x = 1;\nactive proctype P() {\n  if\n  :: x == 1 -> x = 2\n  :: else -> x = 3\n  fi\n}\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 4,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        // Oracle-verified (`spin -p -n1`): guard true -> x=2, then the `fi` join `.(goto)`
+        // to `-end-` is its own step, then terminates.
+        assert_eq!(
+            out,
+            "  0:\tproc  - (:root:) creates proc  0 (P)\n\
+             \x20 1:\tproc  0 (P:1) m.pml:4 (state 1)\t[((x==1))]\n\
+             \x20 2:\tproc  0 (P:1) m.pml:4 (state 2)\t[x = 2]\n\
+             \x20 3:\tproc  0 (P:1) m.pml:7 (state 6)\t[.(goto)]\n\
+             \x20 3:\tproc  0 (P:1)       terminates\n\
+             1 process created\n",
+            "got:\n{out}"
+        );
+    }
+
+    /// E3 part 2a: a rendezvous handshake prints BOTH the sender's and the receiver's step
+    /// line at the same depth (C `complete_rendez`, sched.c:816-829) — the send element then
+    /// the recv element, in that order.
+    #[test]
+    fn verbose_p_rendezvous_shows_both_steps() {
+        let src = "chan c = [0] of { byte };\nactive proctype S() { c!5 }\nactive proctype R() { byte y; c?y }\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 4,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        // The send and its matching receive appear as two consecutive step lines at one depth.
+        let snd = out.find("[c!5]").expect("send step shown");
+        let rcv = out.find("[c?y]").expect("recv step shown");
+        assert!(snd < rcv, "sender step precedes receiver step:\n{out}");
     }
 
     /// T5.6 review (opus): `sched()` prints the embedded-C "uninterpreted" warning BEFORE

@@ -9,6 +9,11 @@ name = "spin"
 path = "src/main.rs"
 
 [dependencies]
+spin-ast = { path = "../spin-ast" }
+spin-lexer = { path = "../spin-lexer" }
+spin-parser = { path = "../spin-parser" }
+spin-pangen = { path = "../spin-pangen" }
+spin-sim = { path = "../spin-sim" }
 
 [dev-dependencies]
 assert_cmd.workspace = true

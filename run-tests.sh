@@ -311,6 +311,28 @@ else
     fi
 fi
 
+step "7b drop-in CLI differential (E1, opt-in: CLI_DIFF=1)"
+# Build the real `spin` binary and diff it, over the WHOLE corpus, against the
+# checked-in goldens: `spin -a` (all six pan.* + gen.txt) and `spin -n1 -u200`. This
+# validates the E1 driver end-to-end (arg parse -> generate/simulate dispatch -> file
+# names + stdout), not just the library entry points. Needs gcc (cpp). Default OFF.
+if [ "${CLI_DIFF:-0}" = 0 ]; then
+    printf '  [SKIP] set CLI_DIFF=1 to diff the built `spin` binary vs the goldens (gen-all + sim)\n'
+else
+    cargo build --release -p spin-cli >"$LOG/cli_build.log" 2>&1 || bad "spin-cli build failed (see $LOG/cli_build.log)"
+    SPIN_BIN="target/release/spin"
+    for mode in gen-all sim; do
+        bash tools/oracle/diff_all.sh "$SPIN_BIN" "$mode" >"$LOG/cli_$mode.log" 2>&1 || true
+        res=$(grep -oE "ALL MATCH \([0-9]+ models, mode=$mode\)|[0-9]+/[0-9]+ DIFFER" "$LOG/cli_$mode.log" | tail -1)
+        if printf '%s' "$res" | grep -q "ALL MATCH"; then
+            pass "CLI $mode: $res"
+        else
+            bad "CLI $mode: ${res:-no output} (see $LOG/cli_$mode.log)"
+            grep -E "^DIFF" "$LOG/cli_$mode.log" | head
+        fi
+    done
+fi
+
 step "summary"
 if [ "$fail" = 0 ]; then
     printf '  ALL CHECKS PASSED\n'

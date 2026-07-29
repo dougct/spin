@@ -27,20 +27,31 @@ fn run_diff_all(mode: &str) {
         .success();
 }
 
+// `#[ignore]` because they need `cargo build --release -p spin-cli` first (they run
+// `target/release/spin`) + `gcc` for cpp, and sweep the whole corpus. Run explicitly, or
+// via `run-tests.sh`'s opt-in E1 lane. Reasons updated as each mode's CLI dispatch landed.
+
 #[test]
-#[ignore = "pp equivalence is reached at Phase 6"]
+#[ignore = "-pp pretty-printer lands at E5; wire when it does"]
 fn differential_pp() {
     run_diff_all("pp");
 }
 
 #[test]
-#[ignore = "sim equivalence is reached at Phase 7"]
+#[ignore = "sim CLI dispatch landed at E1: run after `cargo build --release -p spin-cli`"]
 fn differential_sim() {
     run_diff_all("sim");
 }
 
 #[test]
-#[ignore = "gen equivalence is reached at Phase 8"]
+#[ignore = "gen CLI dispatch landed at E1: run after `cargo build --release -p spin-cli`"]
 fn differential_gen() {
     run_diff_all("gen");
+}
+
+/// The full `spin -a` artifact set (all six `pan.*` + `gen.txt`), not just `pan.c`.
+#[test]
+#[ignore = "gen-all CLI dispatch landed at E1: run after `cargo build --release -p spin-cli`"]
+fn differential_gen_all() {
+    run_diff_all("gen-all");
 }

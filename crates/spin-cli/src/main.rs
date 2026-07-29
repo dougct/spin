@@ -1,12 +1,421 @@
-#![allow(dead_code)]
+//! `spin` — the drop-in command-line driver (E1). A faithful port of C's `main()`
+//! option loop (`Src/main.c:900-1200`) over the existing library entry points:
+//! `spin_pangen::generate*` (`-a`) and `spin_sim::simulate*` (the default random
+//! simulation / `-t` trail replay). The mechanism surface (`GenOpts`/`SimOpts`)
+//! already exists and is byte-exact; this crate is only the driver.
+//!
+//! Scope of E1: the CORE dispatches — `-a` generation, the default `-n<seed>
+//! -u<cutoff>` simulation, `-t`/`-k` trail replay, `-V` version, the no-file error,
+//! and the `usage()` banner — plus the already-ported flags (`-S1`/`-S2`, `-m`,
+//! `-o1..4`, `-Z`). The display / MSC / utility flags whose FEATURE lands in a later
+//! milestone (E2 `-M`/`-c`, E3 `-v`/`-g`/`-l`/`-p`/`-i`/…, E5 `-A`/`-d`/`-f`/`-F`/
+//! `-N`/…) are RECOGNIZED by the parser (so they never fall through to `usage()`),
+//! but a set-yet-unwired flag is rejected up front by [`Cli::unsupported`] with a
+//! clear message — never a silently-wrong run. Each milestone deletes its line there.
 
-fn main() {
-    // Placeholder. Real option parsing and `spin -V` parity arrive in Phase 9.
-    println!("Spin Version 6.5.2 -- 18 September 2025");
+use std::path::Path;
+use std::process::ExitCode;
+
+const SPIN_VERSION: &str = "Spin Version 6.5.2 -- 18 September 2025";
+/// The verbatim `usage()` banner (`Src/main.c` `usage()`), captured from the 6.5.2
+/// oracle — 86 tab-indented lines, printed to stdout before `alldone(1)`.
+const USAGE: &str = include_str!("usage.txt");
+
+/// The parsed command line — C's `main()` globals (`main.c:44-61`), only the ones the
+/// driver acts on. Field names track the C globals.
+#[derive(Default)]
+struct Cli {
+    // --- ported dispatches / flags ---
+    analyze: bool,             // -a / -S1 / -S2 (analyze=1)
+    separate: u8,              // -S1=1 / -S2=2
+    m_loss: bool,              // -m
+    seed: Option<i64>,         // -nN (else time-based, like C)
+    cutoff: i32,               // -uN (0 = no limit)
+    s_trail: bool,             // -t / -k
+    ntrail: i32,               // -tN
+    trailfile: Option<String>, // -k file
+    preprocessonly: bool,      // -Z
+    // -o1..7: dataflow/deadvar/merger/rvopt/ccache/old_priority_rules/implied_semis.
+    dataflow: bool,
+    deadvar: bool,
+    merger: bool,
+    rvopt: bool,
+    ccache: bool,
+    old_priority_rules: bool,
+    implied_semis: bool,
+    usedopts: bool, // any -o1..5 seen (for the "-o ignored in simulations" warning)
+    // cpp control (-D/-E/-U passed through to the preprocessor).
+    pre_args: Vec<String>,
+    // --- recognized but feature deferred to E2/E3/E5 (gated in `unsupported`) ---
+    export_ast: bool,         // -A (E5)
+    caccess: bool,            // -C (E5)
+    dumptab: bool,            // -d (E5)
+    columns: u8,              // -c=1 / -M=2 (E2)
+    verbose: u32,             // -v/-g/-l/-p/-s/-r/-w bitset (E3)
+    no_wrapup: bool,          // -B (E3)
+    no_print: bool,           // -b (E3)
+    interactive: bool,        // -i (E3)
+    inlineonly: bool,         // -I (E5-ish: repro_src)
+    like_java: bool,          // -J (E3)
+    jumpsteps: i32,           // -jN (E3)
+    seedy: bool,              // -h (E3)
+    product: bool,            // -e (E5)
+    strict: bool,             // -L (E5)
+    old_scope_rules: bool,    // -O (E5)
+    notabs: bool,             // -T (E3-ish)
+    add_ltl: Option<String>,  // -f "formula" (E5)
+    ltl_file: Option<String>, // -F file (E5)
+    nvr_file: Option<String>, // -N file (E5)
+    pretty_print: bool,       // -pp (E5)
+    xyz: bool,                // -X/-x/-Y (E5, xspin hooks)
+
+    file: Option<String>,
 }
 
-#[cfg(test)]
-mod smoke {
-    #[test]
-    fn it_builds() {}
+impl Cli {
+    fn opts_default() -> Cli {
+        // C's post-parse optimization defaults (`main.c:55-61`): the analysis flags on.
+        Cli {
+            dataflow: true,
+            deadvar: true,
+            merger: true,
+            implied_semis: true,
+            ..Default::default()
+        }
+    }
+
+    /// The first RECOGNIZED-but-not-yet-wired flag, or `None` when the run uses only
+    /// implemented features. Mirrors `GenOpts::unsupported`/`SimOpts::unsupported`: the
+    /// driver never dispatches a half-supported mode. Each E2-E5 milestone removes its
+    /// line as the feature lands. (The `-o5/6/7` scope-outs are enforced by
+    /// `GenOpts::unsupported` on the generate path.)
+    fn unsupported(&self) -> Option<&'static str> {
+        // E2 — MSC / column output.
+        if self.columns != 0 {
+            return Some("-c / -M (message-sequence-chart / column output) [E2]");
+        }
+        // E3 — simulator display / interaction flags.
+        if self.verbose != 0 {
+            return Some("-v / -g / -l / -p / -s / -r / -w (verbose sim display) [E3]");
+        }
+        if self.no_wrapup {
+            return Some("-B (no final state details) [E3]");
+        }
+        if self.no_print {
+            return Some("-b (suppress printf in simulation) [E3]");
+        }
+        if self.interactive {
+            return Some("-i (interactive simulation) [E3]");
+        }
+        if self.like_java {
+            return Some("-J (reverse unless eval order) [E3]");
+        }
+        if self.jumpsteps != 0 {
+            return Some("-j (skip N trail steps) [E3]");
+        }
+        if self.seedy {
+            return Some("-h (print seed at end of run) [E3]");
+        }
+        if self.notabs {
+            return Some("-T (do not indent printf output) [E3]");
+        }
+        // E5 — utility / preprocessing / AST-export / claim-from-file.
+        if self.export_ast {
+            return Some("-A (slicing / AST export) [E5]");
+        }
+        if self.caccess {
+            return Some("-C (channel access info) [E5]");
+        }
+        if self.dumptab {
+            return Some("-d (symbol-table dump) [E5]");
+        }
+        if self.inlineonly {
+            return Some("-I (show inlining/preprocessing result) [E5]");
+        }
+        if self.product || self.strict {
+            return Some("-e / -L (never-claim product) [E5]");
+        }
+        if self.old_scope_rules {
+            return Some("-O (old scope rules) [E5]");
+        }
+        if self.pretty_print {
+            return Some("-pp (pretty-print stdin) [E5]");
+        }
+        if self.add_ltl.is_some() || self.ltl_file.is_some() || self.nvr_file.is_some() {
+            return Some("-f / -F / -N (claim from the command line) [E5]");
+        }
+        if self.xyz {
+            return Some("-X / -x / -Y (xspin hooks) [E5]");
+        }
+        None
+    }
+
+    fn gen_opts(&self) -> spin_pangen::GenOpts {
+        spin_pangen::GenOpts {
+            m_loss: self.m_loss,
+            rvopt: self.rvopt,
+            separate: self.separate,
+            merger: self.merger,
+            dataflow: self.dataflow,
+            deadvar: self.deadvar,
+            ccache: self.ccache,
+            old_priority_rules: self.old_priority_rules,
+            implied_semis: self.implied_semis,
+        }
+    }
+
+    fn sim_opts(&self) -> spin_sim::SimOpts {
+        spin_sim::SimOpts {
+            m_loss: self.m_loss,
+            s_trail: self.s_trail,
+            ntrail: self.ntrail,
+            trailfile: self.trailfile.clone(),
+        }
+    }
+}
+
+/// `-oN` (`optimizations`, main.c:711): toggle a flag; returns whether it counts as a
+/// "usedopts" optimization (`-o1..5` do, `-o6/-o7` do not). A bad parameter → usage.
+fn apply_opt(cli: &mut Cli, c: char) -> bool {
+    match c {
+        '1' => cli.dataflow = !cli.dataflow,
+        '2' => cli.deadvar = !cli.deadvar,
+        '3' => cli.merger = !cli.merger,
+        '4' => cli.rvopt = !cli.rvopt,
+        '5' => cli.ccache = !cli.ccache,
+        '6' => {
+            cli.old_priority_rules = true;
+            return false;
+        }
+        '7' => {
+            cli.implied_semis = false;
+            return false;
+        }
+        _ => {
+            print!("spin: bad or missing parameter on -o\n{USAGE}");
+            std::process::exit(1);
+        }
+    }
+    true
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().collect();
+    run(&argv)
+}
+
+fn run(argv: &[String]) -> ExitCode {
+    let mut cli = Cli::opts_default();
+    // C's option loop (`main.c:900-1047`): consume leading `-` args; the file is the
+    // first non-`-` argument (and must be last). Flags carry an inline value (`-nN`,
+    // `-S1`, `-oN`, `-uN`, `-tN`, `-jN`) or consume the NEXT argument (`-F`, `-N`,
+    // `-k`, `-f`).
+    let mut i = 1;
+    while i < argv.len() && argv[i].starts_with('-') && argv[i].len() >= 2 {
+        let a = argv[i].clone();
+        let c = a.as_bytes()[1] as char; // argv[1][1]
+        let tail = &a[2..]; // argv[1][2..], the inline value
+        match c {
+            'a' => cli.analyze = true,
+            'A' => cli.export_ast = true,
+            'B' => cli.no_wrapup = true,
+            'b' => cli.no_print = true,
+            'C' => cli.caccess = true,
+            'c' => cli.columns = 1,
+            'd' => cli.dumptab = true,
+            'D' | 'U' => cli.pre_args.push(a.clone()), // -Dyyy / -Uyyy verbatim
+            'E' => cli.pre_args.push(tail.to_string()), // -Eyyy: pass yyy
+            'e' => cli.product = true,
+            'F' => {
+                // -F file: LTL formula in a 1-line file (next arg).
+                i += 1;
+                cli.ltl_file = argv.get(i).cloned();
+            }
+            'f' => {
+                // -f "formula": next arg is the formula.
+                i += 1;
+                cli.add_ltl = argv.get(i).cloned();
+            }
+            'g' => cli.verbose |= 1,
+            'h' => cli.seedy = true,
+            'i' => cli.interactive = true,
+            'I' => cli.inlineonly = true,
+            'J' => cli.like_java = true,
+            'j' => cli.jumpsteps = tail.parse().unwrap_or(0),
+            'k' => {
+                // -k fname: explicit trail file (next arg); implies -t.
+                cli.s_trail = true;
+                i += 1;
+                cli.trailfile = argv.get(i).cloned();
+            }
+            'L' => cli.strict = true,
+            'l' => cli.verbose |= 2,
+            'M' => cli.columns = 2,
+            'm' => cli.m_loss = true,
+            'N' => {
+                i += 1;
+                cli.nvr_file = argv.get(i).cloned();
+            }
+            'n' => cli.seed = Some(tail.parse().unwrap_or(0)),
+            'O' => cli.old_scope_rules = true,
+            'o' => {
+                if apply_opt(&mut cli, tail.chars().next().unwrap_or(' ')) {
+                    cli.usedopts = true;
+                }
+            }
+            'P' => { /* -Pxxx: alternate preprocessor — accepted, uses the default cpp */ }
+            'p' => {
+                if tail == "p" {
+                    cli.pretty_print = true;
+                } else {
+                    cli.verbose |= 4;
+                }
+            }
+            'q' => { /* -qN: suppress queue N io in printouts (E3) — accepted, no-op for now */ }
+            'r' => cli.verbose |= 8,
+            'S' => {
+                cli.separate = tail.parse().unwrap_or(0);
+                cli.analyze = true;
+            }
+            's' => cli.verbose |= 16,
+            'T' => cli.notabs = true,
+            't' => {
+                cli.s_trail = true;
+                if let Ok(n) = tail.parse::<i32>() {
+                    cli.ntrail = n;
+                }
+            }
+            'u' => cli.cutoff = tail.parse().unwrap_or(0),
+            'v' => cli.verbose |= 32,
+            'V' => {
+                println!("{SPIN_VERSION}");
+                return ExitCode::SUCCESS;
+            }
+            'w' => cli.verbose |= 64,
+            'W' => { /* -W norecompile (swarm/biterate) — accepted, no-op */ }
+            'x' | 'X' | 'Y' => cli.xyz = true,
+            'Z' => cli.preprocessonly = true,
+            _ => {
+                // default: usage() -> alldone(1) (main.c:1044).
+                print!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+        }
+        i += 1;
+    }
+    // The remaining argument (if any) is the model file.
+    if i < argv.len() {
+        cli.file = Some(argv[i].clone());
+    }
+
+    // `-o[1..5]` in a non-analyze run: C warns (main.c:1053).
+    if cli.usedopts && !cli.analyze {
+        println!("spin: warning -o[1..5] option ignored in simulations");
+    }
+
+    // No file: version to stdout + error to stderr, exit 1 (main.c:1133-1136).
+    let Some(file) = cli.file.clone() else {
+        println!("{SPIN_VERSION}");
+        eprintln!("spin: error, no filename specified");
+        return ExitCode::FAILURE;
+    };
+
+    // Reject a recognized-but-not-yet-wired feature flag up front (never a silently
+    // wrong run). Each E2-E5 milestone un-gates its flag in `Cli::unsupported`.
+    if let Some(what) = cli.unsupported() {
+        eprintln!("spin: {what} is not yet supported by this build");
+        return ExitCode::FAILURE;
+    }
+
+    // Preprocess (cpp) then parse — C's `preprocess(argv[1], "pan.pre", 0)` + `yyparse`.
+    let pre = match spin_lexer::preprocess(Path::new(&file), &cli.pre_args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("spin: cannot preprocess {file}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if cli.preprocessonly {
+        // -Z: emit the preprocessed source and stop (main.c:1102).
+        print!("{pre}");
+        return ExitCode::SUCCESS;
+    }
+    let prog = match spin_parser::parse_program(&pre) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("spin: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if cli.analyze {
+        dispatch_generate(&cli, &prog, &file)
+    } else {
+        dispatch_simulate(&cli, &prog, &file)
+    }
+}
+
+/// `spin -a` (`gensrc`): write the six `pan.*` files to the CWD and print `gen.txt`
+/// (ltl echoes + parse/gensrc diagnostics) to stdout. A fatal → the message to stderr,
+/// no artifacts (matching the oracle, which `unlink`s on `fatal`).
+fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+    match spin_pangen::generate_with_opts(prog, file, &cli.gen_opts()) {
+        Ok(pan) => {
+            use std::io::Write;
+            // C's `Cfile[].nm[separate]` (pangen2.c:197-205): `pan.{c,h,t,m,b}` for the
+            // default (`separate==0`), `pan_s.*` for `-S1` (model side), `pan_t.*` for
+            // `-S2` (claim side). `pan.p` (the BFS_PAR template) is invariant.
+            let suffix: &str = match cli.separate {
+                1 => "_s",
+                2 => "_t",
+                _ => "",
+            };
+            for (stem, ext, bytes) in [
+                ("pan", "c", &pan.pan_c),
+                ("pan", "h", &pan.pan_h),
+                ("pan", "t", &pan.pan_t),
+                ("pan", "m", &pan.pan_m),
+                ("pan", "b", &pan.pan_b),
+            ] {
+                let name = format!("{stem}{suffix}.{ext}");
+                if let Err(e) = std::fs::write(&name, bytes) {
+                    eprintln!("spin: cannot write {name}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            if let Err(e) = std::fs::write("pan.p", &pan.pan_p) {
+                eprintln!("spin: cannot write pan.p: {e}");
+                return ExitCode::FAILURE;
+            }
+            // gen.txt is C's captured stdout (ltl echoes, multi-claim block, diagnostics).
+            std::io::stdout().write_all(&pan.gen_txt).ok();
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // C's `fatal`/`non_fatal` print to STDOUT via `printf` (main.c:1235), not
+            // stderr — and `unlink` the artifacts (the port simply never wrote them).
+            println!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The default random simulation (`spin -n<seed> -u<cutoff>`) or `-t`/`-k` trail replay,
+/// writing the produced stdout bytes. The seed defaults to the wall clock (C's
+/// `T = time(0)`, main.c:888) when `-n` is absent — so only `-n<seed>` is deterministic.
+fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+    use std::io::Write;
+    let seed = cli.seed.unwrap_or_else(now_seed) as u32;
+    let bytes = spin_sim::simulate_with_opts(prog, seed, cli.cutoff, file, &cli.sim_opts());
+    std::io::stdout().write_all(&bytes).ok();
+    ExitCode::SUCCESS
+}
+
+/// C's default seed `T = (int) time(0)` (main.c:888) when `-n` is absent.
+fn now_seed() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }

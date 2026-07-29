@@ -121,6 +121,29 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     )
 }
 
+/// C's `_:never_template:_` empty-claim name (`Src/pangen2.c:322`). Emitted verbatim
+/// into `procname[]`/`Btypes[]`/the `P{tn}` struct comment, so it is byte-visible.
+pub(crate) const NEVER_TEMPLATE: &str = "_:never_template:_";
+
+/// Build C's `_:never_template:_` synthetic claim (`pangen2.c:318-324`), the empty
+/// never that `-S1` (model side) injects when the model declares no claim so `pan_s.*`
+/// still compiles standalone against the separately compiled claim side's `ini_claim`/
+/// `step_claim`. In C it is a bare `Sequence` with `s->minel = -1` — an EMPTY body with
+/// no `-end-` element (`maxel == 0`, `last == NULL`), so `spin_flow` builds a bare
+/// sequence for it (see `build.rs`'s `Unit::Never` empty arm) and it flows to
+/// `_nstates{tn} 0`/`_endstate{tn} 0`. The caller sets `has_claim`/`claimnr` (→ `VERI`)
+/// while `nclaims` stays 0 (→ `NCLAIMS 0`); the claim is skipped in the walk under `-S1`,
+/// so only its extern stubs + P-struct + procname/Btypes + init glue are emitted — all
+/// shared with the real-claim `-S1` path. (T5.1 A2.)
+pub(crate) fn never_template_unit() -> Unit {
+    Unit::Never(spin_ast::Never {
+        name: NEVER_TEMPLATE.to_string(),
+        body: spin_ast::Sequence(Vec::new()),
+        end_line: 0,
+        end_file: None,
+    })
+}
+
 /// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).
 fn cached_translate_claim(name: &str, neg: &str) -> Result<String, String> {
     let key = format!(

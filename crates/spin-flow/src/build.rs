@@ -85,7 +85,19 @@ pub fn build(prog: &Program) -> FlowGraph {
             }
             Unit::Never(n) => {
                 let t0 = b.for_temp;
-                let body = b.build_body(&n.name, &n.body, n.end_line, n.end_file.clone());
+                // C's `-S1` no-claim `_:never_template:_` (pangen2.c:318-324) is injected
+                // as a bare `Sequence` with `minel = -1` — an EMPTY claim that bypasses the
+                // normal `close_seq` (no `-end-`/`@` element), so `maxel == 0` and
+                // `last == NULL` (→ `_nstates 0`/`_endstate 0`). Build it directly as an
+                // empty sequence rather than through `build_body` (which appends a `Stop`).
+                // The parser rejects a real `never {}`, so an empty body is uniquely this
+                // synthetic template — no user claim reaches here empty.
+                let (body, synth_locals, labels) = if n.body.0.is_empty() {
+                    (b.g.add_seq(Sequence::default()), Vec::new(), HashMap::new())
+                } else {
+                    let body = b.build_body(&n.name, &n.body, n.end_line, n.end_file.clone());
+                    (body, synth_local_names(t0, b.for_temp), b.labels.clone())
+                };
                 b.g.procs.push(ProcEntry {
                     name: n.name.clone(),
                     kind: ProcKind::Never,
@@ -94,8 +106,8 @@ pub fn build(prog: &Program) -> FlowGraph {
                     active: 0,
                     priority: 1,
                     provided: None,
-                    synth_locals: synth_local_names(t0, b.for_temp),
-                    labels: b.labels.clone(),
+                    synth_locals,
+                    labels,
                 });
             }
             // A `trace`/`notrace` block is a monitor process (`mk_rdy`, spin.y:252):

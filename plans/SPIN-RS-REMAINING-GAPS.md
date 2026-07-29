@@ -60,6 +60,10 @@ verdict-equivalent — now **FIXED & pinned**. The "zero wrong-bytes on the defa
 path" claim still holds.)_ The original audit-time concern was **A5
 (nested struct-array-with-chan-field)** — a no-corpus, no-fuzzer shape where a
 stale comment claimed a bail that no longer existed.
+_(Update 2026-07-29: **A3, A4/F1-F7, A6, D1/D2 and now A2 are all DONE.** The
+`_:never_template:_` empty-claim injection is ported byte-exact — no-claim `-S1` no
+longer refuses; the genuine valid-input feature gaps are down to **A1 (scoped-out)**
+only.)_
 
 **Structural reality worth stating plainly:** the user-facing program does not
 exist yet. `crates/spin-cli/src/main.rs` is a **12-line stub** that prints only
@@ -91,11 +95,11 @@ invalid-input lenience · **P4** test/harness · **P5** out-of-declared-scope.
 - **Close:** `-o5` needs a genuinely different codegen emitter (case-cache ON path, `pangen2.c:1712`); `-o6` needs the legacy GET_P/SET_P priority codegen (`pangen3.c:399,406`); `-o7` is a parse-layer change (implied semicolons off). Each is legacy/niche with no forward value.
 - **Risk:** Low. Off by default; rejected loudly (never wrong bytes). Deliberately permanent per `TIER5-PLAN.md` §T5.4c.
 
-#### A2 · `-S1` (separate compilation, model side) on a model with **no claim** — DEFERRED — **P1 (flag-gated)**
-- **Location:** `crates/spin-pangen/src/lib.rs:169-179` → `Error::Unsupported`; C `Src/pangen2.c:318-324` (`_:never_template:_` injection).
-- **Trigger:** `spin -a -S1 model.pml` where the model declares no `never{}`/`ltl{}`. The oracle injects a synthetic empty never so the model side compiles standalone (shifts `nr_rdy`/`claimnr`, emits a `P{tn}` struct, keeps `nclaims==0`); the port refuses rather than emit wrong bytes. (`-S2` on a no-claim model IS handled byte-exact — the np_-demon-only claim side.)
-- **Close:** port the template-never injection + the delicate facts adjustment. Tracked in `TIER5-PLAN.md` T5.1.
-- **Risk:** Low. Flag-gated, valid-but-rare; clean reject, not wrong bytes.
+#### A2 · `-S1` (separate compilation, model side) on a model with **no claim** — **DONE 2026-07-29**
+- **Location:** `crates/spin-pangen/src/lib.rs` (injection + facts adjustment), `crates/spin-pangen/src/claims.rs` (`never_template_unit`/`NEVER_TEMPLATE`), `crates/spin-flow/src/build.rs` (`Unit::Never` empty-body arm); C `Src/pangen2.c:318-324` (`_:never_template:_` injection) + `:434/:441` (`VERI`/`claimnr`).
+- **Resolution:** ported C's actual mechanism. When `separate == 1` and the lowered program has no claim, the port appends a synthetic `Unit::Never` named `_:never_template:_` with an EMPTY body (C's `s->minel = -1`) and adjusts facts exactly as C's `mk_rdy`+`fproc` do: `has_claim = true` (→ `VERI` + the claim block), `claimnr = tn` (the template's proctype number = the next `tn`), `nr_rdy += 1` (→ `VERI np_ = nrRdy`), while `nclaims` stays 0 (→ `#define NCLAIMS 0`). `spin_flow` builds a bare empty sequence for the empty Never body (no `-end-`/`Stop`, `maxel == 0`, `last == None` → `_nstates{tn} 0`/`_endstate{tn} 0`); everything else (P-struct, `procname[]`/`Btypes[]`, extern stubs, `ini_claim`/`step_claim` glue, the walk-skip) is the SAME shared path a real claim takes under `-S1`. Byte-exact per `separate_s1_model_side_matches_oracle` (new `s1_noclaim`/`s1_noclaim_multi` cases) + a 16-shape + 7-edge-case out-of-band sweep (bare/init/struct/hidden/remote/arrays/mtype/dstep/atomic/multiproc/rv-chan/priority/timeout/unless/for/if + trace/notrace/c_code/c_state/types). The parser rejects a real `never {}`, so an empty Never body is uniquely this synthetic template — no default-path (`separate==0`) exposure.
+- **Exit criterion:** the intended workflow links — a no-claim `pan_s.*` (S1, template reserves the claim slot) + a real claim's `pan_t.*` (S2) compile+link with `cc -fcommon` into a working verifier (byte-exact with the oracle both sides). A no-claim S1 + no-claim S2 does NOT link (undefined `reached2`/`src_ln2`/`src_file2`, the np_ demon tables) — but the oracle's OWN output fails identically, so this is a faithful SPIN property, not a port defect.
+- **Risk:** None. Off unless `-S1`; the empty-Never path is unreachable on the default path.
 
 #### A3 · `return <expr>` inside an inline-with-return-value — **DONE 2026-07-28 (commit `d64d0b6`)**
 - **Location:** `crates/spin-parser/src/stmt.rs` (`inline_call` rval param, `varref_led_stmt` dispatch, `Tok::Return` rewrite, `step` `pending_return_loc`), `crates/spin-parser/src/lib.rs` (`inline_rval` stack, `return_inline_ctxs`), `crates/spin-ast/src/unit.rs` (`Program.4`), `crates/spin-pangen/src/pang.rs` (`k` gate); C `return_statement` `Src/spinlex.c:298-310`, `Src/spin.y:745/751`.
@@ -417,9 +421,10 @@ Elegance > NO HACKS) and the inviolable "default path stays byte-exact" constrai
    codegen `lineno` / bison-lookahead modelling (harder, lower value). Batch as a
    "diagnostic-stream fidelity" pass.
 
-7. **A2 — no-claim `-S1` template-never injection** and the `-S2` reject/warning
-   residuals (B7/B8/B10). Flag-gated, valid-but-rare; finishes the separate-
-   compilation corner. Medium effort, low exposure.
+7. ~~**A2 — no-claim `-S1` template-never injection**~~ **DONE 2026-07-29** (byte-exact,
+   the `_:never_template:_` empty-claim; see §2.A A2). Remaining separate-compilation
+   residuals are the `-S2` reject/warning polish (B7/B8/B10) — flag-gated, valid-but-rare,
+   low exposure.
 
 8. **C1-C5 invalid-input rejects.** Faithful (reject exactly what C rejects), but
    zero valid-input exposure and each needs its own C-mechanism port. Do

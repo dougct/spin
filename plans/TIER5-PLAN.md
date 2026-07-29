@@ -629,11 +629,19 @@ large ports.
     flag — a naive `cc` "multiple definition" is SPIN's design, not a port defect).
   - **No-claim `-S2`:** matches the oracle byte-exact — the np_-demon-only claim side
     (`emit_claim_side` handles `nclaims == 0`); probe shape `s2_noclaim`. NOT rejected.
-  - **RESIDUAL:** a NO-claim model under `-S1` needs the `_:never_template:_` injection
-    (pangen2.c:318 — an empty never at `nrRdy`, `NCLAIMS` stays 0 while `claimproc`/VERI
-    are set); rejected `Unsupported` (never mis-emits). The `-S2` forbidden-reject uses the
-    core `Fatal` message, omitting the exact 2-line stdout + the rare `Ntimeouts &&
-    Etimeouts` timeout exception (documented in code).
+  - **No-claim `-S1` (A2) DONE 2026-07-29:** the `_:never_template:_` empty-claim injection
+    (pangen2.c:318-324). The port appends a synthetic empty-body `Unit::Never` and adjusts
+    facts exactly as C's `mk_rdy`+`fproc` (`has_claim`/`claimnr = tn`/`nr_rdy += 1` while
+    `nclaims` stays 0 → `NCLAIMS 0`, `VERI` set); `spin_flow` builds a bare empty sequence
+    for the empty body (no `Stop`, `_nstates{tn} 0`/`_endstate{tn} 0`). Everything else is
+    the shared real-claim `-S1` path (P-struct, procname/Btypes, extern stubs, ini_claim
+    glue, walk-skip). Byte-exact per `separate_s1_model_side_matches_oracle` (`s1_noclaim`/
+    `s1_noclaim_multi`) + a 23-shape out-of-band sweep. Intended workflow verified: no-claim
+    S1 (template reserves the slot) + a real claim's S2 compile+link into a working verifier.
+    (A no-claim S1 + no-claim S2 does not link — undefined np_ tables — but the oracle's own
+    output fails identically, a faithful SPIN property. See SPIN-RS-REMAINING-GAPS.md A2.)
+  - **RESIDUAL:** the `-S2` forbidden-reject uses the core `Fatal` message, omitting the
+    exact 2-line stdout + the rare `Ntimeouts && Etimeouts` timeout exception (in code).
 - [x] **T5.6** D6 `-t` guided-trail replay — **DEFAULT (non-claim) DONE**, this commit
   - **Mechanism.** New `crates/spin-sim/src/trail.rs` = a port of `guided.c`'s
     `match_trail` (guided.c:122-406), reached via `SimOpts.s_trail` from

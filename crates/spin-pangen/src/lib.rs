@@ -155,27 +155,31 @@ pub fn generate_with_opts(
     // Lower each `ltl name { f }` to its never-claim proctype (as `spin -a` does),
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
     // proctypes; gen.txt/facts stay on the original (they key off the `ltl` units).
-    let lowered = claims::lower_ltl(program);
+    let mut lowered = claims::lower_ltl(program);
 
     // `-S1` on a model with NO claim: C injects a synthetic `_:never_template:_` never
-    // (empty body) so the model side compiles standalone (`separate == 1 && !claimproc`,
-    // pangen2.c:318-324). That injection also shifts `nr_rdy`/`claimnr` and emits a `P{tn}`
-    // claim struct while keeping `nclaims == 0` — a delicate facts adjustment not yet
-    // ported. Reject rather than emit wrong bytes (the four pillars). RESIDUAL: port the
-    // template injection (TIER5-PLAN T5.1). NB: `-S2` on a no-claim model is NOT rejected —
-    // the oracle emits a real np_-demon-only claim side there, and the port matches it
-    // byte-for-byte (`emit_claim_side` handles `nclaims == 0`: `set_claim` is the np_ demon,
-    // `genother`'s claim loops are empty, `ini_claim` gets only the np_ case).
+    // (empty body, `s->minel = -1`, pangen2.c:318-324) so the model side compiles
+    // standalone against the separately compiled claim side's `ini_claim`/`step_claim`.
+    // The injected claim takes the next `tn` (last proctype), so `nrRdy` grows by one and
+    // `claimproc`/`VERI` turn on (`fproc(claimproc)`, pangen2.c:441), while `nclaims` stays
+    // 0 (`NCLAIMS 0` — the template is not counted as a real claim). Its empty body yields
+    // `_nstates{tn} 0`/`_endstate{tn} 0`, and under `-S1` the claim is skipped in the walk,
+    // so only its extern stubs + P-struct + procname/Btypes + init glue are emitted — the
+    // same shared path a real claim takes under `-S1`. (T5.1 A2.) NB: `-S2` on a no-claim
+    // model needs NO template — the oracle emits a real np_-demon-only claim side there and
+    // the port matches it byte-for-byte (`emit_claim_side` handles `nclaims == 0`).
     if facts.separate == 1
         && !lowered
             .0
             .iter()
             .any(|u| matches!(u, spin_ast::Unit::Never(_)))
     {
-        return Err(Error::Unsupported(
-            "-S1 on a model with no claim (needs the _:never_template:_ injection, pangen2.c:318)"
-                .to_string(),
-        ));
+        // nclaims stays 0 (-> `#define NCLAIMS 0`); the template is not a real claim.
+        let tn = facts.nr_rdy; // template's proctype number = the next `tn` (C's mk_rdy)
+        lowered.0.push(claims::never_template_unit());
+        facts.has_claim = true; // claimproc set -> VERI + the claim block
+        facts.claimnr = tn; // fproc(claimproc), pangen2.c:441
+        facts.nr_rdy += 1; // nrRdy++ (drives `VERI np_ = nrRdy`, pangen2.c:434)
     }
     // A claim compiled separately (`-S1`/`-S2`) may not contain i/o (`send`/`recv`), a
     // side-effecting assignment, or a `timeout` — the model and claim sides would disagree

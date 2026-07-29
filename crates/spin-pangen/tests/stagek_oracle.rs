@@ -4654,8 +4654,10 @@ fn message_loss_matches_oracle() {
 /// `ini_claim`. Diffs `spin -a -S1` (`pan_s.{c,h,t,m,b}` + `pan.p`) vs
 /// `generate_with_opts(separate=1)` byte-exact, across claim shapes: an `ltl`, an
 /// explicit `never`, multi-claim (`ltl`+`never`), remote refs, `xr`/`xs` tags, and a
-/// user accept label in a non-claim proctype. (A model with NO claim needs the
-/// `_:never_template:_` injection — a documented residual, rejected as Unsupported.)
+/// user accept label in a non-claim proctype. A model with NO claim exercises the
+/// `_:never_template:_` empty-claim injection (pangen2.c:318-324, T5.1 A2): the port
+/// injects a synthetic empty never so `pan_s.*` compiles standalone (`NCLAIMS 0`,
+/// `VERI` = the template's tn, `_nstates 0`).
 #[test]
 fn separate_s1_model_side_matches_oracle() {
     assert_separate(
@@ -4733,6 +4735,23 @@ fn separate_s1_model_side_matches_oracle() {
                  active proctype Q() { M: g--; goto M }\n\
                  active proctype Mon() { (Q@M) -> skip }\n\
                  ltl a { [] (P@L) }\n",
+            ),
+            // NO claim: the `_:never_template:_` empty-claim injection (A2). A single
+            // proc + a channel + a global, so the template sits at tn=1 (np_ at tn=2).
+            (
+                "s1_noclaim",
+                "byte g;\n\
+                 chan c = [1] of { byte };\n\
+                 active proctype P() { c!1; g++ }\n",
+            ),
+            // NO claim, two procs + a buffered channel read: the template lands at tn=2.
+            (
+                "s1_noclaim_multi",
+                "byte g;\n\
+                 chan c = [2] of { byte };\n\
+                 active proctype P() { c!1; g++ }\n\
+                 active proctype Q() { byte y; c?y }\n\
+                 init { run P() }\n",
             ),
         ],
     );

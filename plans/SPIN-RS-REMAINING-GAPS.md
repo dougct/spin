@@ -97,11 +97,10 @@ invalid-input lenience · **P4** test/harness · **P5** out-of-declared-scope.
 - **Close:** port the template-never injection + the delicate facts adjustment. Tracked in `TIER5-PLAN.md` T5.1.
 - **Risk:** Low. Flag-gated, valid-but-rare; clean reject, not wrong bytes.
 
-#### A3 · `return <expr>` inside an inline-with-return-value — UNIMPLEMENTED — **P1 (valid input)** — **NEW (untracked in any plan/PENDING-WORK)**
-- **Location:** parsed to `Stmt::Return` (`crates/spin-parser/src/stmt.rs:305-307`, `crates/spin-ast/src/stmt.rs:86`); trips `stmt_supported`'s catch-all `_ => false` at `crates/spin-pangen/src/pant.rs:528`, so `emit_tables` returns `None` → **empty pan.t/m/b + truncated pan.h**. C `return_statement` `Src/spinlex.c:299-310`, `Src/spin.y:751`.
-- **Trigger:** `inline f(...) { ... return e; }` used where the inline supplies an r-value (`x = f(...)`). C rewrites `return e` to an `rv_ = e` assignment and generates code. A `return` *outside* an inline is a C `fatal("return statement outside inline")` (that half is invalid input — see C3).
-- **Close:** implement C's inline-rval mechanism (the `rv_` synthetic variable + the return→assign rewrite), then render `Stmt::Return`.
-- **Risk:** Medium mechanism, low exposure. Narrow valid-input feature; absent from the 78-model corpus and every fuzzer (the fuzzers emit no inlines). Because the walker bails to *empty* (not wrong bytes), a model using it silently produces a truncated verifier — worth a probe even if the feature is rarely used.
+#### A3 · `return <expr>` inside an inline-with-return-value — **DONE 2026-07-28 (commit `d64d0b6`)**
+- **Location:** `crates/spin-parser/src/stmt.rs` (`inline_call` rval param, `varref_led_stmt` dispatch, `Tok::Return` rewrite, `step` `pending_return_loc`), `crates/spin-parser/src/lib.rs` (`inline_rval` stack, `return_inline_ctxs`), `crates/spin-ast/src/unit.rs` (`Program.4`), `crates/spin-pangen/src/pang.rs` (`k` gate); C `return_statement` `Src/spinlex.c:298-310`, `Src/spin.y:745/751`.
+- **Resolution:** ported C's actual mechanism — `x = f(...)` with `return e` rewrites (at parse time) to the assignment `x = e` (the call's l-value target). NOT control flow: code after runs, multiple returns re-assign, generated code is a plain assignment (no new codegen). The assign takes the call-site line (C's `nn(h, ASGN, h, n)`); C's `lookup("rv_")` k-bump is ported via `Program.4` → the empty `#ifdef VAR_RANGES` block. `Stmt::Return` was removed from the AST (C never yields a RETURN node). Invalid returns (plain-call inline; bare top-level, which C SEGFAULTS on) are rejected cleanly at parse time (C4). Byte-exact per `a3_inline_return_rval` (gen, 5) + sim probes; adversarial review (self, after both agents flaked) verified 11 valid shapes byte-exact incl. array/struct l-value, two-returns-in-if, rv_-in-init, nested rval, multi-line line attribution.
+- **Residual:** the sole edge is C7 (a `L: return` inside the inline expands to `{ L: x=e }` — a labeled statement in a block — which C rejects via a general W18 rule the port doesn't yet apply; PRE-EXISTING, independent of A3, see C7).
 
 #### A4 · Per-channel `Q{n}` message structs / per-channel `Docase` arms — **RESOLVED 2026-07-28 (both comments were STALE; the code emits them)**
 - **Location:** `crates/spin-pangen/src/panh.rs` `tail` (queue structs) + `crates/spin-pangen/src/pang.rs` `genconditionals` (Docase arms); C `Src/pangen1.c:1381-1418`, `Src/pangen2.c:897-964`.
@@ -239,6 +238,11 @@ all cite their Src lines and were validated in Tier 1). The items below are the
 - **Location:** `crates/spin-sim/src/sim.rs:226`; C fatal (line 0).
 - **Trigger:** `enabled(_pid)` in a local var init during process startup. A line-only divergence on invalid input in an exotic spot.
 - **Close:** reproduce C's line-0 fatal exactly. **Risk:** Low (invalid input, sim only).
+
+#### C7 · A labeled statement inside a `{ }` block — DOCUMENTED-RESIDUAL — **P3 (W18-family)** — **NEW (found by the A3 review, 2026-07-28)**
+- **Location:** the parser's label-placement check (W18 nottop, `crates/spin-flow`); C `close_seq` nottop "label placed incorrectly".
+- **Trigger:** `{ L: x = 5 }` — a label on a statement nested inside a plain `{ }` block (not the top of a proctype body). C rejects (`label L placed incorrectly / instead of "{ Label: statement ... }"`); the port accepts. PRE-EXISTING and independent of A3, but A3 surfaces it: `L: return e` inside an inline expands the body to a block `{ L: x=e }`, hitting exactly this case. (`L: x=5` at the top level of a body IS accepted by both.)
+- **Close:** extend the W18 nottop label-placement check to reject a label inside a nested block (a Tier-4 W18 extension, same family as B5's nottop-6). **Risk:** Low (invalid input; the port never emits wrong bytes — it accepts a malformed model).
 
 ---
 
@@ -396,10 +400,11 @@ Elegance > NO HACKS) and the inviolable "default path stays byte-exact" constrai
    real sub-shape and port `genaddqueue`. Cheap to confirm; removes a scary
    comment that tensions with the headline "78/78 pan.h" claim.
 
-4. **A3 — `return <expr>` inside an inline-with-rval.** The one genuine *valid-input*
-   feature gap with a real (if narrow) use case. Port C's `rv_` return→assign
-   rewrite (spinlex.c:299) + a probe; simultaneously add the C4 reject for a
-   bare `return`. Medium effort.
+4. **A3 — `return <expr>` inside an inline-with-rval.** ✅ **DONE 2026-07-28** (commit
+   `d64d0b6`). Ported C's `return_statement` return→assign rewrite (+ the `rv_` k-bump
+   via `Program.4`, + the call-site line, + `Stmt::Return` removed) + the C4 reject.
+   Byte-exact (11 shapes); only residual is the pre-existing W18 label-in-block corner
+   (C7). *(A5/A6/A4/F1–F7 also done — see §2/§3.)*
 
 5. **D1/D2 — wire `sim_fuzz.sh` and `inline_fuzz.sh` into `run-tests.sh`** (behind
    opt-in env vars, like the others). The simulator and the inline expander are

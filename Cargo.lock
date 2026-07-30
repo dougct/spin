@@ -212,6 +212,7 @@ dependencies = [
  "spin-ltl",
  "spin-pangen",
  "spin-parser",
+ "spin-pp",
  "spin-sim",
 ]
 

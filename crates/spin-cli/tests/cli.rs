@@ -175,6 +175,44 @@ fn f_inject_simulation_warns() {
         ));
 }
 
+/// `spin -pp` (E5): pretty-print the model read from STDIN to stdout, exit 0. The
+/// full byte-for-byte sweep vs the oracle over the corpus is run-tests.sh's `pp` lane
+/// (CLI_DIFF); this pins the stdin plumbing + a representative reformat.
+#[test]
+fn pp_reads_stdin_and_reformats() {
+    spin()
+        .arg("-pp")
+        .write_stdin("active proctype P() { byte x; x = 1 }\n")
+        .assert()
+        .success()
+        .stdout("active proctype P()\n{\n   byte x;\n   x = 1 \n}\n");
+}
+
+/// A lex error under `-pp` streams the pretty-printed prefix, then C's
+/// `fatal()`→`non_fatal()` line (to stdout, via `printf`), and exits 1
+/// (`alldone(1)`). Here the bad char quote is on line 1, so there is no prefix.
+#[test]
+fn pp_lex_error_streams_and_exits_1() {
+    spin()
+        .arg("-pp")
+        .write_stdin("byte c = 'a\n")
+        .assert()
+        .failure()
+        .stdout("spin: nofilename:1, Error: character quote missing: '\n");
+}
+
+/// `-pp` fires INLINE in C's option loop (main.c:939) and reads STDIN — a trailing
+/// file argument is never opened. A bogus file path must therefore be ignored.
+#[test]
+fn pp_ignores_file_arg_reads_stdin() {
+    spin()
+        .args(["-pp", "/no/such/file.pml"])
+        .write_stdin("init { skip }\n")
+        .assert()
+        .success()
+        .stdout("init\n{\n   1 \n}\n");
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

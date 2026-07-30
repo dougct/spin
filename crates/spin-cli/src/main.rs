@@ -67,7 +67,6 @@ struct Cli {
     ltl_file: Option<String>, // -F file (E5)
     nvr_file: Option<String>, // -N file (E5)
     ltl_requested: bool,      // -f or -F was seen (for "missing argument to -f")
-    pretty_print: bool,       // -pp (E5)
     xyz: bool,                // -X/-x/-Y (E5, xspin hooks)
 
     file: Option<String>,
@@ -138,9 +137,6 @@ impl Cli {
         }
         if self.old_scope_rules {
             return Some("-O (old scope rules) [E5]");
-        }
-        if self.pretty_print {
-            return Some("-pp (pretty-print stdin) [E5]");
         }
         if self.xyz {
             return Some("-X / -x / -Y (xspin hooks) [E5]");
@@ -270,10 +266,12 @@ fn run(argv: &[String]) -> ExitCode {
             'P' => { /* -Pxxx: alternate preprocessor — accepted, uses the default cpp */ }
             'p' => {
                 if tail == "p" {
-                    cli.pretty_print = true;
-                } else {
-                    cli.verbose |= 4;
+                    // `-pp`: C runs `pretty_print(); alldone(0)` INLINE in the option
+                    // loop (main.c:939-942), reading the model from stdin, before any
+                    // file handling. Mirror that precedence here (like `-V`).
+                    return pretty_print_stdin();
                 }
+                cli.verbose |= 4;
             }
             'q' => { /* -qN: suppress queue N io in printouts (E3) — accepted, no-op for now */ }
             'r' => cli.verbose |= 8,
@@ -469,6 +467,28 @@ fn read_ltl_first_line(path: &str) -> Option<String> {
         Some(i) => content[..=i].to_string(),
         None => content,
     })
+}
+
+/// `spin -pp` (main.c:939-942): pretty-print the ProMeLa source read from **stdin**
+/// (the C `pretty_print()` drives `lex()` on the default `yyin`) to stdout, then
+/// `alldone(0)`. Delegates to the existing `spin_pp` port of `reprosrc.c`. A lex
+/// error routes through C's `fatal()`→`non_fatal()`, which also prints (to stdout,
+/// via `printf`) and then `alldone(1)` — so both the pretty-printed prefix and the
+/// error line are on stdout, and the exit code is 1.
+fn pretty_print_stdin() -> ExitCode {
+    use std::io::{Read, Write};
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        eprintln!("spin: cannot read stdin");
+        return ExitCode::FAILURE;
+    }
+    let (out, had_error) = spin_pp::pretty_print_status(&input);
+    std::io::stdout().write_all(out.as_bytes()).ok();
+    if had_error {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// Claim injection for `-f`/`-F`/`-N` WITH a model file (`main.c:1078-1100`): build

@@ -15,6 +15,7 @@ spin-parser = { path = "../spin-parser" }
 spin-pangen = { path = "../spin-pangen" }
 spin-sim = { path = "../spin-sim" }
 spin-ltl = { path = "../spin-ltl" }
+spin-pp = { path = "../spin-pp" }
 
 [dev-dependencies]
 assert_cmd.workspace = true

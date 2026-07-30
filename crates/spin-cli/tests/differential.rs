@@ -32,7 +32,7 @@ fn run_diff_all(mode: &str) {
 // via `run-tests.sh`'s opt-in E1 lane. Reasons updated as each mode's CLI dispatch landed.
 
 #[test]
-#[ignore = "-pp pretty-printer lands at E5; wire when it does"]
+#[ignore = "-pp CLI dispatch landed at E5: run after `cargo build --release -p spin-cli`"]
 fn differential_pp() {
     run_diff_all("pp");
 }

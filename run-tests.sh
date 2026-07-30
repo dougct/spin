@@ -321,7 +321,10 @@ if [ "${CLI_DIFF:-0}" = 0 ]; then
 else
     cargo build --release -p spin-cli >"$LOG/cli_build.log" 2>&1 || bad "spin-cli build failed (see $LOG/cli_build.log)"
     SPIN_BIN="target/release/spin"
-    for mode in gen-all sim sim-p; do
+    # `pp` (E5: `spin -pp` token-level pretty-printer) is byte-exact over the whole
+    # corpus, including the degenerate `//`-comment / stray-`$` models where the
+    # oracle itself errors (we reproduce its `spin: nofilename:<line>, Error: ...`).
+    for mode in gen-all sim sim-p pp; do
         # `sim-p` (E3 part 2a: `spin -p` verbose per-step trace) has ONE documented
         # residual — for_example.pml, whose for-loop is lowered by the sim's spin-flow with
         # a `_f0r_t3mpN` simple-counter name + line 0, vs the gen/oracle's C-faithful

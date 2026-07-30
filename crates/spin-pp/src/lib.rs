@@ -21,7 +21,16 @@ const C_DOTDOT_TOKEN_ID: i32 = 292;
 /// part of the returned oracle text (the C path prints them to stdout/stderr), so
 /// there is no error case to surface to the caller.
 pub fn pretty_print(src: &str) -> String {
-    Pp::default().run(src)
+    pretty_print_status(src).0
+}
+
+/// As [`pretty_print`], but also reports whether a lex error fired. C's
+/// `pretty_print()` ends in `alldone(0)`, but a fatal during lexing routes through
+/// `fatal()`→`alldone(1)`; the drop-in `spin -pp` uses this flag for its exit code.
+pub fn pretty_print_status(src: &str) -> (String, bool) {
+    let mut pp = Pp::default();
+    let out = pp.run(src);
+    (out, pp.had_error)
 }
 
 #[derive(Default)]
@@ -32,6 +41,8 @@ struct Pp {
     /// `in_decl` (reprosrc.c): raised inside `(...)` and after `chan`, so a
     /// `TYPE` token there does not start a new line. Reset by `purge`.
     in_decl: i32,
+    /// A lex error fired (C's `fatal`), so the caller should exit non-zero.
+    had_error: bool,
 }
 
 impl Pp {
@@ -47,6 +58,7 @@ impl Pp {
                 Err(msg) => {
                     self.out
                         .push_str(&format!("spin: nofilename:{}, Error: {msg}\n", lx.line()));
+                    self.had_error = true;
                     return std::mem::take(&mut self.out);
                 }
             };

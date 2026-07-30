@@ -2560,6 +2560,17 @@ pub struct TlF {
 /// translate the LTL formula to a never claim. `raw` is the formula verbatim; tabs
 /// and newlines fold to spaces to form `uform` (`tl_main.c:132-137`), which is what
 /// the `/* … */` echo and the error caret line reproduce.
+///
+/// Byte-exact vs the oracle across the whole ASCII input domain (success + every
+/// error banner + CRLF `-F` files). Documented residuals, all on NON-ASCII input
+/// (pathological for LTL, out of scope) — C's scanner is byte-oriented (`char*`,
+/// `tl_Getchar` returns a signed char) while this port is `char`/UTF-8-oriented:
+///  - A byte ≥ 0x80 is negative in C, so `tl_lex`'s `if (c <= 0) Token(';')` treats
+///    it as end-of-formula and `cnt`/`hasuform` count bytes; the port sees a Unicode
+///    `char` (`Tok::Other`) and counts chars — so a non-ASCII char in a formula
+///    diverges (e.g. `-f 'p ä'`).
+///  - Non-UTF-8 argv makes the CLI's `std::env::args()` panic before reaching here
+///    (a pre-existing E1 limitation affecting every flag, not just `-f`).
 pub fn translate_f(raw: &str) -> TlF {
     let uform: String = raw
         .chars()

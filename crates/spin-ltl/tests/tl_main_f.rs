@@ -111,6 +111,25 @@ fn trailing_junk_syntax_error() {
     );
 }
 
+/// `\r` (and `\f`, `\v`) are NOT whitespace to C's `tl_lex` — only ' ', '\t', '\n'
+/// are folded/skipped. A `\r` (e.g. from a CRLF-authored `-F` file) is a token
+/// (`saw '<CR>'`), so the formula is rejected, not silently accepted. Regression for
+/// the E5-a review's blocking finding.
+#[test]
+fn carriage_return_is_not_whitespace() {
+    let r = translate_f("p\rU q");
+    assert_eq!(r.errs, 1);
+    assert_eq!(
+        r.text,
+        "tl_spin: syntax error, saw '\r'\n\
+         tl_spin: p\rU q\n\
+         ------------^\n"
+    );
+    // '\t' and '\n' ARE folded to spaces (tl_main.c:132) — these still translate.
+    assert_eq!(translate_f("[]\tp").errs, 0);
+    assert_eq!(translate_f("a &&\nb").errs, 0);
+}
+
 /// An empty formula prints the `-f` usage (`hasuform == 0`, `tl_main.c:156`), exit 1.
 #[test]
 fn empty_formula_usage() {

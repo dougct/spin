@@ -113,6 +113,22 @@ fn f_with_model_file_gated() {
         .stderr(predicate::str::contains("claim injection"));
 }
 
+/// A CRLF-authored `-F` file: the `\r` survives (getline keeps it, `tl_main` folds
+/// only `\n`), so it's a token and the formula is REJECTED — not silently accepted.
+/// Regression for the E5-a review's blocking finding (`\r`/`\f` are not whitespace).
+#[test]
+fn f_file_crlf_rejected() {
+    let dir = tempdir();
+    let f = dir.join("crlf.ltl");
+    std::fs::write(&f, "[]p\r\n").unwrap();
+    spin()
+        .arg("-F")
+        .arg(&f)
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("syntax error"));
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

@@ -439,6 +439,14 @@ p q r
 p q
 
 FORMULAS
+        # A CRLF-authored `-F` file (the `\r` can't ride in the heredoc above): the
+        # carriage return is a token, not whitespace, so the formula must be rejected
+        # exactly as the oracle rejects it (E5-a review regression).
+        crlf="$LOG/crlf.ltl"; printf '[]p\r\n' >"$crlf"
+        ftot=$((ftot+1))
+        oa="$(tools/oracle/spin-oracle -F "$crlf" 2>&1)"; oe=$?
+        pa="$("$SPIN_BIN" -F "$crlf" 2>&1)"; pe=$?
+        [ "$oa" = "$pa" ] && [ "$oe" = "$pe" ] || { ffail=$((ffail+1)); printf '  -F CRLF MISMATCH\n' >>"$LOG/cli_f.log"; }
         if [ "$ffail" = 0 ]; then
             pass "CLI -f standalone (live oracle): $ftot/$ftot match"
         else

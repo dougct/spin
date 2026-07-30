@@ -129,13 +129,17 @@ impl Lexer {
     }
 
     pub(crate) fn next_tok(&mut self) -> Result<Tok, LexErr> {
-        // Skip whitespace. The C lexer only strips ' ' here (tabs/newlines are
-        // removed earlier in tl_main.c); we strip all ASCII whitespace so a
-        // formula fed verbatim still scans.
+        // Skip whitespace. C's `tl_lex` skips only ' ' (tl_lex.c:155), and
+        // `tl_main`/`translate_f` pre-fold ONLY '\t' and '\n' to ' ' (tl_main.c:132-137)
+        // — so the net skipped set is exactly {' ', '\t', '\n'}. Every other control
+        // char ('\r', '\f', '\v', …) falls through to `default: Token(c)` below and is
+        // rejected by the parser (`saw '<c>'`) — matching the oracle on CRLF-authored
+        // `-F` files. (Rust's `is_ascii_whitespace()` also covers '\f'/'\r', which is
+        // why it can NOT be used here.)
         let c = loop {
             match self.getchar() {
                 None => return Ok(Tok::Eof),
-                Some(c) if c.is_ascii_whitespace() => continue,
+                Some(' ') | Some('\t') | Some('\n') => continue,
                 Some(c) => break c,
             }
         };

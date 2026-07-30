@@ -121,11 +121,27 @@ fn deterministic() {
 #[test]
 fn rejects_malformed() {
     for bad in [
-        "", "   ", "p q", "p U", "p)", "&& p", "p ->", // pre-existing
+        "", "   ", "p U", "p)", "&& p", "p ->", // pre-existing
         "(p", "((p)", "(p && q", "[]p)", // unbalanced parens (tl_balanced)
     ] {
         assert!(translate(bad).is_err(), "should reject: {bad:?}");
     }
+}
+
+/// `p q` is ACCEPTED by the oracle, not rejected: C's `tl_parse` (`tl_parse.c:404`)
+/// ends on `if (tl_Getchar() != -1)`, a *character* check — so the formula plus one
+/// consumed-but-unused lookahead token is fine as long as no raw character follows
+/// it. The claim uses only the first proposition (`p`). Two trailing tokens (`p q r`)
+/// or a trailing char (`p q `) do leave a character behind and ARE rejected.
+#[test]
+fn trailing_lookahead_token_accepted() {
+    assert!(
+        translate("p q").is_ok(),
+        "oracle accepts one trailing token"
+    );
+    assert!(translate("p qq").is_ok());
+    assert!(translate("p q r").is_err(), "two trailing tokens rejected");
+    assert!(translate("p q ").is_err(), "trailing char rejected");
 }
 
 // Note: `translate` also returns `Err("too many Untils")` to mirror C's

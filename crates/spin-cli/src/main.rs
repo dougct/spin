@@ -66,6 +66,7 @@ struct Cli {
     add_ltl: Option<String>,  // -f "formula" (E5)
     ltl_file: Option<String>, // -F file (E5)
     nvr_file: Option<String>, // -N file (E5)
+    ltl_requested: bool,      // -f or -F was seen (for "missing argument to -f")
     pretty_print: bool,       // -pp (E5)
     xyz: bool,                // -X/-x/-Y (E5, xspin hooks)
 
@@ -141,8 +142,11 @@ impl Cli {
         if self.pretty_print {
             return Some("-pp (pretty-print stdin) [E5]");
         }
+        // Standalone `-f`/`-F` (no model file) is handled before this gate is
+        // reached; what remains here is claim INJECTION into a model (`-f`/`-F`/`-N`
+        // with a model file), which needs the never-claim woven into pan.* — E5-b.
         if self.add_ltl.is_some() || self.ltl_file.is_some() || self.nvr_file.is_some() {
-            return Some("-f / -F / -N (claim from the command line) [E5]");
+            return Some("-f / -F / -N with a model file (claim injection) [E5]");
         }
         if self.xyz {
             return Some("-X / -x / -Y (xspin hooks) [E5]");
@@ -234,11 +238,13 @@ fn run(argv: &[String]) -> ExitCode {
                 // -F file: LTL formula in a 1-line file (next arg).
                 i += 1;
                 cli.ltl_file = argv.get(i).cloned();
+                cli.ltl_requested = true;
             }
             'f' => {
                 // -f "formula": next arg is the formula.
                 i += 1;
                 cli.add_ltl = argv.get(i).cloned();
+                cli.ltl_requested = true;
             }
             'g' => cli.verbose |= 1,
             'h' => cli.seedy = true,
@@ -315,6 +321,40 @@ fn run(argv: &[String]) -> ExitCode {
     // `-o[1..5]` in a non-analyze run: C warns (main.c:1053).
     if cli.usedopts && !cli.analyze {
         println!("spin: warning -o[1..5] option ignored in simulations");
+    }
+
+    // Standalone LTL translation (`spin -f`/`-F` with NO model file): translate the
+    // formula to a never claim on stdout and exit (`main.c:1056-1070`, `1127-1132`).
+    // The with-a-model-file path (claim injection into pan.*) is E5-b and stays gated
+    // by `unsupported()` below (reached only when a model file is present).
+    if cli.file.is_none() && cli.ltl_requested {
+        // -F file: read the formula from the file's first line (getline, main.c:1063).
+        if let Some(ref path) = cli.ltl_file {
+            match read_ltl_first_line(path) {
+                Some(formula) => cli.add_ltl = Some(formula),
+                None => {
+                    // main.c:1058-1060: "spin: cannot open <file>" then alldone(1).
+                    println!("spin: cannot open {path}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        return match cli.add_ltl {
+            Some(ref formula) => {
+                let r = spin_ltl::translate_f(formula);
+                print!("{}", r.text);
+                if r.errs != 0 {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                }
+            }
+            // main.c:1130: `spin -f` with no formula argument.
+            None => {
+                println!("spin: missing argument to -f");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     // No file: version to stdout + error to stderr, exit 1 (main.c:1133-1136).
@@ -413,6 +453,18 @@ fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
     let bytes = spin_sim::simulate_with_opts(prog, seed, cli.cutoff, file, &cli.sim_opts());
     std::io::stdout().write_all(&bytes).ok();
     ExitCode::SUCCESS
+}
+
+/// `-F file`: read the LTL formula from the file's first line (`main.c:1063`, a
+/// `getline`). The trailing newline is kept (C's `getline` includes the delimiter);
+/// `translate_f` folds it to a space in `uform`, so the `/* … */` echo matches the
+/// oracle's trailing-space form. `None` means the file couldn't be opened.
+fn read_ltl_first_line(path: &str) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    Some(match content.find('\n') {
+        Some(i) => content[..=i].to_string(),
+        None => content,
+    })
 }
 
 /// C's default seed `T = (int) time(0)` (main.c:888) when `-n` is absent.

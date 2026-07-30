@@ -66,6 +66,53 @@ fn unsupported_feature_flag_rejected() {
         .stderr(predicate::str::contains("not yet supported"));
 }
 
+/// `spin -f '<formula>'` (no model file) translates the LTL to a never claim on
+/// stdout and exits 0 — the standalone `tl_main` path (main.c:1129). The full
+/// byte-for-byte sweep vs the oracle over many formulas is in run-tests.sh's `-f` lane.
+#[test]
+fn f_standalone_success() {
+    spin()
+        .args(["-f", "[]p"])
+        .assert()
+        .success()
+        .stdout("never  {    /* []p */\naccept_init:\nT0_init:\n\tdo\n\t:: ((p)) -> goto T0_init\n\tod;\n}\n");
+}
+
+/// A malformed formula prints the `tl_non_fatal` banner to stdout and exits 1.
+#[test]
+fn f_standalone_error_banner() {
+    spin()
+        .args(["-f", "&&&"])
+        .assert()
+        .failure()
+        .stdout("tl_spin: expected predicate, saw '&&'\ntl_spin: &&&\n-----------^\n");
+}
+
+/// `spin -f` with no formula argument → "missing argument to -f", exit 1 (main.c:1130).
+#[test]
+fn f_missing_argument() {
+    spin()
+        .arg("-f")
+        .assert()
+        .failure()
+        .stdout("spin: missing argument to -f\n");
+}
+
+/// `-f` WITH a model file is claim injection into pan.* (E5-b), still gated — never a
+/// silently-wrong run.
+#[test]
+fn f_with_model_file_gated() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "active proctype P() { skip }\n").unwrap();
+    spin()
+        .args(["-f", "[]p"])
+        .arg(&model)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("claim injection"));
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

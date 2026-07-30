@@ -376,6 +376,74 @@ else
         else
             bad "CLI sim -s -r: $sfail/$stot DIFFER"
         fi
+
+        # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff
+        # over a formula corpus covering the success path AND every tl_non_fatal error
+        # banner family (expected predicate, syntax error, parens, follow, lexer errors,
+        # trailing-token acceptance). Byte-exact stdout + exit code.
+        ffail=0; ftot=0
+        while IFS= read -r form; do
+            case "$form" in \#*) continue;; esac
+            ftot=$((ftot+1))
+            oa="$(tools/oracle/spin-oracle -f "$form" 2>&1)"; oe=$?
+            pa="$("$SPIN_BIN" -f "$form" 2>&1)"; pe=$?
+            if [ "$oa" != "$pa" ] || [ "$oe" != "$pe" ]; then
+                ffail=$((ffail+1))
+                printf '  -f MISMATCH [%s]\n' "$form" >>"$LOG/cli_f.log"
+            fi
+        done <<'FORMULAS'
+[]p
+<>q
+p U q
+<>(p U q)
+[]<>p && <>[]q
+! (a -> b)
+p V q
+X p
+[](p -> <>q)
+(p && q) U r
+!<>[]p
+p <-> q
+true
+false
+<>(false)
+c_expr { x>0 }
+(p || q)
+p -> q -> r
+a && b && c
+p q
+p qq
+&&&
+p &&
+p U
+[]
+(p U q
+p U q)
+<-> p
+->p
+}
+p U U q
+p -> -> q
+[] []
+X X
+!
+@
+p , q
+p ; q
+p }
+p U }
+p <x
+p & q
+p /
+p q r
+p q
+
+FORMULAS
+        if [ "$ffail" = 0 ]; then
+            pass "CLI -f standalone (live oracle): $ftot/$ftot match"
+        else
+            bad "CLI -f standalone: $ffail/$ftot DIFFER (see $LOG/cli_f.log)"
+        fi
     fi
 fi
 

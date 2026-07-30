@@ -31,8 +31,33 @@ pub enum Tok {
     /// An atomic predicate: a bare lowercase identifier, or the text inside a
     /// `(...)`/`{...}` that `is_predicate` accepts.
     Ident(String),
+    /// An unrecognized character returned verbatim as a token, mirroring C's
+    /// `tl_yylex` `default: Token(c)` (`tl_lex.c:237-239`): a char that is not a
+    /// keyword/operator (`@`, `,`, `;`, a non-predicate `{`, …) becomes a token
+    /// carrying its own code. The parser rejects it (`expected predicate` /
+    /// `syntax error`), reporting `saw '<c>'` via [`super::tl::tl_explain`].
+    Other(char),
     /// End of formula (the C lexer emits `;`).
     Eof,
+}
+
+/// A lexer error, carrying enough to reproduce C's `tl_non_fatal` banner
+/// (`tl_main.c:254`). `saw` mirrors whether `tl_yylex` set `tl_yychar` before
+/// erroring:
+/// - `None`: the lexer left `tl_yychar` untouched (`unexpected '}'`,
+///   `expected '<>' or '<->'`, …) so the caller uses the *previous* parser token.
+/// - `Some(code)`: `tl_follow` set `tl_yychar = c` (the offending raw char, or the
+///   `-1` EOF sentinel), overriding the previous token.
+#[derive(Debug, Clone)]
+pub(crate) struct LexErr {
+    pub msg: String,
+    pub saw: Option<i32>,
+}
+
+impl From<LexErr> for String {
+    fn from(e: LexErr) -> String {
+        e.msg
+    }
 }
 
 /// Tokenise an LTL formula string. Errors carry the same intent as the C
@@ -50,7 +75,11 @@ pub fn lex(input: &str) -> Result<Vec<Tok>, String> {
     }
 }
 
-struct Lexer {
+/// The on-demand LTL scanner (`tl_lex.c`). Driven token-by-token by the parser
+/// (`Tl::yylex`) so lexer and parser errors surface in the same char-stream order
+/// as C's interleaved `tl_yylex`/`tl_parse`, and [`Lexer::cnt`] tracks C's global
+/// `cnt` (the caret column in `tl_non_fatal`).
+pub(crate) struct Lexer {
     chars: Vec<char>,
     pos: usize,
 }
@@ -61,22 +90,32 @@ fn isalnum_(c: char) -> bool {
 }
 
 impl Lexer {
-    fn new(input: &str) -> Self {
+    pub(crate) fn new(input: &str) -> Self {
         Lexer {
             chars: input.chars().collect(),
             pos: 0,
         }
     }
 
-    /// Consume and return the next char, or `None` at end of input.
+    /// C's `cnt` (`tl_main.c:27`): the current scan position, used as the caret
+    /// column in the error banner. Because [`Self::getchar`] increments even at
+    /// EOF (mirroring `tl_Getchar`), reading the end-of-formula token lands `cnt`
+    /// at `hasuform + 1`, exactly as C does.
+    pub(crate) fn cnt(&self) -> usize {
+        self.pos
+    }
+
+    /// Consume and return the next char, or `None` at end of input. Mirrors C's
+    /// `tl_Getchar` (`tl_main.c:32`), which increments `cnt` *even past the end*
+    /// (`cnt++; return -1;`) — the extra increment is what puts the EOF caret at
+    /// `hasuform + 1`.
     fn getchar(&mut self) -> Option<char> {
         let c = self.chars.get(self.pos).copied();
-        if c.is_some() {
-            self.pos += 1;
-        }
+        self.pos += 1;
         c
     }
 
+    /// C's `tl_UnGetchar` (`tl_main.c:84`): `if (cnt > 0) cnt--`.
     fn ungetchar(&mut self) {
         if self.pos > 0 {
             self.pos -= 1;
@@ -89,7 +128,7 @@ impl Lexer {
         self.chars.get(self.pos + off).copied()
     }
 
-    fn next_tok(&mut self) -> Result<Tok, String> {
+    pub(crate) fn next_tok(&mut self) -> Result<Tok, LexErr> {
         // Skip whitespace. The C lexer only strips ' ' here (tabs/newlines are
         // removed earlier in tl_main.c); we strip all ASCII whitespace so a
         // formula fed verbatim still scans.
@@ -107,15 +146,22 @@ impl Lexer {
                 let text = self.read_upto_closing(c);
                 return Ok(Tok::Ident(text));
             }
-            // Not a predicate: fall through to treat as a grouping token.
+            // Not a predicate: `(` is a grouping token; a non-predicate `{` falls
+            // through C's `tl_yylex` switch to `default: Token('{')` (`tl_lex.c:237`)
+            // — returned verbatim so the parser rejects it (`saw '{'`).
             if c == '(' {
                 return Ok(Tok::LParen);
             }
-            return Err("unexpected '{'".to_string());
+            return Ok(Tok::Other('{'));
         }
 
         if c == '}' {
-            return Err("unexpected '}'".to_string());
+            // `tl_lex.c:169`: `tl_yyerror("unexpected '}'")` — leaves tl_yychar
+            // untouched, so the banner's "saw" (if any) is the previous parser token.
+            return Err(LexErr {
+                msg: "unexpected '}'".to_string(),
+                saw: None,
+            });
         }
 
         if c.is_ascii_lowercase() {
@@ -133,15 +179,30 @@ impl Lexer {
             });
         }
 
+        // `<` → `<>` (EVENTUALLY) or `<->` (EQUIV). On failure C ungets the
+        // offending char before erroring (`tl_lex.c:207-221`), so the caret lands
+        // just past `<`/`<-`; neither error touches tl_yychar (`saw: None`).
         if c == '<' {
-            return match self.getchar() {
-                Some('>') => Ok(Tok::Eventually),
+            match self.getchar() {
+                Some('>') => return Ok(Tok::Eventually),
                 Some('-') => match self.getchar() {
-                    Some('>') => Ok(Tok::Equiv),
-                    _ => Err("expected '<->'".to_string()),
+                    Some('>') => return Ok(Tok::Equiv),
+                    _ => {
+                        self.ungetchar();
+                        return Err(LexErr {
+                            msg: "expected '<->'".to_string(),
+                            saw: None,
+                        });
+                    }
                 },
-                _ => Err("expected '<>' or '<->'".to_string()),
-            };
+                _ => {
+                    self.ungetchar();
+                    return Err(LexErr {
+                        msg: "expected '<>' or '<->'".to_string(),
+                        saw: None,
+                    });
+                }
+            }
         }
 
         match c {
@@ -156,35 +217,42 @@ impl Lexer {
             'V' => Ok(Tok::Release),
             'X' => Ok(Tok::Next),
             ')' => Ok(Tok::RParen),
-            other => Err(format!("unexpected character '{other}'")),
+            // C's `tl_yylex` `default: Token(c)` (`tl_lex.c:237-239`): an
+            // unrecognized char becomes a token carrying its own code.
+            other => Ok(Tok::Other(other)),
         }
     }
 
     /// Read a maximal `isalnum_` word starting with `first` (port of
-    /// `tl_getword(first, isalnum_)`).
+    /// `tl_getword(first, isalnum_)`, `tl_lex.c:24`). C reads one char past the
+    /// word (a non-`isalnum_` char *or* EOF) then unconditionally `tl_UnGetchar`s,
+    /// leaving `cnt` at the word's end — so the final unget fires on both branches.
     fn getword(&mut self, first: char) -> String {
         let mut s = String::new();
         s.push(first);
-        while let Some(c) = self.getchar() {
-            if isalnum_(c) {
-                s.push(c);
-            } else {
-                self.ungetchar();
-                break;
+        loop {
+            match self.getchar() {
+                Some(c) if isalnum_(c) => s.push(c),
+                _ => break,
             }
         }
+        self.ungetchar();
         s
     }
 
-    /// Port of `tl_follow`: require the next char to be `tok`, else error.
-    fn follow(&mut self, tok: char, ifyes: Tok) -> Result<Tok, String> {
-        match self.getchar() {
-            Some(c) if c == tok => Ok(ifyes),
-            _ => {
-                self.ungetchar();
-                Err(format!("expected '{tok}'"))
-            }
+    /// Port of `tl_follow` (`tl_lex.c:41`): require the next char to be `tok`, else
+    /// unget it and error, setting tl_yychar to the offending char (`saw`) — the
+    /// EOF sentinel `-1` (from a past-the-end getchar) suppresses the banner suffix.
+    fn follow(&mut self, tok: char, ifyes: Tok) -> Result<Tok, LexErr> {
+        let c = self.getchar();
+        if c == Some(tok) {
+            return Ok(ifyes);
         }
+        self.ungetchar();
+        Err(LexErr {
+            msg: format!("expected '{tok}'"),
+            saw: Some(c.map(|ch| ch as i32).unwrap_or(-1)),
+        })
     }
 
     /// Port of `is_predicate`: decide whether the bracketed region opened by `z`

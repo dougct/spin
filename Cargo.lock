@@ -209,6 +209,7 @@ dependencies = [
  "predicates",
  "spin-ast",
  "spin-lexer",
+ "spin-ltl",
  "spin-pangen",
  "spin-parser",
  "spin-sim",

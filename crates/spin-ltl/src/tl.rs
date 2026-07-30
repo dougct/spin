@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use crate::lexer::{lex, Tok};
+use crate::lexer::{Lexer, Tok};
 
 /// C `ntyp` values (`tl.h` enum). Kept as raw `i16` so the in-place `-1` mark
 /// used by `Canonical`/`marknode` ports verbatim.
@@ -76,10 +76,25 @@ pub struct Tl {
     stored: Vec<Cache>, // tl_cache.c `stored`, newest first (we push_front via insert(0))
     dumpbuf: String,
     can: NodeId, // tl_rewrt.c static `can`: addcan/Canonical accumulator
-    // parser state (tl_parse.c globals tl_yychar / token stream)
-    toks: Vec<Tok>,
-    tidx: usize,
+    // parser/lexer state (tl_parse.c / tl_lex.c globals). The scanner is driven
+    // ON DEMAND (not pre-tokenized) so lexer and parser errors surface in the
+    // same char-stream order as C's interleaved `tl_yylex`/`tl_parse`, giving the
+    // exact `cnt`/`tl_yychar` the error banner needs.
+    lex: Lexer,
+    /// The most recent token — parsing dispatch reads this (C's local `tl_yychar`
+    /// value seen by `tl_factor`/`tl_level`).
     cur: Tok,
+    /// C's global `tl_yychar` as an integer token code: `cur`'s code after a
+    /// successful `yylex`, but *retained* across a failed one (so `unexpected '}'`
+    /// reports the previous token), or overridden by `tl_follow`.
+    yychar: i32,
+    /// C's `cnt` (`tl_main.c:27`) at the moment `cur` was lexed — the caret column.
+    cnt: usize,
+    /// `hasuform` (`tl_main.c:27`): `uform.chars().count()`.
+    hasuform: usize,
+    /// A pending lexer error `(msg, cnt, yychar)` from a failed `yylex`; it took
+    /// precedence over any later parser error (it occurred first in the stream).
+    lex_error: Option<(String, usize, i32)>,
     // tableau state (tl_trans.c)
     nodes_set: Vec<Graph>,
     nodes_stack: Vec<Graph>,
@@ -157,9 +172,12 @@ impl Tl {
             stored: Vec::new(),
             dumpbuf: String::new(),
             can: ZN,
-            toks: Vec::new(),
-            tidx: 0,
+            lex: Lexer::new(""),
             cur: Tok::Eof,
+            yychar: 0,
+            cnt: 0,
+            hasuform: 0,
+            lex_error: None,
             nodes_set: Vec::new(),
             nodes_stack: Vec::new(),
             mapped: Vec::new(),
@@ -838,25 +856,90 @@ impl Tl {
 const PREC: [&[i16]; 2] = [&[U_OPER, V_OPER], &[OR, AND, IMPLIES, EQUIV]];
 
 impl Tl {
-    /// Parse an LTL formula into a normalized node tree (root NodeId), or an error.
+    /// Parse an LTL formula into a normalized node tree (root NodeId), or an error
+    /// (message only — for the internal/`translate` API). The CLI's `spin -f` uses
+    /// [`Self::parse_diag`] for the full `cnt`/`yychar` banner.
     pub fn parse(&mut self, input: &str) -> Result<NodeId, String> {
-        // `tl_main.c::tl_balanced` runs before the parser; reject unbalanced
-        // parentheses up front (matches the oracle's accept/reject decision).
-        crate::lexer::balanced(input)?;
-        self.toks = lex(input)?;
-        self.tidx = 0;
-        self.cur = Tok::Eof;
-        let n = self.formula()?;
-        if self.cur != Tok::Eof {
-            return Err("syntax error".to_string());
-        }
-        Ok(n)
+        self.parse_diag(input).map_err(|e| e.msg)
     }
 
+    /// Parse with full diagnostic context (`cnt`, `yychar`) for the `tl_non_fatal`
+    /// error banner. Faithfully mirrors `tl_balanced` → `tl_parse` (`tl_main.c:163`,
+    /// `tl_parse.c:393`): balance first, then drive the on-demand scanner.
+    pub(crate) fn parse_diag(&mut self, input: &str) -> Result<NodeId, ParseErr> {
+        // `tl_main.c::tl_balanced` runs before the parser, with `cnt == 0` and
+        // `tl_yychar == 0` (nothing lexed yet → no "saw" suffix).
+        if crate::lexer::balanced(input).is_err() {
+            return Err(ParseErr {
+                msg: "parentheses not balanced".to_string(),
+                cnt: 0,
+                yychar: 0,
+            });
+        }
+        self.lex = Lexer::new(input);
+        self.hasuform = input.chars().count();
+        self.cur = Tok::Eof;
+        self.yychar = 0;
+        self.cnt = 0;
+        self.lex_error = None;
+
+        let n = self.formula();
+
+        // A lexer error occurred first in the char stream (the on-demand scanner
+        // can't advance past it), so it wins over any later parser confusion.
+        if let Some((msg, cnt, yychar)) = self.lex_error.take() {
+            return Err(ParseErr { msg, cnt, yychar });
+        }
+        match n {
+            Err(msg) => Err(ParseErr {
+                msg,
+                cnt: self.cnt,
+                yychar: self.yychar,
+            }),
+            Ok(node) => {
+                // `tl_parse.c:404`: `if (tl_Getchar() != -1) syntax error`. `cnt` is
+                // the end of the consumed lookahead token; a character still there
+                // means trailing junk. The check's `tl_Getchar` itself advances
+                // `cnt` by one, so the caret sits one past the lookahead.
+                if self.cnt < self.hasuform {
+                    Err(ParseErr {
+                        msg: "syntax error".to_string(),
+                        cnt: self.cnt + 1,
+                        yychar: self.yychar,
+                    })
+                } else {
+                    Ok(node)
+                }
+            }
+        }
+    }
+
+    /// `tl_yylex` (`tl_parse.c` calls it via `tl_yychar = tl_yylex()`): pull the
+    /// next token from the on-demand scanner, tracking `cnt` and `tl_yychar`. On a
+    /// lexer error it records `lex_error` (keeping the previous `tl_yychar` unless
+    /// `tl_follow` overrode it) and returns `Eof` so the recursion unwinds — C's
+    /// `tl_yyerror` never returns, and `parse_diag` surfaces the recorded error.
     fn yylex(&mut self) -> Tok {
-        let t = self.toks.get(self.tidx).cloned().unwrap_or(Tok::Eof);
-        self.tidx += 1;
-        t
+        if self.lex_error.is_some() {
+            return Tok::Eof;
+        }
+        match self.lex.next_tok() {
+            Ok(tok) => {
+                self.cnt = self.lex.cnt();
+                self.yychar = tok_code(&tok);
+                tok
+            }
+            Err(e) => {
+                self.cnt = self.lex.cnt();
+                // `tl_follow` sets tl_yychar = the offending char (`e.saw`); other
+                // lexer errors leave it as the previous parser token.
+                if let Some(code) = e.saw {
+                    self.yychar = code;
+                }
+                self.lex_error = Some((e.msg, self.cnt, self.yychar));
+                Tok::Eof
+            }
+        }
     }
     fn formula(&mut self) -> Result<NodeId, String> {
         self.cur = self.yylex();
@@ -2380,6 +2463,148 @@ fn translate_named(formula: &str, claim_name: &str) -> Result<String, String> {
         return Err("too many Untils".into());
     }
     Ok(t.out)
+}
+
+/// Diagnostic context for the `tl_non_fatal` banner (`tl_main.c:254`): the message,
+/// the caret column `cnt`, and `tl_yychar` (0 or -1 → no "saw '…'" suffix).
+pub(crate) struct ParseErr {
+    pub msg: String,
+    pub cnt: usize,
+    pub yychar: i32,
+}
+
+/// C's `tl_yychar` code for a scanned token — stored in `tl_yychar` and passed to
+/// [`tl_explain`] for the banner's "saw '…'" suffix. Unrecognized chars carry their
+/// own code (`Tok::Other`), and end-of-formula is C's `;` (`tl_lex.c:152`).
+pub(crate) fn tok_code(t: &Tok) -> i32 {
+    match t {
+        Tok::True => TRUE as i32,
+        Tok::False => FALSE as i32,
+        Tok::Always => ALWAYS as i32,
+        Tok::Eventually => EVENTUALLY as i32,
+        Tok::Until => U_OPER as i32,
+        Tok::Release => V_OPER as i32,
+        Tok::Next => NEXT as i32,
+        Tok::Not => NOT as i32,
+        Tok::And => AND as i32,
+        Tok::Or => OR as i32,
+        Tok::Implies => IMPLIES as i32,
+        Tok::Equiv => EQUIV as i32,
+        Tok::Cexpr => CEXPR as i32,
+        Tok::Ident(_) => PREDICATE as i32,
+        Tok::LParen => '(' as i32,
+        Tok::RParen => ')' as i32,
+        Tok::Other(c) => *c as i32,
+        Tok::Eof => ';' as i32,
+    }
+}
+
+/// `tl_explain` (`tl_main.c:228`): the printable name of a token code. The default
+/// arm mirrors C's `printf("%c", n)` — a raw char is shown as itself.
+pub(crate) fn tl_explain(n: i32) -> String {
+    match n {
+        x if x == ALWAYS as i32 => "[]".to_string(),
+        x if x == EVENTUALLY as i32 => "<>".to_string(),
+        x if x == IMPLIES as i32 => "->".to_string(),
+        x if x == EQUIV as i32 => "<->".to_string(),
+        x if x == PREDICATE as i32 => "predicate".to_string(),
+        x if x == OR as i32 => "||".to_string(),
+        x if x == AND as i32 => "&&".to_string(),
+        x if x == NOT as i32 => "!".to_string(),
+        x if x == U_OPER as i32 => "U".to_string(),
+        x if x == V_OPER as i32 => "V".to_string(),
+        x if x == NEXT as i32 => "X".to_string(),
+        x if x == CEXPR as i32 => "c_expr".to_string(),
+        x if x == TRUE as i32 => "true".to_string(),
+        x if x == FALSE as i32 => "false".to_string(),
+        59 => "end of formula".to_string(), // ';'
+        c => char::from_u32(c as u32)
+            .map(|ch| ch.to_string())
+            .unwrap_or_default(),
+    }
+}
+
+/// Reproduce C's `tl_non_fatal` banner (`tl_main.c:254-278`), printed to stdout:
+/// ```text
+/// tl_spin: <msg>[, saw '<tl_explain(yychar)>']
+/// tl_spin: <uform>
+/// ---------<cnt dashes>^
+/// ```
+fn tl_banner(uform: &str, e: &ParseErr) -> String {
+    let mut s = String::from("tl_spin: ");
+    s.push_str(&e.msg);
+    if e.yychar != -1 && e.yychar != 0 {
+        s.push_str(", saw '");
+        s.push_str(&tl_explain(e.yychar));
+        s.push('\'');
+    }
+    s.push_str("\ntl_spin: ");
+    s.push_str(uform);
+    s.push_str("\n---------");
+    for _ in 0..e.cnt {
+        s.push('-');
+    }
+    s.push_str("^\n");
+    s
+}
+
+/// The result of a standalone `spin -f`/`-F` translation (no model file): `text` is
+/// written to stdout verbatim (never claim on success, error banner on failure) and
+/// `errs` is the process exit code (C's `exit(tl_main(...))`).
+pub struct TlF {
+    pub text: String,
+    pub errs: i32,
+}
+
+/// `spin -f "<formula>"` standalone (`main.c:1129` → `tl_main(2, {"-f", formula})`):
+/// translate the LTL formula to a never claim. `raw` is the formula verbatim; tabs
+/// and newlines fold to spaces to form `uform` (`tl_main.c:132-137`), which is what
+/// the `/* … */` echo and the error caret line reproduce.
+pub fn translate_f(raw: &str) -> TlF {
+    let uform: String = raw
+        .chars()
+        .map(|c| if c == '\t' || c == '\n' { ' ' } else { c })
+        .collect();
+    // `tl_main.c:156`: an empty formula prints the `-f` usage and exits 1, BEFORE
+    // any balancing/parsing (`hasuform == 0`).
+    if uform.is_empty() {
+        return TlF {
+            text: "usage:\tspin [-v] [-n] -f formula\n\
+                   \t-v verbose translation\n\
+                   \t-n normalize tl formula and exit\n"
+                .to_string(),
+            errs: 1,
+        };
+    }
+    let mut t = Tl::new();
+    t.uform = uform.clone();
+    t.claim_name = String::new();
+    match t.parse_diag(&uform) {
+        Ok(root) => {
+            t.trans(root);
+            if t.too_many_untils {
+                // `tl_trans.c:198`: `Fatal("too many Untils")` → the banner at the
+                // parse's end position (`cnt`/`yychar` left by the last token).
+                let e = ParseErr {
+                    msg: "too many Untils".to_string(),
+                    cnt: t.cnt,
+                    yychar: t.yychar,
+                };
+                return TlF {
+                    text: tl_banner(&uform, &e),
+                    errs: 1,
+                };
+            }
+            TlF {
+                text: t.out,
+                errs: 0,
+            }
+        }
+        Err(e) => TlF {
+            text: tl_banner(&uform, &e),
+            errs: 1,
+        },
+    }
 }
 
 #[cfg(test)]

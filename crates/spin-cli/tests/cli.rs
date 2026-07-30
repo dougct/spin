@@ -98,21 +98,6 @@ fn f_missing_argument() {
         .stdout("spin: missing argument to -f\n");
 }
 
-/// `-f` WITH a model file is claim injection into pan.* (E5-b), still gated — never a
-/// silently-wrong run.
-#[test]
-fn f_with_model_file_gated() {
-    let dir = tempdir();
-    let model = dir.join("m.pml");
-    std::fs::write(&model, "active proctype P() { skip }\n").unwrap();
-    spin()
-        .args(["-f", "[]p"])
-        .arg(&model)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("claim injection"));
-}
-
 /// A CRLF-authored `-F` file: the `\r` survives (getline keeps it, `tl_main` folds
 /// only `\n`), so it's a token and the formula is REJECTED — not silently accepted.
 /// Regression for the E5-a review's blocking finding (`\r`/`\f` are not whitespace).
@@ -127,6 +112,60 @@ fn f_file_crlf_rejected() {
         .assert()
         .failure()
         .stdout(predicate::str::contains("syntax error"));
+}
+
+/// `spin -a -f '<formula>' <model>` (E5-b): the claim is injected via a `<model>.nvr`
+/// `#include`, so the generated `pan.c` carries the never claim and no gen.txt echoes
+/// (byte-for-byte parity vs the oracle over the corpus is the run-tests.sh `-a -f` lane).
+#[test]
+fn f_inject_generate() {
+    let dir = tempdir();
+    std::fs::write(
+        dir.join("m.pml"),
+        "byte x;\nactive proctype P() { x=1; x=2 }\n",
+    )
+    .unwrap();
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-f", "[]<>(x>0)", "m.pml"])
+        .assert()
+        .success()
+        .stdout(""); // no gen.txt echo for a CLI-injected claim
+    let pan_c = std::fs::read_to_string(dir.join("pan.c")).unwrap();
+    assert!(pan_c.contains("never"), "injected claim missing from pan.c");
+    // The temp `.nvr` must be cleaned up (not left beside the model).
+    assert!(!dir.join("m.pml.nvr").exists(), ".nvr temp not removed");
+}
+
+/// A bad formula WITH a model file still prints the tl banner to stdout and exits 1
+/// (C routes the tl FATAL via printf even with `tl_out = fd`), generating nothing.
+#[test]
+fn f_inject_bad_formula() {
+    let dir = tempdir();
+    std::fs::write(dir.join("m.pml"), "active proctype P() { skip }\n").unwrap();
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-f", "&&&", "m.pml"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("expected predicate, saw '&&'"));
+    assert!(!dir.join("pan.c").exists(), "pan.c must not be generated");
+}
+
+/// `spin -n1 -f '<formula>' <model>` injects the claim but random simulation does not
+/// step it — C (and the port's sim) warn "never claim not used in random simulation".
+#[test]
+fn f_inject_simulation_warns() {
+    let dir = tempdir();
+    std::fs::write(dir.join("m.pml"), "byte x;\nactive proctype P() { x=1 }\n").unwrap();
+    spin()
+        .current_dir(&dir)
+        .args(["-n1", "-u50", "-f", "(x>0)", "m.pml"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "never claim not used in random simulation",
+        ));
 }
 
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.

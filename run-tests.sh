@@ -452,6 +452,41 @@ FORMULAS
         else
             bad "CLI -f standalone: $ffail/$ftot DIFFER (see $LOG/cli_f.log)"
         fi
+
+        # E5-b: `spin -a -f '<formula>' <model>` — CLAIM INJECTION. C writes
+        # <model>.nvr = #include "<model>" + the never claim, cpp's it, and generates
+        # pan.* with the claim spliced in (src_file1 = <model>.nvr, shifted #lines).
+        # LIVE-oracle diff of ALL SIX pan.* + stdout + exit over a sample of corpus
+        # models. Models are copied to a scratch dir; those that #include a local
+        # header (the pftp family) are skipped (the .h isn't copied alongside).
+        iwork="$LOG/inject"; rm -rf "$iwork"; mkdir -p "$iwork"
+        IORACLE="$(pwd)/tools/oracle/spin-oracle"; IPORT="$(pwd)/$SPIN_BIN"
+        ifail=0; itot=0; icnt=0
+        while read -r rel; do
+            case "$rel" in ''|\#*) continue;; esac
+            case "$rel" in *ltl*|*leader*|*bakery*|*diskhead*|*_pre*|*ex_3a*|*ex_6*|*p123*|*example*) continue;; esac
+            [ -f "$rel" ] || continue
+            grep -q '#include "' "$rel" && continue   # needs a header beside it
+            icnt=$((icnt+1)); [ "$icnt" -gt 15 ] && break
+            b=$(basename "$rel"); cp "$rel" "$iwork/$b"; mm="$iwork/$b"
+            for form in '[]<>(1)' '!(<>(1))'; do
+                itot=$((itot+1)); iok=1
+                ( cd "$iwork" && rm -f pan.c pan.h pan.t pan.m pan.b pan.p "$b.nvr" \
+                  && "$IORACLE" -a -f "$form" "$mm" >io.out 2>&1
+                  for e in c h t m b p; do cp pan.$e io_$e 2>/dev/null || rm -f io_$e; done )
+                ( cd "$iwork" && rm -f pan.c pan.h pan.t pan.m pan.b pan.p "$b.nvr" \
+                  && "$IPORT" -a -f "$form" "$mm" >ip.out 2>&1
+                  for e in c h t m b p; do cp pan.$e ip_$e 2>/dev/null || rm -f ip_$e; done )
+                diff "$iwork/io.out" "$iwork/ip.out" >/dev/null 2>&1 || iok=0
+                for e in c h t m b p; do diff "$iwork/io_$e" "$iwork/ip_$e" >/dev/null 2>&1 || iok=0; done
+                [ "$iok" = 0 ] && { ifail=$((ifail+1)); printf '  -a -f MISMATCH %s [%s]\n' "$b" "$form" >>"$LOG/cli_inject.log"; }
+            done
+        done < tests/corpus/MANIFEST.txt
+        if [ "$ifail" = 0 ]; then
+            pass "CLI -a -f claim injection (live oracle): $itot/$itot match ($icnt models)"
+        else
+            bad "CLI -a -f claim injection: $ifail/$itot DIFFER (see $LOG/cli_inject.log)"
+        fi
     fi
 fi
 

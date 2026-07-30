@@ -142,12 +142,6 @@ impl Cli {
         if self.pretty_print {
             return Some("-pp (pretty-print stdin) [E5]");
         }
-        // Standalone `-f`/`-F` (no model file) is handled before this gate is
-        // reached; what remains here is claim INJECTION into a model (`-f`/`-F`/`-N`
-        // with a model file), which needs the never-claim woven into pan.* — E5-b.
-        if self.add_ltl.is_some() || self.ltl_file.is_some() || self.nvr_file.is_some() {
-            return Some("-f / -F / -N with a model file (claim injection) [E5]");
-        }
         if self.xyz {
             return Some("-X / -x / -Y (xspin hooks) [E5]");
         }
@@ -371,12 +365,22 @@ fn run(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Preprocess (cpp) then parse — C's `preprocess(argv[1], "pan.pre", 0)` + `yyparse`.
-    let pre = match spin_lexer::preprocess(Path::new(&file), &cli.pre_args) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("spin: cannot preprocess {file}: {e}");
-            return ExitCode::FAILURE;
+    // Preprocess (cpp) then parse. With a claim from the command line (`-f`/`-F`/`-N`
+    // WITH a model file), C injects it via a `<model>.nvr` = `#include "<model>"` +
+    // claim, then preprocesses THAT (main.c:1078-1100); otherwise it preprocesses the
+    // model directly (`preprocess(argv[1], "pan.pre", 0)`).
+    let pre = if cli.add_ltl.is_some() || cli.ltl_file.is_some() || cli.nvr_file.is_some() {
+        match build_injected_source(&mut cli, &file) {
+            Ok(s) => s,
+            Err(code) => return code, // the banner / cpp error was already printed
+        }
+    } else {
+        match spin_lexer::preprocess(Path::new(&file), &cli.pre_args) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("spin: cannot preprocess {file}: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     };
     if cli.preprocessonly {
@@ -464,6 +468,55 @@ fn read_ltl_first_line(path: &str) -> Option<String> {
     Some(match content.find('\n') {
         Some(i) => content[..=i].to_string(),
         None => content,
+    })
+}
+
+/// Claim injection for `-f`/`-F`/`-N` WITH a model file (`main.c:1078-1100`): build
+/// `<model>.nvr` = `#include "<model>"` followed by the never claim (the translated
+/// `-f`/`-F` formula, or `#include "<nvrfile>"` for `-N`), then run `cpp` on THAT so
+/// the model + claim are spliced with the exact `#line` markers C produces —
+/// `src_file0` = the model, `src_file1` = `<model>.nvr`, and the claim's line numbers
+/// shifted by the `#include`. Returns the preprocessed source, or `Err(exit code)`
+/// after printing the tl error banner (bad formula) / cpp error, mirroring C's
+/// `tl_out = fd; tl_main(...)` fatal-to-stdout + `alldone(1)`.
+fn build_injected_source(cli: &mut Cli, file: &str) -> Result<String, ExitCode> {
+    // -F: read the formula from the file's first line (getline, main.c:1063).
+    if let Some(path) = cli.ltl_file.clone() {
+        match read_ltl_first_line(&path) {
+            Some(f) => cli.add_ltl = Some(f),
+            None => {
+                println!("spin: cannot open {path}");
+                return Err(ExitCode::FAILURE);
+            }
+        }
+    }
+    // The .nvr always opens with `#include "<model>"` (main.c:1086).
+    let nvr_path = format!("{file}.nvr");
+    let mut nvr = format!("#include \"{file}\"\n");
+    if let Some(formula) = cli.add_ltl.clone() {
+        // -f/-F: translate the formula; a tl error prints its banner to stdout and
+        // exits 1 (C's `tl_out = fd` still routes the FATAL via printf → stdout).
+        let r = spin_ltl::translate_f(&formula);
+        if r.errs != 0 {
+            print!("{}", r.text);
+            return Err(ExitCode::FAILURE);
+        }
+        nvr.push_str(&r.text);
+    } else if let Some(nvrfile) = cli.nvr_file.clone() {
+        // -N: pull in the never claim from a file (main.c:1095).
+        nvr.push_str(&format!("#include \"{nvrfile}\"\n"));
+    }
+    if std::fs::write(&nvr_path, &nvr).is_err() {
+        println!("spin: cannot create tmp file {nvr_path}");
+        return Err(ExitCode::FAILURE);
+    }
+    let pre = spin_lexer::preprocess(Path::new(&nvr_path), &cli.pre_args);
+    // The .nvr's job is done once cpp has run (its NAME is already baked into pan.*'s
+    // src_file1); drop the temp file so it isn't left beside the model.
+    let _ = std::fs::remove_file(&nvr_path);
+    pre.map_err(|e| {
+        eprintln!("spin: cannot preprocess {nvr_path}: {e}");
+        ExitCode::FAILURE
     })
 }
 

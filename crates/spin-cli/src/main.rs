@@ -479,6 +479,20 @@ fn read_ltl_first_line(path: &str) -> Option<String> {
 /// shifted by the `#include`. Returns the preprocessed source, or `Err(exit code)`
 /// after printing the tl error banner (bad formula) / cpp error, mirroring C's
 /// `tl_out = fd; tl_main(...)` fatal-to-stdout + `alldone(1)`.
+///
+/// Step ORDER matches C exactly (`main.c:1081-1093`): the `#include "<model>"` line is
+/// written FIRST, then the formula is translated. So a tl error (`Fatal → exit(1)`,
+/// `tl_main.c:287`) fires BEFORE `preprocess`'s temp unlink and leaves the `.nvr`
+/// behind with just the include line — as C does.
+///
+/// Residuals inherited from E1 (pre-existing, NOT introduced here; byte-exactness holds
+/// for ABSOLUTE-path invocations, as the corpus/harness use):
+///  - A RELATIVE `<model>` makes the lexer's `#line` canonicalization diverge from the
+///    oracle's relative `src_file` strings (documented E1 residual; the removed `.nvr`
+///    then canonicalizes inconsistently, mixing relative/absolute).
+///  - A formula referencing an UNDECLARED proposition: the oracle `fatal`s
+///    ("undeclared variable"); the port has no undeclared-variable detection (a general
+///    pre-existing semantic gap) and generates output. Define props via `#define`.
 fn build_injected_source(cli: &mut Cli, file: &str) -> Result<String, ExitCode> {
     // -F: read the formula from the file's first line (getline, main.c:1063).
     if let Some(path) = cli.ltl_file.clone() {
@@ -490,29 +504,38 @@ fn build_injected_source(cli: &mut Cli, file: &str) -> Result<String, ExitCode> 
             }
         }
     }
-    // The .nvr always opens with `#include "<model>"` (main.c:1086).
+    // C opens the .nvr and writes `#include "<model>"` (main.c:1086) BEFORE running
+    // tl_main, so the include line is committed to disk first.
     let nvr_path = format!("{file}.nvr");
-    let mut nvr = format!("#include \"{file}\"\n");
-    if let Some(formula) = cli.add_ltl.clone() {
-        // -f/-F: translate the formula; a tl error prints its banner to stdout and
-        // exits 1 (C's `tl_out = fd` still routes the FATAL via printf → stdout).
-        let r = spin_ltl::translate_f(&formula);
-        if r.errs != 0 {
-            print!("{}", r.text);
-            return Err(ExitCode::FAILURE);
-        }
-        nvr.push_str(&r.text);
-    } else if let Some(nvrfile) = cli.nvr_file.clone() {
-        // -N: pull in the never claim from a file (main.c:1095).
-        nvr.push_str(&format!("#include \"{nvrfile}\"\n"));
-    }
-    if std::fs::write(&nvr_path, &nvr).is_err() {
+    if std::fs::write(&nvr_path, format!("#include \"{file}\"\n")).is_err() {
         println!("spin: cannot create tmp file {nvr_path}");
         return Err(ExitCode::FAILURE);
     }
+    // The trailer appended to the include line: the translated claim (`-f`/`-F`), or a
+    // second `#include` of the never file (`-N`, main.c:1095).
+    let trailer = if let Some(formula) = cli.add_ltl.clone() {
+        let r = spin_ltl::translate_f(&formula);
+        if r.errs != 0 {
+            // C's tl `Fatal` routes the banner via printf → stdout and exits BEFORE the
+            // temp unlink, so the `.nvr` (just the include line) is left behind.
+            print!("{}", r.text);
+            return Err(ExitCode::FAILURE);
+        }
+        r.text
+    } else if let Some(nvrfile) = cli.nvr_file.clone() {
+        format!("#include \"{nvrfile}\"\n")
+    } else {
+        String::new()
+    };
+    if !trailer.is_empty() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&nvr_path) {
+            let _ = f.write_all(trailer.as_bytes());
+        }
+    }
     let pre = spin_lexer::preprocess(Path::new(&nvr_path), &cli.pre_args);
-    // The .nvr's job is done once cpp has run (its NAME is already baked into pan.*'s
-    // src_file1); drop the temp file so it isn't left beside the model.
+    // C's `preprocess(..., a_tmp=1)` unlinks the .nvr after cpp runs (success OR
+    // failure); its name is already baked into pan.*'s src_file1.
     let _ = std::fs::remove_file(&nvr_path);
     pre.map_err(|e| {
         eprintln!("spin: cannot preprocess {nvr_path}: {e}");

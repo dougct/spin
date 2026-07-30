@@ -139,6 +139,8 @@ fn f_inject_generate() {
 
 /// A bad formula WITH a model file still prints the tl banner to stdout and exits 1
 /// (C routes the tl FATAL via printf even with `tl_out = fd`), generating nothing.
+/// Matching C's step order, the `.nvr` (created with the `#include` line BEFORE the
+/// formula is translated) is left behind — tl `Fatal` exits before the temp unlink.
 #[test]
 fn f_inject_bad_formula() {
     let dir = tempdir();
@@ -150,6 +152,11 @@ fn f_inject_bad_formula() {
         .failure()
         .stdout(predicate::str::contains("expected predicate, saw '&&'"));
     assert!(!dir.join("pan.c").exists(), "pan.c must not be generated");
+    // C leaves `<model>.nvr` (just the include line) on the tl-error path.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("m.pml.nvr")).unwrap(),
+        "#include \"m.pml\"\n"
+    );
 }
 
 /// `spin -n1 -f '<formula>' <model>` injects the claim but random simulation does not

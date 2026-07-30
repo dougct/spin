@@ -64,15 +64,15 @@ impl SimOpts {
         // without `-t` is meaningless (the file selectors only apply on the replay path),
         // but the replay path reads them only when `s_trail`, so it is harmless.
         //
-        // E3 verbose display: `-p` (statement trace, bit 4, part 2a) and `-g` (global
-        // var dump each step, bit 1, part 2b) are wired. Still NOT wired: `-l` (bit 2 —
-        // needs C's access-order `r->symtab`), the send/recv-event bits (`-r`=8, `-s`=16),
-        // `-v` (32 — also enables unused-variable warnings + d_step talk) and `-w` (64).
-        // Reject them so a half-supported verbose run never emits a subtly wrong trace.
-        // `jumpsteps` only gates the (implemented) display, so it needs no gate.
-        const WIRED: u32 = 4 | 1;
+        // E3 verbose display: `-p` (statement trace, bit 4, part 2a), `-g` (global var
+        // dump each step, bit 1, part 2b), and the send/recv-event bits (`-r`=8, `-s`=16,
+        // part 2c) are wired. Still NOT wired: `-l` (bit 2 — needs C's access-order
+        // `r->symtab`), `-v` (32 — also enables unused-variable warnings + d_step talk) and
+        // `-w` (64). Reject them so a half-supported verbose run never emits a subtly wrong
+        // trace. `jumpsteps` only gates the (implemented) display, so it needs no gate.
+        const WIRED: u32 = 4 | 1 | 8 | 16;
         if self.verbose & !WIRED != 0 {
-            return Some("-l / -r / -s / -v / -w (verbose var dumps / io events) [E3]");
+            return Some("-l / -v / -w (verbose local-var dump) [E3]");
         }
         None
     }
@@ -453,6 +453,129 @@ mod tests {
         let snd = out.find("[c!5]").expect("send step shown");
         let rcv = out.find("[c?y]").expect("recv step shown");
         assert!(snd < rcv, "sender step precedes receiver step:\n{out}");
+    }
+
+    /// E3 part 2c: `-s`/`-r` (verbose&16/&8) async send/receive events (`sr_talk`,
+    /// mesg.c:645). Each event is `depth:\tproc pid (name:prio) file:line {Send|Recv} v
+    /// \t{->|<-} queue N (chan)`. Oracle-verified (`spin -s -r -n1`).
+    #[test]
+    fn verbose_s_r_async_send_recv() {
+        let src = "chan q = [2] of { byte };\nactive proctype P() {\n  q!5;\n  byte x;\n  q?x\n}\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 16 | 8,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            out,
+            "  1:\tproc  0 (P:1) m.pml:3 Send 5\t-> queue 1 (q)\n\
+             \x20 3:\tproc  0 (P:1) m.pml:5 Recv 5\t<- queue 1 (q)\n\
+             1 process created\n",
+            "got:\n{out}"
+        );
+    }
+
+    /// E3 part 2c: `-s`/`-r` render an mtype value as its NAME (`sr_mesg`) and a channel-
+    /// array reference with its EVALUATED index (`q[1]`, C's `channm`). The displayed queue
+    /// id is the channel var's value (2), not the array index. Oracle-verified.
+    #[test]
+    fn verbose_s_r_mtype_and_chan_array() {
+        let src = "mtype = { red, green };\nchan q[2] = [2] of { mtype };\nactive proctype P() {\n  q[1]!red;\n  mtype m;\n  q[1]?m\n}\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 16 | 8,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            out,
+            "  1:\tproc  0 (P:1) m.pml:4 Send red\t-> queue 2 (q[1])\n\
+             \x20 3:\tproc  0 (P:1) m.pml:6 Recv red\t<- queue 2 (q[1])\n\
+             1 process created\n",
+            "got:\n{out}"
+        );
+    }
+
+    /// E3 part 2c: a rendezvous handshake prints the sender's `Sent` events then the
+    /// receiver's `Recv` events (s_snd, mesg.c:492-537), a `_` arg shown as 0. C nests the
+    /// receiver's `Recv` loop inside the `verbose&16` block, so `-r` ALONE prints nothing.
+    #[test]
+    fn verbose_s_r_rendezvous_with_underscore() {
+        let src = "chan c = [0] of { byte, byte };\nactive proctype S() { c!5,6 }\nactive proctype R() { byte a; c?a,_ }\n";
+        let prog = parse_program(src).unwrap();
+        let both = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 16 | 8,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            both,
+            "  1:\tproc  0 (S:1) m.pml:2 Sent 5,6\t-> queue 1 (c)\n\
+             \x20 1:\tproc  1 (R:1) m.pml:3 Recv 5,0\t<- queue 1 (c)\n\
+             2 processes created\n",
+            "got:\n{both}"
+        );
+        // `-r` alone: the rendezvous `Recv` is gated behind `-s`, so no events at all.
+        let r_only = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 8,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(r_only, "2 processes created\n", "got:\n{r_only}");
+    }
+
+    /// E3 part 2c: the send/recv param-count warnings (`missing`/`too many params`,
+    /// mesg.c:346-351/416-423) and the 0-padding of unfilled fields. `q!7` on a 2-field
+    /// channel shows `Send 7,0` + "missing params in send"; the recv fills the second field
+    /// with the (unstored) 0. Oracle-verified.
+    #[test]
+    fn verbose_s_r_param_warnings() {
+        let src = "chan q = [2] of { byte, byte };\nactive proctype P() {\n  q!7;\n  byte a, b;\n  q?a,b\n}\n";
+        let prog = parse_program(src).unwrap();
+        let out = String::from_utf8(simulate_with_opts(
+            &prog,
+            1,
+            50,
+            "m.pml",
+            &SimOpts {
+                verbose: 16 | 8,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            out,
+            "  1:\tproc  0 (P:1) m.pml:3 Send 7,0\t-> queue 1 (q)\n\
+             \x20 1: warning: missing params in send\n\
+             \x20 4:\tproc  0 (P:1) m.pml:5 Recv 7,0\t<- queue 1 (q)\n\
+             1 process created\n",
+            "got:\n{out}"
+        );
     }
 
     /// T5.6 review (opus): `sched()` prints the embedded-C "uninterpreted" warning BEFORE

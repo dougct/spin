@@ -95,11 +95,11 @@ impl Cli {
             return Some("-c / -M (message-sequence-chart / column output) [E2]");
         }
         // E3 — simulator display / interaction flags. `-p` (statement trace, bit 4, part
-        // 2a) and `-g` (globals each step, bit 1, part 2b) are wired; the `-l` (2),
-        // io-event (`-r`=8/`-s`=16), `-v` (32) and `-w` (64) bits are not yet (each un-gates
-        // as its part lands).
-        if self.verbose & !(4 | 1) != 0 {
-            return Some("-l / -r / -s / -v / -w (verbose sim display) [E3]");
+        // 2a), `-g` (globals each step, bit 1, part 2b) and the io-event bits (`-r`=8/
+        // `-s`=16, part 2c) are wired; the `-l` (2), `-v` (32) and `-w` (64) bits are not
+        // yet (each un-gates as its part lands).
+        if self.verbose & !(4 | 1 | 8 | 16) != 0 {
+            return Some("-l / -v / -w (verbose sim display) [E3]");
         }
         if self.interactive {
             return Some("-i (interactive simulation) [E3]");

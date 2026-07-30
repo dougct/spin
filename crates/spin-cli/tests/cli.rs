@@ -49,8 +49,9 @@ fn unknown_flag_usage() {
 }
 
 /// A recognized-but-not-yet-wired feature flag (E2/E3/E5) is rejected up front with a
-/// clear message — never a silently-wrong run. `-l` (E3 verbose local-var dump, still gated
-/// pending part 2c) stands in for the family. (`-p`/`-g` are wired as of E3 part 2a/2b.)
+/// clear message — never a silently-wrong run. `-l` (E3 verbose local-var dump — needs C's
+/// access-order `r->symtab`) stands in for the family. (`-p`/`-g` are wired as of E3 part
+/// 2a/2b, and the `-s`/`-r` io events as of part 2c.)
 #[test]
 fn unsupported_feature_flag_rejected() {
     // A real (parseable) model so we reach the `unsupported()` gate, not a parse error.

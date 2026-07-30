@@ -101,6 +101,32 @@ pub struct Sim<'a> {
     /// `-jN` jumpsteps: suppress the verbose display for the first N steps (`depth >=
     /// jumpsteps`, sched.c:705). [E3 part 2a]
     pub(crate) jumpsteps: i32,
+    /// The element of the statement currently executing (C's `LastStep` for the file/line
+    /// of the running statement). Set in `eval_sub`'s `Stmt` path before `exec_leaf`, so
+    /// `do_send`/`do_recv` can render `-s`/`-r` message events with the send/recv
+    /// statement's `file:line` (C's `n->fn->name`/`n->ln`, mesg.c:684). [E3 part 2c]
+    cur_elem: Option<usize>,
+    /// The receiver captured during a rendezvous handshake (C's `n_rem`/`q_rem`,
+    /// mesg.c:426-429): the `-s`/`-r` display of a rendezvous send prints BOTH the sender's
+    /// `Sent` events and the receiver's `Recv` events, and the receiver's are rendered here
+    /// (in `s_snd`, after `complete_rendez` returns). `None` outside a rendezvous. [E3 2c]
+    rvous_recv: Option<RvousRecv>,
+}
+
+/// The receiver side of a rendezvous handshake, captured by `do_recv` (under `rvous`) for
+/// the sender's `s_snd` `-s`/`-r` display (C's `n_rem`/`q_rem`, mesg.c:517-534).
+struct RvousRecv {
+    /// The receiving process index (for `whoruns` + arg re-evaluation context).
+    pidx: usize,
+    /// The receive statement's element (for its `file:line`).
+    elem: usize,
+    /// The receive's channel reference (for the `channm` display name).
+    chan: VarRef,
+    /// The receive's argument list (re-evaluated for the `Recv` field values — a `_` arg
+    /// shows 0, mesg.c:523-528).
+    args: Vec<RecvArg>,
+    /// The receive's queue id (for `queue N`).
+    qid: i32,
 }
 
 impl<'a> Sim<'a> {
@@ -129,6 +155,8 @@ impl<'a> Sim<'a> {
             no_print: false,
             verbose: 0,
             jumpsteps: 0,
+            cur_elem: None,
+            rvous_recv: None,
         }
     }
 
@@ -939,51 +967,11 @@ impl<'a> Sim<'a> {
         ));
     }
 
-    /// `ch ! args` / `ch !! args`: send. Each argument is width-masked to its
-    /// field type, then the message is delivered by one of three paths
-    /// (`a_snd`/`sa_snd`/`s_snd`): a rendezvous channel offers the message and
-    /// completes a handshake (blocking if no receiver is ready), a sorted send
-    /// (`!!`) inserts keeping the queue ordered, and a plain send appends FIFO
-    /// (blocking if the queue is full).
-    /// Flatten a send's arguments into one row of width-masked field values,
-    /// matching the channel's declared layout. A `STRUCT` field whose argument is
-    /// a struct variable expands to that struct's scalar leaves (each masked to
-    /// its own type); every other argument is evaluated and masked to its field
-    /// type. Evaluation order (and thus RNG/side-effect order) is left-to-right.
-    fn build_message(&mut self, pid: usize, q: i32, args: &[Expr]) -> Vec<i32> {
-        // Flatten the args to a scalar VALUE list by ARG type (C's structexp): a
-        // whole-struct arg (`c!s`) expands to its scalar leaves; anything else (a scalar
-        // field `c!s.a`, a const, an expr) is one value. This handles both `c!s` and the
-        // explicit `c!s.a,s.b` form uniformly, matching the channel's expanded slots.
-        let mut vals = Vec::new();
-        for e in args {
-            if let Expr::Var(vr) = e {
-                if let Some(user) = self.struct_type_for_var(pid, vr) {
-                    for leaf in self.struct_leaf_refs(&user, vr) {
-                        vals.push(self.getval(pid, &leaf));
-                    }
-                    continue;
-                }
-            }
-            vals.push(self.eval(pid, e) as i32);
-        }
-        // Mask each value by its channel SLOT type (`cast_val`) — so a const (`c!300`)
-        // truncates to the slot's width, and a struct-message slot uses the leaf's type.
-        // `zip` STOPS at `min(vals, slots)`: C's `a_snd` store loop is bounded by
-        // `j < q->nflds` (mesg.c:326), so a send with MORE args than the channel has
-        // fields silently DROPS the extras (`c!3,4` on a 1-field chan stores `[3]`, not
-        // `[3,4]` — observable in the timeout queue dump). A send with FEWER args stores
-        // only what was given (C leaves the rest unwritten); correct-arity is unchanged.
-        // The "too many/missing params in send" warning is `verbose&16`-only (mesg.c:346-
-        // 351), which the differential `-n -u` harness never sets, so only the stored
-        // content matters here. W12.
-        let slots = self.chan_slot_types(q);
-        vals.iter()
-            .zip(slots.iter())
-            .map(|(&v, &(code, nbits))| spin_sym::cast_val(code, v, nbits).0)
-            .collect()
-    }
-
+    /// `ch ! args` / `ch !! args`: send. Each argument is width-masked to its field type
+    /// ([`Self::cast_to_slots`]), then delivered by one of three paths
+    /// (`a_snd`/`sa_snd`/`s_snd`): a rendezvous channel offers the message and completes a
+    /// handshake (blocking if no receiver is ready), a sorted send (`!!`) inserts keeping
+    /// the queue ordered, and a plain send appends FIFO (blocking if the queue is full).
     /// The channel's EXPANDED scalar slot types `(type_code, nbits)` — a struct-typed
     /// message field recurses into its typedef's leaves (`Cnt_flds`), a scalar field is
     /// one slot. Drives per-slot masking in [`Self::build_message`].
@@ -1027,13 +1015,37 @@ impl<'a> Sim<'a> {
             Some(c) => (c.is_full(), c.is_rendezvous()),
             None => return Exec::Blocked,
         };
-        let msg = self.build_message(pid, q, args);
+        // Expand the args to raw field VALUES (one eval each — C's parse-time `structexp`
+        // + `a_snd`'s single `eval(m->lft)` per field): a whole-struct arg expands to its
+        // leaves. `raw` (UNCAST) is what the `-s` display shows (C passes `New`/`eval`, not
+        // the stored value, mesg.c:334/497 — so `q!300` on a byte chan shows `Send 300`
+        // while the queue holds `44`); its slot-cast form is what the queue stores.
+        let raw = self.expand_send_vals(pid, args);
+        // The send statement's `file:line` for the `-s` event (C's `n->fn->name`/`n->ln`),
+        // captured BEFORE `complete_rendez`, which overwrites `cur_elem` with the receiver's.
+        let (sfile, sline) = self.stmt_loc();
 
         if rendez {
-            // Offer the message, then look for a matching receiver; withdraw it
-            // if none is ready (`s_snd` + `complete_rendez`).
+            // `s_snd` casts (and warns on truncation) the whole offer BEFORE looking for a
+            // receiver (mesg.c:474-480), so a rendezvous send that finds no receiver still
+            // emits the warning. Offer the message, then look for a matching receiver;
+            // withdraw it if none is ready (`complete_rendez`).
+            let msg = self.cast_send_msg(q, &raw);
             self.rt.channel_mut(q).unwrap().contents = vec![msg];
+            self.rvous_recv = None;
             if self.complete_rendez(pid) {
+                // `-s` shows the sender's `Sent` events, then — only when `-s` is ALSO set,
+                // as C nests the receiver's `Recv` loop inside the `verbose&16` block AND
+                // guards it with `verbose&8` (s_snd, mesg.c:492/529) — the receiver's `Recv`
+                // events. So `-r` alone prints nothing for a rendezvous.
+                if self.verbose & 16 != 0 && self.rt.depth >= self.jumpsteps {
+                    self.sr_send_display(pid, &sfile, sline, &raw, q, chan, "Sent ", "rv-send");
+                    if self.verbose & 8 != 0 {
+                        if let Some(r) = self.rvous_recv.take() {
+                            self.sr_rvous_recv_display(&r);
+                        }
+                    }
+                }
                 Exec::Done
             } else {
                 self.rt.channel_mut(q).unwrap().contents.clear();
@@ -1042,23 +1054,84 @@ impl<'a> Sim<'a> {
         } else if full {
             // `-m` message loss: `a_snd` returns before the store loop on a full queue
             // (mesg.c:310-316), so the send "succeeds" by DROPPING the message (nothing
-            // enqueued) instead of blocking.
+            // enqueued) instead of blocking. No `-s` display (a_snd returns before it).
             if self.m_loss {
                 Exec::Done
             } else {
                 Exec::Blocked
             }
         } else {
-            let ch = self.rt.channel_mut(q).unwrap();
-            if sorted {
-                // `sa_snd`: insert keeping the queue sorted by message value.
-                let pos = ch.contents.partition_point(|m| m < &msg);
-                ch.contents.insert(pos, msg);
-            } else {
-                ch.contents.push(msg);
+            // `a_snd` casts (and warns on truncation) each field as it stores it
+            // (mesg.c:328). A full queue returned above before this point, so no cast/warn
+            // happens for a blocked/lost send (matching C).
+            let msg = self.cast_send_msg(q, &raw);
+            {
+                let ch = self.rt.channel_mut(q).unwrap();
+                if sorted {
+                    // `sa_snd`: insert keeping the queue sorted by message value.
+                    let pos = ch.contents.partition_point(|m| m < &msg);
+                    ch.contents.insert(pos, msg);
+                } else {
+                    ch.contents.push(msg);
+                }
+            }
+            // `-s` async send events (a_snd, mesg.c:333-352).
+            if self.verbose & 16 != 0 && self.rt.depth >= self.jumpsteps {
+                self.sr_send_display(pid, &sfile, sline, &raw, q, chan, "Send ", "send");
             }
             Exec::Done
         }
+    }
+
+    /// Expand a send's arguments to their raw scalar field VALUES (one `eval` each), a
+    /// whole-struct arg spilling to its leaves — the flatten half of the former
+    /// `build_message` (see [`Self::do_send`] for why raw + cast are kept separate). [E3 2c]
+    fn expand_send_vals(&mut self, pid: usize, args: &[Expr]) -> Vec<i32> {
+        let mut vals = Vec::new();
+        for e in args {
+            if let Expr::Var(vr) = e {
+                if let Some(user) = self.struct_type_for_var(pid, vr) {
+                    for leaf in self.struct_leaf_refs(&user, vr) {
+                        vals.push(self.getval(pid, &leaf));
+                    }
+                    continue;
+                }
+            }
+            vals.push(self.eval(pid, e) as i32);
+        }
+        vals
+    }
+
+    /// Mask each raw value by its channel SLOT type (`cast_val`) to form the stored message,
+    /// emitting the "value (v->m (t)) truncated in assignment" warning for any field that
+    /// does not fit — exactly as C's `a_snd`/`s_snd` store loops do via `cast_val`
+    /// (mesg.c:328/475, vars.c:176). This is a DEFAULT-path emission (independent of `-s`):
+    /// no corpus model sends an out-of-range value, so the byte-exact corpus is unaffected.
+    /// `raw` STOPS at `min(raw, slots)`: a send with MORE args than the channel has fields
+    /// silently DROPS the extras (C's store loop is bounded by `j < q->nflds`, mesg.c:326);
+    /// a send with FEWER stores only what was given. W12. [E3 2c]
+    ///
+    /// (Residual: with `-s` AND an async send whose LATER field truncates, C interleaves the
+    /// warning between the `Send` fields on one line — `Send 5`⏎`spin: …truncated`⏎`,300`;
+    /// here all warnings precede the `Send` line. Pathological — out-of-range send arg under
+    /// `-s`; the default-path warning and every in-range `-s` line are byte-exact.)
+    fn cast_send_msg(&mut self, q: i32, raw: &[i32]) -> Vec<i32> {
+        let slots = self.chan_slot_types(q);
+        let mut msg = Vec::with_capacity(raw.len().min(slots.len()));
+        for (j, &v) in raw.iter().enumerate() {
+            let Some(&(code, nbits)) = slots.get(j) else {
+                break;
+            };
+            let (masked, truncated) = spin_sym::cast_val(code, v, nbits);
+            if truncated {
+                self.emit(&format!(
+                    "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
+                    self.fname, self.cur_line, v, masked, code
+                ));
+            }
+            msg.push(masked);
+        }
+        msg
     }
 
     /// Scan the other processes (from a random start, `Rand()%Priority_Sum`) for
@@ -1189,6 +1262,20 @@ impl<'a> Sim<'a> {
         if !poll {
             self.rt.channel_mut(q).unwrap().contents.remove(slot);
         }
+        // `-r` receive events. During a rendezvous handshake the receiver's `sr_talk` is
+        // suppressed (C `!Rvous`, mesg.c:435) and its `n_rem`/`q_rem` captured for the
+        // sender's `s_snd` display (mesg.c:426-429); otherwise emit them here (a_rcv).
+        if self.rvous {
+            self.rvous_recv = Some(RvousRecv {
+                pidx: pid,
+                elem: self.cur_elem.unwrap_or(slot),
+                chan: chan.clone(),
+                args: args.to_vec(),
+                qid: q,
+            });
+        } else if self.verbose & 8 != 0 {
+            self.sr_recv_display(pid, &msg, q, chan, args, poll);
+        }
         Exec::Done
     }
 
@@ -1208,6 +1295,202 @@ impl<'a> Sim<'a> {
         } else {
             Exec::Blocked
         }
+    }
+
+    // ---- `-s`/`-r` message-event display (`sr_talk`, mesg.c) -----------------
+
+    /// The current statement's `file:line` (C's `n->fn->name`/`n->ln`) for a `-s`/`-r`
+    /// event, from `cur_elem` (set in `eval_sub`'s `Stmt` path). Falls back to the model
+    /// path + `cur_line` if unset.
+    fn stmt_loc(&self) -> (String, u32) {
+        match self.cur_elem {
+            Some(e) => (
+                self.flow.els[e]
+                    .file
+                    .clone()
+                    .unwrap_or_else(|| self.fname.clone()),
+                self.flow.els[e].line,
+            ),
+            None => (self.fname.clone(), self.cur_line),
+        }
+    }
+
+    /// C's `channm` display name for a channel reference (mesg.c:544): the channel var's
+    /// name, an EVALUATED array index (`q[1]`, not `q[i]`), and any struct-field path.
+    /// (`-q` hidden queues are a no-op in this build, so no `qishidden` suppression.)
+    fn chan_disp(&mut self, pid: usize, vr: &VarRef) -> String {
+        let mut s = vr.name.clone();
+        if let Some(idx) = &vr.index {
+            let i = self.eval(pid, idx);
+            s.push_str(&format!("[{i}]"));
+        }
+        if let Some(f) = &vr.field {
+            s.push('.');
+            s.push_str(&self.chan_disp(pid, f));
+        }
+        s
+    }
+
+    /// C's `sr_talk` (mesg.c:645) for the non-`-M`/`-c`, non-xspin path — emit ALL `nflds`
+    /// message fields of one send/receive event. Per field `j`: on `j==0` the `whoruns(1)`
+    /// prefix + `{file}:{line} {tr}`, else `,`; then the field value (mtype name or number,
+    /// `sr_mesg`); on the last field `\t{arrow} queue {qid} ({chan})\n`. `vals[j]` is the
+    /// field value (raw eval for a send, the stored/received value for a receive); fields
+    /// past `vals.len()` show 0 (C's missing-field padding loop).
+    #[allow(clippy::too_many_arguments)]
+    fn sr_talk_fields(
+        &mut self,
+        pidx: usize,
+        file: &str,
+        line: u32,
+        vals: &[i32],
+        nflds: usize,
+        tr: &str,
+        arrow: &str,
+        qid: i32,
+        chan: &str,
+    ) {
+        let layout = self.chan_field_layout(qid);
+        for j in 0..nflds {
+            if j == 0 {
+                let mut pre = self.whoruns(pidx);
+                pre.push_str(&format!("{file}:{line} {tr}"));
+                self.emit(&pre);
+            } else {
+                self.emit(",");
+            }
+            let v = vals.get(j).copied().unwrap_or(0);
+            let (code, mt) = layout
+                .get(j)
+                .map(|(c, m)| (*c, m.clone()))
+                .unwrap_or((spin_sym::INT, None));
+            let text = self.value_text(code, mt.as_deref(), v);
+            self.emit(&text);
+            if j == nflds - 1 {
+                self.emit(&format!("\t{arrow} queue {qid} ({chan})\n"));
+            }
+        }
+    }
+
+    /// `-s` send-event display for one async or rendezvous send (`a_snd`/`s_snd`): the
+    /// fields (`Send `/`Sent `), then the missing/too-many-params warning. `kind` is the
+    /// warning noun (`send` / `rv-send`, mesg.c:346-351/504-509).
+    #[allow(clippy::too_many_arguments)]
+    fn sr_send_display(
+        &mut self,
+        pidx: usize,
+        file: &str,
+        line: u32,
+        raw: &[i32],
+        q: i32,
+        chan: &VarRef,
+        tr: &str,
+        kind: &str,
+    ) {
+        let nflds = self.chan_field_layout(q).len();
+        let disp = self.chan_disp(pidx, chan);
+        self.sr_talk_fields(pidx, file, line, raw, nflds, tr, "->", q, &disp);
+        if raw.len() < nflds {
+            self.emit(&format!(
+                "{:3}: warning: missing params in {kind}\n",
+                self.rt.depth
+            ));
+        } else if raw.len() > nflds {
+            self.emit(&format!(
+                "{:3}: warning: too many params in {kind}\n",
+                self.rt.depth
+            ));
+        }
+    }
+
+    /// `-r` async receive-event display (`a_rcv`, mesg.c:416-459): the missing/too-many
+    /// warning FIRST (ungated by jumpsteps), then — gated on `depth >= jumpsteps` — the
+    /// `Recv `/`[Recv] ` fields showing the STORED message values (`msg[j]`, 0-padded).
+    fn sr_recv_display(
+        &mut self,
+        pidx: usize,
+        msg: &[i32],
+        q: i32,
+        chan: &VarRef,
+        args: &[RecvArg],
+        poll: bool,
+    ) {
+        let nflds = self.chan_field_layout(q).len();
+        let nargs = self.recv_arg_field_count(pidx, args);
+        if nargs < nflds {
+            self.emit(&format!(
+                "{:3}: warning: missing params in next recv\n",
+                self.rt.depth
+            ));
+        } else if nargs > nflds {
+            self.emit(&format!(
+                "{:3}: warning: too many params in next recv\n",
+                self.rt.depth
+            ));
+        }
+        if self.rt.depth >= self.jumpsteps {
+            let (file, line) = self.stmt_loc();
+            let disp = self.chan_disp(pidx, chan);
+            let tr = if poll { "[Recv] " } else { "Recv " };
+            // Only the fields the recv NAMES are shown from the message; the rest pad to 0.
+            let show = nargs.min(nflds).min(msg.len());
+            self.sr_talk_fields(pidx, &file, line, &msg[..show], nflds, tr, "<-", q, &disp);
+        }
+    }
+
+    /// `-r` rendezvous receive-event display, deferred to the sender's `s_snd`
+    /// (mesg.c:517-534). The field values are the receiver's args RE-EVALUATED (a `_` arg
+    /// shows 0, not the message value — unlike the async path), 0-padded to `nflds`. No
+    /// param-count warning on this side (C's `s_snd` has none).
+    fn sr_rvous_recv_display(&mut self, r: &RvousRecv) {
+        let file = self.flow.els[r.elem]
+            .file
+            .clone()
+            .unwrap_or_else(|| self.fname.clone());
+        let line = self.flow.els[r.elem].line;
+        let nflds = self.chan_field_layout(r.qid).len();
+        let vals = self.recv_arg_display_vals(r.pidx, &r.args);
+        let disp = self.chan_disp(r.pidx, &r.chan);
+        let show = vals.len().min(nflds);
+        self.sr_talk_fields(
+            r.pidx,
+            &file,
+            line,
+            &vals[..show],
+            nflds,
+            "Recv ",
+            "<-",
+            r.qid,
+            &disp,
+        );
+    }
+
+    /// The number of EXPANDED message fields a receive's args name (a whole-struct arg
+    /// counts its leaves), for the `-r` param-count warning (`j`/`m` in `a_rcv`).
+    fn recv_arg_field_count(&self, pid: usize, args: &[RecvArg]) -> usize {
+        self.recv_layout(pid, args).iter().map(|(_, w)| w).sum()
+    }
+
+    /// The receiver-side display values for a rendezvous `Recv` (C's `eval(m->lft)` per
+    /// arg, `0` for `_`): a struct-var arg spills to its leaves' bound values, a scalar var
+    /// reads its bound value (`_` reads 0), a `const`/`eval` arg evaluates its expression.
+    fn recv_arg_display_vals(&mut self, pidx: usize, args: &[RecvArg]) -> Vec<i32> {
+        let mut vals = Vec::new();
+        for a in args {
+            match a {
+                RecvArg::Var(vr) => {
+                    if let Some(user) = self.struct_type_for_var(pidx, vr) {
+                        for leaf in self.struct_leaf_refs(&user, vr) {
+                            vals.push(self.getval(pidx, &leaf));
+                        }
+                    } else {
+                        vals.push(self.getval(pidx, vr));
+                    }
+                }
+                RecvArg::Const(e) | RecvArg::Eval(e) => vals.push(self.eval(pidx, e) as i32),
+            }
+        }
+        vals
     }
 
     /// Does message `msg` match the `const`/`eval` fields of a receive arg list?
@@ -1686,6 +1969,9 @@ impl<'a> Sim<'a> {
                     return Some(g);
                 }
                 self.cur_line = self.flow.els[e].line;
+                // The executing statement's element — read by `do_send`/`do_recv` for the
+                // `-s`/`-r` message-event `file:line` (C's `n->fn->name`/`n->ln`). [E3 2c]
+                self.cur_elem = Some(e);
                 // C sets `LastStep = e` for a toplevel statement BEFORE `eval` (run.c:287-
                 // 297) — so a rendezvous send's element is already recorded when
                 // `complete_rendez` (called from within the send) displays the sender step.
@@ -2286,11 +2572,10 @@ impl<'a> Sim<'a> {
     /// store them (`setlocals`; e.g. `byte me = _pid+1`).
     fn eval_proc_inits(&mut self, pidx: usize) {
         let tn = self.rt.procs[pidx].tn as usize;
-        let local_channels: Vec<String> = self.rt.procs[pidx]
-            .locals
-            .iter()
-            .filter_map(|(name, cell)| cell.chan_init.as_ref().map(|_| name.clone()))
-            .collect();
+        // Create local channel queues in DECLARATION order (C `setlocals` walks `all_names`,
+        // sched.c:73) — NOT the `locals` HashMap's arbitrary iteration order, which assigns
+        // qids by hash (invisible in the default sim, but wrong in a `-s`/`-r` `queue N`).
+        let local_channels = self.rt.templates[tn].chan_order.clone();
         for name in local_channels {
             let (ci, empty_slots) = {
                 let Some(cell) = self.rt.procs[pidx].locals.get(&name) else {
@@ -2373,11 +2658,7 @@ impl<'a> Sim<'a> {
     /// which the flow also sets for `end…` labels — C's `has_lab(e,2)`). A process whose pc
     /// is null prints just the `whoruns` prefix, NOT `file:0 (state 0)`.
     fn p_talk(&self, pidx: usize, el: Option<usize>) -> String {
-        let p = &self.rt.procs[pidx];
-        let mut s = format!(
-            "{:3}:\tproc {:2} ({}:{}) ",
-            self.rt.depth, p.pid, p.name, p.priority
-        );
+        let mut s = self.whoruns(pidx);
         if let Some(e) = el {
             let el = &self.flow.els[e];
             let file = el.file.clone().unwrap_or_else(|| self.fname.clone());
@@ -2387,6 +2668,19 @@ impl<'a> Sim<'a> {
             }
         }
         s
+    }
+
+    /// C's `whoruns(1)` (sched.c:1039): the `{depth:3}:\tproc {pid:2} ({name}:{priority}) `
+    /// prefix (always trailing a space) shared by the `-p` step line ([`Self::p_talk`]) and
+    /// the `-s`/`-r` message-event line ([`Self::sr_talk_fields`]). (`Have_claim`/
+    /// `old_priority_rules` are out of scope here: no never-claim runs in the simulator and
+    /// `-o6` is generate-only, so this always renders the `(name:priority)` form.)
+    fn whoruns(&self, pidx: usize) -> String {
+        let p = &self.rt.procs[pidx];
+        format!(
+            "{:3}:\tproc {:2} ({}:{}) ",
+            self.rt.depth, p.pid, p.name, p.priority
+        )
     }
 
     /// C's `announce(":root:")` for each initial (active/`init`) process (spin.y:150/196),

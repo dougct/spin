@@ -108,6 +108,13 @@ pub struct ProcTemplate {
     /// Scalar local initializers `x = expr` (e.g. `me = _pid+1`), evaluated in
     /// the new process's context at startup (`setlocals`). Declaration order.
     pub inits: Vec<(String, Expr)>,
+    /// Names of local channels declared WITH an initializer (`chan c = [n] of {…}`),
+    /// in DECLARATION order — the order their queues must be created at process startup
+    /// (`eval_proc_inits`, C's `setlocals` iterating `all_names`, sched.c:73). Kept
+    /// separately because `locals` is a `HashMap` (arbitrary iteration order), which would
+    /// otherwise assign qids in hash order — invisible in the default sim (locals are never
+    /// dumped) but wrong in a `-s`/`-r` `queue N` display. [E3 2c]
+    pub chan_order: Vec<String>,
 }
 
 /// A running process instance (`RunList`).
@@ -207,6 +214,7 @@ impl Runtime {
                     locals,
                     params: proc_params(prog, &pe.name, pe.kind),
                     inits: proc_local_inits(prog, &pe.name, pe.kind),
+                    chan_order: local_chan_order(prog, &pe.name, pe.kind),
                 }
             })
             .collect();
@@ -350,6 +358,53 @@ fn proc_local_inits(prog: &Program, context: &str, kind: ProcKind) -> Vec<(Strin
         collect_inits(body, &mut out);
     }
     out
+}
+
+/// The names of local channels declared with an initializer (`chan c = [n] of {…}`), in
+/// DECLARATION order (recursing into nested blocks the same way `collect_decl_cells` does).
+/// Drives eager queue creation at process startup in the correct order (C `setlocals`).
+fn local_chan_order(prog: &Program, context: &str, kind: ProcKind) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(body) = find_body(prog, context, kind) {
+        collect_chan_order(body, &mut out);
+    }
+    out
+}
+
+fn collect_chan_order(seq: &Sequence, out: &mut Vec<String>) {
+    for step in &seq.0 {
+        match &step.kind {
+            StepKind::Decl(d) => {
+                for v in &d.vars {
+                    if matches!(v.init, Some(Init::Chan(_))) {
+                        out.push(v.name.clone());
+                    }
+                }
+            }
+            StepKind::Stmt(s) => collect_stmt_chan_order(s, out),
+            StepKind::Xu { .. } => {}
+        }
+    }
+}
+
+fn collect_stmt_chan_order(s: &Stmt, out: &mut Vec<String>) {
+    match s {
+        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
+            opts.iter().for_each(|o| collect_chan_order(o, out))
+        }
+        Stmt::Atomic(b, _, _)
+        | Stmt::DStep(b, _, _)
+        | Stmt::Block(b, _, _)
+        | Stmt::For { body: b, .. } => collect_chan_order(b, out),
+        Stmt::Unless { body, escape } => {
+            collect_stmt_chan_order(body, out);
+            collect_stmt_chan_order(escape, out);
+        }
+        Stmt::Label {
+            body: Some(inner), ..
+        } => collect_stmt_chan_order(inner, out),
+        _ => {}
+    }
 }
 
 fn collect_inits(seq: &Sequence, out: &mut Vec<(String, Expr)>) {

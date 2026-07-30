@@ -356,6 +356,26 @@ else
         else
             bad "CLI sim -p -g: $gfail/$gtot DIFFER"
         fi
+
+        # E3 part 2c: `-s -r` (send/receive message events). Also a LIVE-oracle diff (io-event
+        # combinations, same rationale as `-p -g`). Covers the async + rendezvous corpus
+        # models. Skips for_example.pml (its for-loop body is lowered with a line-0 send/recv,
+        # so the `-s`/`-r` `file:line` diverges — the SAME residual as the sim-p / -p -g lanes).
+        # The other residual (an out-of-range send arg under `-s`, whose truncation warning
+        # interleaves mid-line) does not occur in the corpus.
+        sfail=0; stot=0
+        while read -r f; do
+            case "$f" in ''|\#*) continue;; esac
+            [ "$(basename "$f")" = for_example.pml ] && continue
+            stot=$((stot+1)); m="$(pwd)/$f"
+            diff <(timeout 60 tools/oracle/spin-oracle -s -r -n1 -u200 "$m" 2>&1) \
+                 <(timeout 60 "$SPIN_BIN" -s -r -n1 -u200 "$m" 2>&1) >/dev/null 2>&1 || sfail=$((sfail+1))
+        done < tests/corpus/MANIFEST.txt
+        if [ "$sfail" = 0 ]; then
+            pass "CLI sim -s -r (live oracle): $stot/$stot match (for_example skipped)"
+        else
+            bad "CLI sim -s -r: $sfail/$stot DIFFER"
+        fi
     fi
 fi
 

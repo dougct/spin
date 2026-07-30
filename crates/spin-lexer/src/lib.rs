@@ -1142,7 +1142,26 @@ impl Lexer {
         loop {
             match self.getchar() {
                 None | Some('\n') => {
-                    return Err(format!("string not terminated at line {}", self.line))
+                    // C `lex()` fatals here (spinlex.c:1547-1557): `"..."` →
+                    // `fatal("string not terminated", yytext)`, `$...$` →
+                    // `fatal("ltl definition not terminated", yytext)`. In BOTH,
+                    // `yytext` starts with `"` (the `$` form calls
+                    // `getword('\"', notdollar)`), so it is `"` + the body read so
+                    // far. `non_fatal` (main.c) then appends ` near '<yytext>'` when
+                    // `strlen(yytext) > 1`. We reproduce that body verbatim so the
+                    // `-pp` (and generate) error text is byte-exact, not a bespoke
+                    // "at line N" string.
+                    let msg = if term == '$' {
+                        "ltl definition not terminated"
+                    } else {
+                        "string not terminated"
+                    };
+                    let yytext = format!("\"{s}");
+                    return Err(if yytext.len() > 1 {
+                        format!("{msg} near '{yytext}'")
+                    } else {
+                        msg.to_string()
+                    });
                 }
                 Some(c) if c == term => return Ok(s),
                 Some('\\') => {

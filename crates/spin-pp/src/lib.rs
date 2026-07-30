@@ -431,6 +431,34 @@ init
     }
 
     #[test]
+    fn unterminated_string_error_matches_non_fatal() {
+        // C `lex()` fatals `string not terminated` (spinlex.c:1550); `non_fatal`
+        // appends ` near '<yytext>'` when strlen>1, where yytext is `"` + body.
+        // Exact `spin -pp` oracle bytes (the streamed prefix comes first).
+        assert_eq!(
+            pretty_print("printf(\"oops\n"),
+            "spin: nofilename:1, Error: string not terminated near '\"oops'\n"
+        );
+        // Empty body: yytext is just `"` (len 1), so no ` near` clause.
+        assert_eq!(
+            pretty_print("byte x;printf(\"\n"),
+            "byte x;\nspin: nofilename:1, Error: string not terminated\n"
+        );
+    }
+
+    #[test]
+    fn unterminated_ltl_string_error_is_distinct() {
+        // A top-level `$...` (ltl string) uses C's distinct message
+        // `ltl definition not terminated` (spinlex.c:1556); yytext still starts with
+        // `"` (getword('\"', notdollar)). Regression for the E5-pp review finding that
+        // routed `$` through the plain-string message.
+        assert_eq!(
+            pretty_print("init { x = $ y }\n"),
+            "init\n{\nspin: nofilename:1, Error: ltl definition not terminated near '\" y }'\n"
+        );
+    }
+
+    #[test]
     fn preproc_after_if_then_sep_no_rollback() {
         // Guard against over-correcting: when the token after the `#` line IS
         // `::`, the rollback must not fire (exact oracle bytes).

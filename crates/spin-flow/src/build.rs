@@ -962,9 +962,16 @@ impl Builder {
                         if let Some(f) = inner_file {
                             self.cur_file = Some(f.clone());
                         }
-                        if is_special_label(name) && matches!(inner.as_ref(), Stmt::Goto(_)) {
+                        if is_special_label(name)
+                            && matches!(inner.as_ref(), Stmt::Goto(_) | Stmt::Break)
+                        {
                             // `add_el` (flow.c:559): an accept/end/progress label on a
-                            // `goto` must mark a REAL state, so C inserts a `(1)` skip
+                            // `goto` must mark a REAL state, so C inserts a `(1)` skip. A
+                            // `break` parses AS a GOTO in C (spin.y BREAK -> `nn(…,GOTO,…)`)
+                            // and builds a `Goto` element here too, so it takes the same path
+                            // (F2) — the labeled-break skip carries the accept/end/progress
+                            // marker, otherwise the label lands on the goto and its state
+                            // number / `accpstate` / `_endstate` shift by one.
                             // that inherits the label and is placed BEFORE the goto in
                             // the sequence — but created AFTER it (`mk_skip` at add_el
                             // time), so the goto keeps the lower seqno. The skip takes

@@ -195,12 +195,17 @@ fn make_temp(
         .copied()
         .unwrap_or(0);
     let type_code = if buf > 255 { SHORT } else { BYTE };
-    // C's `lookup` reuses an existing same-name/same-context symbol (two sibling loops at
-    // the same scope share one counter); dedupe to match `all_names`.
-    let already = temps
-        .iter()
-        .any(|t| t.name == name && t.context.as_deref() == ctx);
-    if !already {
+    // C's `lookup` reuses an existing same-name/same-context symbol (two sibling loops at the
+    // same scope share one counter); dedupe to match `all_names`. But C's `for_index` re-sets
+    // `sp->type` off THIS loop's channel buffer on EVERY call (flow.c:1002), so the LAST
+    // sibling loop's size wins — update the existing temp's type_code, don't keep the first
+    // (F3: a small-buffer loop then a >255-buffer loop makes the shared counter SHORT).
+    if let Some(t) = temps
+        .iter_mut()
+        .find(|t| t.name == name && t.context.as_deref() == ctx)
+    {
+        t.type_code = type_code;
+    } else {
         let mut sym = Symbol::new(name.clone(), type_code);
         sym.context = ctx.map(str::to_string);
         // C's `for_index` creates the counter via `lookup`, not the declaration rule, so its

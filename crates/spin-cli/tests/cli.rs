@@ -245,6 +245,55 @@ fn d_dumptab_symbol_and_label_dump() {
     );
 }
 
+/// `-d` regression probes for the E5-d adversarial-review findings (byte-exact vs oracle):
+/// F1 a `trace`/`notrace` body sets C's `context` before its brace (no `optname`), so its
+/// local + label get `_<seq>_` (not `_`); F2 an accept/end/progress label on a `break`
+/// inserts C's `(1)` skip so the label marks its own state (seqno unshifted); F3 sibling
+/// for-in-channel loops share one counter sized by the LAST loop's buffer (>255 -> SHORT).
+#[test]
+fn d_dumptab_review_regressions() {
+    let dir = tempdir();
+    // F1: trace body scope.
+    let m1 = dir.join("f1.pml");
+    std::fs::write(&m1, "chan c = [1] of { byte };\ntrace { byte t; L: c?1 }\n").unwrap();
+    spin().arg("-d").arg(&m1).assert().success().stdout(
+        "chan  \tc\t1\t<:global:>\t<variable>\t1\tbyte  \t{scope _}\n\
+         byte  \tt\t0\t<:trace:>\t<variable>\t{scope _2_}\n\
+         label\tL\t1\t<:trace:>\t{scope _2_}\n",
+    );
+    // F2: accept label on `break` — seqno 4 (with the inserted skip), not 3.
+    let m2 = dir.join("f2.pml");
+    std::fs::write(
+        &m2,
+        "active proctype P() {\n  do\n  :: skip\n  :: else -> accept_c: break\n  od;\n  skip\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-d")
+        .arg(&m2)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "label\taccept_c\t4\t<P>\t{scope _1_}\n",
+        ));
+    // F3: sibling for-in-channel temp sized SHORT by the last (buffer-300) loop.
+    let m3 = dir.join("f3.pml");
+    std::fs::write(
+        &m3,
+        "typedef T { byte v };\nchan sm = [4] of { T };\nchan bg = [300] of { T };\n\
+         init {\n  T x;\n  for (x in sm) { skip }\n  for (x in bg) { skip }\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-d")
+        .arg(&m3)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "short \t_f0r_t3mp_4_\t0\t<:init:>\t<variable>\t{scope _4_}\n",
+        ));
+}
+
 /// A model with no symbols and no labels produces empty `-d` output, exit 0 (like the
 /// corpus's `hello.pml` / `p95.1.pml`).
 #[test]

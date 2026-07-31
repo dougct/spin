@@ -282,9 +282,15 @@ impl Parser {
         let ctx = if notrace { ":notrace:" } else { ":trace:" }.to_string();
         self.cur_ctx = Some(ctx.clone());
         self.dump_ctx = Some(ctx);
+        // `events : TRACE { context = $1->sym; } body` (spin.y:244) sets `context` in an
+        // immediate mid-rule action BEFORE the body brace (there is no `optname`, unlike a
+        // claim), so a trace/notrace body local/label gets the `_<seq>_` path — like a
+        // proctype/init, NOT like a source never (F1).
+        self.dump_ctx_active = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;
         self.dump_ctx = None;
+        self.dump_ctx_active = false;
         Ok(TraceDecl {
             notrace,
             body,

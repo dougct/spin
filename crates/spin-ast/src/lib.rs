@@ -11,6 +11,7 @@
 
 mod decl;
 mod diag;
+mod dump;
 mod expr;
 mod ltl;
 mod mtype;
@@ -20,6 +21,7 @@ mod stmt;
 mod unit;
 pub use decl::*;
 pub use diag::*;
+pub use dump::*;
 pub use expr::*;
 pub use ltl::*;
 pub use mtype::*;

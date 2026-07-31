@@ -219,8 +219,10 @@ impl Parser {
             .is_some_and(|n| !self.is_kind(n, crate::NameKind::Proctype));
         if label_head && *self.peek_at(1) == Tok::Char(':') {
             // C's `set_lab` keys the redeclare check on the label's block scope
-            // (`CurScope`), captured HERE before the body opens any nested `{` block. W23.
-            let label_scope = self.cur_scope();
+            // (`s->bscp` = `CurScope`), captured HERE before the body opens any nested `{`
+            // block. `set_cur_scope`'s `if (context)` guard applies (a source never's label
+            // gets `_`), so use `dump_scope`, not raw `cur_scope`. W23 / dumplabels.
+            let label_scope = self.dump_scope();
             let name = self.name()?;
             self.bump(); // ':'
                          // a bare `label:` is allowed (guards skip); else a statement follows
@@ -650,6 +652,13 @@ impl Parser {
             Ok(src) => ForRange::In(src, self.cur_scope()),
             Err(range) => range,
         };
+        // -d: `for (x in chan)` creates the `_f0r_t3mp<scope>` counter in `all_names` at the
+        // for-head (C's `for_index`, flow.c:966, runs after `)` and before the body `{` — so
+        // its `{scope}` excludes the body brace). The renderer sizes it BYTE/SHORT off the
+        // channel's buffer (flow.c:1002). A for-RANGE reuses its own loop variable (no temp).
+        if let ForRange::In(src, scope) = &range {
+            self.record_for_temp(src.name.clone(), scope.clone());
+        }
         let (body, end_line, end_file) = self.for_post()?;
         Ok(Stmt::For {
             var,
@@ -658,6 +667,28 @@ impl Parser {
             end_line,
             end_file,
         })
+    }
+
+    /// Record a `for (x in chan)` counter `_f0r_t3mp<scope>` in the `-d` dump (E5-d). The
+    /// name suffix and `{scope}` are both the for-head `cur_scope`; `for_temp_chan` lets the
+    /// renderer size it BYTE/SHORT off `chan`'s buffer. Type left BYTE here as a base.
+    fn record_for_temp(&mut self, chan: String, scope: String) {
+        let context = self.dump_ctx.clone();
+        let bscp = self.dump_scope();
+        self.dump_syms.push(spin_ast::DumpSym {
+            type_code: spin_lexer::BYTE,
+            name: format!("_f0r_t3mp{scope}"),
+            owner: None,
+            context,
+            nel: 1,
+            is_array: false,
+            val: 0,
+            struct_name: None,
+            param_pos: 0,
+            chan_fields: Vec::new(),
+            bscp,
+            for_temp_chan: Some(chan),
+        });
     }
 
     /// `for_post : ['; '] '{' sequence '}'`, returning the body's closing `}` line/file.

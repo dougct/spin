@@ -126,9 +126,6 @@ impl Cli {
         if self.caccess {
             return Some("-C (channel access info) [E5]");
         }
-        if self.dumptab {
-            return Some("-d (symbol-table dump) [E5]");
-        }
         if self.inlineonly {
             return Some("-I (show inlining/preprocessing result) [E5]");
         }
@@ -394,10 +391,30 @@ fn run(argv: &[String]) -> ExitCode {
         }
     };
 
-    if cli.analyze {
+    // C's `sched` checks `dumptab` before `analyze` (sched.c:630 vs :650), so `-d` wins
+    // over `-a` when both are given.
+    if cli.dumptab {
+        dispatch_dumptab(&cli, &prog, &file)
+    } else if cli.analyze {
         dispatch_generate(&cli, &prog, &file)
     } else {
         dispatch_simulate(&cli, &prog, &file)
+    }
+}
+
+/// `spin -d` (dumptab): the `ltl` echoes + `symdump` + `dumplabels` to stdout. A fatal
+/// (e.g. an undefined-label `goto`) prints to stdout and exits 1, matching the oracle.
+fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+    match spin_pangen::dumptab(prog, file) {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // C routes dumptab-path fatals through `printf` (stdout), like `-a`.
+            println!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

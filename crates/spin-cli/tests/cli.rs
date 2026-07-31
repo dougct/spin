@@ -213,6 +213,48 @@ fn pp_ignores_file_arg_reads_stdin() {
         .stdout("init\n{\n   1 \n}\n");
 }
 
+/// `spin -d` (E5-d): the symbol-table dump — `ltl` echoes, then `symdump` (every
+/// `all_names` entry via C's `symvar`), then `dumplabels`. This model exercises mtype
+/// constants, a channel with message fields, a proctype with a scalar + channel parameter
+/// (`<parameter N>`), a body local + label, and an `ltl` claim (its echo + generated claim
+/// labels). Byte-for-byte vs the oracle; the full corpus sweep is run-tests.sh's `-d` lane.
+#[test]
+fn d_dumptab_symbol_and_label_dump() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "mtype = { A, B };\nchan c = [2] of { mtype, byte };\nbyte g = 5;\n\
+         proctype P(byte a; chan q) {\n  byte loc;\n  L1: loc = a; goto L1\n}\n\
+         init { run P(1, c) }\nltl prop { [] (g > 0) }\n",
+    )
+    .unwrap();
+    spin().arg("-d").arg(&model).assert().success().stdout(
+        "ltl prop: [] ((g>0))\n\
+         mtype \tA\t2\t<:global:>\t<constant>\t{scope _}\n\
+         mtype \tB\t1\t<:global:>\t<constant>\t{scope _}\n\
+         chan  \tc\t2\t<:global:>\t<variable>\t2\tmtype \tbyte  \t{scope _}\n\
+         byte  \tg\t5\t<:global:>\t<variable>\t{scope _}\n\
+         proctype\tP\t0\t<:global:>\t<variable>\t{scope _}\n\
+         byte  \ta\t0\t<P>\t<parameter 1>\t{scope _}\n\
+         chan  \tq\t0\t<P>\t<parameter 2>\t0\t\t{scope _}\n\
+         byte  \tloc\t0\t<P>\t<variable>\t{scope _3_}\n\
+         label\taccept_all\t9\t<prop>\t{scope _6_}\n\
+         label\tT0_init\t6\t<prop>\t{scope _6_}\n\
+         label\tL1\t1\t<P>\t{scope _3_}\n",
+    );
+}
+
+/// A model with no symbols and no labels produces empty `-d` output, exit 0 (like the
+/// corpus's `hello.pml` / `p95.1.pml`).
+#[test]
+fn d_dumptab_empty_model() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "init { printf(\"hi\\n\") }\n").unwrap();
+    spin().arg("-d").arg(&model).assert().success().stdout("");
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::{fold_const, Decl, Diagnostic, Expr, Init, Sequence};
+use crate::{fold_const, Decl, Diagnostic, DumpLabel, DumpSym, Expr, Init, Sequence};
 
 /// A whole ProMeLa program: a sequence of top-level units (`.0`), the set of
 /// GLOBAL-or-any variable names referenced in an INLINE CALL's actual arguments
@@ -55,11 +55,27 @@ pub struct Program(
     /// generator's `k` gate (`put_pinit`) reads this, alongside the other type-0 k-bumpers
     /// (forward `run` targets, remote refs). PRESERVED through lowering, like `.3`.
     pub std::collections::HashSet<String>,
+    /// `.5` — the ordered `all_names` symbol dump for `spin -d` (C's `Ordered *all_names`,
+    /// sym.c:19), captured at PARSE time in symbol-creation order with each name's ORIGINAL
+    /// (pre-`disambiguate`) spelling + `{scope}` (see [`DumpSym`]). Filled by the parser;
+    /// read only by `spin_pangen::dumptab`. Empty on a transformed/rebuilt program.
+    pub Vec<DumpSym>,
+    /// `.6` — the `labtab` for `spin -d`'s `dumplabels` (see [`DumpLabel`]), captured at
+    /// PARSE time in creation order with each label's `{scope}`; the element `seqno` is
+    /// joined from the flow graph and the list reversed by the renderer. Filled by the
+    /// parser (and by `lower_ltl`'s claim re-parse for the ltl-generated claim labels).
+    pub Vec<DumpLabel>,
+    /// `.7` — the lexer's `scope_seq[0]` at end of parse (the count of top-level `{` tokens):
+    /// C's global block-scope counter that the `_spin_nvr.tmp` claim re-read CONTINUES, so
+    /// `lower_ltl` seeds its claim re-parse with this to reproduce the ltl-claim labels'
+    /// `{scope _<K>_}` (`-d`). 0 on a transformed/rebuilt program.
+    pub i32,
 );
 
 // Equality ignores the derived side-tables (`.1` inline-actual reads, `.2` parse
-// diagnostics, `.3` inline call-site actuals, `.4` return-inline contexts), so structural
-// comparisons and tests are unaffected by them.
+// diagnostics, `.3` inline call-site actuals, `.4` return-inline contexts, `.5` the `-d`
+// symbol dump, `.6` the `-d` label dump), so structural comparisons and tests are
+// unaffected by them.
 impl PartialEq for Program {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0

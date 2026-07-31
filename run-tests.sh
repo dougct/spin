@@ -380,6 +380,23 @@ else
             bad "CLI sim -s -r: $sfail/$stot DIFFER"
         fi
 
+        # E5-d: `spin -d` (dumptab: symdump + dumplabels + ltl echoes). LIVE-oracle diff over
+        # the whole corpus — deterministic (no seed), so a byte-for-byte match is expected
+        # (78/78, incl. the two legitimately-empty models p95.1.pml / hello.pml, the for-loop
+        # temp models, explicit-never + ltl-generated claim labels, and multi-claim scopes).
+        dfail=0; dtot=0
+        while read -r f; do
+            case "$f" in ''|\#*) continue;; esac
+            dtot=$((dtot+1)); m="$(pwd)/$f"
+            diff <(timeout 60 tools/oracle/spin-oracle -d "$m" 2>&1) \
+                 <(timeout 60 "$SPIN_BIN" -d "$m" 2>&1) >/dev/null 2>&1 || dfail=$((dfail+1))
+        done < tests/corpus/MANIFEST.txt
+        if [ "$dfail" = 0 ]; then
+            pass "CLI -d dumptab (live oracle): $dtot/$dtot match"
+        else
+            bad "CLI -d dumptab: $dfail/$dtot DIFFER"
+        fi
+
         # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff
         # over a formula corpus covering the success path AND every tl_non_fatal error
         # banner family (expected predicate, syntax error, parens, follow, lexer errors,

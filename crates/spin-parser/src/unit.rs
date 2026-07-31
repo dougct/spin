@@ -103,6 +103,39 @@ pub fn parse_program_with_origin_seeded(
     Ok(prog)
 }
 
+/// Re-parse `lower_ltl`'s concatenated `_spin_nvr.tmp` claim text for `spin -d`'s label
+/// dump: like [`parse_program_with_origin_seeded`], but (1) marks it as the ltl-claim
+/// re-read so the claim body brace has `context` set (its labels get `_<seq>_`, unlike a
+/// SOURCE never), and (2) CONTINUES the main model's block-scope counter via `scope0`,
+/// reproducing C's global `scope_seq` across the re-read. Only the `-d` side-tables
+/// (`.5`/`.6`) and (unused, since a generated claim has no nested-block local decls) any
+/// `disambiguate` mangling depend on `scope0` — the claim AST is otherwise identical, so
+/// `generate`'s pan.* is unaffected.
+pub fn parse_claim_reparse(
+    src: &str,
+    line: u32,
+    file: Option<String>,
+    mtypes: &[String],
+    proctypes: &[String],
+    scope0: i32,
+) -> Result<Program, String> {
+    let mut p = Parser::with_origin(src, line, file);
+    p.claim_reparse = true;
+    p.scope_seq = vec![scope0];
+    for m in mtypes {
+        p.declare(m, NameKind::Mtype);
+    }
+    for pt in proctypes {
+        p.declare(pt, NameKind::Proctype);
+    }
+    let mut prog = p.program()?;
+    p.finish()?;
+    prog.1 = std::mem::take(&mut p.inline_reads);
+    prog.3 = std::mem::take(&mut p.inline_actuals);
+    prog.4 = std::mem::take(&mut p.return_inline_ctxs);
+    Ok(prog)
+}
+
 /// Parse a single top-level unit.
 pub fn parse_unit(src: &str) -> Result<Unit, String> {
     let mut p = Parser::new(src);
@@ -128,12 +161,26 @@ impl Parser {
         // `parse_program` from the parse-time inline expansion. `.2` carries the parse-time
         // diagnostics recorded as each construct reduced, in source order (M7.5d);
         // `spin_pangen::generate` renders them to gen.txt.
+        let dump_labels = self
+            .label_decls
+            .iter()
+            .map(|l| spin_ast::DumpLabel {
+                name: l.name.clone(),
+                ctx: l.ctx.clone(),
+                scope: l.scope.clone(),
+                uiid: l.uiid,
+            })
+            .collect();
+        let scope0 = self.scope_seq.first().copied().unwrap_or(0);
         Ok(Program(
             units,
             Default::default(),
             std::mem::take(&mut self.diags),
             Vec::new(),
             Default::default(),
+            std::mem::take(&mut self.dump_syms),
+            dump_labels,
+            scope0,
         ))
     }
 
@@ -232,9 +279,12 @@ impl Parser {
     /// `events : (TRACE | notrace) body` — an event-sequence assertion.
     fn trace_unit(&mut self, notrace: bool) -> Result<TraceDecl, String> {
         self.bump(); // trace / notrace
-        self.cur_ctx = Some(if notrace { ":notrace:" } else { ":trace:" }.to_string());
+        let ctx = if notrace { ":notrace:" } else { ":trace:" }.to_string();
+        self.cur_ctx = Some(ctx.clone());
+        self.dump_ctx = Some(ctx);
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;
+        self.dump_ctx = None;
         Ok(TraceDecl {
             notrace,
             body,
@@ -260,6 +310,13 @@ impl Parser {
             "ltl body capture needs empty lookahead"
         );
         let raw = self.lx.scan_braced_body()?;
+        // `scan_braced_body` consumed the matching `}` straight from the lexer (bypassing
+        // `bump`), so mirror C's lexer decrementing `scope_level` for that `}` (spinlex.c:
+        // 1713) — the opening `{` was already counted by `expect_char`. Without this the
+        // level stays elevated and a later `ltl`'s `{` bumps the wrong `scope_seq` level,
+        // undercounting the top-level brace total (`Program.7`, the `-d` claim-scope seed).
+        self.scope_level = self.scope_level.saturating_sub(1);
+        self.scope_frames.pop();
         // strip surrounding whitespace and an optional trailing `;` (the OS).
         let formula = raw.trim().trim_end_matches(';').trim().to_string();
         Ok(LtlProp { name, formula })
@@ -354,11 +411,26 @@ impl Parser {
         };
         let name = self.name()?;
         self.declare(&name, NameKind::Proctype); // before body, for remote refs
+                                                 // -d: the proctype NAME enters `all_names` (PROCTYPE, context None, bscp `_`) with
+                                                 // `eval(ini)` = its active-instance count; `dump_ctx` (set here, before the params,
+                                                 // unlike `cur_ctx`) makes params + body locals record under this context.
+        let active_count = active
+            .as_deref()
+            .and_then(spin_ast::fold_const)
+            .unwrap_or(0);
+        self.record_proc_name(&name, active_count);
+        self.dump_ctx = Some(name.clone());
+        // C sets `context` in the proctype mid-action BEFORE the body brace, so body locals
+        // and labels get the `_<seq>_` path (params, at scope_level 0, still fold to `_`).
+        self.dump_ctx_active = true;
         self.expect_char('(')?;
         let params = if *self.peek() == Tok::Char(')') {
             Vec::new()
         } else {
-            self.decl_lst()?
+            self.dump_param = Some(0); // formdump numbers formals 1.. (Nid = -pos)
+            let p = self.decl_lst();
+            self.dump_param = None;
+            p?
         };
         self.expect_char(')')?;
         // spin.y:138: `if (has_ini) fatal("initializer in parameter list")`.
@@ -375,6 +447,8 @@ impl Parser {
         self.cur_ctx = Some(name.clone());
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;
+        self.dump_ctx = None;
+        self.dump_ctx_active = false;
         Ok(Proctype {
             active,
             active_line,
@@ -394,8 +468,14 @@ impl Parser {
         self.bump(); // init
         let priority = self.opt_priority()?;
         self.cur_ctx = Some(":init:".to_string());
+        self.dump_ctx = Some(":init:".to_string());
+        // `init` (like a proctype) sets `context` before its body brace (no `optname`), so
+        // its locals/labels get `_<seq>_`.
+        self.dump_ctx_active = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;
+        self.dump_ctx = None;
+        self.dump_ctx_active = false;
         Ok(InitProc {
             priority,
             body,
@@ -420,8 +500,15 @@ impl Parser {
         };
         self.nclaims += 1;
         self.cur_ctx = Some(name.clone());
+        self.dump_ctx = Some(name.clone());
+        // A SOURCE `never` has `context` NULL at its body brace (the `optname` lookahead lexed
+        // it first), so its top-level names/labels get `_`. The ltl-generated claim re-read
+        // (`claim_reparse`) DOES have `context` set there, so it flips this on.
+        self.dump_ctx_active = self.claim_reparse;
         let (body, end_line, end_file) = self.body_end_loc()?;
         self.cur_ctx = None;
+        self.dump_ctx = None;
+        self.dump_ctx_active = false;
         Ok(Never {
             name,
             body,
@@ -465,6 +552,19 @@ impl Parser {
         self.expect_char('}')?;
         for n in &names {
             self.declare(n, NameKind::Mtype);
+            // -d: each NEW mtype constant enters `all_names` (MTYPE, context None, bscp `_`);
+            // a name repeated across lists reuses the first symbol (sym.c:436) — skip it.
+            // `val` is filled by the renderer from the mtype value table (handles the
+            // reverse/concatenated numbering canonically); a mtype VARIABLE (`mtype x`, via
+            // `one_decl`, name absent from the table) keeps `val 0` there.
+            if !self.dump_syms.iter().any(|s| {
+                s.type_code == spin_lexer::MTYPE
+                    && s.owner.is_none()
+                    && s.context.is_none()
+                    && s.name == *n
+            }) {
+                self.record_dump_scalar(spin_lexer::MTYPE, n);
+            }
         }
         Ok(Mtype { name, names, line })
     }
@@ -494,7 +594,12 @@ impl Parser {
         self.declare(&name, NameKind::Typedef);
         self.expect_char('{')?;
         self.in_seq += 1;
+        // -d: fields declared here record `<:struct-field:>` with this typedef as `owner`
+        // (structs.c:21); the typedef NAME itself is a type-0 symbol `symvar` skips, so it
+        // is not recorded.
+        self.dump_owner = Some(name.clone());
         let fields = self.decl_lst();
+        self.dump_owner = None;
         self.in_seq -= 1;
         let fields = fields?;
         self.expect_char('}')?;
@@ -513,6 +618,44 @@ impl Parser {
             out.push(self.one_decl()?);
         }
         Ok(out)
+    }
+
+    /// Record a proctype NAME in the `-d` dump (PROCTYPE, context None, bscp `_`), with
+    /// `eval(ini)` = its active-instance count.
+    fn record_proc_name(&mut self, name: &str, active_count: i32) {
+        self.dump_syms.push(spin_ast::DumpSym {
+            type_code: spin_ast::PROCTYPE,
+            name: name.to_string(),
+            owner: None,
+            context: None,
+            nel: 1,
+            is_array: false,
+            val: active_count,
+            struct_name: None,
+            param_pos: 0,
+            chan_fields: Vec::new(),
+            bscp: "_".to_string(),
+            for_temp_chan: None,
+        });
+    }
+
+    /// Record a bare global scalar (an mtype constant) in the `-d` dump: context None,
+    /// bscp `_`, no array/init/chan fields.
+    fn record_dump_scalar(&mut self, type_code: i32, name: &str) {
+        self.dump_syms.push(spin_ast::DumpSym {
+            type_code,
+            name: name.to_string(),
+            owner: None,
+            context: None,
+            nel: 1,
+            is_array: false,
+            val: 0,
+            struct_name: None,
+            param_pos: 0,
+            chan_fields: Vec::new(),
+            bscp: "_".to_string(),
+            for_temp_chan: None,
+        });
     }
 
     /// `Opt_priority : /* none */ | PRIORITY CONST`.

@@ -290,6 +290,51 @@ impl VarRef {
 /// references anything non-constant. Used for array sizes, `active [n]` counts,
 /// channel lengths, and literal initializers (cpp has already substituted
 /// `#define`d names, so `N*N`-style sizes arrive as `Bin` nodes of constants).
+/// C's `eval` (run.c) applied to a dump-time initializer for `spin -d`'s `symvar`
+/// (sym.c:545 `eval(sp->ini)`): fold the expression, resolving an mtype constant to its
+/// number and every variable to `0` (the value it holds before any process runs — dump
+/// time). Unlike [`fold_const`] this never fails; an unresolvable leaf is `0`. Used only
+/// by the `-d` symbol dump.
+pub fn eval_ini(e: &Expr, mtypes: &crate::MtypeTable) -> i32 {
+    match e {
+        Expr::Const(n) => *n as i32,
+        Expr::Mtype(name) => mtypes.value_of(name).unwrap_or(0),
+        Expr::Un(op, x) => {
+            let v = eval_ini(x, mtypes);
+            match op {
+                UnOp::Neg => v.wrapping_neg(),
+                UnOp::BitNot => !v,
+                UnOp::Not => (v == 0) as i32,
+            }
+        }
+        Expr::Bin(op, l, r) => {
+            let a = eval_ini(l, mtypes);
+            let b = eval_ini(r, mtypes);
+            match op {
+                BinOp::Add => a.wrapping_add(b),
+                BinOp::Sub => a.wrapping_sub(b),
+                BinOp::Mul => a.wrapping_mul(b),
+                BinOp::Div => a.checked_div(b).unwrap_or(0),
+                BinOp::Mod => a.checked_rem(b).unwrap_or(0),
+                BinOp::Shl => a.wrapping_shl(b as u32),
+                BinOp::Shr => a.wrapping_shr(b as u32),
+                BinOp::BitAnd => a & b,
+                BinOp::BitXor => a ^ b,
+                BinOp::BitOr => a | b,
+                BinOp::Eq => (a == b) as i32,
+                BinOp::Ne => (a != b) as i32,
+                BinOp::Gt => (a > b) as i32,
+                BinOp::Lt => (a < b) as i32,
+                BinOp::Ge => (a >= b) as i32,
+                BinOp::Le => (a <= b) as i32,
+                BinOp::And => ((a != 0) && (b != 0)) as i32,
+                BinOp::Or => ((a != 0) || (b != 0)) as i32,
+            }
+        }
+        _ => 0, // Var/other leaf: its dump-time value is 0
+    }
+}
+
 /// Deliberately limited to the integer/bitwise operators — not a general
 /// evaluator.
 pub fn fold_const(e: &Expr) -> Option<i32> {

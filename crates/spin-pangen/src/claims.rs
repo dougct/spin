@@ -33,6 +33,7 @@ const CLAIM_CACHE_VERSION: u32 = 1;
 pub(crate) fn lower_ltl(program: &Program) -> Program {
     let mut units = program.0.clone();
     let mut claims: Vec<Unit> = Vec::new();
+    let mut claim_labels: Vec<spin_ast::DumpLabel> = Vec::new(); // `-d` dumplabels (`.6`)
     let mut nltl = 0u32; // unnamed `ltl { }` counter (matches gentxt naming)
 
     // The claim is re-parsed from the translator's `never {…}` text, which carries no
@@ -94,13 +95,19 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     // C re-reads `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172): the first physical
     // line is 0, file `_spin_nvr.tmp`. Parse the whole concatenation once with that origin.
     if !nvr_text.is_empty() {
-        if let Ok(parsed) = spin_parser::parse_program_with_origin_seeded(
+        // Seed the re-parse with the main model's block-scope counter (`program.7`) and
+        // mark it a claim re-read, so the ltl-claim labels get C's continued `{scope _<K>_}`
+        // for `-d` (`.6`). The claim AST is unaffected (a generated claim has no nested-block
+        // local decls), so `generate`'s pan.* is byte-identical to the un-seeded parse.
+        if let Ok(parsed) = spin_parser::parse_claim_reparse(
             &nvr_text,
             0,
             Some("_spin_nvr.tmp".into()),
             &mtypes,
             &proctypes,
+            program.7,
         ) {
+            claim_labels = parsed.6;
             claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
         }
     }
@@ -118,6 +125,11 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         Vec::new(),
         program.3.clone(),
         program.4.clone(),
+        Vec::new(),
+        // `.6` carries the ltl-claim labels (with their continued `{scope}`) for `spin -d`'s
+        // `dumplabels`; `generate` ignores it. Source labels stay on the original `.6`.
+        claim_labels,
+        0,
     )
 }
 

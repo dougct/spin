@@ -17,54 +17,10 @@ use crate::comment::comwork_ltl;
 /// the `-S{n}` mode: under `-S2` the `spin -search` line names `_spin_nvr.tmp` instead
 /// (C's `Fname` is the reparsed claim file on the claim side, sched.c:617).
 pub fn build_gen_txt(program: &Program, model_path: &str, separate: u8) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut names: Vec<String> = Vec::new(); // ltl claim names in declaration order
-    let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
-
-    // Parse-time diagnostics (M7.5d) print during C's FIRST parse, before the `ltl`
-    // echoes (which fire late, when C re-reads `_spin_nvr.tmp` — sched.c). Emit them
-    // first, in the source order the parser recorded them on `program.2`. Empty on
-    // every corpus/valid model.
-    for d in &program.2 {
-        out.extend_from_slice(d.render(model_path).as_bytes());
-        out.push(b'\n');
-    }
-
-    // The `nn`-time warnings C also prints during the first parse — `enabled()`/
-    // `pc_value()` outside a never claim (main.c:1409) and an initialized chan decl not
-    // at proctype start (spin.y:490) — shared with the simulator (`spin_ast`). These
-    // print BEFORE the `ltl` echoes (which fire late, on the `_spin_nvr.tmp` re-read).
-    // W20/M6: an `enabled()` in an inline actual also warns (scanned via `program.4`).
-    // Empty on every corpus model (none uses enabled/pc_value or a misplaced chan init).
-    out.extend_from_slice(spin_ast::parse_time_warnings(program, model_path).as_bytes());
-
-    // An mtype constant leaf renders via the global list (comwork's CONST case), so
-    // the echo needs the model's mtype table (main.c keeps it across the re-read).
-    let mtypes = MtypeTable::from_program(program);
-    let proctypes = proctype_names(program);
-
-    for u in &program.0 {
-        let Unit::Ltl(p) = u else { continue };
-        let name = match &p.name {
-            Some(n) => n.clone(),
-            None => {
-                let s = format!("ltl_{nltl}");
-                nltl += 1;
-                s
-            }
-        };
-        out.extend_from_slice(b"ltl ");
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(b": ");
-        // The formula is raw text in the AST; parse it into the expr-leaf tree
-        // and render. A parse failure leaves the formula blank (no corpus model
-        // hits this — the spin-ltl golden gate covers all corpus formulas).
-        if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
-            render_ltl(&mut out, &tree, &mtypes);
-        }
-        out.push(b'\n');
-        names.push(name);
-    }
+    // The parse-time diagnostics + `ltl` echoes, shared with `spin -d` (dumptab), which
+    // prints the same prefix but WITHOUT the `multi_claims` block below (that block is on
+    // C's `analyze`/gensrc path, sched.c:652, not the dumptab path, sched.c:630).
+    let (mut out, names) = ltl_echo_prefix(program, model_path);
 
     // multi_claims block (sched.c:602-619), only with >1 never claim. C iterates the
     // `ready` ProcList for every N_CLAIM — which spans BOTH ltl-derived claims AND explicit
@@ -123,6 +79,64 @@ pub fn build_gen_txt(program: &Program, model_path: &str, separate: u8) -> Vec<u
     }
 
     out
+}
+
+/// The parse-time diagnostics, `nn`-time warnings, and `ltl <name>: <formula>` echoes —
+/// everything C prints during the parse (before the `_spin_nvr.tmp` re-read), shared by
+/// `spin -a`'s gen.txt ([`build_gen_txt`]) and `spin -d` (dumptab). Returns the rendered
+/// bytes plus the ltl claim names (declaration order) the caller may need for the
+/// analyze-only `multi_claims` block.
+pub(crate) fn ltl_echo_prefix(program: &Program, model_path: &str) -> (Vec<u8>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut names: Vec<String> = Vec::new(); // ltl claim names in declaration order
+    let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
+
+    // Parse-time diagnostics (M7.5d) print during C's FIRST parse, before the `ltl`
+    // echoes (which fire late, when C re-reads `_spin_nvr.tmp` — sched.c). Emit them
+    // first, in the source order the parser recorded them on `program.2`. Empty on
+    // every corpus/valid model.
+    for d in &program.2 {
+        out.extend_from_slice(d.render(model_path).as_bytes());
+        out.push(b'\n');
+    }
+
+    // The `nn`-time warnings C also prints during the first parse — `enabled()`/
+    // `pc_value()` outside a never claim (main.c:1409) and an initialized chan decl not
+    // at proctype start (spin.y:490) — shared with the simulator (`spin_ast`). These
+    // print BEFORE the `ltl` echoes (which fire late, on the `_spin_nvr.tmp` re-read).
+    // W20/M6: an `enabled()` in an inline actual also warns (scanned via `program.4`).
+    // Empty on every corpus model (none uses enabled/pc_value or a misplaced chan init).
+    out.extend_from_slice(spin_ast::parse_time_warnings(program, model_path).as_bytes());
+
+    // An mtype constant leaf renders via the global list (comwork's CONST case), so
+    // the echo needs the model's mtype table (main.c keeps it across the re-read).
+    let mtypes = MtypeTable::from_program(program);
+    let proctypes = proctype_names(program);
+
+    for u in &program.0 {
+        let Unit::Ltl(p) = u else { continue };
+        let name = match &p.name {
+            Some(n) => n.clone(),
+            None => {
+                let s = format!("ltl_{nltl}");
+                nltl += 1;
+                s
+            }
+        };
+        out.extend_from_slice(b"ltl ");
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(b": ");
+        // The formula is raw text in the AST; parse it into the expr-leaf tree
+        // and render. A parse failure leaves the formula blank (no corpus model
+        // hits this — the spin-ltl golden gate covers all corpus formulas).
+        if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
+            render_ltl(&mut out, &tree, &mtypes);
+        }
+        out.push(b'\n');
+        names.push(name);
+    }
+
+    (out, names)
 }
 
 /// Port of C `recursive()` (`spin.y:1030`): render the ltl tree. Unary ops are
@@ -200,6 +214,9 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Default::default(),
+            Vec::new(),
+            Vec::new(),
+            0,
         );
         assert!(build_gen_txt(&prog, "/tmp/m.pml", 0).is_empty());
     }

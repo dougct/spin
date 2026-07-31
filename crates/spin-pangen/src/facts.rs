@@ -983,6 +983,9 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Default::default(),
+                Vec::new(),
+                Vec::new(),
+                0,
             ),
             &crate::GenOpts::default(),
         );

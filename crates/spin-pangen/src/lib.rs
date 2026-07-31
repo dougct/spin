@@ -24,6 +24,7 @@ mod claims;
 mod comment;
 mod cstate;
 mod dstep;
+mod dumptab;
 mod emit;
 mod facts;
 mod forsel;
@@ -195,6 +196,20 @@ pub fn ltl_echo(formula: &str) -> Option<String> {
 /// stays byte-exact against the oracle's default invocation.
 pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<GeneratedPan, Error> {
     generate_with_opts(program, model_path, &GenOpts::default())
+}
+
+/// `spin -d` (dumptab, sched.c:630): the `ltl` echoes, then `symdump` (every
+/// `all_names` entry), then `dumplabels`. Reads the parse-time `all_names` side-table
+/// ([`spin_ast::Program`]'s `.5`) for the symbols and builds the flow graph for the
+/// labels' state numbers. See [`crate::dumptab`].
+pub fn dumptab(program: &spin_ast::Program, model_path: &str) -> Result<String, Error> {
+    // `dumplabels` builds the flow first — its invalid-input fatals (undefined-label goto,
+    // misplaced label) must surface before any output, matching the oracle. Then the
+    // symbol dump (which cannot fatal) is prepended.
+    let labels = dumptab::dumplabels(program, model_path)?;
+    let mut out = dumptab::symdump(program, model_path);
+    out.push_str(&labels);
+    Ok(out)
 }
 
 /// Run the full `spin -a` pipeline under the command-line options `opts` (Tier 5).

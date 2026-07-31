@@ -29,7 +29,8 @@ mod tests;
 pub use decl::parse_decl;
 pub use stmt::{parse_body, parse_stmt};
 pub use unit::{
-    parse_program, parse_program_with_origin, parse_program_with_origin_seeded, parse_unit,
+    parse_claim_reparse, parse_program, parse_program_with_origin,
+    parse_program_with_origin_seeded, parse_unit,
 };
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -201,6 +202,49 @@ struct Parser {
     /// local there). Moved onto `Program.4` by `parse_program`; the generator's `k` gate
     /// counts it so such a proctype gets the empty `#ifdef VAR_RANGES` block (A3).
     return_inline_ctxs: HashSet<String>,
+    /// C's `all_names` (sym.c:19) for `spin -d`: every declared symbol in creation
+    /// order with its ORIGINAL name + `{scope}` (E5-d). Moved onto `Program.5` by
+    /// `parse_program`. Purely additive — never affects the AST or any other output.
+    dump_syms: Vec<spin_ast::DumpSym>,
+    /// The process context (`context`, spin.y) for the `-d` dump, set BEFORE a
+    /// proctype's parameter list (unlike [`Self::cur_ctx`], set before the body) so a
+    /// param records `<proctype>` — matching C's `context` timing. `None` at top level.
+    dump_ctx: Option<String>,
+    /// The typedef currently being parsed (`owner`, structs.c:21): a field it declares
+    /// records `<:struct-field:>` with this owner. `None` outside a `typedef` body.
+    dump_owner: Option<String>,
+    /// `Some(running-count)` while parsing a proctype's parameter list: each param var
+    /// gets the next 1-based position (C's `formdump` `Nid = -pos`, sched.c:181). `None`
+    /// for a body local / global / struct field (`param_pos == 0`).
+    dump_param: Option<i32>,
+    /// Whether C's global `context` (Symbol*) is set — the `if (context)` guard in
+    /// `set_cur_scope` (spinlex.c:1326): TRUE inside a proctype/init body (so a body local
+    /// / label gets the `_<seq>_` path), FALSE elsewhere (global / struct field / mtype ->
+    /// `_`). C sets `context` in the proctype/init mid-action BEFORE the body `{`, but for a
+    /// `never`/claim it runs AFTER the `optname` lookahead has already lexed the body `{`
+    /// with `context` still NULL — so a source never's top-level names get `_`. The
+    /// `_spin_nvr.tmp` re-read of an ltl-generated claim DOES have `context` set at the body
+    /// brace, so [`Self::claim_reparse`] flips this on for that re-parse.
+    dump_ctx_active: bool,
+    /// True only while re-parsing `lower_ltl`'s `_spin_nvr.tmp` claim text: the ltl-derived
+    /// claim's body brace sees `context` set (its labels get `_<seq>_`, unlike a source
+    /// never). Off for the normal parse.
+    claim_reparse: bool,
+    /// Per-`one_decl` scratch: each `vardcl` pushes its ORIGINAL name + creation-time
+    /// `{scope}` + context/owner/param here (the scope must be captured at the name, not
+    /// at decl end — a chan initializer's `{…}` bumps the counter mid-decl); `one_decl`
+    /// drains it, pairs each with its type/init, and appends [`spin_ast::DumpSym`]s.
+    pending_dump: Vec<PendingDump>,
+}
+
+/// One `vardcl` captured for the `-d` dump before its type is known (see
+/// [`Parser::pending_dump`]).
+pub(crate) struct PendingDump {
+    pub name: String,
+    pub bscp: String,
+    pub context: Option<String>,
+    pub owner: Option<String>,
+    pub param_pos: i32,
 }
 
 /// One label declaration reduced at parse time — C's `labtab` entry (flow.c:628).
@@ -321,6 +365,13 @@ impl Parser {
             inline_rval: Vec::new(),
             pending_return_loc: None,
             return_inline_ctxs: HashSet::new(),
+            dump_syms: Vec::new(),
+            dump_ctx: None,
+            dump_owner: None,
+            dump_param: None,
+            dump_ctx_active: false,
+            claim_reparse: false,
+            pending_dump: Vec::new(),
         }
     }
 

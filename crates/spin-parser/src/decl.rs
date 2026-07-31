@@ -55,7 +55,60 @@ impl Parser {
         };
         let mut vars = self.var_list()?;
         self.validate_decl_shape(&typ, &mut vars)?;
+        self.finalize_dump(&typ, &vars);
         Ok(Decl { vis, typ, vars })
+    }
+
+    /// Pair each `vardcl`-captured [`crate::PendingDump`] (original name + creation-time
+    /// `{scope}`) with its now-known type/initializer and append a [`spin_ast::DumpSym`]
+    /// to the ordered `all_names` list (`-d`, E5-d). Drains `pending_dump` in var order.
+    fn finalize_dump(&mut self, typ: &TypeSpec, vars: &[VarDecl]) {
+        let pending = std::mem::take(&mut self.pending_dump);
+        let mut built = Vec::with_capacity(pending.len());
+        for (p, v) in pending.into_iter().zip(vars.iter()) {
+            let (type_code, struct_name) = dump_type_code(typ);
+            let nel = v
+                .array
+                .as_deref()
+                .and_then(spin_ast::fold_const)
+                .unwrap_or(1);
+            // `eval(sp->ini)` (sym.c:545): a CHAN's value is its buffer size; a STRUCT
+            // prints its typedef name (handled by `struct_name`); a scalar evaluates its
+            // `= e` treating vars as 0 / mtype consts as their number (0 when uninitialized
+            // — C defaults `ini` to `CONST 0`).
+            let (val, chan_fields) = if type_code == spin_lexer::CHAN {
+                match &v.init {
+                    Some(Init::Chan(ci)) => (
+                        spin_ast::fold_const(&ci.len).unwrap_or(0),
+                        ci.msg.iter().map(dump_chan_field).collect(),
+                    ),
+                    _ => (0, Vec::new()),
+                }
+            } else if type_code == spin_ast::STRUCT {
+                (0, Vec::new())
+            } else {
+                let val = match &v.init {
+                    Some(Init::Scalar(e)) => spin_ast::eval_ini(e, &self.mtypes),
+                    _ => 0,
+                };
+                (val, Vec::new())
+            };
+            built.push(spin_ast::DumpSym {
+                type_code,
+                name: p.name,
+                owner: p.owner,
+                context: p.context,
+                nel,
+                is_array: v.array.is_some(),
+                val,
+                struct_name,
+                param_pos: p.param_pos,
+                chan_fields,
+                bscp: p.bscp,
+                for_temp_chan: None,
+            });
+        }
+        self.dump_syms.extend(built);
     }
 
     /// `setptype` validation (`sym.c:268-279`, `spin.y:244`): a `: subtype` is only
@@ -110,6 +163,31 @@ impl Parser {
         // sym.c:50); a top-level local / global keeps its name. Records the mapping so
         // in-scope references resolve (`resolve_scoped`).
         let raw = self.name()?;
+        // Capture the `-d` dump facts at the NAME (C's `lookup` records `bscp` then, sym.c:
+        // 129) — the `{scope}` must be read now, before a chan initializer's `{…}` bumps the
+        // scope counter mid-decl. A struct field has `owner` set and context None (globals),
+        // matching C's `if (context)` bscp guard; a param takes the next 1-based position.
+        let owner = self.dump_owner.clone();
+        let context = if owner.is_some() {
+            None
+        } else {
+            self.dump_ctx.clone()
+        };
+        let param_pos = match &mut self.dump_param {
+            Some(c) => {
+                *c += 1;
+                *c
+            }
+            None => 0,
+        };
+        let bscp = self.dump_scope();
+        self.pending_dump.push(crate::PendingDump {
+            name: raw.clone(),
+            bscp,
+            context,
+            owner,
+            param_pos,
+        });
         let name = self.declare_scoped(raw);
         let mut width = None;
         let mut array = None;
@@ -281,5 +359,35 @@ impl Parser {
             Tok::Const(v) => Ok(v),
             other => Err(format!("expected a constant, found {other:?}")),
         }
+    }
+
+    /// The `-d` block scope of a symbol/label: C's `set_cur_scope` `if (context)` guard
+    /// (spinlex.c:1326). `_` when C's `context` is unset (a global / struct field / mtype,
+    /// and a source `never`/claim/trace body whose brace was lexed before `context` was
+    /// set); otherwise the `_<seq>_` path (which is itself `_` at scope_level 0, so a
+    /// parameter — declared in `(…)` before the body `{` — also gets `_`).
+    pub(crate) fn dump_scope(&self) -> String {
+        if self.dump_ctx_active {
+            self.cur_scope()
+        } else {
+            "_".to_string()
+        }
+    }
+}
+
+/// A [`TypeSpec`]'s dump type code + (for a typedef) its name (`sym->Snm`).
+fn dump_type_code(typ: &TypeSpec) -> (i32, Option<String>) {
+    match typ {
+        TypeSpec::Builtin { code, .. } => (*code, None),
+        TypeSpec::User(name) => (spin_ast::STRUCT, Some(name.clone())),
+    }
+}
+
+/// One channel message-field type for a [`spin_ast::ChanField`].
+fn dump_chan_field(ts: &TypeSpec) -> spin_ast::ChanField {
+    let (type_code, struct_name) = dump_type_code(ts);
+    spin_ast::ChanField {
+        type_code,
+        struct_name,
     }
 }

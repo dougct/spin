@@ -1035,21 +1035,19 @@ impl<'a> PutCtx<'a> {
                 b.push(b')');
             }
             // c_code { ... } (pangen2.c:3259): the `/* name */` comment, an optional
-            // TstOnly early return, `plunk_inline` (spinlex.c:991), then — outside a
-            // d_step (GenCode=0) — the `c_update` state capture. `plunk_inline`
-            // wraps the raw body `{ [\n\t\tsv_save();] <body> }` (sv_save only when
-            // not GenCode). Preconditions are gated out (`stmt_supported`).
-            Stmt::CCode { name, body, .. } => {
+            // TstOnly early return, `plunk_inline(fd, name, 1, GenCode)` (spinlex.c:991),
+            // then — outside a d_step (GenCode=0) — the `c_update` state capture.
+            Stmt::CCode {
+                name,
+                body,
+                prec,
+                line,
+            } => {
                 write!(b, "/* {name} */\n\t\t").unwrap();
                 if self.tst_only {
                     b.extend_from_slice(b"if (TstOnly) return 1; /* T6 */\n\t\t");
                 }
-                b.extend_from_slice(b"{ ");
-                if !self.gen_code {
-                    b.extend_from_slice(b"\n\t\tsv_save();");
-                }
-                b.extend_from_slice(body.as_bytes());
-                b.extend_from_slice(b" }\n");
+                plunk_inline(b, body, prec.as_deref(), *line, self.gen_code);
                 if !self.gen_code {
                     b.extend_from_slice(
                         b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n",
@@ -1955,6 +1953,38 @@ fn predef_kind(name: &str) -> Option<Predef> {
         "_" => Some(Predef::Sink),
         _ => None,
     }
+}
+
+/// `plunk_inline(fd, s, how, gencode)` (spinlex.c:991) with `how == 1` — the only form
+/// SPIN uses: `{ ` + the optional `[precondition]` guard + the raw C body + ` }\n`, with
+/// an `sv_save()` inserted before the body when NOT generating d_step code. `dln` is the
+/// body `{`'s line (`IType.dln`, spinlex.c:1230), printed in the failure `uerror`.
+///
+/// Shared by the pan.m/pan.b renderer (`putstmnt`'s `C_CODE`, pangen2.c:3265) and
+/// [`crate::reprosrc`] (`spin -I`, reprosrc.c:98) — the latter always passes
+/// `gencode = true`, so it never emits the `sv_save()`.
+pub(crate) fn plunk_inline(
+    b: &mut Vec<u8>,
+    body: &str,
+    prec: Option<&str>,
+    dln: u32,
+    gencode: bool,
+) {
+    b.extend_from_slice(b"{ ");
+    if let Some(p) = prec {
+        write!(
+            b,
+            "if (!({p})) {{ if (!readtrail) {{ uerror(\"c_code line {dln} precondition \
+             false: {p}\"); continue; }} else {{ printf(\"pan: precondition false: \
+             {p}\\n\"); _m = 3; goto P999; }} }} "
+        )
+        .unwrap();
+    }
+    if !gencode {
+        b.extend_from_slice(b"\n\t\tsv_save();");
+    }
+    b.extend_from_slice(body.as_bytes());
+    b.extend_from_slice(b" }\n");
 }
 
 #[cfg(test)]

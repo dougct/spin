@@ -405,6 +405,335 @@ fn d_dumptab_empty_model() {
     spin().arg("-d").arg(&model).assert().success().stdout("");
 }
 
+/// `spin -I` (`inlineonly` → `repro_src`, main.c:1182 / reprosrc.c:132): reprint each
+/// proctype from its FLOW GRAPH, i.e. after the parse-time rewrites (inline splice,
+/// `structexp` message-arg expansion, `for`/`select` lowering). The baseline shape:
+/// `proctype <name>()` + `{`, body at indent 1 (three spaces per level), a `;` after
+/// every statement, an `atomic { … };` sub-block, and `run` rendered by `comment()`.
+#[test]
+fn i_repro_src_basic() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "#define msgtype 33\nchan name = [0] of { byte, byte };\n\
+         proctype A() {\tname!msgtype(124);\n\tname!msgtype(121)\n}\n\
+         proctype B() {\tbyte state;\n\tname?msgtype(state)\n}\n\
+         init {\tatomic { run A(); run B() }\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "proctype A()\n",
+            "{\n",
+            "   name!33,124;\n",
+            "   name!33,121;\n",
+            "}\n",
+            "proctype B()\n",
+            "{\n",
+            "   name?33,state;\n",
+            "}\n",
+            "proctype :init:()\n",
+            "{\n",
+            "   atomic {\n",
+            "      (run A());\n",
+            "      (run B());\n",
+            "    };\n",
+            "}\n",
+        ));
+}
+
+/// `-I` labels and control flow: `has_lab(e, 0)` (flow.c:694) scans the NEWEST-first
+/// `labtab`, so `L1: L2: skip` prints only `L1:` (the outer label is interned last); a
+/// `do` prints `do`/`::`/`od;` with a blank line after each option body; a `break` is a
+/// `goto :bN` to the generated break-target label (`pushbreak`, flow.c:819), whose `:bN:`
+/// line is printed even though the BREAK element itself renders nothing.
+#[test]
+fn i_repro_src_labels_and_break() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "active proctype P() {\n  do\n  :: skip\n  :: break\n  :: goto L1\n  od;\n\
+         L1: L2: skip;\nend: skip\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "proctype P()\n",
+            "{\n",
+            "   do\n",
+            "   ::\n",
+            "      (1);\n",
+            "\n",
+            "   ::\n",
+            "      goto :b0;\n",
+            "\n",
+            "   ::\n",
+            "      goto L1;\n",
+            "\n",
+            "   od;\n",
+            ":b0:\n",
+            "L1:\n",
+            "   (1);\n",
+            "end:\n",
+            "   (1);\n",
+            "}\n",
+        ));
+}
+
+/// `-I` block forms and the proctype header: `provided` renders through `comment()`
+/// (terse, no spaces), `D_proctype` prefixes a bare `D` (`p->det`, reprosrc.c:120), an
+/// `unless` prints its `/* normal */ {` header at column 0 (no `doindent`, reprosrc.c:62)
+/// while `atomic`/`d_step`/`{…}` go through `repro_sub` (indented open, ` };` close), and
+/// a struct message argument is already expanded to its scalar leaves (`expand`,
+/// spin.y:399 — a PARSE-time rewrite, so `-I` shows `g.b,g.i`).
+#[test]
+fn i_repro_src_blocks_provided_and_struct() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "typedef Rec { byte b; int i };\nchan c = [2] of { byte, Rec };\nRec g;\n\
+         active proctype P() provided (g.b == 0) {\n  c!1,g;\n  c?1,g\n}\n\
+         D_proctype Q() {\n  { skip; skip } unless { timeout };\n\
+         atomic { skip; skip };\n  d_step { skip; skip }\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "proctype P() provided (g.b==0)\n",
+            "{\n",
+            "   c!1,g.b,g.i;\n",
+            "   c?1,g.b,g.i;\n",
+            "}\n",
+            "Dproctype Q()\n",
+            "{\n",
+            "/* normal */ {\n",
+            "   (1);\n",
+            "   (1);\n",
+            "   } unless {\n",
+            "   (timeout);\n",
+            "   }; /* end unless */\n",
+            "   atomic {\n",
+            "      (1);\n",
+            "      (1);\n",
+            "    };\n",
+            "   d_step {\n",
+            "      (1);\n",
+            "      (1);\n",
+            "    };\n",
+            "}\n",
+        ));
+}
+
+/// `-I` embedded C: `c_code` bypasses `comment()` for `plunk_inline(fd, name, 1, 1)`
+/// (spinlex.c:1000 — `{ ` + the raw body + ` }` and NO trailing `;`), and a `c_expr`
+/// guard prints `c_expr { ` + `plunk_expr`'s raw body + `} ->`. `plunk_expr` only escapes
+/// `"` when `terse && nocast`, which `comment()` resets to 0 before returning — so the
+/// `-I` call site prints the body verbatim.
+#[test]
+fn i_repro_src_c_code_and_c_expr() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "int x;\nc_code { int cx; };\nactive proctype P() {\n  c_code { cx = 1; };\n\
+         c_expr { cx > 0 } -> x = 1\n}\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "proctype P()\n",
+            "{\n",
+            "   c_code {  cx = 1;  }\n",
+            "   c_expr {  cx > 0 } ->\n",
+            "   x = 1;\n",
+            "}\n",
+        ));
+}
+
+/// `-I` shows the LOWERED source: a `for`/`select` range is the counter-init + `do`
+/// it desugars to (flow.c `for_setup`), an `inline` call is the spliced `{…}` block with
+/// its actuals substituted, and a `never {}` claim is a proctype named `never_<n>`.
+#[test]
+fn i_repro_src_for_select_inline_and_claim() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "byte a[4];\ninline foo(v) { x = v; a[v] = v }\nint x; int i; byte w;\n\
+         active proctype P() {\n  for (i : 1 .. 3) { x = i }\n  foo(2);\n\
+         select (x : 1 .. 2);\n  for (w in a) { x = w }\n}\n\
+         init { atomic { run P() } }\nnever { do :: skip od }\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "proctype P()\n",
+            "{\n",
+            "   i = 1;\n",
+            "   do\n",
+            "   ::\n",
+            "      ((i<=3));\n",
+            "      x = i;\n",
+            "      i = (i+1);\n",
+            "\n",
+            "   ::\n",
+            "      else;\n",
+            "      goto :b0;\n",
+            "\n",
+            "   od;\n",
+            ":b0:\n",
+            "    {\n",
+            "      x = 2;\n",
+            "      a[2] = 2;\n",
+            "    };\n",
+            "   if\n",
+            "   ::\n",
+            "      x = 1;\n",
+            "\n",
+            "   ::\n",
+            "      x = 2;\n",
+            "\n",
+            "   fi;\n",
+            "   w = 0;\n",
+            "   do\n",
+            "   ::\n",
+            "      ((w<=3));\n",
+            "      x = w;\n",
+            "      w = (w+1);\n",
+            "\n",
+            "   ::\n",
+            "      else;\n",
+            "      goto :b1;\n",
+            "\n",
+            "   od;\n",
+            ":b1:\n",
+            "}\n",
+            "proctype :init:()\n",
+            "{\n",
+            "   atomic {\n",
+            "      (run P());\n",
+            "    };\n",
+            "}\n",
+            "proctype never_0()\n",
+            "{\n",
+            "   do\n",
+            "   ::\n",
+            "      (1);\n",
+            "\n",
+            "   od;\n",
+            ":b2:\n",
+            "}\n",
+        ));
+}
+
+/// `-I` with an `ltl {}` claim: the parse-time `ltl <name>: <formula>` echo (spin.y:1114)
+/// still precedes the dump, but NO never claim appears — `ltl_list` (main.c:1205) only
+/// writes `_spin_nvr.tmp` (and re-parses it) when `s_trail || analyze || dumptab`, none of
+/// which `-I` sets. A `trace {}` event assertion is a proctype named `:trace:`.
+#[test]
+fn i_repro_src_ltl_echo_without_claim() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "chan c = [1] of { byte };\nbyte done;\nactive proctype P() { c!1; done = 1 }\n\
+         trace { c!1 }\nltl q { [] (done == 0) }\n",
+    )
+    .unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(concat!(
+            "ltl q: [] ((done==0))\n",
+            "proctype P()\n",
+            "{\n",
+            "   c!1;\n",
+            "   done = 1;\n",
+            "}\n",
+            "proctype :trace:()\n",
+            "{\n",
+            "   c!1;\n",
+            "}\n",
+        ));
+}
+
+/// `-I` runs at main.c:1182 — after `loose_ends()` but BEFORE `chanaccess()` and the
+/// `if(!Caccess)` block that reaches `sched()` — so it wins over `-C`, `-d` and `-a`, and
+/// `-a` writes no `pan.*`.
+#[test]
+fn i_repro_src_precedence_over_c_d_a() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "chan c = [1] of { byte };\nactive proctype P() { c!1 }\nnotrace { c?1 }\n",
+    )
+    .unwrap();
+    let expected = concat!(
+        "proctype P()\n",
+        "{\n",
+        "   c!1;\n",
+        "}\n",
+        "proctype :notrace:()\n",
+        "{\n",
+        "   c?1;\n",
+        "}\n",
+    );
+    for extra in ["-C", "-d", "-a"] {
+        spin()
+            .current_dir(&dir)
+            .arg("-I")
+            .arg(extra)
+            .arg(&model)
+            .assert()
+            .success()
+            .stdout(expected);
+    }
+    assert!(!dir.join("pan.c").exists(), "-I -a must not write pan.c");
+}
+
+/// A flow-graph `fatal()` fires during the parse (`get_lab`, flow.c:688), i.e. before
+/// `repro_src` is reached — so `-I` prints the error and exits 1 with no dump.
+#[test]
+fn i_repro_src_flow_fatal() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "active proctype P() { goto nowhere }\n").unwrap();
+    spin()
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            ", Error: undefined label nowhere\n",
+        ));
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

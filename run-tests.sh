@@ -321,6 +321,30 @@ if [ "${CLI_DIFF:-0}" = 0 ]; then
 else
     cargo build --release -p spin-cli >"$LOG/cli_build.log" 2>&1 || bad "spin-cli build failed (see $LOG/cli_build.log)"
     SPIN_BIN="target/release/spin"
+    # The live-oracle lanes below invoke the oracle in the CWD, and the oracle WRITES
+    # `_spin_nvr.tmp` (and `pan.pre`) there and READS `_spin_nvr.tmp` back for every model
+    # with an `ltl {}` claim (`ltl_list`, main.c:1205-1219, gated on
+    # `s_trail || analyze || dumptab`). Two oracle processes sharing a CWD therefore clobber
+    # each other's claim file and silently produce wrong output. Measured: with one extra
+    # concurrent `spin-oracle -d` running in the repo root, the `-d` lane goes from 0/78 to
+    # 62/78 DIFFER. Run each side in its OWN scratch dir so the lanes are safe next to any
+    # other oracle user (a parallel agent, a second checkout, an interactive shell).
+    ORACLE_ABS="$(pwd)/tools/oracle/spin-oracle"
+    SPIN_ABS="$(pwd)/$SPIN_BIN"
+    ORACLE_CWD="$LOG/scratch-oracle"; PORT_CWD="$LOG/scratch-port"
+    rm -rf "$ORACLE_CWD" "$PORT_CWD"; mkdir -p "$ORACLE_CWD" "$PORT_CWD"
+    # The watchdog must not be tighter than the SLOWEST legitimate oracle run, or the lane
+    # reports a spurious DIFF (a timeout kills the process and the truncated output differs).
+    # `spin-oracle -d Examples/LTL/patterns.pml` takes ~58s of real CPU — the oracle rebuilds
+    # the Büchi automaton for every `ltl {}` claim, where the port hits its `/tmp` claim cache
+    # and finishes in 0.12s. At `timeout 60` that is a 4% margin, so any concurrent load
+    # flipped the `-d` lane to `1/78 DIFFER`; 300s keeps a real watchdog with 5x headroom.
+    ORACLE_TIMEOUT="${ORACLE_TIMEOUT:-300}"
+    # `<dir> <cmd...>` — run a live-oracle/port invocation isolated in its own directory.
+    run_isolated() {
+        local d="$1"; shift
+        ( cd "$d" && timeout "$ORACLE_TIMEOUT" "$@" 2>&1 )
+    }
     # `pp` (E5: `spin -pp` token-level pretty-printer) is byte-exact over the whole
     # corpus, including the degenerate `//`-comment / stray-`$` models where the
     # oracle itself errors (we reproduce its `spin: nofilename:<line>, Error: ...`).
@@ -388,8 +412,9 @@ else
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             dtot=$((dtot+1)); m="$(pwd)/$f"
-            diff <(timeout 60 tools/oracle/spin-oracle -d "$m" 2>&1) \
-                 <(timeout 60 "$SPIN_BIN" -d "$m" 2>&1) >/dev/null 2>&1 || dfail=$((dfail+1))
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -d "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -d "$m") >/dev/null 2>&1 \
+                 || { dfail=$((dfail+1)); printf '    DIFF -d %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
         if [ "$dfail" = 0 ]; then
             pass "CLI -d dumptab (live oracle): $dtot/$dtot match"
@@ -406,15 +431,36 @@ else
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             ctot=$((ctot+1)); m="$(pwd)/$f"
-            diff <(timeout 60 tools/oracle/spin-oracle -C "$m" 2>&1) \
-                 <(timeout 60 "$SPIN_BIN" -C "$m" 2>&1) >/dev/null 2>&1 || cfail=$((cfail+1))
-            diff <(timeout 60 tools/oracle/spin-oracle -C -g "$m" 2>&1) \
-                 <(timeout 60 "$SPIN_BIN" -C -g "$m" 2>&1) >/dev/null 2>&1 || cgfail=$((cgfail+1))
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -C "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -C "$m") >/dev/null 2>&1 \
+                 || { cfail=$((cfail+1)); printf '    DIFF -C %s\n' "$f"; }
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -C -g "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -C -g "$m") >/dev/null 2>&1 \
+                 || { cgfail=$((cgfail+1)); printf '    DIFF -C -g %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
         if [ "$cfail" = 0 ] && [ "$cgfail" = 0 ]; then
             pass "CLI -C chanaccess (live oracle): $ctot/$ctot match (+ -C -g $ctot/$ctot)"
         else
             bad "CLI -C chanaccess: $cfail/$ctot DIFFER (-C -g: $cgfail/$ctot)"
+        fi
+
+        # E5-I: `spin -I` (inlineonly: repro_src — every process reprinted from its flow
+        # graph, i.e. the source after SPIN's parse-time rewrites). LIVE-oracle diff over the
+        # whole corpus — deterministic, byte-for-byte (78/78, incl. inline splices, struct
+        # message-arg expansion, for/select lowering, `break` -> `goto :bN`, unless operands,
+        # never/trace claims and the `provided` clause).
+        ifail=0; itot=0
+        while read -r f; do
+            case "$f" in ''|\#*) continue;; esac
+            itot=$((itot+1)); m="$(pwd)/$f"
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -I "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -I "$m") >/dev/null 2>&1 \
+                 || { ifail=$((ifail+1)); printf '    DIFF -I %s\n' "$f"; }
+        done < tests/corpus/MANIFEST.txt
+        if [ "$ifail" = 0 ]; then
+            pass "CLI -I repro_src (live oracle): $itot/$itot match"
+        else
+            bad "CLI -I repro_src: $ifail/$itot DIFFER"
         fi
 
         # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff

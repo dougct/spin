@@ -45,6 +45,12 @@ pub struct CBody {
     /// The optional `[precondition]` text (without the surrounding `[ ]`), used by
     /// `c_code`/`c_expr` guard preconditions (`spinlex.c:1156` `precondition`).
     pub prec: Option<String>,
+    /// C's `IType.dln` — the "def linenr" `prep_inline` records as `dln = lineno`
+    /// immediately AFTER consuming the body's opening `{` (spinlex.c:1230), so for a
+    /// `c_code [prec]` split over lines it is the `{`'s line, not the keyword's.
+    /// `plunk_inline`'s precondition-failure `uerror("c_code line %d …")` prints it
+    /// (spinlex.c:1002), which `spin -I` reproduces verbatim.
+    pub dln: u32,
 }
 
 /// A ProMeLa token. Named variants mirror `spin.y`'s `%token`s; [`Tok::Char`]

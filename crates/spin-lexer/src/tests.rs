@@ -80,15 +80,18 @@ fn keywords_and_types() {
         [
             Tok::CCode(CBody {
                 body: " x++; ".into(),
-                prec: None
+                prec: None,
+                dln: 1
             }),
             Tok::CDecl(CBody {
                 body: " int y; ".into(),
-                prec: None
+                prec: None,
+                dln: 1
             }),
             Tok::CExpr(CBody {
                 body: " now.x ".into(),
-                prec: None
+                prec: None,
+                dln: 1
             }),
             Tok::CState,
             Tok::CTrack
@@ -99,7 +102,8 @@ fn keywords_and_types() {
         toks("c_code [p>0] { r = p; }"),
         [Tok::CCode(CBody {
             body: " r = p; ".into(),
-            prec: Some("p>0".into())
+            prec: Some("p>0".into()),
+            dln: 1
         })]
     );
 }

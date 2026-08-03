@@ -816,6 +816,8 @@ impl Lexer {
                 Some(c) => return Err(format!("spin: saw char '{c}'\nbad inline")),
             }
         }
+        // `dln = lineno` (spinlex.c:1230) — recorded AFTER the `{`, before the body.
+        let dln = self.line;
         // Read the brace-balanced body (the opening `{` already consumed).
         let mut nest = 1i32;
         let mut body = String::new();
@@ -830,7 +832,7 @@ impl Lexer {
                 '}' => {
                     nest -= 1;
                     if nest <= 0 {
-                        return Ok(CBody { body, prec });
+                        return Ok(CBody { body, prec, dln });
                     }
                 }
                 '"' => {

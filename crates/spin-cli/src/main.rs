@@ -8,8 +8,8 @@
 //! -u<cutoff>` simulation, `-t`/`-k` trail replay, `-V` version, the no-file error,
 //! and the `usage()` banner — plus the already-ported flags (`-S1`/`-S2`, `-m`,
 //! `-o1..4`, `-Z`). The display / MSC / utility flags whose FEATURE lands in a later
-//! milestone (E2 `-M`/`-c`, E3 `-v`/`-g`/`-l`/`-p`/`-i`/…, E5 `-A`/`-d`/`-f`/`-F`/
-//! `-N`/…) are RECOGNIZED by the parser (so they never fall through to `usage()`),
+//! milestone (E2 `-M`/`-c`, E3 `-v`/`-l`/`-i`/…, E5 `-A`/`-e`/`-L`/`-O`) are
+//! RECOGNIZED by the parser (so they never fall through to `usage()`),
 //! but a set-yet-unwired flag is rejected up front by [`Cli::unsupported`] with a
 //! clear message — never a silently-wrong run. Each milestone deletes its line there.
 
@@ -46,7 +46,8 @@ struct Cli {
     usedopts: bool, // any -o1..5 seen (for the "-o ignored in simulations" warning)
     // cpp control (-D/-E/-U passed through to the preprocessor).
     pre_args: Vec<String>,
-    // --- recognized but feature deferred to E2/E3/E5 (gated in `unsupported`) ---
+    // --- wired, or recognized-but-deferred to E2/E3/E5 (the latter gated in
+    // `unsupported`; `-C`/`-d`/`-I` and the wired verbose bits are live) ---
     export_ast: bool,         // -A (E5)
     caccess: bool,            // -C (E5)
     dumptab: bool,            // -d (E5)
@@ -55,7 +56,7 @@ struct Cli {
     no_wrapup: bool,          // -B (E3)
     no_print: bool,           // -b (E3)
     interactive: bool,        // -i (E3)
-    inlineonly: bool,         // -I (E5-ish: repro_src)
+    inlineonly: bool,         // -I (E5: repro_src)
     like_java: bool,          // -J (E3)
     jumpsteps: i32,           // -jN (E3)
     seedy: bool,              // -h (E3)
@@ -122,9 +123,6 @@ impl Cli {
         // E5 — utility / preprocessing / AST-export / claim-from-file.
         if self.export_ast {
             return Some("-A (slicing / AST export) [E5]");
-        }
-        if self.inlineonly {
-            return Some("-I (show inlining/preprocessing result) [E5]");
         }
         if self.product || self.strict {
             return Some("-e / -L (never-claim product) [E5]");
@@ -388,10 +386,14 @@ fn run(argv: &[String]) -> ExitCode {
         }
     };
 
-    // C runs `chanaccess` (main.c:1187) BEFORE the `if(!Caccess)` block that leads to
+    // C's `if (inlineonly) { repro_src(); return 0; }` (main.c:1182) sits between
+    // `loose_ends()` and `chanaccess()`, so `-I` wins over every other mode. Then
+    // `chanaccess` (main.c:1187) runs BEFORE the `if(!Caccess)` block that leads to
     // `sched()` (dumptab/analyze), so `-C` wins over `-d`/`-a`; `-d` in turn wins over `-a`
     // (sched.c:630 vs :650).
-    if cli.caccess {
+    if cli.inlineonly {
+        dispatch_repro(&prog, &file)
+    } else if cli.caccess {
         dispatch_caccess(&cli, &prog, &file)
     } else if cli.dumptab {
         dispatch_dumptab(&cli, &prog, &file)
@@ -399,6 +401,23 @@ fn run(argv: &[String]) -> ExitCode {
         dispatch_generate(&cli, &prog, &file)
     } else {
         dispatch_simulate(&cli, &prog, &file)
+    }
+}
+
+/// `spin -I` (`inlineonly`): reprint every process from its flow graph — the source after
+/// SPIN's parse-time rewrites (main.c:1182 `repro_src`). C returns 0 straight after, so a
+/// successful dump always exits 0; a flow-graph fatal fires during the parse (before
+/// `repro_src` is reached) and prints to stdout like the other pre-`sched` paths.
+fn dispatch_repro(prog: &spin_ast::Program, file: &str) -> ExitCode {
+    match spin_pangen::repro_src(prog, file) {
+        Ok(out) => {
+            print!("{out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

@@ -39,6 +39,7 @@ mod panh;
 mod pant;
 mod putstmnt;
 mod remote;
+mod reprosrc;
 mod srcmap;
 mod structexp;
 mod templates;
@@ -219,6 +220,14 @@ pub fn dumptab(program: &spin_ast::Program, model_path: &str) -> Result<String, 
 /// channels are otherwise skipped). See [`crate::chanaccess`].
 pub fn chanaccess(program: &spin_ast::Program, model_path: &str, verbose: u32) -> String {
     chanaccess::chanaccess(program, model_path, verbose)
+}
+
+/// `spin -I` (`inlineonly` → `repro_src`, main.c:1182 / reprosrc.c:132): the `ltl`
+/// echoes, then every process reprinted from its flow graph — the source as SPIN sees it
+/// after the parse-time rewrites (inline splice, struct-arg expansion, `for`/`select`
+/// lowering, `break` → `goto :bN`). See [`crate::reprosrc`].
+pub fn repro_src(program: &spin_ast::Program, model_path: &str) -> Result<String, Error> {
+    reprosrc::repro_src(program, model_path)
 }
 
 /// Run the full `spin -a` pipeline under the command-line options `opts` (Tier 5).

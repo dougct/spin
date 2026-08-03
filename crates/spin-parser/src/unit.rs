@@ -232,7 +232,7 @@ impl Parser {
             Tok::CDecl(cb) => (CFragKind::Decl, cb),
             other => return Err(format!("expected c_code/c_decl, found {other:?}")),
         };
-        let CBody { body, prec } = cb;
+        let CBody { body, prec, .. } = cb;
         let name = self.next_c_code_name();
         Ok(CFrag {
             kind,

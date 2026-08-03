@@ -170,6 +170,9 @@ pub struct ProcEntry {
     /// Display name (`P`, `:init:`, `:never:` …) and symbol-table context.
     pub name: String,
     pub kind: ProcKind,
+    /// `D_proctype` (`ProcList->det`, spin.h:200): `spin -I` prefixes the header with a
+    /// bare `D` (`repro_proc`, reprosrc.c:120).
+    pub det: bool,
     pub body: SeqId,
     /// The start element computed at C parse-time `runnable` for active
     /// instances. Later `fix_dest` rewrites do not update already-created PCs.
@@ -209,6 +212,13 @@ pub struct FlowGraph {
     /// 3170) — an array `= {list}` used as an inline element (declared at a non-
     /// `init_ok` point), recorded in flow-build (source) order. Empty on the corpus.
     pub warnings: Vec<spin_ast::Diagnostic>,
+    /// Every `set_lab` (flow.c:610) in INTERNING order — C's global `labtab`, which
+    /// `set_lab` builds by PREPENDING (`l->nxt = labtab`), i.e. newest-first. Includes the
+    /// generated `:bN` break targets (`pushbreak`, flow.c:819), which the per-proctype
+    /// [`ProcEntry::labels`] map also holds but which `dumplabels` filters out. Scanned by
+    /// [`FlowGraph::has_lab`]; elements are globally unique, so one list covers all
+    /// proctypes exactly as C's single `labtab` does.
+    pub labtab: Vec<(String, ElId)>,
 }
 
 /// A flow-time fatal — invalid input the oracle rejects before emitting any artifact.
@@ -275,6 +285,18 @@ impl FlowGraph {
     }
     pub fn seq(&self, id: SeqId) -> &Sequence {
         &self.seqs[id]
+    }
+
+    /// C's `has_lab(e, 0)` (flow.c:694): the name of the label attached to `e`, or `None`.
+    /// C walks the newest-first `labtab` and returns the FIRST match, so for `L1: L2: stmt`
+    /// — where the inner `L2` is interned before the outer `L1` — the answer is `L1`.
+    /// [`labtab`](Self::labtab) is in interning order, so scan it in reverse.
+    pub fn has_lab(&self, e: ElId) -> Option<&str> {
+        self.labtab
+            .iter()
+            .rev()
+            .find(|(_, l)| *l == e)
+            .map(|(n, _)| n.as_str())
     }
 
     /// Allocate a numbered element. `seqno`/`global` are taken from the caller's

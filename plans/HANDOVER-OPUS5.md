@@ -166,7 +166,7 @@ CLI_DIFF=1 SIM_SEEDS=1,2,3,17,99 ./run-tests.sh
 Runs: fmt + clippy (no warnings), full workspace tests (~52 binaries), gen/sim/pp corpus
 78/78, synthetic corpus 9/9, LTL fuzz (~2498) + echo fuzz (2500), gen fuzz (HARD GATE),
 multi-seed sim, and the opt-in `CLI_DIFF` live-oracle lanes (gen-all, sim, sim-p, pp,
-`-p -g`, `-s -r`, `-d`, **`-C` (+`-C -g`)**, `-f`, claim injection). Takes ~10-15 min; it
+`-p -g`, `-s -r`, `-d`, `-C` (+`-C -g`), **`-I`**, `-f`, claim injection). Takes ~10-15 min; it
 will exceed a single tool timeout — run it and poll `/tmp/<log>` or let the background
 notification arrive. Do NOT combine `&` with `run_in_background` (double-backgrounds it).
 
@@ -174,11 +174,25 @@ notification arrive. Do NOT combine `&` with `run_in_background` (double-backgro
 
 ## 6. Remaining work (the E-class "full drop-in binary" is the active epic)
 
-After E5-C commits, the natural next E5 utility flags / remaining E-items (each its own
-implement → adversarial-review → gate → commit → memory cycle):
+**E5 `-I` (inlineonly / `repro_src`) — DONE.** `crates/spin-pangen/src/reprosrc.rs`
+(a port of reprosrc.c's `repro_src`/`repro_proc`/`repro_seq`/`repro_sub`/`doindent`),
+public `spin_pangen::repro_src`, CLI `dispatch_repro` ahead of `-C`. Byte-exact `-I`
+78/78 corpus + 14/14 futexes + 29/29 albl (the only third-party diffs are the
+`ORACLE-REJECT` rows, which diff identically under `-d` — the pre-existing yacc
+error-recovery residual). It needed two new bits of flow-graph state: `ProcEntry.det`
+(`D_proctype`) and `FlowGraph.labtab` + `has_lab` (C's global newest-first label list,
+flow.c:694 — `L1: L2: stmt` prints `L1`). It also surfaced and FIXED two pre-existing
+generate-path bugs: `c_expr [prec]`'s `uerror` line used the keyword's line instead of
+`IType.dln` (the body `{`'s line, spinlex.c:1230 — now carried on `CBody.dln`), and
+`c_code [prec]` dropped its precondition guard from pan.m entirely (`plunk_inline` is
+now one shared helper in `putstmnt.rs`).
+
+Remaining E5 utility flags / E-items (each its own implement → adversarial-review →
+gate → commit → memory cycle):
 - **E5 `-A`** (AST export / slicing) — needs the AST-export subsystem.
-- **E5 `-e`/`-L`** (never-claim product), **`-O`** (old scope rules), **`-I`** (inlineonly
-  repro_src — note `repro_src`/reprosrc.c is already ported for `-pp`, so `-I` may be close).
+- **E5 `-e`/`-L`** (never-claim product — C's `sync_product`, sched.c:26), **`-O`**
+  (old scope rules — ~9 call sites: sym.c:55/89/578, flow.c:617/1153, pangen1.c:681/899,
+  pangen2.c:3322, sched.c:854/978).
 - **E2** — MSC output `-c` (columns) / `-M` (PostScript); `spin-msc/src/lib.rs` is EMPTY.
 - **E4** — `-t` never-claim (`-2 start_claim`) / acceptance-cycle (`-1`) trail replay. Note
   T5.6 already did DEFAULT/non-claim `-t` replay (`crates/spin-sim/src/trail.rs`); the

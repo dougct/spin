@@ -366,6 +366,7 @@ impl Parser {
                     name,
                     body: cb.body,
                     prec: cb.prec,
+                    line: cb.dln,
                 })
             }
 

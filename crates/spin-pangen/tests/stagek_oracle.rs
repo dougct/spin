@@ -5223,3 +5223,39 @@ fn rvopt_matches_oracle() {
         ],
     );
 }
+
+/// `preruse` (spinlex.c:941): a `c_expr [precondition]` guard's runtime check prints
+/// `uerror("c_expr line %d …", tmp->dln)` — and `dln` is `prep_inline`'s `dln = lineno`,
+/// recorded AFTER consuming the body's opening `{` (spinlex.c:1230), NOT the line of the
+/// `c_expr` keyword. The two coincide for a one-line `c_expr`, so this pins the
+/// multi-line form where they differ (the port used to report the keyword's line).
+/// `plunk_inline`'s `c_code [precondition]` uerror (spinlex.c:1002) reads the same `dln`.
+#[test]
+fn c_expr_precondition_line_is_dln_matches_oracle() {
+    assert_gen_txt(
+        "c_expr_dln",
+        &[
+            // The `[prec]` and the `{ body }` on different lines: `dln` is the `{`'s line
+            // (5), the keyword's is 4.
+            (
+                "cexpr_dln_split",
+                "int x;\nc_code { int cx; };\nactive proctype P() {\n  c_expr [cx >= 0]\n\
+                 { cx > 0 } -> x = 1\n}\n",
+            ),
+            // Same construct on one line: keyword line == `{` line, so this arm stays
+            // green either way and guards against an off-by-one in the new reading.
+            (
+                "cexpr_dln_oneline",
+                "int x;\nc_code { int cx; };\nactive proctype P() {\n\
+                 c_expr [cx >= 0] { cx > 0 } -> x = 1\n}\n",
+            ),
+            // A `c_code [prec]` statement whose body `{` is on the next line: the same
+            // `dln` feeds `plunk_inline`'s precondition uerror.
+            (
+                "ccode_dln_split",
+                "int x;\nc_code { int cx; };\nactive proctype P() {\n  x = 1;\n\
+                 c_code [cx > 0]\n  { cx = 2; };\n  x = 2\n}\n",
+            ),
+        ],
+    );
+}

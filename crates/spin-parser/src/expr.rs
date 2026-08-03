@@ -208,7 +208,11 @@ impl Parser {
                     name,
                     body: cb.body,
                     prec: cb.prec,
-                    line,
+                    // C's `IType.dln` — `prep_inline` records it AFTER the body's opening
+                    // `{` (spinlex.c:1230), so for a `c_expr [prec]` split over lines it is
+                    // the `{`'s line, not `line` (the keyword's). `preruse`'s uerror
+                    // (spinlex.c:951) prints exactly this.
+                    line: cb.dln,
                 })
             }
 

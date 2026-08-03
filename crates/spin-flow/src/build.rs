@@ -49,6 +49,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                 b.g.procs.push(ProcEntry {
                     name: p.name.clone(),
                     kind: ProcKind::Proctype,
+                    det: p.deterministic,
                     body,
                     active_start,
                     active,
@@ -78,6 +79,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                 b.g.procs.push(ProcEntry {
                     name: ":init:".into(),
                     kind: ProcKind::Init,
+                    det: false,
                     body,
                     active_start,
                     active: 1,
@@ -105,6 +107,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                 b.g.procs.push(ProcEntry {
                     name: n.name.clone(),
                     kind: ProcKind::Never,
+                    det: false,
                     body,
                     active_start: None,
                     active: 0,
@@ -129,6 +132,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     } else {
                         ProcKind::ETrace
                     },
+                    det: false,
                     body,
                     active_start: None,
                     active: 0,
@@ -440,6 +444,21 @@ impl Builder {
         self.unique += 1;
         self.g
             .add_el(node, s, g, self.cur_line, self.cur_file.clone())
+    }
+
+    /// C's `set_lab` (flow.c:610): attach label `name` to element `el`. Records it both in
+    /// the per-proctype name→element map (used to resolve `goto`/remote references) and,
+    /// in interning order, in the whole-program [`FlowGraph::labtab`] that
+    /// [`FlowGraph::has_lab`] scans. `has_lab(el, 0)` is also cached as the element's
+    /// `has_lab` bit (a labelled step is never merge-eligible, pangen5.c:139), and an
+    /// `end…` label marks a valid end state (`has_lab(e, 2)`).
+    fn set_lab(&mut self, name: &str, el: ElId) {
+        self.labels.insert(name.to_string(), el);
+        self.g.labtab.push((name.to_string(), el));
+        self.g.els[el].has_lab = true;
+        if name.starts_with("end") {
+            self.g.els[el].status |= ENDSTATE;
+        }
     }
 
     /// Append `el` to the end of `seq`, linking the previous last's `nxt`.
@@ -1009,13 +1028,7 @@ impl Builder {
                     }
                 };
                 if let Some(e) = entry {
-                    self.labels.insert(name.clone(), e);
-                    // `has_lab(e, 0)`: a user-labelled step is never merge-eligible.
-                    self.g.els[e].has_lab = true;
-                    // `end…` labels mark a valid end state (`has_lab(e,2)`).
-                    if name.starts_with("end") {
-                        self.g.els[e].status |= ENDSTATE;
-                    }
+                    self.set_lab(name, e);
                 }
                 entry
             }
@@ -1257,13 +1270,12 @@ impl Builder {
                 self.cur_file = file.clone();
                 let brk = self.new_el(ElNode::Break);
                 let label = self.breaks.pop().unwrap();
-                self.labels.insert(label, brk);
                 // The break-target carries the generated `:bN` label, so C's
                 // `has_lab(el, 0)` is true for it — making it merge-ineligible
                 // (pangen5.c:139). This only matters inside an `atomic`/`d_step`,
                 // where the global check is skipped and `has_lab` is the sole veto;
                 // outside one it is redundant. Codegen-only (the sim ignores it).
-                self.g.els[brk].has_lab = true;
+                self.set_lab(&label, brk);
                 self.append(seq, guard);
                 self.append(seq, brk);
             }
@@ -1443,11 +1455,7 @@ impl Builder {
         self.append(seq, wrapper);
         // 6. lift the label onto the wrapper (`Re = nn(No, ':', Re, ZN)`); a user label
         //    makes the element merge-ineligible (`has_lab`), `end…` marks an end state.
-        self.labels.insert(name.to_string(), wrapper);
-        self.g.els[wrapper].has_lab = true;
-        if name.starts_with("end") {
-            self.g.els[wrapper].status |= ENDSTATE;
-        }
+        self.set_lab(name, wrapper);
         wrapper
     }
 

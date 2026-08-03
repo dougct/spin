@@ -64,11 +64,14 @@ pub enum Stmt {
     },
     /// A `c_code { ... }` embedded-C statement (`spin.y`'s `ccode` used as a
     /// `Stmnt`, C's `C_CODE` node). `name` is its `c_code<N>` name; `body`/`prec`
-    /// the raw C text (C's `plunk_inline`). Executed as one transition.
+    /// the raw C text (C's `plunk_inline`). Executed as one transition. `line` is C's
+    /// `IType.dln` (the body `{`'s line, spinlex.c:1230), which `plunk_inline` prints
+    /// in the precondition-failure `uerror` (spinlex.c:1002).
     CCode {
         name: String,
         body: String,
         prec: Option<String>,
+        line: u32,
     },
 
     // ---- control flow ----

@@ -1183,6 +1183,10 @@ impl Builder {
                     .map(|s| (s.opt_marker.unwrap_or(s.head_line), s.head_file.clone()))
                     .unwrap_or((end_line, end_file.clone()));
                 let s = self.build_seq_with_next(o, nl, nf);
+                // C `close_seq(6)` (spin.y:760), fired as each option reduces — so a
+                // nested `if`/`do` inside this option has already reported its own
+                // options (they reduce first), which the recursion above reproduces.
+                self.check_close_seq(&s, 6);
                 self.g.add_seq(s)
             })
             .collect();
@@ -1329,6 +1333,45 @@ impl Builder {
                 let normal = self.build_operand_seq(body, 2);
                 let esc = self.build_operand_seq(escape, 1);
                 (normal, esc)
+            }
+            // `L: if …fi unless …` / `L: do …od unless …`. C's `do_unless` label-lift
+            // branch only fires for a NON_ATOMIC/ATOMIC/D_STEP operand (flow.c:247-249),
+            // so a labelled `if`/`do` falls through to the SAME final `else` as the
+            // unlabelled one (flow.c:268-270): `add_seq(No)` runs `colons` → `new_el` →
+            // `if_seq`, which creates the guard/join/break AFTER the escape, and then
+            // `set_lab`s the label onto the guard. So the numbering split is identical to
+            // the arm below; only the label differs. Without this the operand fell to the
+            // bare catch-all and numbered the escape FIRST, swapping two state numbers in
+            // pan.t/pan.b/pan.c — invisible until `close_seq` stopped false-rejecting the
+            // shape.
+            Stmt::Label { .. } if peel_labels(body).is_some() => {
+                let (names, kind, opts, end_line, end_file, line, file) =
+                    peel_labels(body).expect("guarded above");
+                // The labelled statement keeps its own source line (`colons` numbers the
+                // inner node, not the colon) — as in `build_stmt`'s `Stmt::Label` arm,
+                // where each nested label overrides in turn, so the innermost wins.
+                if line != 0 {
+                    self.cur_line = line;
+                }
+                if let Some(f) = file {
+                    self.cur_file = Some(f);
+                }
+                let parts = self.branch_options(kind, &opts, end_line, end_file);
+                let esc = self.build_operand_seq(escape, 1);
+                let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                let mut nseq = Sequence::default();
+                let guard_el = self.branch_element(parts, &mut nseq);
+                // `colons` recurses into `n->lft` BEFORE calling `set_lab` (flow.c:584-586),
+                // so a stacked `L1: L2: stmt` interns L2 first and L1 second — which is why
+                // `has_lab` (newest-first) answers L1. Intern innermost-first to match.
+                for name in names.iter().rev() {
+                    self.set_lab(name, guard_el);
+                }
+                nseq.extent = nseq.last;
+                self.check_close_seq(&nseq, 2);
+                self.cur_line = esc_line;
+                self.cur_file = esc_file;
+                (self.g.add_seq(nseq), esc)
             }
             Stmt::If(opts, end_line, end_file) | Stmt::Do(opts, end_line, end_file) => {
                 // A DIRECT `if`/`do` normal (`if …fi unless …`) has the SAME numbering
@@ -1509,45 +1552,47 @@ impl Builder {
         })
     }
 
-    /// C `close_seq(nottop)` for an `unless` operand (`do_unless`, flow.c:229-270): a
-    /// label on the FIRST element of the normal body (`close_seq(2)`, flow.c:269) or
-    /// escape (`close_seq(1)`, flow.c:241) — or on the first element of a `{…}` block
-    /// operand, whose own `close_seq(5)` fired at parse time — is "placed incorrectly".
-    /// The label must prefix the whole `unless` (`Label: { s unless s }`), never an
-    /// operand's first statement. A leading declaration takes the first slot, so a
-    /// label after it is fine. Rejects both `spin -a` and `spin -n`; first-set wins.
-    /// (Atomic/d_step normal operands are checked by `build_wrapper_body`.) W5/W6.
-    /// `nottop_bare` is C's `close_seq` context for a BARE leading label — 1 for the
-    /// escape operand (`stmnt unless Label: stmnt`) or 2 for the normal
-    /// (`Label: stmnt unless stmnt`). A `{…}` block operand's leading label is its OWN
-    /// `close_seq(5)` regardless (W18).
-    fn check_operand_label(&mut self, s: &Stmt, nottop_bare: u8) {
+    /// C `close_seq(nottop)`'s "label placed incorrectly" test (flow.c:161):
+    /// `nottop > 0 && s->frst && (z = has_lab(s->frst, 0))`.
+    ///
+    /// The subject is the **built** sequence's first ELEMENT, not the source's first
+    /// statement — and those differ, because `if_seq` inserts elements the source does
+    /// not name. For a `do`, the loop-back `.` target is added UPFRONT (`add_el(t,
+    /// cur_s->this)` before `add_el(e, …)`, flow.c:445-451), so `s->frst` is that
+    /// unlabelled target and `L:` (which `colons` attached to the DO element itself,
+    /// flow.c:568) is invisible to the test: C ACCEPTS `{ L: do … od }`. An `if` has no
+    /// upfront target, so its guard IS `frst` and C rejects. Testing the AST instead
+    /// (`body.0.first()` is a `Stmt::Label`) cannot see that distinction and falsely
+    /// rejected every `{ L: do … od }` / `atomic { L: do … od }` / labelled `for`.
+    ///
+    /// The reported line/file are likewise the first ELEMENT's (`s->frst->n->ln` /
+    /// `->fn->name`), and the name is `has_lab`'s — the OUTERMOST of stacked labels,
+    /// since `colons` interns inner-first and `labtab` is newest-first.
+    ///
+    /// `nottop` selects the hint pair: 1 = an `unless` escape operand (flow.c:241),
+    /// 2 = a bare `unless` normal (flow.c:269), 3 = `atomic` (spin.y:717), 4 = `d_step`
+    /// (spin.y:726), 5 = a `{…}` block (spin.y:734), 6 = a `do`/`if` OPTION (spin.y:760).
+    /// `nottop != 6` ends in `alldone(1)` (flow.c:212), rejecting `spin -a` and `spin -n`
+    /// alike — first-set wins. `nottop == 6` prints its block and CONTINUES, so it is a
+    /// warning that lands in `gen.txt` while `pan.*` stays byte-exact, and C can print
+    /// several of them. W5/W6/W18.
+    fn check_close_seq(&mut self, seq: &Sequence, nottop: u8) {
+        // Once a fatal has fired, C is already inside `alldone(1)` — nothing later prints.
         if self.g.fatal.is_some() {
             return;
         }
-        let placed = match s {
-            Stmt::Label {
-                name,
-                body_line,
-                body_file,
-                ..
-            } => Some((name.clone(), *body_line, body_file.clone(), nottop_bare)),
-            Stmt::Block(seq, ..) => match seq.0.first() {
-                Some(spin_ast::Step {
-                    kind:
-                        spin_ast::StepKind::Stmt(Stmt::Label {
-                            name,
-                            body_line,
-                            body_file,
-                            ..
-                        }),
-                    ..
-                }) => Some((name.clone(), *body_line, body_file.clone(), 5)),
-                _ => None,
-            },
-            _ => None,
+        let Some(frst) = seq.frst else { return };
+        let Some(name) = self.g.has_lab(frst) else {
+            return;
         };
-        if let Some((name, line, file, nottop)) = placed {
+        let name = name.to_string();
+        let el = self.g.el(frst);
+        let (line, file) = (el.line, el.file.clone());
+        if nottop == 6 {
+            self.g
+                .parse_diags
+                .push(spin_ast::Diagnostic::LabelOnOption { line, file, name });
+        } else {
             self.g.fatal = Some(Fatal::LabelPlaced {
                 line,
                 file,
@@ -1559,20 +1604,25 @@ impl Builder {
 
     /// Build an `unless` operand as a sequence: a `{...}` block uses its inner
     /// sequence directly (no wrapper element, per `do_unless`); any other
-    /// statement becomes a one-element sequence. `nottop_bare` is passed to
-    /// [`Self::check_operand_label`] (1 = escape, 2 = normal).
+    /// statement becomes a one-element sequence.
+    ///
+    /// `nottop_bare` is C's `close_seq` context for a BARE operand — 1 for the escape
+    /// (`stmnt unless Label: stmnt`, flow.c:241) or 2 for the normal (`Label: stmnt
+    /// unless stmnt`, flow.c:269). A `{…}` block operand is checked as its OWN
+    /// `close_seq(5)`, which in C already fired at parse time when the block reduced
+    /// (spin.y:734) — `do_unless` then reuses that sequence (`Es->ntyp == NON_ATOMIC →
+    /// Sl = Es->sl`) without a second `close_seq`.
     fn build_operand_seq(&mut self, s: &Stmt, nottop_bare: u8) -> SeqId {
-        self.check_operand_label(s, nottop_bare);
-        let mut seq = match s {
-            Stmt::Block(inner, end_line, end_file) => {
-                self.build_seq_with_next(inner, *end_line, end_file.clone())
-            }
-            other => {
-                let mut seq = Sequence::default();
-                self.build_stmt(other, &mut seq);
-                seq
-            }
-        };
+        // A `{…}` block operand takes the ordinary block path — same sequence build,
+        // same `close_seq(5)`, same frozen `extent` — because that is literally what C
+        // does: the block reduced (and was checked) at spin.y:734 before `do_unless`
+        // ever ran, and `do_unless` then just adopts its `sl`.
+        if let Stmt::Block(inner, end_line, end_file) = s {
+            return self.build_wrapper_body(inner, *end_line, end_file.clone(), 0);
+        }
+        let mut seq = Sequence::default();
+        self.build_stmt(s, &mut seq);
+        self.check_close_seq(&seq, nottop_bare);
         seq.extent = seq.last; // freeze the original end for escape attachment
         self.g.add_seq(seq)
     }
@@ -1809,7 +1859,7 @@ impl Builder {
         self.fire_bound_fix_dest(to);
 
         let init = Stmt::Assign(var.clone(), Box::new(from.clone()));
-        let entry = self.build_stmt(&init, seq).unwrap();
+        self.build_stmt(&init, seq);
 
         let guard = Stmt::Expr(Box::new(Expr::Bin(
             BinOp::Lt,
@@ -1847,7 +1897,14 @@ impl Builder {
         if let ElNode::Branch { options, .. } = &mut self.g.els[guard_el].node {
             options.swap(0, 1);
         }
-        entry
+        // The DO node is the select STATEMENT (C's `sel_index` returns `for_body`'s `rv`,
+        // flow.c:1078), so it — not the `var = lo` init `for_setup` `add_seq`d ahead of it
+        // — is what a label attaches to and what a `goto` re-enters. Returning the init
+        // instead would both re-run `var = lo` on every jump back (never terminating) and
+        // put the label on the built sequence's `frst`, making `close_seq` reject a
+        // `{ L: select (i : lo .. hi) }` the oracle accepts. Same rule as
+        // `build_for_range`.
+        guard_el
     }
 
     /// Build an `atomic`/`d_step`/`{...}` block: number the body first (as its
@@ -1886,42 +1943,17 @@ impl Builder {
         end_file: Option<String>,
         bits: u32,
     ) -> SeqId {
-        // C's `close_seq` (flow.c:161): a label on the FIRST element of a nested
-        // atomic/d_step/block sequence is "placed incorrectly" — the label must prefix
-        // the whole block (`Label: atomic {…}`), never its first inner statement. A
-        // leading declaration creates an init element that takes the first slot, so a
-        // label after it is fine (matches the oracle). This parse-time fatal rejects
-        // BOTH `spin -a` and `spin -n`. First-set wins (parse-time precedence). W5/W6.
-        if self.g.fatal.is_none() {
-            if let Some(spin_ast::Step {
-                kind:
-                    spin_ast::StepKind::Stmt(spin_ast::Stmt::Label {
-                        name,
-                        body_line,
-                        body_file,
-                        ..
-                    }),
-                ..
-            }) = body.0.first()
-            {
-                // C's `close_seq` nottop: `d_step`=4, `atomic`=3, a plain `{…}` block=5
-                // (derived from the wrapper's atomicity bits). W18.
-                let nottop = if bits & D_ATOM != 0 {
-                    4
-                } else if bits & ATOM != 0 {
-                    3
-                } else {
-                    5
-                };
-                self.g.fatal = Some(Fatal::LabelPlaced {
-                    line: *body_line,
-                    file: body_file.clone(),
-                    name: name.clone(),
-                    nottop,
-                });
-            }
-        }
         let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
+        // C's `close_seq` nottop: `d_step`=4, `atomic`=3, a plain `{…}` block=5
+        // (derived from the wrapper's atomicity bits). W18.
+        let nottop = if bits & D_ATOM != 0 {
+            4
+        } else if bits & ATOM != 0 {
+            3
+        } else {
+            5
+        };
+        self.check_close_seq(&body_seq, nottop);
         // C `close_seq` (flow.c:222) freezes `extent = last` for EVERY sequence,
         // wrapper bodies included; the port only did so for proctype bodies, branch
         // options, and unless operands. The d_step emitter reads a wrapper body's
@@ -2110,6 +2142,52 @@ impl Builder {
 /// through the recursive label build.
 fn is_special_label(name: &str) -> bool {
     name.starts_with("accept") || name.starts_with("end") || name.starts_with("progress")
+}
+
+/// Peel a (possibly stacked) label chain off an `unless` NORMAL operand and report
+/// whether what it labels is a direct `if`/`do` — C's `colons` walks the whole `':'`
+/// chain down to one statement node (flow.c:580-592) and `new_el` turns an `IF`/`DO`
+/// into `if_seq` (flow.c:565), which is the split `build_unless` needs. Returns the
+/// label names OUTERMOST-first, the branch kind and options, the construct's close
+/// line/file, and the innermost label's line/file. `None` for anything else (including
+/// `for`/`select`, whose `for_setup` `add_seq`s its init into the ENCLOSING sequence at
+/// parse — a different split the port does not model; that shape diverges with or
+/// without a label and is tracked as a pre-existing `for`/`select`-in-`unless` gap).
+#[allow(clippy::type_complexity)]
+fn peel_labels(
+    s: &Stmt,
+) -> Option<(
+    Vec<String>,
+    BranchKind,
+    Vec<AstSeq>,
+    u32,
+    Option<String>,
+    u32,
+    Option<String>,
+)> {
+    let mut names = Vec::new();
+    let (mut cur, mut line, mut file) = (s, 0u32, None);
+    while let Stmt::Label {
+        name,
+        body: Some(inner),
+        body_line,
+        body_file,
+    } = cur
+    {
+        names.push(name.clone());
+        line = *body_line;
+        file = body_file.clone();
+        cur = inner;
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let (kind, opts, end_line, end_file) = match cur {
+        Stmt::Do(o, l, f) => (BranchKind::Do, o.clone(), *l, f.clone()),
+        Stmt::If(o, l, f) => (BranchKind::If, o.clone(), *l, f.clone()),
+        _ => return None,
+    };
+    Some((names, kind, opts, end_line, end_file, line, file))
 }
 
 /// A `skip` statement (`true` guard), used for bare labels.

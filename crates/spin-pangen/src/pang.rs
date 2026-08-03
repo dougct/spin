@@ -37,6 +37,7 @@ const TYPES: [i32; 8] = [UNSIGNED, BIT, BYTE, CHAN, MTYPE, SHORT, INT, STRUCT];
 /// Emit the pan.c runtime engine (everything after the walk's source-map tables).
 /// `meta` supplies the per-proc metadata `PutCtx` needs to render var initializers;
 /// `hidden` is the auto-hidden (dead) global set (drives the `now.` prefix).
+#[allow(clippy::too_many_arguments)]
 pub fn emit_engine(
     b: &mut Buffers,
     f: &ModelFacts,
@@ -45,6 +46,7 @@ pub fn emit_engine(
     prog: &Program,
     meta: &ProcMeta,
     hidden: &HashSet<String>,
+    diags: &mut Vec<spin_ast::Diagnostic>,
 ) {
     let nr_rdy = g.procs.len() as i32;
     let npars = meta.npars();
@@ -61,7 +63,7 @@ pub fn emit_engine(
 
     genaddproc(b, f, syms, g, prog, meta, &inits, npars, nr_rdy);
     genother(
-        &mut b.tc, f, syms, g, prog, meta, &inits, hidden, &visible, nr_rdy,
+        &mut b.tc, f, syms, g, prog, meta, &inits, hidden, &visible, nr_rdy, diags,
     );
     genaddqueue(&mut b.tc, f, nr_rdy);
     genunio(&mut b.tc, f);
@@ -103,6 +105,7 @@ pub fn emit_engine(
 /// R0/R00/end_labs/R0a, then the `switch (n)` `genaddproc` claim/np_ cases), `step_claim`
 /// (its body `#include "pan_t.m"`), `rev_claim`, `#include TRANSITIONS`, `t_id_lkup`, and
 /// the end marker. Replaces [`emit_engine`] for `-S2` (writes `fd_tc` only).
+#[allow(clippy::too_many_arguments)]
 pub fn emit_claim_side(
     b: &mut Buffers,
     f: &ModelFacts,
@@ -110,6 +113,7 @@ pub fn emit_claim_side(
     g: &FlowGraph,
     prog: &Program,
     meta: &ProcMeta,
+    diags: &mut Vec<spin_ast::Diagnostic>,
 ) {
     let nr_rdy = g.procs.len() as i32;
     let inits = collect_inits(prog);
@@ -166,7 +170,7 @@ pub fn emit_claim_side(
         if !matches!(p.kind, ProcKind::Never) {
             continue;
         }
-        end_labs(&mut b.tc, g, prog, &visible, p, tn as i32);
+        end_labs(&mut b.tc, g, prog, &visible, p, tn as i32, diags);
     }
     for (tn, p) in g.procs.iter().enumerate().rev() {
         if !matches!(p.kind, ProcKind::Never) {
@@ -542,6 +546,7 @@ fn genother(
     hidden: &HashSet<String>,
     visible: &HashSet<(String, String)>,
     nr_rdy: i32,
+    diags: &mut Vec<spin_ast::Diagnostic>,
 ) {
     ntimes(b, 0, 1, CODE0);
     if f.separate == 1 {
@@ -576,7 +581,7 @@ fn genother(
         if f.separate == 1 && matches!(p.kind, ProcKind::Never) {
             continue;
         }
-        end_labs(b, g, prog, visible, p, tn as i32);
+        end_labs(b, g, prog, visible, p, tn as i32, diags);
     }
     if f.separate == 1 {
         // `-S1`: retrans per NON-claim ready proc, then defer the claim's transition
@@ -1445,13 +1450,34 @@ fn end_labs(
     visible: &HashSet<(String, String)>,
     p: &ProcEntry,
     tn: i32,
+    diags: &mut Vec<spin_ast::Diagnostic>,
 ) {
     let labels = proc_labels_labtab_order(prog, p);
     for name in &labels {
-        for (prefix, arr) in LABEL_KINDS {
+        for (i, (prefix, arr)) in LABEL_KINDS.iter().enumerate() {
             if name.starts_with(prefix) {
                 if let Some(&eid) = p.labels.get(name) {
-                    writeln!(b, "\t{arr}[{tn}][{}] = 1;", g.el(eid).seqno).unwrap();
+                    let el = g.el(eid);
+                    writeln!(b, "\t{arr}[{tn}][{}] = 1;", el.seqno).unwrap();
+                    // pangen1.c:466-472: the marked state is unobservable if it sits
+                    // inside a `d_step` (always), or inside an `atomic` for a
+                    // `progress`/`accept` label (`j > 0`) — `end` is exempt there because
+                    // `make_atomic` clears `ATOM` on the step's LAST element, which is the
+                    // only place an `end` label can usefully sit.
+                    let what = if el.status & spin_flow::D_ATOM != 0 {
+                        Some(format!("{prefix} label inside d_step"))
+                    } else if i > 0 && el.status & spin_flow::ATOM != 0 {
+                        Some(format!("{prefix} label inside atomic"))
+                    } else {
+                        None
+                    };
+                    if let Some(what) = what {
+                        diags.push(spin_ast::Diagnostic::LabelInvisible {
+                            line: el.line,
+                            file: el.file.clone(),
+                            what,
+                        });
+                    }
                 }
                 break; // a name matches at most one prefix (checked end->accept)
             }

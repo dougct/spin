@@ -212,6 +212,14 @@ pub struct FlowGraph {
     /// 3170) — an array `= {list}` used as an inline element (declared at a non-
     /// `init_ok` point), recorded in flow-build (source) order. Empty on the corpus.
     pub warnings: Vec<spin_ast::Diagnostic>,
+    /// PARSE-time diagnostics the flow builder detects — C prints these while the parser
+    /// reduces, i.e. BEFORE the `ltl` echoes and before every [`warnings`](Self::warnings)
+    /// entry. Currently just `close_seq(6)` (flow.c:196-207): a label on the first element
+    /// of a `do`/`if` OPTION, which unlike `nottop` 1-5 does not abort. It lives here
+    /// rather than in the parser because C's test is `has_lab(s->frst, 0)` on the BUILT
+    /// option sequence — see [`Builder::check_close_seq`](crate::build). Empty on the
+    /// corpus.
+    pub parse_diags: Vec<spin_ast::Diagnostic>,
     /// Every `set_lab` (flow.c:610) in INTERNING order — C's global `labtab`, which
     /// `set_lab` builds by PREPENDING (`l->nxt = labtab`), i.e. newest-first. Includes the
     /// generated `:bN` break targets (`pushbreak`, flow.c:819), which the per-proctype

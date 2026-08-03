@@ -42,6 +42,17 @@ pub enum Diagnostic {
         file: Option<String>,
         name: String,
     },
+    /// C's `end_labs` visibility warning (`pangen1.c:466-472`): an `end`/`progress`/
+    /// `accept` label on a state inside a `d_step` — or a `progress`/`accept` label on a
+    /// non-final state inside an `atomic` — can never be observed, because the whole
+    /// step is one indivisible transition. `what` is C's composed `"<prefix> label
+    /// inside d_step"` / `"… inside atomic"`. Printed at gensrc time, from the labelled
+    /// ELEMENT's line.
+    LabelInvisible {
+        line: u32,
+        file: Option<String>,
+        what: String,
+    },
 }
 
 impl Diagnostic {
@@ -58,6 +69,11 @@ impl Diagnostic {
                 let f = file.as_deref().unwrap_or(model_file);
                 // C's `printf("%3d: %s, warning: empty inline definition (%s)\n", ...)`.
                 format!("{line:3}: {f}, warning: empty inline definition ({name})")
+            }
+            Diagnostic::LabelInvisible { line, file, what } => {
+                let f = file.as_deref().unwrap_or(model_file);
+                // C's `printf("spin: %3d:%s, warning, %s - is invisible\n", …)`.
+                format!("spin: {line:3}:{f}, warning, {what} - is invisible")
             }
             Diagnostic::LabelOnOption { line, file, name } => {
                 let f = file.as_deref().unwrap_or(model_file);

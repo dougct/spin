@@ -119,11 +119,15 @@ fn raw_temp_name(name: &str) -> String {
 
 /// The `symdump` half of `spin -d`: the `ltl` echoes (same as `gen.txt`) followed by
 /// every `all_names` entry via [`symvar`]. Labels are appended by the caller.
-pub(crate) fn symdump(program: &Program, model_path: &str) -> String {
+pub(crate) fn symdump(
+    program: &Program,
+    model_path: &str,
+    flow_diags: &[spin_ast::Diagnostic],
+) -> String {
     // The parse-time diagnostics + `ltl <name>: <formula>` echoes precede the dump (main.c
     // routes `ltl` claims through dumptab too), but NOT the `multi_claims` block (that is on
     // the analyze/gensrc path, not dumptab) — so use the shared prefix, not `build_gen_txt`.
-    let (gen, _names) = crate::gentxt::ltl_echo_prefix(program, model_path);
+    let (gen, _names) = crate::gentxt::ltl_echo_prefix(program, model_path, flow_diags);
     let mut out = String::from_utf8_lossy(&gen).into_owned();
     let mtypes = spin_ast::MtypeTable::from_program(program);
 
@@ -185,7 +189,10 @@ fn label_line(out: &mut String, l: &DumpLabel, seqno: i32) {
 /// present in the source parse's `.6` — come from `lower_ltl`'s claim re-parse (also `.6`
 /// of the lowered program), which C interns AFTER the source labels (the `_spin_nvr.tmp`
 /// re-read), so they sort newest-first ahead of the source ones.
-pub(crate) fn dumplabels(program: &Program, model_path: &str) -> Result<String, Error> {
+pub(crate) fn dumplabels(
+    program: &Program,
+    model_path: &str,
+) -> Result<(String, Vec<spin_ast::Diagnostic>), Error> {
     // Build the flow graph exactly as `generate` does (so state numbers match pan.t), but
     // stop at the flow — no codegen. `-d` needs the claims flowed (their labels are dumped).
     let lowered = crate::claims::lower_ltl(program);
@@ -199,15 +206,9 @@ pub(crate) fn dumplabels(program: &Program, model_path: &str) -> Result<String, 
     let flow = spin_flow::build(&lowered);
     // An invalid-input flow fatal (undefined-label goto, misplaced label): reject with no
     // output, exactly as the oracle does before reaching dumptab (M7.5c / B6 / W18).
-    if let Some(f) = &flow.fatal {
-        return Err(match f {
-            spin_flow::Fatal::LabelPlaced { .. } => {
-                Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
-            }
-            spin_flow::Fatal::NonFatal { msg, line } => {
-                Error::fatal_at(msg.clone(), model_path, *line)
-            }
-        });
+    let prefix = crate::parse_diag_prefix(&flow.parse_diags, model_path);
+    if let Some(e) = crate::flow_error(&flow, model_path) {
+        return Err(crate::with_parse_prefix(&prefix, e));
     }
 
     // (context, label name) -> element state number.
@@ -234,5 +235,8 @@ pub(crate) fn dumplabels(program: &Program, model_path: &str) -> Result<String, 
             label_line(&mut out, l, sq);
         }
     }
-    Ok(out)
+    // The flow build is where C's `close_seq(6)` label-on-option warnings are decided;
+    // hand them back so `dumptab` can print them in the parse-time prefix, ahead of the
+    // symbol dump.
+    Ok((out, flow.parse_diags))
 }

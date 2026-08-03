@@ -17,6 +17,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const SPIN_VERSION: &str = "Spin Version 6.5.2 -- 18 September 2025";
+/// C's `out1` (`main.c:87`, set at `main.c:1076`): the file cpp's output is redirected
+/// to. A bare relative name, so it lands in the CWD.
+const OUT1: &str = "pan.pre";
 /// The verbatim `usage()` banner (`Src/main.c` `usage()`), captured from the 6.5.2
 /// oracle — 86 tab-indented lines, printed to stdout before `alldone(1)`.
 const USAGE: &str = include_str!("usage.txt");
@@ -69,6 +72,13 @@ struct Cli {
     nvr_file: Option<String>, // -N file (E5)
     ltl_requested: bool,      // -f or -F was seen (for "missing argument to -f")
     xyz: bool,                // -X/-x/-Y (E5, xspin hooks)
+    /// C's `buzzed` (main.c:953/1031): 2 for `-run`/`-search`/`-replay`, 1 for `-x`.
+    /// Non-zero means "compile and run `pan`", which the port cannot do yet.
+    buzzed: u8,
+    /// C's `replay` (main.c:994) — `-replay` re-runs an existing error trail.
+    replay: bool,
+    /// C's `norecompile` (main.c:971/1026) — `-W`, only meaningful with `-run`.
+    norecompile: bool,
 
     file: Option<String>,
 }
@@ -133,6 +143,14 @@ impl Cli {
         if self.xyz {
             return Some("-X / -x / -Y (xspin hooks) [E5]");
         }
+        // `-run` / `-search` / `-replay` (C's `buzzed`) generate the verifier, then
+        // `alldone` (main.c:344-542) shells out to `cc -o pan pan.c` and `./pan`, or for
+        // `-replay` re-execs `spin -t` with a rebuilt flag string. The option GRAMMAR is
+        // ported (below) so these no longer masquerade as `-r`/`-s`, but the execution
+        // driver is not — refuse rather than run something else.
+        if self.buzzed != 0 {
+            return Some("-run / -search / -replay (compile and run the verifier)");
+        }
         None
     }
 
@@ -194,6 +212,49 @@ fn main() -> ExitCode {
     run(&argv)
 }
 
+/// C's `fatal()` from inside the option loop (main.c:951/1029), where no file has been
+/// read yet: `Fname`/`oFname` are still null and `lineno` is 1, so the prefix is the
+/// literal `nofilename:1`. `printf` → stdout, then `alldone(1)`.
+fn combine_fatal(msg: &str) -> ExitCode {
+    println!("spin: nofilename:1, Error: {msg}");
+    ExitCode::FAILURE
+}
+
+/// C's `samecase:` block (main.c:950-992), shared by `-run`, `-search` and `-replay`.
+/// Sets `buzzed`/`analyze`, then consumes EVERY remaining `-` argument as a flag for the
+/// generated verifier rather than for `spin` — so `spin -run -bfs m.pml` passes `-bfs` to
+/// `pan`, and `m.pml` is still the model. `-ltl <name>` and `-link <file>` each swallow a
+/// following argument (main.c:975-983); `-W` sets `norecompile` and is not forwarded.
+/// Returns the index of the last argument consumed, so the caller's `i += 1` lands on the
+/// model file — C's `argc++; argv--;` fixup at main.c:992.
+///
+/// The comptime/runtime strings C accumulates (`add_comptime`/`add_runtime`, main.c:768/
+/// 819, with substring dedup and a `pats[]` prefix table) are NOT built: the port refuses
+/// to compile and run `pan`, so they would be write-only. Porting them is the first step
+/// of wiring the execution driver.
+fn samecase(cli: &mut Cli, argv: &[String], start: usize) -> Result<usize, ExitCode> {
+    // main.c:951 — `-x` (buzzed 1) already claimed the run, or a second `-run`/`-search`/
+    // `-replay` did (buzzed 2).
+    if cli.buzzed != 0 {
+        return Err(combine_fatal(
+            "cannot combine -x with -run -replay or -search",
+        ));
+    }
+    cli.buzzed = 2;
+    cli.analyze = true;
+    let mut i = start + 1;
+    while i < argv.len() && argv[i].starts_with('-') {
+        let a = &argv[i];
+        match a.as_bytes().get(1).copied().unwrap_or(0) as char {
+            'W' => cli.norecompile = true,
+            'l' if a == "-ltl" || a == "-link" => i += 1, // takes the next argument
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(i - 1)
+}
+
 fn run(argv: &[String]) -> ExitCode {
     let mut cli = Cli::opts_default();
     // C's option loop (`main.c:900-1047`): consume leading `-` args; the file is the
@@ -201,10 +262,13 @@ fn run(argv: &[String]) -> ExitCode {
     // `-S1`, `-oN`, `-uN`, `-tN`, `-jN`) or consume the NEXT argument (`-F`, `-N`,
     // `-k`, `-f`).
     let mut i = 1;
-    while i < argv.len() && argv[i].starts_with('-') && argv[i].len() >= 2 {
+    // C's guard is just `argv[1][0] == '-'` (main.c:900), so a BARE `-` enters the loop,
+    // reads `argv[1][1] == '\0'`, and falls to `default: usage()` — it is never a
+    // filename. Model the NUL with a 0 byte so it lands in the `_` arm.
+    while i < argv.len() && argv[i].starts_with('-') {
         let a = argv[i].clone();
-        let c = a.as_bytes()[1] as char; // argv[1][1]
-        let tail = &a[2..]; // argv[1][2..], the inline value
+        let c = a.as_bytes().get(1).copied().unwrap_or(0) as char; // argv[1][1]
+        let tail = a.get(2..).unwrap_or(""); // argv[1][2..], the inline value
         match c {
             'a' => cli.analyze = true,
             'A' => cli.export_ast = true,
@@ -266,11 +330,35 @@ fn run(argv: &[String]) -> ExitCode {
                 cli.verbose |= 4;
             }
             'q' => { /* -qN: suppress queue N io in printouts (E3) — accepted, no-op for now */ }
+            // C matches these with `strcmp(&argv[1][1], …)` BEFORE falling through to
+            // the single-letter meaning (main.c:948/993), so `-run` is not `-r`.
+            'r' if a == "-run" => {
+                // `Srand((unsigned int) T)` (main.c:949) — reseeding is a no-op here
+                // because the port seeds at simulation start, and `-run` never simulates.
+                match samecase(&mut cli, argv, i) {
+                    Ok(n) => i = n,
+                    Err(code) => return code,
+                }
+            }
+            'r' if a == "-replay" => {
+                cli.replay = true; // + `add_runtime("-r")` (main.c:995)
+                match samecase(&mut cli, argv, i) {
+                    Ok(n) => i = n,
+                    Err(code) => return code,
+                }
+            }
             'r' => cli.verbose |= 8,
             'S' => {
                 cli.separate = tail.parse().unwrap_or(0);
                 cli.analyze = true;
             }
+            // `-simulate` is an EXACT no-op in C (`break;`, main.c:1005-1006) — it exists
+            // so a driver can pass it harmlessly; `-search` is an alias of `-run`.
+            's' if a == "-simulate" => {}
+            's' if a == "-search" => match samecase(&mut cli, argv, i) {
+                Ok(n) => i = n,
+                Err(code) => return code,
+            },
             's' => cli.verbose |= 16,
             'T' => cli.notabs = true,
             't' => {
@@ -287,7 +375,17 @@ fn run(argv: &[String]) -> ExitCode {
             }
             'w' => cli.verbose |= 64,
             'W' => { /* -W norecompile (swarm/biterate) — accepted, no-op */ }
-            'x' | 'X' | 'Y' => cli.xyz = true,
+            'x' | 'X' | 'Y' => {
+                // `-x` after `-run`/`-search`/`-replay` is a fatal — note C's word order
+                // here differs from the one `samecase` prints (main.c:1029 vs :951).
+                if c == 'x' {
+                    if cli.buzzed != 0 {
+                        return combine_fatal("cannot combine -x with -run -search or -replay");
+                    }
+                    cli.buzzed = 1; // main.c:1031 — implies `-a -o3`, `pan_runtime = "-d"`
+                }
+                cli.xyz = true;
+            }
             'Z' => cli.preprocessonly = true,
             _ => {
                 // default: usage() -> alldone(1) (main.c:1044).
@@ -374,8 +472,22 @@ fn run(argv: &[String]) -> ExitCode {
         }
     };
     if cli.preprocessonly {
-        // -Z: emit the preprocessed source and stop (main.c:1102).
-        print!("{pre}");
+        // -Z: stop right after the preprocessing step (`alldone(0)`, main.c:1102-1104).
+        // C has no "dump the preprocessed text" mode — cpp's output ALWAYS goes to
+        // `out1` = the bare relative name `"pan.pre"` (main.c:1076, `sprintf(cmd,
+        // "%s \"%s\" > \"%s\"", …)` at main.c:606), i.e. into the CWD, and `-Z` is
+        // simply the run that stops before reading it back. `alldone` skips its
+        // `unlink(out1)` exactly when `preprocessonly` (main.c:270-272), so the file
+        // survives and stdout stays empty; xspin's `-Z` entry point reads the file.
+        // (C also leaves `pan.pre` behind under `-C`/`-I`, whose `main` returns without
+        // calling `alldone` at all — that half is gap G10 and is not modelled here: the
+        // port writes `pan.pre` only on this path.)
+        if let Err(e) = std::fs::write(OUT1, &pre) {
+            // C's equivalent failure is the shell redirect failing inside `e_system`,
+            // which reports through the `preprocessing failed` path (main.c:606-611).
+            eprintln!("spin: cannot write {OUT1}: {e}");
+            return ExitCode::FAILURE;
+        }
         return ExitCode::SUCCESS;
     }
     let prog = match spin_parser::parse_program(&pre) {

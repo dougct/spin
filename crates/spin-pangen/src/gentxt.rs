@@ -16,11 +16,16 @@ use crate::comment::comwork_ltl;
 /// canonical source path (used in the multi-claim `spin -search` line). `separate` is
 /// the `-S{n}` mode: under `-S2` the `spin -search` line names `_spin_nvr.tmp` instead
 /// (C's `Fname` is the reparsed claim file on the claim side, sched.c:617).
-pub fn build_gen_txt(program: &Program, model_path: &str, separate: u8) -> Vec<u8> {
+pub fn build_gen_txt(
+    program: &Program,
+    model_path: &str,
+    separate: u8,
+    flow_diags: &[spin_ast::Diagnostic],
+) -> Vec<u8> {
     // The parse-time diagnostics + `ltl` echoes, shared with `spin -d` (dumptab), which
     // prints the same prefix but WITHOUT the `multi_claims` block below (that block is on
     // C's `analyze`/gensrc path, sched.c:652, not the dumptab path, sched.c:630).
-    let (mut out, names) = ltl_echo_prefix(program, model_path);
+    let (mut out, names) = ltl_echo_prefix(program, model_path, flow_diags);
 
     // multi_claims block (sched.c:602-619), only with >1 never claim. C iterates the
     // `ready` ProcList for every N_CLAIM — which spans BOTH ltl-derived claims AND explicit
@@ -86,7 +91,11 @@ pub fn build_gen_txt(program: &Program, model_path: &str, separate: u8) -> Vec<u
 /// `spin -a`'s gen.txt ([`build_gen_txt`]) and `spin -d` (dumptab). Returns the rendered
 /// bytes plus the ltl claim names (declaration order) the caller may need for the
 /// analyze-only `multi_claims` block.
-pub(crate) fn ltl_echo_prefix(program: &Program, model_path: &str) -> (Vec<u8>, Vec<String>) {
+pub(crate) fn ltl_echo_prefix(
+    program: &Program,
+    model_path: &str,
+    flow_diags: &[spin_ast::Diagnostic],
+) -> (Vec<u8>, Vec<String>) {
     let mut out = Vec::new();
     let mut names: Vec<String> = Vec::new(); // ltl claim names in declaration order
     let mut nltl = 0u32; // counter for unnamed `ltl { }` (spin.y optname2)
@@ -95,7 +104,14 @@ pub(crate) fn ltl_echo_prefix(program: &Program, model_path: &str) -> (Vec<u8>, 
     // echoes (which fire late, when C re-reads `_spin_nvr.tmp` — sched.c). Emit them
     // first, in the source order the parser recorded them on `program.2`. Empty on
     // every corpus/valid model.
-    for d in &program.2 {
+    // `close_seq(6)` label-on-option warnings (flow.c:196-207). C raises these from the
+    // grammar too — `close_seq` IS a parser action (spin.y:760) — but its test needs the
+    // BUILT option sequence, so the port can only decide them in `spin_flow`. They are
+    // therefore appended as a second source-ordered group rather than interleaved with
+    // `program.2`; a model carrying BOTH kinds could order them differently from C. No
+    // corpus or fuzzer model emits any diagnostic, and this is the same residual class as
+    // the existing `parse_time_warnings` / gensrc-diagnostic grouping (B11).
+    for d in program.2.iter().chain(flow_diags) {
         out.extend_from_slice(d.render(model_path).as_bytes());
         out.push(b'\n');
     }
@@ -218,6 +234,6 @@ mod tests {
             Vec::new(),
             0,
         );
-        assert!(build_gen_txt(&prog, "/tmp/m.pml", 0).is_empty());
+        assert!(build_gen_txt(&prog, "/tmp/m.pml", 0, &[]).is_empty());
     }
 }

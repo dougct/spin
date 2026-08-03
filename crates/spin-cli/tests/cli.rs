@@ -767,6 +767,195 @@ fn i_repro_src_flow_fatal() {
         ));
 }
 
+/// `spin -Z` (preprocess only, xspin's entry point) writes the cpp output to `pan.pre`
+/// in the CWD and prints NOTHING. C never had a "dump the preprocessed text" mode: cpp
+/// always writes to `out1` = `"pan.pre"` (main.c:1076/1099), `-Z` just returns right
+/// after via `alldone(0)` (main.c:1102-1104), and `alldone` skips its
+/// `unlink(out1)` exactly when `preprocessonly` (main.c:270-272). Verified against the
+/// oracle: identical 198-byte payload, oracle stdout 0 bytes.
+#[test]
+fn z_preprocess_only_writes_pan_pre() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "#define N 2\nbyte x;\nactive proctype P() { x = N }\n",
+    )
+    .unwrap();
+    spin()
+        .current_dir(&dir)
+        .arg("-Z")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    let pre = std::fs::read_to_string(dir.join("pan.pre")).expect("-Z must write pan.pre");
+    // cpp's `#line`/`# N` directives plus the model with `N` expanded.
+    assert!(pre.contains("x = 2"), "pan.pre not preprocessed: {pre:?}");
+    assert!(
+        !dir.join("pan.c").exists(),
+        "-Z must not generate a verifier"
+    );
+}
+
+/// `-Z` writes `pan.pre` relative to the CWD, not next to the model (C's `out1` is the
+/// bare string `"pan.pre"`, main.c:1076).
+#[test]
+fn z_pan_pre_goes_to_cwd_not_model_dir() {
+    let modeldir = tempdir();
+    let cwd = tempdir();
+    let model = modeldir.join("m.pml");
+    std::fs::write(&model, "active proctype P() { skip }\n").unwrap();
+    spin()
+        .current_dir(&cwd)
+        .arg("-Z")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout("");
+    assert!(cwd.join("pan.pre").exists(), "pan.pre must land in the CWD");
+    assert!(!modeldir.join("pan.pre").exists());
+}
+
+/// C matches `-run`/`-replay`/`-search`/`-simulate` with `strcmp(&argv[1][1], …)`
+/// (main.c:948/993/1005/1008) BEFORE the single-letter `case 'r'`/`case 's'` meaning.
+/// Dispatching on `argv[1][1]` alone silently turned `-run`/`-replay` into `-r` and
+/// `-search`/`-simulate` into `-s` — a drop-in binary running a random simulation where
+/// the user asked for a verification.
+#[test]
+fn run_search_replay_are_not_r_and_s() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "byte v;\nactive proctype P() { v = 1 }\n").unwrap();
+    // `-run`/`-search`/`-replay` set C's `buzzed`, which means "generate, compile and run
+    // pan" — refused up front rather than silently simulating.
+    for flag in ["-run", "-search", "-replay"] {
+        spin()
+            .current_dir(&dir)
+            .arg(flag)
+            .arg(&model)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "-run / -search / -replay (compile and run the verifier)",
+            ));
+    }
+    // `-simulate` is an EXACT no-op in C (`break;`), so it must run the DEFAULT
+    // simulation — in particular without turning on `-s` send events.
+    let plain = spin()
+        .current_dir(&dir)
+        .args(["-n1", "-u5"])
+        .arg(&model)
+        .output()
+        .unwrap();
+    let simulate = spin()
+        .current_dir(&dir)
+        .args(["-simulate", "-n1", "-u5"])
+        .arg(&model)
+        .output()
+        .unwrap();
+    assert_eq!(plain.stdout, simulate.stdout, "-simulate must be a no-op");
+}
+
+/// `samecase` (main.c:957-992) consumes EVERY remaining `-` argument as a flag for the
+/// generated verifier, `-ltl <name>` / `-link <file>` swallowing one more, and then backs
+/// up one so the model file is still found. Verified against the oracle: each of these
+/// reaches the same "no filename specified" vs "has a filename" decision C does.
+#[test]
+fn run_consumes_trailing_pan_flags() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "byte v;\nactive proctype P() { v = 1 }\n").unwrap();
+    // With a model file the run is refused (buzzed), not reported as file-less.
+    for extra in [
+        vec!["-bfs"],
+        vec!["-DNP", "-a"],
+        vec!["-W"],
+        vec!["-ltl", "p"],
+        vec!["-link", "extra.c"],
+    ] {
+        let mut c = spin();
+        c.current_dir(&dir).arg("-run");
+        for e in &extra {
+            c.arg(e);
+        }
+        c.arg(&model)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("compile and run the verifier"));
+    }
+    // No model file at all: the inner loop eats `-bfs`, so C reports the missing file
+    // (main.c:1134) rather than the unsupported feature — the gate runs after.
+    spin()
+        .current_dir(&dir)
+        .args(["-run", "-bfs"])
+        .assert()
+        .failure()
+        .stderr("spin: error, no filename specified\n");
+}
+
+/// `-x` and `-run`/`-search`/`-replay` both claim the run via C's `buzzed`, so combining
+/// them is fatal — with the word order depending on which came first (`main.c:951` vs
+/// `:1029`). No file has been read at that point, so C's prefix is the literal
+/// `nofilename:1`. Verified byte-identical against the oracle including exit code.
+#[test]
+fn x_combined_with_run_is_fatal() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(&model, "byte v;\nactive proctype P() { v = 1 }\n").unwrap();
+    for flag in ["-run", "-search", "-replay"] {
+        spin()
+            .current_dir(&dir)
+            .arg("-x")
+            .arg(flag)
+            .arg(&model)
+            .assert()
+            .failure()
+            .stdout("spin: nofilename:1, Error: cannot combine -x with -run -replay or -search\n");
+    }
+    // A second `-run` is NOT fatal — the inner loop reached it first and forwarded it to
+    // pan as a runtime flag (verified: the oracle runs, and pan reports `there are 0
+    // trail files`). Only the OUTER loop's `case 'x'` / `samecase` guards can fire.
+    spin()
+        .current_dir(&dir)
+        .args(["-run", "-run"])
+        .arg(&model)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("compile and run the verifier"));
+    // `-run -x` is likewise NOT fatal: the inner loop swallows `-x` as a pan runtime
+    // flag, so it never reaches spin's own `case 'x'`.
+    spin()
+        .current_dir(&dir)
+        .args(["-run", "-x"])
+        .arg(&model)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("compile and run the verifier"));
+}
+
+/// A bare `-`: C's loop guard is only `argv[1][0] == '-'` (main.c:900), so it enters,
+/// reads `argv[1][1] == '\0'` and falls to `default: usage()`. The port required
+/// `len >= 2`, so `-` fell out of the loop and became the model FILENAME — cpp then read
+/// stdin and it printed `0 processes created` with exit 0.
+#[test]
+fn bare_dash_prints_usage() {
+    spin()
+        .arg("-")
+        .assert()
+        .failure()
+        .stdout(predicate::str::starts_with(
+            "use: spin [-option] ... [-option] file\n",
+        ));
+    // Even with a model argument following it — C never gets that far.
+    spin()
+        .args(["-", "/no/such/file.pml"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::starts_with("use: spin"));
+}
+
 /// `-V` short-circuits BEFORE any file handling, so it wins even with a bogus file arg.
 #[test]
 fn version_precedes_file() {

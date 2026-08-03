@@ -209,29 +209,17 @@ impl Repro<'_> {
 /// A flow-graph `fatal()` fires during C's parse, before `repro_src` is reached, so it
 /// is surfaced here as an `Err` with no dump.
 pub(crate) fn repro_src(program: &Program, model_path: &str) -> Result<String, Error> {
-    let lowered = crate::remote::decompose(program.clone());
-    let mut syms = spin_sym::build(&lowered);
-    let (lowered, for_temps) = crate::forsel::lower(lowered, &syms);
-    for t in for_temps {
-        syms.insert(t);
-    }
-    let lowered = crate::structexp::expand(lowered, &syms);
-    let flow = spin_flow::build(&lowered);
-    if let Some(f) = &flow.fatal {
-        return Err(match f {
-            spin_flow::Fatal::LabelPlaced { .. } => {
-                Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
-            }
-            spin_flow::Fatal::NonFatal { msg, line } => {
-                Error::fatal_at(msg.clone(), model_path, *line)
-            }
-        });
+    let (syms, flow) = crate::lower_for_flow(program);
+    // C had already printed any `close_seq(6)` block before it reached the fatal.
+    let prefix = crate::parse_diag_prefix(&flow.parse_diags, model_path);
+    if let Some(e) = crate::flow_error(&flow, model_path) {
+        return Err(crate::with_parse_prefix(&prefix, e));
     }
 
     // The parse-time diagnostics + `ltl <name>: <formula>` echoes (spin.y:1114) print
     // during the parse, so they precede the dump — the same prefix `-C`/`-d` use, and
     // NOT the `multi_claims` block (that lives on the analyze path).
-    let (prefix, _names) = crate::gentxt::ltl_echo_prefix(program, model_path);
+    let (prefix, _names) = crate::gentxt::ltl_echo_prefix(program, model_path, &flow.parse_diags);
     let mut r = Repro {
         out: String::from_utf8_lossy(&prefix).into_owned(),
         flow: &flow,

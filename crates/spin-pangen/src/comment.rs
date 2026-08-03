@@ -142,6 +142,21 @@ impl NameStyle for Plain {
     }
 }
 
+/// C's `dont_simplify` (`spin.y:54`, set to 1 around `recursive()` at `spin.y:1098-1100`):
+/// the name is printed VERBATIM. `putname` guards its whole prefix/simplify block on
+/// `!dont_simplify` (pangen2.c:3386), so inside `recursive()` — the one place C sets it,
+/// and the only caller of that function — neither the `withprocname` `ctx:` prefix nor
+/// the terse `simplify_name` applies. It matters because that text is not a comment: it
+/// is round-tripped through `_spin_nvr.tmp` into the never claim, so stripping a leading
+/// `_` renames the variable (a global `_x` becomes an undeclared `x`) and the generated
+/// `pan.m` no longer compiles.
+pub struct NoSimplify;
+impl NameStyle for NoSimplify {
+    fn put(&self, b: &mut Vec<u8>, name: &str) {
+        b.extend_from_slice(name.as_bytes());
+    }
+}
+
 /// Render a ProMeLa expression into `b`, matching C `comwork` in terse mode.
 /// `mtypes` resolves an mtype constant's value to its global-list name (see
 /// [`render_mtype_const`]).
@@ -153,8 +168,13 @@ pub fn comwork(b: &mut Vec<u8>, e: &Expr, mtypes: &MtypeTable) {
 /// formula / building its claim text): a remote variable renders `proc[i]:var`
 /// (colon) instead of the terse `proc[i].var` (dot), so a re-parse of the claim
 /// text recovers the `RemoteVar` (§3.3). Used by the gen.txt echo + claim `fm`.
+///
+/// This is also exactly C's `dont_simplify` window: the flag is set only around
+/// `recursive()` (spin.y:1098-1100) and `recursive()` is that function's only caller
+/// (spin.y:1099, plus its own recursion), so every leaf rendered here takes the
+/// [`NoSimplify`] policy rather than the terse [`Plain`] one.
 pub fn comwork_ltl(b: &mut Vec<u8>, e: &Expr, mtypes: &MtypeTable) {
-    comwork_styled(b, e, &Plain, mtypes, true);
+    comwork_styled(b, e, &NoSimplify, mtypes, true);
 }
 
 /// `comwork` with an explicit name-rendering policy (the `withprocname` hook used

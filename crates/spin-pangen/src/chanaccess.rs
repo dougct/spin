@@ -398,15 +398,22 @@ fn chan_check(out: &mut String, ds: &spin_ast::DumpSym, accesses: &[Access], ver
 /// `spin -C` (chanaccess, sym.c:655): the `ltl` echoes (same parse-time prefix as `-a`/
 /// `-d`), then, for every non-struct-field `CHAN` in `all_names` order, its `chan_check`
 /// report. `verbose` carries the sim/verbose bitset (`verbose & 1` is `-g`, which forces
-/// the full report). Cannot fatal (no flow graph is built on the `-C` path).
+/// the full report).
+///
+/// Does not fatal. C has no "parse without building the flow graph" mode — `close_seq`
+/// IS a grammar action — so the oracle's `-C` does reject e.g. a misplaced label; the
+/// port's `-C` never has, and that stays a documented gap. The flow graph IS built here,
+/// but only its non-aborting `close_seq(6)` warnings are consumed, so `-C` gains no new
+/// rejects.
 pub fn chanaccess(program: &Program, model_path: &str, verbose: u32) -> String {
     let table = spin_sym::build(program);
     let am = collect(program, &table);
+    let (_syms, flow) = crate::lower_for_flow(program);
 
     // The parse-time diagnostics + `ltl <name>: <formula>` echoes precede the report (C
     // prints them during parse, before `chanaccess`), but NOT the analyze-only
     // `multi_claims` block — the same shared prefix `-d` uses.
-    let (gen, _names) = crate::gentxt::ltl_echo_prefix(program, model_path);
+    let (gen, _names) = crate::gentxt::ltl_echo_prefix(program, model_path, &flow.parse_diags);
     let mut out = String::from_utf8_lossy(&gen).into_owned();
 
     let verbose_g = verbose & 1 != 0;

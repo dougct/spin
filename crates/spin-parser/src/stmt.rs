@@ -605,18 +605,12 @@ impl Parser {
             // Record the `::` marker line on the option's first step (its C `lineno`
             // after the previous option, for a trailing nested if/do's join target).
             seq.0[0].opt_marker = Some(marker);
-            // C's `close_seq(6)` (flow.c:161/196): a label on the FIRST statement of a
-            // do/if option is "placed incorrectly" — a WARNING that CONTINUES (nottop 6
-            // skips `alldone`, unlike the fatal nottop 1-5), so pan.* stays byte-exact and
-            // only the block lands in `gen.txt`. Recorded here (parse time, in source
-            // order) on `program.2` so it renders before the `ltl` echoes, matching C (B5).
-            if let StepKind::Stmt(Stmt::Label { name, .. }) = &seq.0[0].kind {
-                self.diags.push(spin_ast::Diagnostic::LabelOnOption {
-                    line: seq.0[0].line,
-                    file: seq.0[0].file.clone(),
-                    name: name.clone(),
-                });
-            }
+            // C's `close_seq(6)` label-placement warning is NOT decided here: its test is
+            // `has_lab(s->frst, 0)` on the BUILT option sequence (flow.c:161), and the
+            // built sequence does not always start with the labelled statement — a `do`
+            // puts its loop-back target upfront (flow.c:445) and a `for`/`select` its
+            // init assignment, so `:: L: do … od` is legal. `spin_flow`'s
+            // `check_close_seq` makes the call, on `FlowGraph::parse_diags`.
             opts.push(seq);
         }
         if opts.is_empty() {

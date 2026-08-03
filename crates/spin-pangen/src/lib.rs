@@ -201,6 +201,49 @@ pub fn generate(program: &spin_ast::Program, model_path: &str) -> Result<Generat
     generate_with_opts(program, model_path, &GenOpts::default())
 }
 
+/// Map a flow-build `fatal()` to the [`Error`] its consumer renders, or `None` when the
+/// graph is clean. The single conversion for every mode that builds a flow graph
+/// (`generate`, `-d`, `-I`).
+///
+/// C reaches `alldone(1)` from inside `close_seq`/`fatal`, so anything it had ALREADY
+/// printed still comes out first — in particular the non-aborting `close_seq(6)`
+/// label-on-option blocks (`FlowGraph::parse_diags`). The port's callers return before
+/// they assemble `gen.txt`, so those blocks are prepended to the fatal's payload here;
+/// that is what puts them on stdout ahead of it, exactly as C's print order does.
+pub(crate) fn flow_error(flow: &spin_flow::FlowGraph, model_path: &str) -> Option<Error> {
+    Some(match flow.fatal.as_ref()? {
+        // A misplaced label prints C's bespoke multi-line block verbatim (W18); every
+        // other flow fatal uses the `spin: … Error: <msg>` form.
+        f @ spin_flow::Fatal::LabelPlaced { .. } => {
+            Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
+        }
+        // A flow `NonFatal` (e.g. an undefined-label `goto`) carries the offending node's
+        // line (`get_lab`'s `lineno`), a clean AST line — render C's full
+        // `spin: <file>:<line>, Error: <msg>` prefix (B6).
+        spin_flow::Fatal::NonFatal { msg, line } => Error::fatal_at(msg.clone(), model_path, *line),
+    })
+}
+
+/// The lowering pipeline up to `spin_flow::build`, MINUS `claims::lower_ltl` — the
+/// pipeline C runs for a mode that never re-reads `_spin_nvr.tmp`. `ltl_list`
+/// (main.c:1205) materializes and re-parses the generated claim only when
+/// `s_trail || analyze || dumptab`, so under `-C` and `-I` an `ltl {}` is echoed
+/// (spin.y:1114) but never translated, and the flow graph holds only the source
+/// proctypes. Shared by [`chanaccess`] and [`repro_src`](reprosrc::repro_src).
+pub(crate) fn lower_for_flow(
+    program: &spin_ast::Program,
+) -> (spin_sym::SymbolTable, spin_flow::FlowGraph) {
+    let lowered = remote::decompose(program.clone());
+    let mut syms = spin_sym::build(&lowered);
+    let (lowered, for_temps) = forsel::lower(lowered, &syms);
+    for t in for_temps {
+        syms.insert(t);
+    }
+    let lowered = structexp::expand(lowered, &syms);
+    let flow = spin_flow::build(&lowered);
+    (syms, flow)
+}
+
 /// `spin -d` (dumptab, sched.c:630): the `ltl` echoes, then `symdump` (every
 /// `all_names` entry), then `dumplabels`. Reads the parse-time `all_names` side-table
 /// ([`spin_ast::Program`]'s `.5`) for the symbols and builds the flow graph for the
@@ -209,8 +252,8 @@ pub fn dumptab(program: &spin_ast::Program, model_path: &str) -> Result<String, 
     // `dumplabels` builds the flow first — its invalid-input fatals (undefined-label goto,
     // misplaced label) must surface before any output, matching the oracle. Then the
     // symbol dump (which cannot fatal) is prepended.
-    let labels = dumptab::dumplabels(program, model_path)?;
-    let mut out = dumptab::symdump(program, model_path);
+    let (labels, flow_diags) = dumptab::dumplabels(program, model_path)?;
+    let mut out = dumptab::symdump(program, model_path, &flow_diags);
     out.push_str(&labels);
     Ok(out)
 }
@@ -240,6 +283,53 @@ pub fn generate_with_opts(
     program: &spin_ast::Program,
     model_path: &str,
     opts: &GenOpts,
+) -> Result<GeneratedPan, Error> {
+    // C prints its parse-time diagnostics as it parses, so whatever it had already put on
+    // stdout survives a LATER `fatal()` — the goto / remote-label / hidden / param fatals
+    // below all reach `alldone(1)` well after the parse. The port only discovers the
+    // `close_seq(6)` label-on-option blocks during the flow build, and would otherwise
+    // drop them on every error path, so capture them once and prepend them to whichever
+    // fatal escapes.
+    let mut prefix = String::new();
+    match generate_inner(program, model_path, opts, &mut prefix) {
+        Err(e) => Err(with_parse_prefix(&prefix, e)),
+        ok => ok,
+    }
+}
+
+/// Prepend already-printed parse-time diagnostics to a fatal's rendering.
+/// [`Error::Unsupported`] is left alone: it is the PORT's own refusal, not one of C's
+/// messages, so it never shares stdout with them.
+pub(crate) fn with_parse_prefix(prefix: &str, e: Error) -> Error {
+    if prefix.is_empty() || matches!(e, Error::Unsupported(_)) {
+        return e;
+    }
+    let mut s = String::from(prefix);
+    let text = e.to_string();
+    s.push_str(&text);
+    // `Fatal`'s rendering leaves its terminating newline to the print site; a
+    // `FatalVerbatim` payload already carries C's own.
+    if !text.ends_with('\n') {
+        s.push('\n');
+    }
+    Error::FatalVerbatim(s)
+}
+
+/// Render the parse-time diagnostics a flow build discovered, in source order.
+pub(crate) fn parse_diag_prefix(diags: &[spin_ast::Diagnostic], model_path: &str) -> String {
+    let mut s = String::new();
+    for d in diags {
+        s.push_str(&d.render(model_path));
+        s.push('\n');
+    }
+    s
+}
+
+fn generate_inner(
+    program: &spin_ast::Program,
+    model_path: &str,
+    opts: &GenOpts,
+    prefix: &mut String,
 ) -> Result<GeneratedPan, Error> {
     // Reject any non-default flag whose codegen has not landed yet (the four pillars:
     // never emit plausible-but-wrong bytes). Each Tier-5 milestone un-gates its flag.
@@ -370,20 +460,9 @@ pub fn generate_with_opts(
     // An undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) is a fatal the oracle
     // raises before emitting artifacts — surface it as `Err` here so the port rejects
     // it too (M7.5c). The bare message matches the oracle's `Error:` text.
-    if let Some(f) = &flow.fatal {
-        return Err(match f {
-            // A misplaced label prints C's bespoke multi-line block verbatim (W18);
-            // every other flow fatal uses the `spin: … Error: <msg>` form.
-            spin_flow::Fatal::LabelPlaced { .. } => {
-                Error::FatalVerbatim(f.placed_incorrectly_text(model_path).unwrap_or_default())
-            }
-            // A flow `NonFatal` (e.g. an undefined-label `goto`) carries the offending
-            // node's line (`get_lab`'s `lineno`), a clean AST line — render C's full
-            // `spin: <file>:<line>, Error: <msg>` prefix (B6).
-            spin_flow::Fatal::NonFatal { msg, line } => {
-                Error::fatal_at(msg.clone(), model_path, *line)
-            }
-        });
+    *prefix = parse_diag_prefix(&flow.parse_diags, model_path);
+    if let Some(e) = flow_error(&flow, model_path) {
+        return Err(e);
     }
     // The rest of the goto family (C's `huntele`, pangen1.c:1240-1272), once every label
     // target is resolved (undefined-label fatal above ran first, matching C's earlier
@@ -395,6 +474,9 @@ pub fn generate_with_opts(
     // Built here (not just in the walk block below) so `states` can render an
     // event-trace monitor's `in_s_scope` channel refs with the same `PutCtx` name
     // machinery the walk uses (now./Index/hidden), matching C's putname (8.E17).
+    // `end_labs` (pangen1.c:443) emits its label-visibility warnings while writing
+    // `fd_tc`, i.e. from inside the pan.c engine emitters — collect them there.
+    let mut invisible_diags: Vec<spin_ast::Diagnostic> = Vec::new();
     let meta = globals::ProcMeta::build(
         &lowered,
         &flow,
@@ -502,9 +584,26 @@ pub fn generate_with_opts(
         // `-S2` (claim side): the pan.c engine is the `ini_claim`/`step_claim`/`rev_claim`
         // wrapper (`gensrc`'s `separate == 2` else-branch), NOT the full model engine.
         if facts.separate == 2 {
-            pang::emit_claim_side(&mut bufs, &facts, &syms, &flow, &lowered, &meta);
+            pang::emit_claim_side(
+                &mut bufs,
+                &facts,
+                &syms,
+                &flow,
+                &lowered,
+                &meta,
+                &mut invisible_diags,
+            );
         } else {
-            pang::emit_engine(&mut bufs, &facts, &syms, &flow, &lowered, &meta, &hidden);
+            pang::emit_engine(
+                &mut bufs,
+                &facts,
+                &syms,
+                &flow,
+                &lowered,
+                &meta,
+                &hidden,
+                &mut invisible_diags,
+            );
         }
     }
 
@@ -528,6 +627,11 @@ pub fn generate_with_opts(
     // multi-occurrence grouping is a documented residual (no corpus/fuzzer exposure).
     let mut gensrc_diags: Vec<spin_ast::Diagnostic> = flow.warnings.clone();
     gensrc_diags.extend(cstate::array_init_diags(&facts));
+    // `end_labs`'s "<kind> label inside d_step/atomic - is invisible" warnings
+    // (pangen1.c:466-472) come LAST of the three gensrc groups: `gensrc` runs `putproc`
+    // (the transition walk) at pangen2.c:603, then `genheader()` (→ `globinit`) at :657,
+    // then `genaddproc()`/`genother()` — which is where `end_labs` lives — at :669-670.
+    gensrc_diags.extend(invisible_diags);
 
     // gen.txt — captured stdout. `build_gen_txt` emits the PARSE-time diagnostics
     // (program.2: else+i/o, empty inline, c_expr) first, then the `ltl` echoes and
@@ -543,7 +647,12 @@ pub fn generate_with_opts(
     if opts.m_loss {
         gen_txt.extend_from_slice(spin_ast::xs_tag_m_loss_warnings(program, model_path).as_bytes());
     }
-    gen_txt.extend_from_slice(&gentxt::build_gen_txt(program, model_path, facts.separate));
+    gen_txt.extend_from_slice(&gentxt::build_gen_txt(
+        program,
+        model_path,
+        facts.separate,
+        &flow.parse_diags,
+    ));
     // `-S2` with remote refs: gensrc's header phase prints a 2-line "make sure the S1
     // model includes the same remote references" warning to stdout (pangen2.c:326-329,
     // inside the `separate == 2` block). It runs after the parse-time `ltl` echoes and

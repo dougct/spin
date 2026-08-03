@@ -5224,6 +5224,225 @@ fn rvopt_matches_oracle() {
     );
 }
 
+/// C's `dont_simplify` (spin.y:54/1098-1100): while `recursive()` renders a parsed
+/// `ltl {}` formula back to text, `putname` skips its whole prefix/simplify block
+/// (pangen2.c:3386), so names print VERBATIM. That text is not a comment — it goes
+/// through `_spin_nvr.tmp` into the never claim — so applying the terse `simplify_name`
+/// (which strips leading `_` and digits, pangen2.c:3319) RENAMES the variable: a global
+/// `_x` becomes an undeclared `x` and the generated `pan.m` no longer compiles.
+/// Divergence is visible in BOTH the gen.txt `ltl p: …` echo and `pan.m`.
+#[test]
+fn ltl_formula_names_are_not_simplified_matches_oracle() {
+    assert_gen_txt(
+        "dont_simplify",
+        &[
+            // A global whose name starts with `_`: the terse `simplify_name`
+            // (pangen2.c:3319) would strip it, renaming the variable in the claim text
+            // that round-trips through `_spin_nvr.tmp` — so `pan.m` would reference an
+            // undeclared `x` and stop compiling. `dont_simplify` (spin.y:1098) is what
+            // prevents that.
+            (
+                "ds_underscore_global",
+                "byte _x;\nactive proctype P() { _x = 1 }\nltl p { [] (_x == 0) }\n",
+            ),
+            // `simplify_name` strips leading `_` AND digits, so a `_2_3_bar` (the shape
+            // a block-scope prefix produces) would lose its whole prefix.
+            (
+                "ds_underscore_digits",
+                "byte _2_3_bar;\nactive proctype P() { _2_3_bar = 1 }\n\
+                 ltl p { [] (_2_3_bar == 0) }\n",
+            ),
+            // The name in index position (the array base) and inside the index
+            // sub-expression both go through `putname`.
+            (
+                "ds_array",
+                "byte _a[3];\nactive proctype P() { _a[1] = 1 }\nltl p { [] (_a[1] == 0) }\n",
+            ),
+            // Struct base AND field: C's field position (`pre == \".\"`) skips only the
+            // procname prefix, not the simplify — so both halves need the verbatim path.
+            (
+                "ds_struct_field",
+                "typedef T { byte _f };\nT _s;\nactive proctype P() { _s._f = 1 }\n\
+                 ltl p { [] (_s._f == 0) }\n",
+            ),
+            // A channel name inside `len(...)`.
+            (
+                "ds_chan_len",
+                "chan _c = [2] of { byte };\nactive proctype P() { _c!1 }\n\
+                 ltl p { [] (len(_c) == 0) }\n",
+            ),
+            // --- controls: already correct, and must stay correct. ---
+            // A PREDEF name is exempt from `simplify_name` even with dont_simplify == 0
+            // (the block is also gated on `type != PREDEF`), so `_nr_pr` survives either
+            // way — this arm fails if the fix ever gets inverted into "always simplify".
+            (
+                "ds_predef",
+                "byte q;\nactive proctype P() { q = 1 }\nltl p { [] (_nr_pr > 0) }\n",
+            ),
+            // A remote variable renders through `putremote`, not `putname`, so it never
+            // saw `simplify_name` at all.
+            (
+                "ds_remote_var",
+                "byte g;\nproctype Q() { byte _v; _v = 1; L: skip }\ninit { run Q() }\n\
+                 ltl p { [] (Q[0]:_v == 0) }\n",
+            ),
+            // An ordinary name: unaffected by the policy change (the corpus case).
+            (
+                "ds_plain",
+                "byte x;\nactive proctype P() { x = 1 }\nltl p { [] (x == 0) }\n",
+            ),
+        ],
+    );
+}
+
+/// C's `close_seq` (flow.c:161) tests `has_lab(s->frst, 0)` on the BUILT sequence, not on
+/// the source's first statement. `if_seq` adds a `do`'s loop-back target UPFRONT
+/// (flow.c:445) and the `for`/`select` lowering its init assignment, so in those shapes
+/// the label is NOT on `frst` and C accepts. The port used to test the AST
+/// (`body.0.first()` is a `Stmt::Label`), which cannot see that — a FALSE REJECT of valid
+/// Promela in all six checked contexts, and a spurious `nottop` 6 warning in a seventh.
+/// Every arm here is a shape the oracle ACCEPTS; the rejected shapes are pinned by
+/// `label_placed_incorrectly_*` in `spin-cli/tests/cli.rs`.
+#[test]
+fn label_on_upfront_target_is_accepted_matches_oracle() {
+    assert_gen_txt(
+        "close_seq_built_seq",
+        &[
+            // nottop 5 — a `{…}` block.
+            (
+                "cs_block_do",
+                "byte x;\nactive proctype P() { { L: do :: x=1 od } }\n",
+            ),
+            (
+                "cs_block_for",
+                "byte x;\nactive proctype P() { byte i;\n  { L: for (i : 1 .. 3) { x=1 } } }\n",
+            ),
+            // A `select` with NON-literal bounds goes through `sel_index` (flow.c:1078)
+            // and gets the same init-first shape; with literal bounds the LEXER expands it
+            // (spinlex.c:1605) to an `if` or an `i=a; do …`, whose first element IS the
+            // labelled one — so those stay rejected and are pinned in cli.rs.
+            (
+                "cs_block_select_var",
+                "byte x, lo, hi, i;\nactive proctype P() { { L: select (i : lo .. hi) } }\n",
+            ),
+            // nottop 3 / 4 — atomic and d_step.
+            (
+                "cs_atomic_do",
+                "byte x;\nactive proctype P() { atomic { L: do :: x=1 od } }\n",
+            ),
+            (
+                "cs_dstep_do",
+                "byte x;\nactive proctype P() { d_step { L: do :: x=1 od } }\n",
+            ),
+            // nottop 2 / 1 — the `unless` normal and escape operands.
+            (
+                "cs_unless_normal_do",
+                "byte x;\nactive proctype P() { L: do :: x=1 od unless x==9 }\n",
+            ),
+            (
+                "cs_unless_escape_do",
+                "byte x;\nactive proctype P() { x=1 unless L: do :: x==9 od }\n",
+            ),
+            // nottop 6 — a do/if OPTION. Non-aborting, so a spurious block here is a
+            // gen.txt divergence with byte-identical pan.*; `assert_gen_txt` covers both.
+            (
+                "cs_option_do",
+                "byte x;\nactive proctype P() { if :: L: do :: x=1 od :: x=2 fi }\n",
+            ),
+            (
+                "cs_option_for",
+                "byte x, i;\nactive proctype P() { if :: L: for (i : 1 .. 2) { x=1 } :: x=2 fi }\n",
+            ),
+            // Stacked labels on a `do`: `has_lab` would report the OUTER `L1` (colons
+            // interns inner-first), but neither is on `frst`, so C accepts.
+            (
+                "cs_stacked_do",
+                "byte x;\nactive proctype P() { { L1: L2: do :: x=1 od } }\n",
+            ),
+            // A special label must not change the verdict either.
+            (
+                "cs_accept_do",
+                "byte x;\nactive proctype P() { { accept: do :: x=1 od } }\n",
+            ),
+            // --- controls: still REJECTED / still WARNED, and byte-identical. ---
+            // An `if` has no upfront target, so its guard IS `frst`: nottop 6 warning,
+            // pan.* still emitted (the warning does not abort).
+            (
+                "cs_option_if_warns",
+                "byte x;\nactive proctype P() { if :: L: if :: x=1 fi :: x=2 fi }\n",
+            ),
+            // Two offending options: C prints one block per option, in source order.
+            (
+                "cs_option_two_warns",
+                "byte x;\nactive proctype P() { if :: L1: x=1 :: L2: x=2 fi }\n",
+            ),
+            // A leading declaration takes the first slot, so a label after it is fine.
+            (
+                "cs_decl_then_label",
+                "byte x;\nactive proctype P() { { byte y = 1; L: x = y } }\n",
+            ),
+        ],
+    );
+}
+
+/// `end_labs` (pangen1.c:466-472): an `end`/`progress`/`accept` label marking a state
+/// that no observer can ever see draws `spin: %3d:%s, warning, <kind> label inside
+/// d_step - is invisible`. `D_ATOM` warns for all three kinds; a plain `atomic` warns
+/// only for `progress`/`accept` (C's `j > 0`), because `make_atomic` clears `ATOM` on the
+/// step's LAST element — the one place an `end` label is useful. Printed at gensrc time
+/// (`genother`, after the transition walk and `globinit`), so it lands last in `gen.txt`.
+#[test]
+fn invisible_label_warning_matches_oracle() {
+    assert_gen_txt(
+        "end_labs_invisible",
+        &[
+            // d_step: all three kinds warn.
+            (
+                "inv_dstep_end",
+                "byte x;\nactive proctype P() { d_step { x=1; end0: x=2 } }\n",
+            ),
+            (
+                "inv_dstep_accept",
+                "byte x;\nactive proctype P() { d_step { x=1; accept: x=2 } }\n",
+            ),
+            (
+                "inv_dstep_progress",
+                "byte x;\nactive proctype P() { d_step { x=1; progress: x=2 } }\n",
+            ),
+            // atomic: `accept`/`progress` warn only on a NON-final element (the last one
+            // has `ATOM` cleared), and `end` never does.
+            (
+                "inv_atomic_accept_mid",
+                "byte x;\nactive proctype P() { atomic { x=1; accept: x=2; x=3 } }\n",
+            ),
+            (
+                "inv_atomic_accept_last",
+                "byte x;\nactive proctype P() { atomic { x=1; accept: x=2 } }\n",
+            ),
+            (
+                "inv_atomic_end_mid",
+                "byte x;\nactive proctype P() { atomic { x=1; end0: x=2; x=3 } }\n",
+            ),
+            // A labelled `do` inside an atomic/d_step — accepted only since `close_seq`
+            // started testing the built sequence, and the shape that first exposed the
+            // missing warning.
+            (
+                "inv_atomic_accept_do",
+                "byte x;\nactive proctype P() { atomic { accept: do :: x=1 od } }\n",
+            ),
+            (
+                "inv_dstep_end_do",
+                "byte x;\nactive proctype P() { d_step { end0: do :: x=1 od } }\n",
+            ),
+            // Control: outside any atomic, nothing warns.
+            (
+                "inv_plain_accept",
+                "byte x;\nactive proctype P() { x=1; accept: x=2 }\n",
+            ),
+        ],
+    );
+}
+
 /// `preruse` (spinlex.c:941): a `c_expr [precondition]` guard's runtime check prints
 /// `uerror("c_expr line %d …", tmp->dln)` — and `dln` is `prep_inline`'s `dln = lineno`,
 /// recorded AFTER consuming the body's opening `{` (spinlex.c:1230), NOT the line of the

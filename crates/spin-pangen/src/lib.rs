@@ -20,6 +20,7 @@
 //!     `gensrc()`; byte-identity depends on C's exact interleaving and on shared
 //!     counters advancing in order, so emits are never reordered to "tidy".
 
+mod chanaccess;
 mod claims;
 mod comment;
 mod cstate;
@@ -210,6 +211,14 @@ pub fn dumptab(program: &spin_ast::Program, model_path: &str) -> Result<String, 
     let mut out = dumptab::symdump(program, model_path);
     out.push_str(&labels);
     Ok(out)
+}
+
+/// `spin -C` (chanaccess, sym.c:655): the `ltl` echoes, then a `chan_check` report for
+/// every non-struct-field channel in `all_names` order. `verbose` carries the CLI verbose
+/// bitset — `verbose & 1` (`-g`) forces the full report (balanced / formal-parameter
+/// channels are otherwise skipped). See [`crate::chanaccess`].
+pub fn chanaccess(program: &spin_ast::Program, model_path: &str, verbose: u32) -> String {
+    chanaccess::chanaccess(program, model_path, verbose)
 }
 
 /// Run the full `spin -a` pipeline under the command-line options `opts` (Tier 5).

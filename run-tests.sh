@@ -397,6 +397,26 @@ else
             bad "CLI -d dumptab: $dfail/$dtot DIFFER"
         fi
 
+        # E5-C: `spin -C` (chanaccess: chan_check per non-struct-field channel + ltl echoes).
+        # LIVE-oracle diff over the whole corpus — deterministic, byte-for-byte (78/78, incl.
+        # the 39 models with a non-empty report, balanced-channel skips, for-in-channel
+        # balancing, and never-used channels). Also runs the `-C -g` variant, which forces the
+        # full report (balanced + formal-parameter channels, the `'F'`/`'A'` sections).
+        cfail=0; ctot=0; cgfail=0
+        while read -r f; do
+            case "$f" in ''|\#*) continue;; esac
+            ctot=$((ctot+1)); m="$(pwd)/$f"
+            diff <(timeout 60 tools/oracle/spin-oracle -C "$m" 2>&1) \
+                 <(timeout 60 "$SPIN_BIN" -C "$m" 2>&1) >/dev/null 2>&1 || cfail=$((cfail+1))
+            diff <(timeout 60 tools/oracle/spin-oracle -C -g "$m" 2>&1) \
+                 <(timeout 60 "$SPIN_BIN" -C -g "$m" 2>&1) >/dev/null 2>&1 || cgfail=$((cgfail+1))
+        done < tests/corpus/MANIFEST.txt
+        if [ "$cfail" = 0 ] && [ "$cgfail" = 0 ]; then
+            pass "CLI -C chanaccess (live oracle): $ctot/$ctot match (+ -C -g $ctot/$ctot)"
+        else
+            bad "CLI -C chanaccess: $cfail/$ctot DIFFER (-C -g: $cgfail/$ctot)"
+        fi
+
         # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff
         # over a formula corpus covering the success path AND every tl_non_fatal error
         # banner family (expected predicate, syntax error, parens, follow, lexer errors,

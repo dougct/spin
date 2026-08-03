@@ -294,6 +294,107 @@ fn d_dumptab_review_regressions() {
         ));
 }
 
+/// `spin -C` (chanaccess): one `chan_check` report per non-struct-field channel, in
+/// `all_names` order, preceded by the same `ltl` echo prefix as `-a`/`-d`. This exercises
+/// every access kind that renders under a plain `-C`: `'S'` (send parameter) + `'s'` (sent
+/// to) on one channel, `'r'` (received from), an `'A'`-only channel via a message field,
+/// `'P'` (poll), `'V'` (r-value) + `'L'` (l-value) on an assignment, a balanced channel
+/// (both sent+received → skipped entirely), and a never-used channel. Byte-for-byte vs the
+/// oracle; the full corpus sweep is run-tests.sh's `-C` lane.
+#[test]
+fn c_chanaccess_full_report() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "mtype = { m };\nchan snd = [2] of { byte };\nchan rcv = [2] of { byte };\n\
+         chan bal = [2] of { byte };\nchan carg = [1] of { chan };\nchan poll = [1] of { byte };\n\
+         chan lval = [0] of { byte };\nchan unused = [3] of { byte };\n\
+         active proctype P() {\n byte x;\n chan lv;\n snd!1;\n rcv?x;\n bal!1; bal?x;\n\
+         carg!snd;\n poll?[x];\n lv = lval\n}\nltl p { [] (true) }\n",
+    )
+    .unwrap();
+    spin().arg("-C").arg(&model).assert().success().stdout(
+        "ltl p: [] (1)\n\
+         chan snd\t\n\tused as parameter in send stmnt by: P par 1\n\tsent to by: P\n\
+         chan rcv\t\n\treceived from by: P\n\
+         chan carg\t\n\tsent to by: P\n\
+         chan poll\t\n\tpolled in receive stmnt by: P\n\
+         chan lval\t\n\tused as r-value in asgnmnt by: P\n\
+         chan unused\t\n\tnever used under this name\n\
+         chan P-lv\t\n\tused as l-value in asgnmnt by: P\n",
+    );
+}
+
+/// `spin -C -g` (`verbose&1`): the `-g` bit makes `chan_check` force a report for EVERY
+/// channel, including balanced channels and formal parameters (`'F'`). Covers the
+/// per-decl-group `'F'` `cnt` (a channel formal is "par 1" for its group, not its list
+/// position) and the `'A'` (run parameter) LIFO ordering with `to <proctype> par <n>`.
+#[test]
+fn c_chanaccess_g_forces_formal_and_run() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "chan g1 = [1] of { byte };\nchan g2 = [1] of { byte };\n\
+         proctype worker(chan a; byte n; chan c) {\n  a?n;\n  c!n\n}\n\
+         init { run worker(g1, 0, g2); run worker(g2, 0, g1) }\n",
+    )
+    .unwrap();
+    spin().arg("-C").arg("-g").arg(&model).assert().success().stdout(
+        "chan g1\t\n\texported as run parameter by: :init: to worker par 3, :init: to worker par 1\n\
+         chan g2\t\n\texported as run parameter by: :init: to worker par 1, :init: to worker par 3\n\
+         chan worker-a\t\n\timported as proctype parameter by: worker par 1\n\treceived from by: worker\n\
+         chan worker-c\t\n\timported as proctype parameter by: worker par 1\n\tsent to by: worker\n",
+    );
+}
+
+/// `-C` for-loop / struct-field corners (C's `for_index`, flow.c:986, and `nochan_manip`'s
+/// struct-LHS early-return, mesg.c:788): a `for (struct in chan)` rotates the queue
+/// (records BOTH `'r'` and `'s'` → the channel is balanced → skipped); a `for (i in
+/// chanarray)` iterates array indices and records nothing; and `foo.c = sink` (a struct
+/// field LHS) records NEITHER an `'L'` on the field NOR a `'V'` on `sink`, so `sink` shows
+/// as never used.
+#[test]
+fn c_chanaccess_for_in_and_struct_field() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "typedef T { byte v; chan c };\nchan rot = [4] of { T };\n\
+         chan arr[3] = [2] of { byte };\nchan sink = [1] of { byte };\n\
+         init {\n T foo;\n byte i;\n foo.c = sink;\n for (foo in rot) { skip };\n\
+         for (i in arr) { skip }\n}\n",
+    )
+    .unwrap();
+    spin().arg("-C").arg(&model).assert().success().stdout(
+        "chan arr[3]\t\n\tnever used under this name\n\
+         chan sink\t\n\tnever used under this name\n",
+    );
+}
+
+/// `-C` regression probes for the E5-C adversarial-review findings (byte-exact vs oracle):
+/// (1) an `eval(chan)` receive argument records NO `'R'` — C's `eval(x)` node has a null
+/// `sym` so `trackchanuse` skips it (`e` is matched against, not received into); (2) a
+/// channel used as an array INDEX on an assignment r-value is `'V'`, both directly
+/// (`x = arr[e]`) and nested in arithmetic (`x = y + arr[e]`) — C's `nochan_manip` recurses
+/// the r-value tree and revisits a `NAME`'s index child at depth 0.
+#[test]
+fn c_chanaccess_review_regressions() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "chan hc = [1] of { chan };\nchan e = [1] of { int };\nint arr[4];\nint y;\n\
+         active proctype P() {\n int x;\n hc?eval(e);\n x = arr[e];\n x = y + arr[e]\n}\n",
+    )
+    .unwrap();
+    spin().arg("-C").arg(&model).assert().success().stdout(
+        "chan hc\t\n\treceived from by: P\n\
+         chan e\t\n\tused as r-value in asgnmnt by: P\n",
+    );
+}
+
 /// A model with no symbols and no labels produces empty `-d` output, exit 0 (like the
 /// corpus's `hello.pml` / `p95.1.pml`).
 #[test]

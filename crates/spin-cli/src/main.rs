@@ -123,9 +123,6 @@ impl Cli {
         if self.export_ast {
             return Some("-A (slicing / AST export) [E5]");
         }
-        if self.caccess {
-            return Some("-C (channel access info) [E5]");
-        }
         if self.inlineonly {
             return Some("-I (show inlining/preprocessing result) [E5]");
         }
@@ -391,15 +388,26 @@ fn run(argv: &[String]) -> ExitCode {
         }
     };
 
-    // C's `sched` checks `dumptab` before `analyze` (sched.c:630 vs :650), so `-d` wins
-    // over `-a` when both are given.
-    if cli.dumptab {
+    // C runs `chanaccess` (main.c:1187) BEFORE the `if(!Caccess)` block that leads to
+    // `sched()` (dumptab/analyze), so `-C` wins over `-d`/`-a`; `-d` in turn wins over `-a`
+    // (sched.c:630 vs :650).
+    if cli.caccess {
+        dispatch_caccess(&cli, &prog, &file)
+    } else if cli.dumptab {
         dispatch_dumptab(&cli, &prog, &file)
     } else if cli.analyze {
         dispatch_generate(&cli, &prog, &file)
     } else {
         dispatch_simulate(&cli, &prog, &file)
     }
+}
+
+/// `spin -C` (chanaccess): the `ltl` echoes + a `chan_check` report per channel to stdout.
+/// The `-g` bit (`verbose & 1`) forces the full report (C's `chan_check` `verbose&1`
+/// short-circuit). No flow graph is built on this path, so it cannot fatal.
+fn dispatch_caccess(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+    print!("{}", spin_pangen::chanaccess(prog, file, cli.verbose));
+    ExitCode::SUCCESS
 }
 
 /// `spin -d` (dumptab): the `ltl` echoes + `symdump` + `dumplabels` to stdout. A fatal

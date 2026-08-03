@@ -1955,14 +1955,16 @@ fn predef_kind(name: &str) -> Option<Predef> {
     }
 }
 
-/// `plunk_inline(fd, s, how, gencode)` (spinlex.c:991) with `how == 1` — the only form
-/// SPIN uses: `{ ` + the optional `[precondition]` guard + the raw C body + ` }\n`, with
-/// an `sv_save()` inserted before the body when NOT generating d_step code. `dln` is the
-/// body `{`'s line (`IType.dln`, spinlex.c:1230), printed in the failure `uerror`.
+/// `plunk_inline(fd, s, how, gencode)` (spinlex.c:991) with `how == 1`: `{ ` + the
+/// `[precondition]` guard + the raw C body + ` }\n`, with an `sv_save()` inserted before
+/// the body when NOT generating d_step code. `dln` is the body `{`'s line
+/// (`IType.dln`, spinlex.c:1230), printed in the failure `uerror`.
 ///
-/// Shared by the pan.m/pan.b renderer (`putstmnt`'s `C_CODE`, pangen2.c:3265) and
-/// [`crate::reprosrc`] (`spin -I`, reprosrc.c:98) — the latter always passes
-/// `gencode = true`, so it never emits the `sv_save()`.
+/// Shared by the pan.m/pan.b renderer (`putstmnt`'s `C_CODE`, pangen2.c:3265, which passes
+/// `GenCode`) and [`crate::reprosrc`] (`spin -I`, reprosrc.c:98, always `1`). NOT by the
+/// simulator's `c_code` echo, which is C's third call site and the only `how == 0` one
+/// (`run.c:452` — `how == 0` SUPPRESSES the precondition block); the simulator renders it
+/// separately, so folding it onto this helper would need the `how` parameter too.
 pub(crate) fn plunk_inline(
     b: &mut Vec<u8>,
     body: &str,

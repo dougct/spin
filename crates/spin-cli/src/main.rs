@@ -404,6 +404,22 @@ fn run(argv: &[String]) -> ExitCode {
     }
 }
 
+/// Print a generator/utility-path fatal to STDOUT the way C does. C emits its fatals with
+/// `printf`, so the exact byte count matters: most `Error` renderings are one unterminated
+/// line (`spin: <file>:<line>, Error: <msg>`), but an [`spin_pangen::Error::FatalVerbatim`]
+/// payload is C's own multi-line block and ALREADY ends in the newline of its final
+/// `printf` (`close_seq`, flow.c:207). Adding a second one would emit a trailing blank line
+/// the oracle never prints — invisible to the corpus lanes, since no corpus model has a
+/// misplaced label (E5-I review finding 8).
+fn print_fatal(e: &spin_pangen::Error) {
+    let s = e.to_string();
+    if s.ends_with('\n') {
+        print!("{s}");
+    } else {
+        println!("{s}");
+    }
+}
+
 /// `spin -I` (`inlineonly`): reprint every process from its flow graph — the source after
 /// SPIN's parse-time rewrites (main.c:1182 `repro_src`). C returns 0 straight after, so a
 /// successful dump always exits 0; a flow-graph fatal fires during the parse (before
@@ -415,7 +431,7 @@ fn dispatch_repro(prog: &spin_ast::Program, file: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            println!("{e}");
+            print_fatal(&e);
             ExitCode::FAILURE
         }
     }
@@ -439,7 +455,7 @@ fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
         }
         Err(e) => {
             // C routes dumptab-path fatals through `printf` (stdout), like `-a`.
-            println!("{e}");
+            print_fatal(&e);
             ExitCode::FAILURE
         }
     }
@@ -484,7 +500,7 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
         Err(e) => {
             // C's `fatal`/`non_fatal` print to STDOUT via `printf` (main.c:1235), not
             // stderr — and `unlink` the artifacts (the port simply never wrote them).
-            println!("{e}");
+            print_fatal(&e);
             ExitCode::FAILURE
         }
     }

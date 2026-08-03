@@ -164,6 +164,7 @@ impl std::fmt::Display for Error {
             }
             Error::Fatal { msg, loc: None } => write!(f, "spin: Error: {msg}"),
             // Verbatim: the payload already carries C's exact text + trailing newline.
+            // Callers must therefore NOT add one (`spin-cli`'s `print_fatal`).
             Error::FatalVerbatim(text) => write!(f, "{text}"),
         }
     }

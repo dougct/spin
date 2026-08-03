@@ -375,8 +375,8 @@ else
             case "$f" in ''|\#*) continue;; esac
             [ "$(basename "$f")" = for_example.pml ] && continue
             gtot=$((gtot+1)); m="$(pwd)/$f"
-            diff <(timeout 60 tools/oracle/spin-oracle -p -g -n1 -u200 "$m" 2>&1) \
-                 <(timeout 60 "$SPIN_BIN" -p -g -n1 -u200 "$m" 2>&1) >/dev/null 2>&1 || gfail=$((gfail+1))
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -p -g -n1 -u200 "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -p -g -n1 -u200 "$m") >/dev/null 2>&1 || gfail=$((gfail+1))
         done < tests/corpus/MANIFEST.txt
         if [ "$gfail" = 0 ]; then
             pass "CLI sim -p -g (live oracle): $gtot/$gtot match (for_example skipped)"
@@ -395,8 +395,8 @@ else
             case "$f" in ''|\#*) continue;; esac
             [ "$(basename "$f")" = for_example.pml ] && continue
             stot=$((stot+1)); m="$(pwd)/$f"
-            diff <(timeout 60 tools/oracle/spin-oracle -s -r -n1 -u200 "$m" 2>&1) \
-                 <(timeout 60 "$SPIN_BIN" -s -r -n1 -u200 "$m" 2>&1) >/dev/null 2>&1 || sfail=$((sfail+1))
+            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -s -r -n1 -u200 "$m") \
+                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -s -r -n1 -u200 "$m") >/dev/null 2>&1 || sfail=$((sfail+1))
         done < tests/corpus/MANIFEST.txt
         if [ "$sfail" = 0 ]; then
             pass "CLI sim -s -r (live oracle): $stot/$stot match (for_example skipped)"
@@ -449,18 +449,18 @@ else
         # whole corpus — deterministic, byte-for-byte (78/78, incl. inline splices, struct
         # message-arg expansion, for/select lowering, `break` -> `goto :bN`, unless operands,
         # never/trace claims and the `provided` clause).
-        ifail=0; itot=0
+        rfail=0; rtot=0
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
-            itot=$((itot+1)); m="$(pwd)/$f"
+            rtot=$((rtot+1)); m="$(pwd)/$f"
             diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -I "$m") \
                  <(run_isolated "$PORT_CWD" "$SPIN_ABS" -I "$m") >/dev/null 2>&1 \
-                 || { ifail=$((ifail+1)); printf '    DIFF -I %s\n' "$f"; }
+                 || { rfail=$((rfail+1)); printf '    DIFF -I %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
-        if [ "$ifail" = 0 ]; then
-            pass "CLI -I repro_src (live oracle): $itot/$itot match"
+        if [ "$rfail" = 0 ]; then
+            pass "CLI -I repro_src (live oracle): $rtot/$rtot match"
         else
-            bad "CLI -I repro_src: $ifail/$itot DIFFER"
+            bad "CLI -I repro_src: $rfail/$rtot DIFFER"
         fi
 
         # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff

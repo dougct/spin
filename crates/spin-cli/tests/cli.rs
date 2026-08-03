@@ -717,6 +717,39 @@ fn i_repro_src_precedence_over_c_d_a() {
     assert!(!dir.join("pan.c").exists(), "-I -a must not write pan.c");
 }
 
+/// C's `close_seq` "label placed incorrectly" block (flow.c:162-207) is printed VERBATIM,
+/// with no `spin: … Error:` prefix and no trailing blank line: its payload already ends in
+/// the newline of C's final `printf`, so rendering it through `println!` must not add a
+/// second one. Shared by `-I`/`-d`/`-a` (E5-I review finding 8) — the corpus has no
+/// misplaced label, so only an out-of-corpus run sees this one byte.
+#[test]
+fn label_placed_incorrectly_has_no_trailing_blank_line() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "byte g;\nactive proctype P() {\n  atomic { L3: g = 1 }\n}\n",
+    )
+    .unwrap();
+    let expected = format!(
+        concat!(
+            "error: ({}:3) label L3 placed incorrectly\n",
+            "=====> instead of  \"atomic {{ Label: statement ... }}\"\n",
+            "=====> always use  \"Label: atomic {{ statement ... }}\"\n",
+        ),
+        model.display()
+    );
+    for flag in ["-I", "-d", "-a"] {
+        spin()
+            .current_dir(&dir)
+            .arg(flag)
+            .arg(&model)
+            .assert()
+            .failure()
+            .stdout(expected.clone());
+    }
+}
+
 /// A flow-graph `fatal()` fires during the parse (`get_lab`, flow.c:688), i.e. before
 /// `repro_src` is reached — so `-I` prints the error and exits 1 with no dump.
 #[test]

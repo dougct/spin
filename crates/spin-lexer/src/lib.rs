@@ -141,6 +141,10 @@ pub struct Lexer {
     /// a just-spliced actual and is NOT itself re-substituted (C's `!ReDiRect`
     /// guard); at/beyond it we are back in the body and formals substitute again.
     redirect_until: usize,
+    /// Set while a port-only whole-input batch scan is running ([`Lexer::run`]), to mute
+    /// the scan-time diagnostics C's `lex()` prints as a side effect (currently just the
+    /// `strtol` out-of-range warning, spinlex.c:1583). See [`Lexer::run`].
+    batch_scan: bool,
 }
 
 impl Lexer {
@@ -165,6 +169,7 @@ impl Lexer {
             inline_subst: Vec::new(),
             inline_name: String::new(),
             redirect_until: 0,
+            batch_scan: false,
         }
     }
 
@@ -268,16 +273,30 @@ impl Lexer {
     }
 
     /// Run to EOF, returning all tokens (the trailing [`Tok::Eof`] included).
+    ///
+    /// This is a **batch scan**, which C has no counterpart for: `lex()` there is only
+    /// ever pumped one token at a time by the parser. So the whole batch runs with
+    /// scan-time diagnostics muted ([`Self::batch_scan`]) — the port's auxiliary
+    /// whole-input scans (the parser's inline-name prescan, `spin_lexer::lex`, the
+    /// `lexall` example) pass over source that the real, [`Self::pull`]-driven scan
+    /// will cover again, and C emits each diagnostic exactly once.
     pub fn run(&mut self) -> Result<Vec<Token>, String> {
+        let outer = std::mem::replace(&mut self.batch_scan, true);
         let mut out = Vec::new();
-        loop {
-            let t = self.next_tok()?;
-            let eof = t.tok == Tok::Eof;
-            out.push(t);
-            if eof {
-                return Ok(out);
+        let r = loop {
+            match self.next_tok() {
+                Err(e) => break Err(e),
+                Ok(t) => {
+                    let eof = t.tok == Tok::Eof;
+                    out.push(t);
+                    if eof {
+                        break Ok(out);
+                    }
+                }
             }
-        }
+        };
+        self.batch_scan = outer;
+        r
     }
 
     // ---- low-level char access (Getchar/Ungetch/peek) ----
@@ -964,6 +983,15 @@ impl Lexer {
                     }
                     self.getchar();
                 }
+                // A digit run is `getword(c, isdigit_)`-consumed and handed to `strtol`
+                // even inside a comment (spinlex.c:1578-1587 is *not* `in_comment`-guarded;
+                // only the resulting CONST is dropped, by `ValToken`'s `goto again`), so
+                // an out-of-range value still warns from inside a comment. Reachable only
+                // via `spin -pp`, which reads its input WITHOUT cpp — every other entry
+                // point preprocesses with `gcc -E` first, which strips comments.
+                c if c.is_ascii_digit() => {
+                    self.read_number(c);
+                }
                 _ => {}
             }
         }
@@ -1128,12 +1156,23 @@ impl Lexer {
                 break;
             }
         }
-        // C parses with `strtol` then stores `(int) nr` (32-bit), so a literal in
-        // 2^31..2^63 wraps (e.g. 2147483648 -> -2147483648). Truncate to match.
-        // TODO(spinlex.c:1582): the over-`long` out-of-range diagnostic
-        // ("value out of range: '...' read as '-1'") is deferred — no corpus/cpp
-        // literal reaches even 7 digits, so this path is unexercised.
-        Tok::Const(s.parse::<i64>().unwrap_or(0) as i32 as i64)
+        // C: `errno = 0; nr = strtol(yytext, NULL, 10);` (spinlex.c:1581-1582).
+        // `long` is 64-bit on this platform, so `strtol` clamps an out-of-range
+        // decimal to LONG_MAX and sets `errno` to ERANGE. `s` here is a non-empty
+        // run of ASCII digits, so `parse` can only fail with `PosOverflow` — the
+        // exact ERANGE case (LONG_MIN underflow is unreachable: a leading `-` is a
+        // separate unary-minus token, never part of `yytext`).
+        let nr = s.parse::<i64>().unwrap_or_else(|_| {
+            // spinlex.c:1583-1586 — warn on stderr and carry on with the clamp.
+            if !self.batch_scan {
+                eprintln!("{}", out_of_range_warning(&s, i64::MAX));
+            }
+            i64::MAX
+        });
+        // C stores `(int) nr` (spinlex.c:1587 `ValToken((int)nr, CONST)`), so a
+        // literal in 2^31..2^63 wraps (2147483648 -> -2147483648) and the clamped
+        // LONG_MAX reads as -1.
+        Tok::Const(nr as i32 as i64)
     }
 
     /// Read a `"..."` / `$...$` body up to `term` (`notquote`: a literal newline
@@ -1340,6 +1379,32 @@ impl Lexer {
             other => Tok::Char(other),
         }
     }
+}
+
+/// The `strtol` out-of-range diagnostic, verbatim from C:
+/// `fprintf(stderr, "spin: value out of range: '%s' read as '%d'\n", yytext, (int) nr)`
+/// (spinlex.c:1583-1585). It carries the raw `yytext` digits (leading zeros and all)
+/// and the `int` truncation of the clamped `strtol` result — and, unlike the parser's
+/// `stdout` diagnostics, it has no `file:line` prefix and goes to *stderr*, emitted
+/// right where the token is scanned (so an inline body re-lexed at N call sites warns
+/// N times, matching the oracle).
+///
+/// RESIDUAL — an out-of-range literal *inside an `ltl {...}` formula* over-warns. C
+/// scans the ltl body once, from `lex()`, and warns once. The port instead raw-captures
+/// the body text (`Parser::ltl_unit` -> `scan_braced_body`, so the main parse warns zero
+/// times) and re-parses that text on demand at every downstream use
+/// (`spin_parser::parse_ltl_seeded`, called from `hidden_globals` x4, `facts`,
+/// `render_formula`, `emit_tables`, `ltl_echo_prefix`, ...) — currently 8 re-parses for
+/// `spin -a`, hence 8 identical warnings. The message and the CONST value are right; only
+/// the repeat count is wrong. Suppressing it in `ltl_mode` would trade 8-instead-of-1 for
+/// the *silent* 0-instead-of-1, so it is deliberately left loud. The fix belongs where the
+/// re-parse does: memoize the parsed formula in `spin-pangen`/`spin-ast` (out of this
+/// crate's lane).
+fn out_of_range_warning(yytext: &str, nr: i64) -> String {
+    format!(
+        "spin: value out of range: '{yytext}' read as '{}'",
+        nr as i32
+    )
 }
 
 /// C's struct-field substitution guard (spinlex.c:1878-1888): does the formal name

@@ -358,6 +358,48 @@ fn integer_literal_truncates_to_i32() {
 }
 
 #[test]
+fn integer_literal_out_of_range_saturates_like_strtol() {
+    // C: `errno = 0; nr = strtol(yytext, NULL, 10); ... ValToken((int)nr, CONST)`
+    // (spinlex.c:1581-1587). `long` is 64-bit here, so an out-of-range decimal
+    // saturates to LONG_MAX and `(int) LONG_MAX` is -1.
+    // Oracle (`spin -a`, `x = 99999999999999999999`): pan.m holds `x = -1`.
+    assert_eq!(toks("99999999999999999999"), [Tok::Const(-1)]);
+    // LONG_MAX itself is in range (no ERANGE), and also truncates to -1.
+    assert_eq!(toks("9223372036854775807"), [Tok::Const(-1)]);
+    // LONG_MAX+1 is the first out-of-range value.
+    assert_eq!(toks("9223372036854775808"), [Tok::Const(-1)]);
+    // strtol skips leading zeros; the overflow verdict is on the value, not the
+    // digit count (oracle: `0000000000000099999999999999999999` -> -1 + warning).
+    assert_eq!(toks("0000000000000000000000005"), [Tok::Const(5)]);
+    assert_eq!(toks("0000000000000099999999999999999999"), [Tok::Const(-1)]);
+    // In-range-for-`long`, out-of-range-for-`int` values keep the plain
+    // truncation and must NOT warn (oracle prints nothing for these).
+    assert_eq!(toks("3000000000"), [Tok::Const(-1294967296)]);
+    assert_eq!(toks("4294967296"), [Tok::Const(0)]);
+}
+
+#[test]
+fn out_of_range_warning_text_matches_c() {
+    // C: `fprintf(stderr, "spin: value out of range: '%s' read as '%d'\n",
+    //               yytext, (int) nr);` (spinlex.c:1583-1585) — stderr, `yytext`
+    // verbatim (leading zeros included), no `file:line` prefix.
+    // Oracle transcript: `spin: value out of range: '99999999999999999999' read as '-1'`
+    assert_eq!(
+        out_of_range_warning("99999999999999999999", i64::MAX),
+        "spin: value out of range: '99999999999999999999' read as '-1'"
+    );
+    assert_eq!(
+        out_of_range_warning("0000000000000099999999999999999999", i64::MAX),
+        "spin: value out of range: '0000000000000099999999999999999999' read as '-1'"
+    );
+    // The `(int)` cast is a plain low-32-bit truncation of the saturation value.
+    assert_eq!(
+        out_of_range_warning("x", i64::MIN),
+        "spin: value out of range: 'x' read as '0'"
+    );
+}
+
+#[test]
 fn stray_close_comment_is_swallowed() {
     // A `*/` with no open comment is silently consumed (spinlex.c:1693): the
     // oracle pretty-prints `init { */ skip }` as just `init { 1 }`.

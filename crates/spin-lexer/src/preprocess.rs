@@ -50,5 +50,30 @@ pub fn preprocess_with(cpp: &[&str], path: &Path, extra: &[String]) -> Result<St
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
+    // RESIDUAL (G04) — non-UTF-8 model input is rejected here; C is byte-based and
+    // accepts it. `printf("caf\xe9\n")` makes the oracle emit `Printf("caf\xe9\n");`
+    // into pan.m verbatim, while the port dies with "preprocessor output not UTF-8".
+    //
+    // This is NOT fixable inside spin-lexer. Measured (a throwaway latin-1 decode here,
+    // `out.stdout.iter().map(|&b| b as char).collect()`, built and diffed against the
+    // oracle):
+    //   * the lexer/parser/AST are already byte-transparent under such a decode — one
+    //     `char` per input byte keeps `chars`/`pos` byte-accurate, and every character
+    //     class is `is_ascii_*`, which agrees with C's "C"-locale `isalpha`/`isdigit`
+    //     for bytes >= 0x80. The full corpus stayed byte-exact (78/78 x 7 artifacts).
+    //   * the break is on the OUTPUT side: pan.* are `Vec<u8>` filled by ~950 `write!`
+    //     sites that UTF-8-encode their `String` arguments, so U+00E9 lands as `c3 a9`.
+    //     On the repro only pan.t (+1 byte) and pan.m (+2) differ — but each is wrong.
+    // A whole-buffer latin-1 re-encode at the writers is NOT a valid shortcut: the
+    // simulator's `Vec<u8>` already mixes raw bytes into UTF-8 text (`%c` pushes
+    // `j & 0xff` verbatim, spin-sim/src/sim.rs:1715, run.c:556), so such a buffer is not
+    // decodable. Doing this properly means carrying source text as bytes end-to-end
+    // (~37 `String` fields in spin-ast, plus `Tok::Str`/`Tok::Name`/`CBody.body` here).
+    //
+    // Other UTF-8 chokepoints on the same input, all outside this crate: `-pp`'s
+    // `stdin().read_to_string` (spin-cli/src/main.rs:541), `-F`'s `fs::read_to_string`
+    // (main.rs:525), `_spin_nvr.tmp`'s re-read (spin-pangen/src/claims.rs:167),
+    // `env::args()` for a non-UTF-8 *filename* (main.rs:193), and the LOSSY
+    // `from_utf8_lossy` round-trips in `-d`/`-C` (dumptab.rs:127, chanaccess.rs:410).
     String::from_utf8(out.stdout).map_err(|e| format!("preprocessor output not UTF-8: {e}"))
 }

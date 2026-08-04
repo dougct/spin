@@ -26,11 +26,21 @@ use crate::{Decl, Expr, Init, Program, RecvArg, Sequence, Step, StepKind, Stmt, 
 /// Render the two parse-time diagnostics in source order. `fname` is the model path
 /// (for the chan-decl warning's `file:line`). Empty on every corpus/valid model.
 pub fn parse_time_warnings(prog: &Program, fname: &str) -> String {
+    parse_time_warnings_counted(prog, fname).0
+}
+
+/// [`parse_time_warnings`] plus how many of them C raises through `non_fatal`, i.e. how
+/// much they add to `nr_errs` (main.c:1256) and therefore to the simulation's exit status.
+/// Only the initialized-chan-placement error qualifies (`non_fatal`, spin.y:487); the
+/// `enabled()`/`pc_value()`-outside-a-claim notices are plain `printf`s (main.c:1409-1411)
+/// and the `np_` one is a `fatal`, so neither contributes here.
+pub fn parse_time_warnings_counted(prog: &Program, fname: &str) -> (String, u32) {
     let mut scan = ParseWarnScan {
         warn_nn: 0,
         out: String::new(),
         fname,
         claim: false,
+        nr_errs: 0,
     };
     for unit in &prog.0 {
         let (body, claim, ctx): (&Sequence, bool, &str) = match unit {
@@ -63,7 +73,7 @@ pub fn parse_time_warnings(prog: &Program, fname: &str) -> String {
             }
         }
     }
-    scan.out
+    (scan.out, scan.nr_errs)
 }
 
 /// The `-m` message-loss `xs` incompatibility warning (`setaccess`, sym.c:354): an `xs`
@@ -163,6 +173,8 @@ struct ParseWarnScan<'a> {
     /// Scanning a never-claim body: `enabled()`/`pc_value()` are the intended use
     /// there and draw no warning (chan-decl warnings still fire).
     claim: bool,
+    /// How many of the emitted lines are C `non_fatal`s (and so bump `nr_errs`).
+    nr_errs: u32,
 }
 
 impl ParseWarnScan<'_> {
@@ -193,6 +205,8 @@ impl ParseWarnScan<'_> {
         for v in &d.vars {
             match &v.init {
                 Some(Init::Chan(_)) if !init_ok => {
+                    // spin.y:487 `non_fatal(PART1 "'%s'" PART2, …)` -> `nr_errs++`.
+                    self.nr_errs += 1;
                     let name = strip_scope_prefix(&v.name);
                     self.out.push_str(&format!(
                         "spin: {}:{}, Error: place initialized chan decl of '{name}' at start of proctype \n",

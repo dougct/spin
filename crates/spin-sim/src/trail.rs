@@ -69,7 +69,11 @@ impl<'a> Sim<'a> {
             None => {
                 self.out
                     .extend_from_slice(b"spin: cannot find trail file\n");
-                return; // alldone(1)
+                // guided.c:181 `printf(...); alldone(1)` — a plain printf, NOT a
+                // `non_fatal`, so `nr_errs` is untouched and the 1 comes from `alldone`'s
+                // argument. `hard_exit` models exactly that.
+                self.hard_exit = true;
+                return;
             }
         };
 

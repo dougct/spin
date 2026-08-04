@@ -147,6 +147,32 @@ fn flow_fatal_exits_one() {
     );
 }
 
+/// A `-t` replay with no trail file: C prints the line and calls `alldone(1)`
+/// (`guided.c:181`) — a plain `printf`, so `nr_errs` is untouched and the 1 comes from
+/// `alldone`'s argument. (Codex adversarial review #8.)
+#[test]
+fn missing_trail_file_exits_one() {
+    let o = run("init { skip }\n", &["-t"]);
+    assert_eq!(code(&o), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "spin: cannot find trail file\n"
+    );
+}
+
+/// The initialized-chan-placement error is a `non_fatal` (`spin.y:487`), so it counts
+/// toward `nr_errs` — unlike the `enabled()`/`pc_value()`-outside-a-claim notices beside
+/// it, which are plain `printf`s (`main.c:1409-1411`). (Codex adversarial review #9.)
+#[test]
+fn misplaced_chan_init_counts_toward_the_status() {
+    let o = run(
+        "active proctype P(){ skip; chan c=[1] of {byte}; c!1 }\n",
+        &["-n1", "-u20"],
+    );
+    assert_eq!(code(&o), 1);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("place initialized chan decl"));
+}
+
 /// `-a` generation is unaffected: a clean model still exits 0.
 #[test]
 fn generation_exit_code_unchanged() {

@@ -195,8 +195,9 @@ pub fn simulate_with_status(
             s.nr_errs += 1;
         }
     }
-    s.out
-        .extend_from_slice(spin_ast::parse_time_warnings(prog, fname).as_bytes());
+    let (ptw, ptw_errs) = spin_ast::parse_time_warnings_counted(prog, fname);
+    s.out.extend_from_slice(ptw.as_bytes());
+    s.nr_errs += ptw_errs;
     // The `ltl {}` echo is a PARSE-time diagnostic (emitted as the formula is translated
     // to a never claim), so it appears in every mode — random `-n` AND guided `-t`.
     // `-p` (E3 part 2a): C's `announce(":root:")` prints a `creates proc` line for every

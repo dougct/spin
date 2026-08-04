@@ -194,5 +194,65 @@ class TestProbeCorpus(unittest.TestCase):
             self.assertIn(want, secs)
 
 
+class TestErrorAccounting(unittest.TestCase):
+    """A comparison the harness cannot perform must never look like a passing one.
+
+    campaign.py used to `continue` past a failed `run_pair` with the case/invocation
+    counters incremented below the handler, so a dropped comparison left no trace on
+    the report at all.  Fault injection during the fuzz2 audit made 21 of 64 cases
+    vanish while the run still exited 0.  These tests are that fault injection,
+    frozen.
+    """
+
+    def _run(self, fail_every: int):
+        import contextlib
+        import io
+
+        from fz.campaign import Config, run_campaign
+        from fz.lanes import Subjects
+
+        calls = {"n": 0}
+
+        class Injected(Subjects):
+            def run_pair(self, inv, case_dir):
+                calls["n"] += 1
+                if fail_every and calls["n"] % fail_every == 0:
+                    raise OSError(28, "No space left on device")
+                raise AssertionError("unreachable in this test")
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Config(
+                profile="smoke", seeds=(1,), models=3, jobs=1, shrink=False,
+                out=pathlib.Path(td) / "findings",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_campaign(Injected("/nonexistent/oracle", "/nonexistent/port"), cfg)
+            return rc, buf.getvalue()
+
+    def test_every_failure_is_counted_and_fails_the_run(self):
+        rc, out = self._run(fail_every=1)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("HARNESS ERRORS", out)
+        self.assertRegex(out, r"errored\s+:\s+[1-9]")
+        # The kind must be named, not just tallied -- "OSError in the pp lane" and
+        # "OSError in every lane" call for completely different investigations.
+        self.assertIn("OSError", out)
+
+    def test_the_errored_line_is_present_even_at_zero(self):
+        # A line that only appears when something is wrong is a line nobody looks
+        # for, and its absence is indistinguishable from a truncated log.
+        from fz.campaign import Config, Stats, _report
+
+        lines = _report(
+            Config(out=pathlib.Path("/tmp/nonexistent-fuzz2-report-test")),
+            {"seeds": (1,), "models": 1},
+            Stats(), Registry(), {}, {}, 0.0,
+            pathlib.Path("/tmp/nonexistent-fuzz2-baseline.json"), 0,
+        )
+        self.assertTrue(any("errored       :      0" in ln for ln in lines), lines)
+        self.assertFalse(any("NOT TRUSTWORTHY" in ln for ln in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

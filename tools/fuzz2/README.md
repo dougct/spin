@@ -175,6 +175,7 @@ L10 simulation with display-flag combos · L13 `-N` · L14 Stage-J verdict (norm
 FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
   models        :    180 | compared: 349 cases / 698 invocations | matched: 186
   MISMATCH      :    163 in 82 distinct signatures / 46 families
+  errored       :      0  (comparisons the harness could not perform)
   shrunk        :     22 of 82  (60 skipped: --max-shrink=24, or no IR)
   steered       :     11  (cli.o6 5, cli.o7 4, cli.o5 2)
   filtered      :      0
@@ -191,6 +192,21 @@ FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
 declared valid does **not** implicate the port and does not fail the run unless the
 *rate* exceeds 1 %. Coverage is a report + ratchet and **never** the pass condition
 — fuzz_v2 failed clean runs on coverage quotas no generator could satisfy (F7).
+
+`errored` counts comparisons the **harness** could not perform — a failed
+`run_pair`, not a port verdict. It is neither a match nor a mismatch but an
+*unknown*, so it is counted apart from both and printed even when it is 0.
+
+**Campaign exit codes.** `3` outranks the others: if any comparison went missing we
+cannot claim the run found everything there was to find, so a clean-looking `0` is
+not a result the harness is entitled to report.
+
+| code | meaning |
+|---|---|
+| `0` | every comparison was performed and every one matched |
+| `1` | mismatches were found (the normal "there is a bug" exit) |
+| `2` | the generator-bug rate exceeded `--genbug-threshold` — a *generator* defect |
+| `3` | `errored > 0`: the run is not trustworthy and proves nothing about the port |
 
 ### Finding bundles
 

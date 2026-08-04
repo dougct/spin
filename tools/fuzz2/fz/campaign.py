@@ -140,6 +140,11 @@ class Stats:
     outcome: Counter = dataclasses.field(default_factory=Counter)
     normaliser_hits: int = 0
     dup_shapes: int = 0
+    # A comparison the harness could not perform.  NOT a mismatch and NOT a match:
+    # an unknown.  It must be counted separately from both, because a dropped case
+    # is indistinguishable from a passing one in every other number on the report.
+    errors: int = 0
+    error_kinds: Counter = dataclasses.field(default_factory=Counter)
 
 
 def _lane_plan(cfg: Config, rng: random.Random, res: dict) -> list[tuple[Lane, str]]:
@@ -234,7 +239,16 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
                 )
                 try:
                     o, r, hits = subj.run_pair(inv, case_dir)
-                except Exception:  # pragma: no cover - defensive
+                except Exception as exc:
+                    # A harness failure, not a port verdict.  This used to `continue`
+                    # with no counter, and because `cases`/`invocations` are bumped
+                    # BELOW, the dropped comparison left no trace anywhere on the
+                    # report -- not even in `models`, which is bumped per case.
+                    # Fault injection (OSError every 3rd call) made 21 of 64 cases
+                    # vanish while the run still exited 0.  Count it, name it, and
+                    # let the caller fail the run.
+                    local.errors += 1
+                    local.error_kinds[f"{lane.id}:{type(exc).__name__}"] += 1
                     continue
                 local.invocations += 2
                 local.cases += 1
@@ -306,6 +320,8 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             st.inconclusive += local.inconclusive
             st.models += local.models
             st.normaliser_hits += local.normaliser_hits
+            st.errors += local.errors
+            st.error_kinds.update(local.error_kinds)
             before = len(st.shapes)
             st.shapes |= local.shapes
             if len(st.shapes) == before and local.shapes:
@@ -347,6 +363,16 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
         print(ln)
     shutil.rmtree(scratch, ignore_errors=True)
     del lock_shapes
+
+    # Checked FIRST, and it outranks both of the verdicts below.  If comparisons
+    # went missing we do not know whether the run found everything there was to
+    # find, so "0 mismatches" is not a result we are entitled to report.
+    if st.errors:
+        print(
+            f"  HARNESS ERRORS {st.errors} -- {st.errors} comparison(s) could not be "
+            "performed, so this run proves nothing about the port."
+        )
+        return 3
 
     genbug_rate = st.genbug / max(1, st.models)
     if genbug_rate > cfg.genbug_threshold:
@@ -585,6 +611,15 @@ def _report(
     out.append(f"  models        : {st.models:>6}  (seeds={list(res['seeds'])} x {res['models']})")
     out.append(f"  compared      : {st.cases:>6} cases / {st.invocations} invocations")
     out.append(f"  matched       : {st.matched:>6}")
+    # Printed unconditionally, including the 0.  A line that only appears when
+    # something is wrong trains the reader to skim for its absence, and its absence
+    # is exactly what a truncated log looks like.
+    out.append(
+        f"  errored       : {st.errors:>6}  (comparisons the harness could not perform)"
+        + ("" if not st.errors else "  <-- THE RUN IS NOT TRUSTWORTHY")
+    )
+    for kind, n in sorted(st.error_kinds.items(), key=lambda kv: -kv[1]):
+        out.append(f"    {n:>6}  {kind}")
     out.append(
         f"  MISMATCH      : {st.mismatched:>6} in {len(findings)} distinct signatures"
         f" / {len({_family(f) for f in findings.values()})} families"

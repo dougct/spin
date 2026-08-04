@@ -211,7 +211,7 @@ impl Repro<'_> {
 pub(crate) fn repro_src(program: &Program, model_path: &str) -> Result<String, Error> {
     let (syms, flow) = crate::lower_for_flow(program);
     // C had already printed any `close_seq(6)` block before it reached the fatal.
-    let prefix = crate::parse_diag_prefix(&flow.parse_diags, model_path);
+    let prefix = crate::parse_diag_prefix(program, &flow.parse_diags, model_path);
     if let Some(e) = crate::flow_error(&flow, model_path) {
         return Err(crate::with_parse_prefix(&prefix, e));
     }

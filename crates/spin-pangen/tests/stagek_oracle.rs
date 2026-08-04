@@ -17,7 +17,17 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn root() -> String {
-    format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
+    {
+        // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
+        // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
+        // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
+        // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
+        // `file:line` the goldens pin.
+        let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        std::fs::canonicalize(&raw)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(raw)
+    }
 }
 
 /// Process-wide unique sequence for temp-dir names. `cargo test` runs the tests in one
@@ -5794,5 +5804,57 @@ fn dstep_jump_fatals_match_oracle() {
                 "active proctype P(){ atomic { goto L; skip }; L: skip }\n",
             ),
         ],
+    );
+}
+
+/// Codex review #6 — C writes ONE stdout stream, so a `close_seq(6)` label-on-option
+/// warning (flow.c:196) and a `set_lab` `label X redeclared` (flow.c:619) interleave by
+/// source position; the port decides the first only after the option SEQUENCE is built,
+/// so it collects them in two passes and merges (`spin_ast::in_source_order`).
+///
+/// RESIDUAL: the merge key is the reported LINE, which cannot separate two diagnostics
+/// written on one physical line. `set_lab`'s message reports the LOOKAHEAD's line
+/// (main.c:1236), not the label's, so on a one-liner both read the same line and the port
+/// keeps parser-before-flow — the reverse of C's order for
+/// `if :: L: skip fi; X: skip; X: skip`. Closing it needs a byte offset threaded from
+/// `Step` onto the diagnostic. Every multi-line shape (below) is exact.
+#[test]
+fn diagnostic_stream_is_source_ordered_matches_oracle() {
+    assert_gen_txt(
+        "diag_order",
+        &[
+            // Option warning on line 2, redeclaration reported on line 5: the port used
+            // to print the redeclaration FIRST, because it emitted all of `program.2`
+            // before any flow diagnostic.
+            (
+                "option_then_redecl",
+                "active proctype P(){\n if :: L: skip fi;\n X: skip;\n X: skip;\n skip\n}\n",
+            ),
+            // The other order, to prove the merge is not just "flow diagnostics first".
+            (
+                "redecl_then_option",
+                "active proctype P(){\n X: skip;\n X: skip;\n skip;\n if :: L: skip fi\n}\n",
+            ),
+            // Each kind alone, to pin that the merge did not disturb the single-group case.
+            (
+                "redecl_only",
+                "active proctype P(){\n X: skip;\n X: skip\n}\n",
+            ),
+            (
+                "option_only",
+                "active proctype P(){\n if :: L: skip :: skip fi\n}\n",
+            ),
+        ],
+    );
+    // ...and the same two groups when a LATER fatal aborts the run: C has already printed
+    // both, so the port must prepend the whole stream to the fatal rather than the flow
+    // half only (the 414-vs-302-byte gap codex measured).
+    assert_rejects(
+        "diag_order_fatal",
+        &[(
+            "both_then_undefined_goto",
+            "active proctype P(){\n if :: L: skip fi;\n X: skip;\n X: skip;\n goto nowhere\n}\n",
+            "label X redeclared",
+        )],
     );
 }

@@ -3,7 +3,17 @@
 use std::path::Path;
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_else(|| "pan.c".into());
-    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let root = {
+        // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
+        // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
+        // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
+        // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
+        // `file:line` the goldens pin.
+        let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        std::fs::canonicalize(&raw)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(raw)
+    };
     let manifest = std::fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap();
     let gdir = format!("{root}/tests/golden");
     let mut ok = 0;

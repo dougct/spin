@@ -104,14 +104,11 @@ pub(crate) fn ltl_echo_prefix(
     // echoes (which fire late, when C re-reads `_spin_nvr.tmp` — sched.c). Emit them
     // first, in the source order the parser recorded them on `program.2`. Empty on
     // every corpus/valid model.
-    // `close_seq(6)` label-on-option warnings (flow.c:196-207). C raises these from the
-    // grammar too — `close_seq` IS a parser action (spin.y:760) — but its test needs the
-    // BUILT option sequence, so the port can only decide them in `spin_flow`. They are
-    // therefore appended as a second source-ordered group rather than interleaved with
-    // `program.2`; a model carrying BOTH kinds could order them differently from C. No
-    // corpus or fuzzer model emits any diagnostic, and this is the same residual class as
-    // the existing `parse_time_warnings` / gensrc-diagnostic grouping (B11).
-    for d in program.2.iter().chain(flow_diags) {
+    // `close_seq(6)` label-on-option warnings (flow.c:196-207) come from `spin_flow`
+    // because their test needs the BUILT option sequence, but C raises them from the
+    // grammar like the rest (`close_seq` IS a parser action, spin.y:760) — so they are
+    // INTERLEAVED with `program.2`, not appended after it (`in_source_order`).
+    for d in spin_ast::in_source_order(&program.2, flow_diags) {
         out.extend_from_slice(d.render(model_path).as_bytes());
         out.push(b'\n');
     }

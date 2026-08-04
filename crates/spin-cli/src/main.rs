@@ -607,7 +607,10 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
             }
             // gen.txt is C's captured stdout (ltl echoes, multi-claim block, diagnostics).
             std::io::stdout().write_all(&pan.gen_txt).ok();
-            ExitCode::SUCCESS
+            // `sched()` returns straight after `gensrc()` (sched.c:653) into
+            // `alldone(nr_errs)` (main.c:1196), so `spin -a` exits with the `non_fatal`
+            // COUNT — a model can carry a diagnostic and still write all six pan.*.
+            ExitCode::from(pan.nr_errs.min(255) as u8)
         }
         Err(e) => {
             // C's `fatal`/`non_fatal` print to STDOUT via `printf` (main.c:1235), not

@@ -10,7 +10,17 @@ use std::path::Path;
 const FLOOR: usize = 78;
 
 fn root() -> String {
-    format!("{}/../..", env!("CARGO_MANIFEST_DIR"))
+    {
+        // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
+        // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
+        // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
+        // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
+        // `file:line` the goldens pin.
+        let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        std::fs::canonicalize(&raw)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(raw)
+    }
 }
 
 #[test]

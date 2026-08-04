@@ -181,3 +181,83 @@ fn generation_exit_code_unchanged() {
         0
     );
 }
+
+// ===========================================================================
+// The GENERATION path shares that `alldone(nr_errs)` (`sched()` returns straight after
+// `gensrc()`, sched.c:653), so `spin -a` exits with the same count — and a model can
+// draw a diagnostic while still writing all six pan.*. Captured from the 6.5.2 oracle.
+// ===========================================================================
+
+/// `label X redeclared` is `set_lab`'s `non_fatal` (flow.c:619). The oracle prints it,
+/// writes the verifier anyway, and exits 1.
+#[test]
+fn generate_label_redeclared_exits_one() {
+    let o = run("active proctype P(){X: skip; X: skip}\n", &["-a"]);
+    assert_eq!(code(&o), 1);
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("label X redeclared"),
+        "stdout: {}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+}
+
+/// A clean model still exits 0 with `-a`.
+#[test]
+fn generate_clean_exits_zero() {
+    assert_eq!(code(&run("active proctype P(){ skip }\n", &["-a"])), 0);
+}
+
+/// `close_seq(6)`'s label-on-option block is a plain `printf`, not a `non_fatal`, so it
+/// prints without touching `nr_errs` — the oracle exits 0.
+#[test]
+fn generate_label_on_option_exits_zero() {
+    let o = run("active proctype P(){if :: L: skip :: skip fi}\n", &["-a"]);
+    assert_eq!(code(&o), 0);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("placed incorrectly"));
+}
+
+/// The model path is recorded VERBATIM, exactly as given on the command line — C's
+/// `Fname` is whatever cpp echoed into its `#` line marker, with no normalization. It
+/// reaches pan.c's `S_F_MAP`, every `// STATE` comment in pan.m, and the simulator's
+/// `file:line (state N)` lines, so absolutizing it diverged on every relative invocation
+/// (which no gate lane used — they all pass absolute paths).
+#[test]
+fn relative_model_path_is_kept_verbatim() {
+    let dir = std::env::temp_dir().join(format!(
+        "spin-relpath-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.pml"), "active proctype P(){ skip }\n").unwrap();
+
+    let out = spin()
+        .current_dir(&dir)
+        .args(["-a", "m.pml"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let pan_c = std::fs::read_to_string(dir.join("pan.c")).unwrap();
+    assert!(
+        pan_c.contains("{ \"m.pml\", "),
+        "pan.c S_F_MAP should name the path as given, got:\n{}",
+        pan_c
+            .lines()
+            .filter(|l| l.contains(".pml"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        !pan_c.contains(dir.to_str().unwrap()),
+        "pan.c must not absolutize the model path"
+    );
+
+    let sim = spin()
+        .current_dir(&dir)
+        .args(["-p", "-n1", "m.pml"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&sim.stdout);
+    assert!(text.contains("m.pml:1 (state 1)"), "sim trace: {text}");
+    assert!(!text.contains(dir.to_str().unwrap()), "sim trace: {text}");
+}

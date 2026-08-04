@@ -91,6 +91,12 @@ pub struct GeneratedPan {
     pub pan_b: Vec<u8>,
     pub pan_p: Vec<u8>,
     pub gen_txt: Vec<u8>,
+    /// C's `nr_errs` at `alldone(nr_errs)` (main.c:1196) — the PROCESS EXIT STATUS. The
+    /// generation path reaches that same `alldone` (`sched()` returns after `gensrc()`,
+    /// sched.c:653), so a model that draws a `non_fatal` while still producing artifacts
+    /// — `label X redeclared`, a misplaced initialized-channel declaration — exits
+    /// non-zero with all six pan.* on disk. Zero for every valid model.
+    pub nr_errs: u32,
 }
 
 /// Generation failure. Raised for (a) a model feature or Tier-5 CLI flag the
@@ -331,10 +337,17 @@ pub(crate) fn parse_fatal(program: &spin_ast::Program, model_path: &str) -> Opti
     Some(Error::FatalVerbatim(out))
 }
 
-/// Render the parse-time diagnostics a flow build discovered, in source order.
-pub(crate) fn parse_diag_prefix(diags: &[spin_ast::Diagnostic], model_path: &str) -> String {
+/// Render every PARSE-time diagnostic C had already printed by the time a later fatal
+/// fires — the parser's (`program.2`) and the flow build's (`close_seq(6)`), interleaved
+/// into C's single stdout order. Dropping either group would under-report a rejected
+/// model: C prints as it parses and the fatal only stops what comes AFTER.
+pub(crate) fn parse_diag_prefix(
+    program: &spin_ast::Program,
+    flow_diags: &[spin_ast::Diagnostic],
+    model_path: &str,
+) -> String {
     let mut s = String::new();
-    for d in diags {
+    for d in spin_ast::in_source_order(&program.2, flow_diags) {
         s.push_str(&d.render(model_path));
         s.push('\n');
     }
@@ -482,7 +495,7 @@ fn generate_inner(
     // An undefined-label `goto` (`get_lab(n, 1)`, flow.c:688) is a fatal the oracle
     // raises before emitting artifacts — surface it as `Err` here so the port rejects
     // it too (M7.5c). The bare message matches the oracle's `Error:` text.
-    *prefix = parse_diag_prefix(&flow.parse_diags, model_path);
+    *prefix = parse_diag_prefix(program, &flow.parse_diags, model_path);
     if let Some(e) = flow_error(&flow, model_path) {
         return Err(e);
     }
@@ -692,6 +705,17 @@ fn generate_inner(
 
     // Move each fd buffer into its artifact, in the C fd order. The other five
     // are still empty; their emitters land in later steps.
+    // `nr_errs` at the `alldone(nr_errs)` the generation path shares with the simulator
+    // (main.c:1196). Every `non_fatal` bumps it (main.c:1256); the plain `printf`
+    // diagnostics — `close_seq(6)`, the empty-inline and label-invisible warnings — do
+    // not. `flow.warnings` and `cstate::array_init_diags` are `printf`s too, so only the
+    // parse-time groups contribute. See `spin_ast::Diagnostic::counts`.
+    let nr_errs = program.2.iter().filter(|d| d.counts()).count() as u32
+        + flow.parse_diags.iter().filter(|d| d.counts()).count() as u32
+        + spin_ast::parse_time_warnings_counted(program, model_path).1;
+
+    // Move each fd buffer into its artifact, in the C fd order. The other five
+    // are still empty; their emitters land in later steps.
     Ok(GeneratedPan {
         pan_c: bufs.tc,
         pan_h: bufs.th,
@@ -700,6 +724,7 @@ fn generate_inner(
         pan_b: bufs.tb,
         pan_p: bufs.tp,
         gen_txt,
+        nr_errs,
     })
 }
 

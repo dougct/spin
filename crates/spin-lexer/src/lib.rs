@@ -1041,17 +1041,13 @@ impl Lexer {
             if let Ok(num) = n.parse::<u32>() {
                 self.line = num;
                 if let Some(file) = parts.next() {
-                    let path = file.trim_matches('"');
-                    // Canonicalize deliberately: the oracle prints the *absolute*
-                    // path in simulator state lines (`sim.rs` `file:line (state N)`),
-                    // and `corpus_sim` canonicalizes the model path to compare. This
-                    // is what makes `Token.file` match the oracle — do not "restore"
-                    // raw filename text, it would break `corpus_sim`.
-                    self.file = Some(
-                        std::fs::canonicalize(path)
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_else(|_| path.to_string()),
-                    );
+                    // VERBATIM, as C's `pre_proc` reads it into `Fname` — no
+                    // canonicalization. The oracle echoes whatever path it was invoked
+                    // with, so `spin -a foo.pml` writes `foo.pml` into pan.c's `S_F_MAP`,
+                    // pan.m's `// STATE` comments, every diagnostic and every simulator
+                    // `file:line (state N)`. Absolutizing here matched the harness (which
+                    // passes absolute paths) while diverging on every relative invocation.
+                    self.file = Some(file.trim_matches('"').to_string());
                 }
             }
         }

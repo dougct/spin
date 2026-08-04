@@ -74,6 +74,34 @@ pub enum Diagnostic {
 }
 
 impl Diagnostic {
+    /// The source line the diagnostic reports — also its ordering key, see
+    /// [`in_source_order`].
+    pub fn line(&self) -> u32 {
+        match self {
+            Diagnostic::Fatal { line, .. }
+            | Diagnostic::NonFatal { line, .. }
+            | Diagnostic::EmptyInline { line, .. }
+            | Diagnostic::LabelOnOption { line, .. }
+            | Diagnostic::LabelInvisible { line, .. } => *line,
+        }
+    }
+
+    /// Whether this diagnostic leaves C's `nr_errs` incremented, which
+    /// `alldone(nr_errs)` (main.c:1196) turns into the process exit status — on the
+    /// GENERATION path as much as the simulation one, since `spin -a` reaches the same
+    /// `alldone`.
+    pub fn counts(&self) -> bool {
+        match self {
+            // `fatal` calls `non_fatal` first (main.c:1262) and then pins the status at 1.
+            Diagnostic::Fatal { .. } => true,
+            Diagnostic::NonFatal { counts, .. } => *counts,
+            // Plain `printf`s, not `non_fatal`s.
+            Diagnostic::EmptyInline { .. }
+            | Diagnostic::LabelOnOption { .. }
+            | Diagnostic::LabelInvisible { .. } => false,
+        }
+    }
+
     /// Render to a single `gen.txt` line (no trailing newline). `model_file` is the
     /// path the oracle was invoked with — used unless the diagnostic carries its own
     /// (cpp `#line`) file.
@@ -117,4 +145,40 @@ impl Diagnostic {
             }
         }
     }
+}
+
+/// Interleave the parser's diagnostics with the flow builder's into the single stream C
+/// writes.
+///
+/// C has one stdout and prints each diagnostic the moment its grammar action runs, so the
+/// two kinds are naturally interleaved: `close_seq`'s label-on-option warning (flow.c:196)
+/// is a parser action just as much as `set_lab`'s `label X redeclared` (flow.c:619) is.
+/// The port cannot decide the former until the option SEQUENCE is built, so it collects
+/// them in two passes and merges here.
+///
+/// Ordering is by reported line, stably (each input is already in source order). RESIDUAL:
+/// two diagnostics reporting the SAME line — only reachable when the whole construct is on
+/// one line — keep parser-before-flow, which is not always C's order. C's real key is the
+/// source position at which each grammar action fires; reproducing that needs a byte
+/// offset threaded from `Step` through `Element` onto the diagnostic, since the reported
+/// LINE is not it (`non_fatal` prints the LOOKAHEAD's line, main.c:1236, which for
+/// `label X redeclared` is the line of the token after the redeclared label).
+pub fn in_source_order<'a>(
+    parser: &'a [Diagnostic],
+    flow: &'a [Diagnostic],
+) -> Vec<&'a Diagnostic> {
+    let mut out = Vec::with_capacity(parser.len() + flow.len());
+    let (mut i, mut j) = (0, 0);
+    while i < parser.len() && j < flow.len() {
+        if flow[j].line() < parser[i].line() {
+            out.push(&flow[j]);
+            j += 1;
+        } else {
+            out.push(&parser[i]);
+            i += 1;
+        }
+    }
+    out.extend(parser[i..].iter());
+    out.extend(flow[j..].iter());
+    out
 }

@@ -1203,7 +1203,17 @@ mod tests {
     #[test]
     fn life_init_control_flow_merge_facts_match_golden() {
         use std::path::Path;
-        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let root = {
+            // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
+            // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
+            // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
+            // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
+            // `file:line` the goldens pin.
+            let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+            std::fs::canonicalize(&raw)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(raw)
+        };
         let model = format!("{root}/Examples/life.pml");
         let pre = spin_lexer::preprocess(Path::new(&model), &[]).expect("preprocess");
         let prog = spin_parser::parse_program(&pre).expect("parse");

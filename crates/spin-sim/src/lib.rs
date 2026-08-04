@@ -184,7 +184,7 @@ pub fn simulate_with_status(
     // (`close_seq` is a grammar action, spin.y:760), but decidable only once the option
     // sequence is BUILT, so the port raises them in `spin_flow`. Same grouping caveat as
     // the generator's `gen.txt` (see `gentxt::ltl_echo_prefix`).
-    for d in prog.2.iter().chain(&flow.parse_diags) {
+    for d in spin_ast::in_source_order(&prog.2, &flow.parse_diags) {
         s.out.extend_from_slice(d.render(fname).as_bytes());
         s.out.push(b'\n');
         // A parse-time `fatal()` (flow.c:429) prints and then `alldone(1)`s — nothing

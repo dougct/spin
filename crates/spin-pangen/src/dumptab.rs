@@ -206,7 +206,7 @@ pub(crate) fn dumplabels(
     let flow = spin_flow::build(&lowered);
     // An invalid-input flow fatal (undefined-label goto, misplaced label): reject with no
     // output, exactly as the oracle does before reaching dumptab (M7.5c / B6 / W18).
-    let prefix = crate::parse_diag_prefix(&flow.parse_diags, model_path);
+    let prefix = crate::parse_diag_prefix(program, &flow.parse_diags, model_path);
     if let Some(e) = crate::flow_error(&flow, model_path) {
         return Err(crate::with_parse_prefix(&prefix, e));
     }

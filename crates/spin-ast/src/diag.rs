@@ -32,6 +32,17 @@ pub enum Diagnostic {
         /// exits 0 on an else+i/o model and 1 on a c_expr-side-effects one).
         counts: bool,
     },
+    /// C's `fatal(msg)` raised from the same places as [`Diagnostic::NonFatal`] — it
+    /// calls `non_fatal` first (`main.c:1262`), so it renders IDENTICALLY (including the
+    /// `yychar`/`yytext` suffix) and bumps `nr_errs`; it then unlinks the artifacts and
+    /// `alldone(1)`. Consumers must print every diagnostic up to and including this one
+    /// and then stop, emitting nothing else. Currently just `if_seq`'s `else` + i/o
+    /// combined with an `xr`/`xs` assertion (`flow.c:429`).
+    Fatal {
+        line: u32,
+        file: Option<String>,
+        msg: String,
+    },
     /// C's empty-inline `printf` (`spinlex.c:1267`): `%3d: <file>, warning: empty
     /// inline definition (<name>)` — a distinct format (line first, 3-wide, no
     /// `Error:`), emitted at the inline definition when its body is empty.
@@ -68,7 +79,8 @@ impl Diagnostic {
     /// (cpp `#line`) file.
     pub fn render(&self, model_file: &str) -> String {
         match self {
-            Diagnostic::NonFatal {
+            Diagnostic::Fatal { line, file, msg }
+            | Diagnostic::NonFatal {
                 line, file, msg, ..
             } => {
                 let f = file.as_deref().unwrap_or(model_file);

@@ -187,6 +187,14 @@ pub fn simulate_with_status(
     for d in prog.2.iter().chain(&flow.parse_diags) {
         s.out.extend_from_slice(d.render(fname).as_bytes());
         s.out.push(b'\n');
+        // A parse-time `fatal()` (flow.c:429) prints and then `alldone(1)`s — nothing
+        // after it runs, and the simulation never starts.
+        if matches!(d, spin_ast::Diagnostic::Fatal { .. }) {
+            s.nr_errs += 1;
+            s.hard_exit = true;
+            let st = s.status();
+            return (s.out, st);
+        }
         // A `non_fatal` diagnostic also bumps C's `nr_errs` (main.c:1256), which becomes
         // the exit status — except at the one site that decrements it again
         // (flow.c:436). `close_seq(6)` and the `%3d: … warning` forms are plain

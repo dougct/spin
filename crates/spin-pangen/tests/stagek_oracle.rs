@@ -5555,3 +5555,83 @@ fn c_expr_precondition_line_is_dln_matches_oracle() {
         ],
     );
 }
+
+/// C builds an `unless`'s join with `new_el(nn(ZN, '.', ZN, ZN))` (`unless_seq`,
+/// flow.c:510), and a `nn` with no source operands takes the CURRENT `lineno`
+/// (main.c:1353) — the last line the LEXER reached when `stmt unless stmt` reduced. So
+/// the join's line depends on whether the ESCAPE operand is self-terminating: a rule
+/// ending in a fixed terminal (`}`/`fi`/`od`/`)`/`++`) reduces with no further token
+/// read, while a rule ending in an open-ended expression or argument list only ends once
+/// the parser has read the FOLLOWING token. The port used the escape's end line
+/// unconditionally, so every bare-escape `unless` whose next token sat on a later line
+/// had `src_ln0` one line early (codex adversarial review #11; pre-existing and
+/// independent of labels).
+///
+/// `x++` and `printf(…)` are the discriminating arms — both look like ordinary
+/// statements but reduce without lookahead, while `assert(x==2)` (an UNPARENTHESISED
+/// `full_expr`) and `q!1` do not.
+#[test]
+fn unless_join_target_line_matches_oracle() {
+    assert_gen_txt(
+        "unless_join_line",
+        &[
+            // lookahead arms — the join takes the enclosing `}`'s line
+            (
+                "uj_bare_expr",
+                "active proctype P(){ byte x;\n x=1 unless x==2\n}\n",
+            ),
+            (
+                "uj_assert",
+                "active proctype P(){ byte x;\n x=1 unless assert(x==2)\n}\n",
+            ),
+            (
+                "uj_send",
+                "chan q=[2] of {byte};\nactive proctype P(){ byte x;\n x=1 unless q!1\n}\n",
+            ),
+            (
+                "uj_recv",
+                "chan q=[2] of {byte};\nactive proctype P(){ byte x;\n x=1 unless q?x\n}\n",
+            ),
+            (
+                "uj_skip",
+                "active proctype P(){ byte x;\n x=1 unless skip\n}\n",
+            ),
+            // self-terminating arms — the join keeps the escape's own last line
+            (
+                "uj_block",
+                "active proctype P(){ byte x;\n x=1 unless { x==2 }\n}\n",
+            ),
+            (
+                "uj_atomic",
+                "active proctype P(){ byte x;\n x=1 unless atomic { x==2 }\n}\n",
+            ),
+            (
+                "uj_dstep",
+                "active proctype P(){ byte x;\n x=1 unless d_step { x==2 }\n}\n",
+            ),
+            (
+                "uj_printf",
+                "active proctype P(){ byte x;\n x=1 unless printf(\"h\")\n}\n",
+            ),
+            (
+                "uj_incr",
+                "active proctype P(){ byte x;\n x=1 unless x++\n}\n",
+            ),
+            (
+                "uj_ccode",
+                "active proctype P(){ byte x;\n x=1 unless c_code { ; }\n}\n",
+            ),
+            // the shape the review reported, where the escape is bare and the enclosing
+            // `}` is on the next line
+            (
+                "uj_labelled_do_bare_escape",
+                "active proctype P(){ atomic { L1: L2: do :: break od unless skip\n } }\n",
+            ),
+            // control: escape and lookahead on the SAME line, so both rules agree
+            (
+                "uj_same_line",
+                "active proctype P(){ byte x; x=1 unless skip }\n",
+            ),
+        ],
+    );
+}

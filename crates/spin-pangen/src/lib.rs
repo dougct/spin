@@ -315,6 +315,22 @@ pub(crate) fn with_parse_prefix(prefix: &str, e: Error) -> Error {
     Error::FatalVerbatim(s)
 }
 
+/// A parse-time `fatal()` recorded on `program.2`: C prints every diagnostic up to and
+/// including it, then unlinks the artifacts and `alldone(1)` — so the port must reject
+/// with that exact prefix and emit nothing. Returns `None` when the parse raised no fatal.
+pub(crate) fn parse_fatal(program: &spin_ast::Program, model_path: &str) -> Option<Error> {
+    let end = program
+        .2
+        .iter()
+        .position(|d| matches!(d, spin_ast::Diagnostic::Fatal { .. }))?;
+    let mut out = String::new();
+    for d in &program.2[..=end] {
+        out.push_str(&d.render(model_path));
+        out.push('\n');
+    }
+    Some(Error::FatalVerbatim(out))
+}
+
 /// Render the parse-time diagnostics a flow build discovered, in source order.
 pub(crate) fn parse_diag_prefix(diags: &[spin_ast::Diagnostic], model_path: &str) -> String {
     let mut s = String::new();
@@ -335,6 +351,12 @@ fn generate_inner(
     // never emit plausible-but-wrong bytes). Each Tier-5 milestone un-gates its flag.
     if let Some(what) = opts.unsupported() {
         return Err(Error::Unsupported(what.to_string()));
+    }
+
+    // A `fatal()` the PARSER raised (currently `else` + i/o with an `xr`/`xs` assertion,
+    // flow.c:429) aborts before any codegen, exactly as C's `alldone(1)` does.
+    if let Some(e) = parse_fatal(program, model_path) {
+        return Err(e);
     }
 
     // C's parse-time fatals (they fire mid-parse, before any codegen) — rejected here,

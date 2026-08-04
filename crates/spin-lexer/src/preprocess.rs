@@ -37,18 +37,26 @@ pub fn preprocess(path: &Path, extra: &[String]) -> Result<String, String> {
 /// appended last (matching Spin: the `-E` flag must stay at the end of `cpp`).
 pub fn preprocess_with(cpp: &[&str], path: &Path, extra: &[String]) -> Result<String, String> {
     let (prog, args) = cpp.split_first().ok_or("empty cpp command")?;
+    // C runs cpp through `e_system` -> `system()` (main.c:607), which INHERITS stderr:
+    // only stdout is redirected, into `pan.pre`. So the preprocessor's own diagnostics —
+    // a `#warning` on a successful run, cc1's errors on a failing one — go straight to
+    // the terminal, interleaved where cpp emitted them. Capturing them (as `output()`
+    // does) swallowed every successful-run warning and re-quoted the failing ones inside
+    // the port's own message.
     let out = Command::new(prog)
         .args(args)
         .args(extra)
         .arg(path)
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("failed to run preprocessor {prog:?}: {e}"))?
+        .wait_with_output()
         .map_err(|e| format!("failed to run preprocessor {prog:?}: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "preprocessing failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        // cpp has already written its own diagnosis to the inherited stderr, exactly as
+        // it does for C — so there is nothing to quote here.
+        return Err(format!("preprocessing failed ({})", out.status));
     }
     // RESIDUAL (G04) — non-UTF-8 model input is rejected here; C is byte-based and
     // accepts it. `printf("caf\xe9\n")` makes the oracle emit `Printf("caf\xe9\n");`

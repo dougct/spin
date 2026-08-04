@@ -109,6 +109,9 @@ impl Parser {
         }
         // `xr`/`xs` exclusive-channel-access assertion.
         if let &Tok::Xu(code) = self.peek() {
+            // C's `has_xu++` (spin.y, the `XU vref_lst` production) — a running global
+            // read later by `if_seq` (flow.c:429).
+            self.has_xu = true;
             self.bump();
             let chans = self.vref_lst()?;
             return Ok(Step::new_at(
@@ -581,13 +584,30 @@ impl Parser {
             (self.peek_at_text(0), self.peek_line(), self.peek_file())
         };
         let suffix = crate::diag::nn_suffix(&yychar, &yytext);
-        self.diags.push(spin_ast::Diagnostic::NonFatal {
-            line,
-            file,
-            msg: format!("dubious use of 'else' combined with i/o,{suffix}"),
-            // flow.c:433-436 — `non_fatal(...)` then `nr_errs--`, so this one prints
-            // without contributing to the exit status.
-            counts: false,
+        // flow.c:429-436 — the SAME site is a `fatal` when an `xr`/`xs` assertion has
+        // been seen and a `non_fatal` (immediately undone by `nr_errs--`) otherwise:
+        //     if (has_xu) fatal("invalid use of 'else' combined with i/o and xr/xs
+        //                        assertions,", 0);
+        //     else        non_fatal("dubious use of 'else' combined with i/o,", 0);
+        //     nr_errs--;
+        // The port only ever took the second arm, so a model the oracle REJECTS (exit 1,
+        // no artifacts) generated a full verifier and exited 0.
+        self.diags.push(if self.has_xu {
+            spin_ast::Diagnostic::Fatal {
+                line,
+                file,
+                msg: format!(
+                    "invalid use of 'else' combined with i/o and xr/xs assertions,{suffix}"
+                ),
+            }
+        } else {
+            spin_ast::Diagnostic::NonFatal {
+                line,
+                file,
+                msg: format!("dubious use of 'else' combined with i/o,{suffix}"),
+                // The `nr_errs--` applies only to this arm; `fatal` exits with 1 anyway.
+                counts: false,
+            }
         });
     }
 

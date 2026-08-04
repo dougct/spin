@@ -134,6 +134,9 @@ struct Parser {
     /// source order as each offending construct reduces, then moved onto `Program.2`
     /// by [`Parser::program`]. Empty on every corpus/valid model.
     diags: Vec<spin_ast::Diagnostic>,
+    /// C's `has_xu` (spin.y, `XU vref_lst`): an `xr`/`xs` assertion has been seen. Read
+    /// by the `else`+i/o check to pick `fatal` over `non_fatal` (flow.c:429).
+    pub(crate) has_xu: bool,
     /// Active inline-actual token-text capture (C's `IArg_cont`, spinlex.c:1965-2017).
     /// Set by [`Self::begin_iarg`] around an inline call's arg list; each consumed
     /// token's C-style spelling is accumulated in [`Self::bump`]. `None` = not
@@ -352,6 +355,7 @@ impl Parser {
             scope_frames: Vec::new(),
             c_code_count: 1,
             diags: Vec::new(),
+            has_xu: false,
             iarg: None,
             inline_defs: HashMap::new(),
             mtypes: MtypeTable::default(),

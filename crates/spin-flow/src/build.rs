@@ -1478,7 +1478,49 @@ impl Builder {
                 (normal, esc)
             }
         };
-        let (after_line, after_file) = (self.cur_line, self.cur_file.clone());
+        // C builds the join with `new_el(nn(ZN, '.', ZN, ZN))` (unless_seq, flow.c:510),
+        // and a `nn` with no source operands falls back to the CURRENT `lineno`
+        // (main.c:1353) — the last line the LEXER has reached when the
+        // `stmt unless stmt` reduces. That depends on whether the escape operand is
+        // self-terminating: a `{…}` / `atomic` / `d_step` / `if…fi` / `do…od` ends on a
+        // token that closes it, so the reduction happens with no further token read and
+        // `lineno` is the escape's own last line; a BARE escape (`x = 1`, `skip`, an
+        // expression) only ends when the parser reads the FOLLOWING token, so `lineno`
+        // has already advanced to the lookahead.
+        //
+        // Verified against the oracle with the unless on line 2 and the enclosing `}` on
+        // line 3: a bare escape puts the join on 3, while `{…}`/`atomic {…}` put it on 2.
+        // The port used the escape's end unconditionally, so every bare-escape `unless`
+        // whose next token sits on a later line had `src_ln0` one line early (codex
+        // review #11 — pre-existing, and independent of labels).
+        // A statement is self-terminating exactly when its grammar rule ENDS IN A FIXED
+        // TERMINAL, so bison can reduce it without reading another token. Classified
+        // empirically against the oracle (unless on line 3, enclosing `}` on line 4; a
+        // join line of 3 means self-terminating, 4 means lookahead):
+        //   `{…}` `atomic{…}` `d_step{…}` -> `}` ; `if…fi` `do…od` -> `fi`/`od`
+        //   `printf(…)` `printm(…)` -> `)` ; `c_code{…}` -> `}` ; `x++`/`x--` -> `++`/`--`
+        // and NOT: a bare expression, `assert full_expr` (an unparenthesised expression,
+        // so it can always continue), `q!args` / `q?args` (the arg list can continue),
+        // `goto NAME`, an assignment. `x++` and `printf(…)` are the discriminating cases
+        // — both "look like" ordinary statements but reduce without lookahead.
+        let self_terminating = matches!(
+            escape,
+            Stmt::Block(..)
+                | Stmt::Atomic(..)
+                | Stmt::DStep(..)
+                | Stmt::If(..)
+                | Stmt::Do(..)
+                | Stmt::Print { .. }
+                | Stmt::Printm(..)
+                | Stmt::CCode { .. }
+                | Stmt::Incr(..)
+                | Stmt::Decr(..)
+        );
+        let (after_line, after_file) = if self_terminating {
+            (self.cur_line, self.cur_file.clone())
+        } else {
+            (self.next_line, self.next_file.clone())
+        };
 
         self.cur_line = guard_line;
         self.cur_file = guard_file;
@@ -1486,7 +1528,6 @@ impl Builder {
             normal,
             escape: esc,
         });
-        // The join `.` target keeps the post-operand line (the escape's end).
         self.cur_line = after_line;
         self.cur_file = after_file;
         let target = self.new_el(ElNode::Nop);

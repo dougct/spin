@@ -254,5 +254,47 @@ class TestErrorAccounting(unittest.TestCase):
         self.assertFalse(any("NOT TRUSTWORTHY" in ln for ln in lines))
 
 
+class TestSubjectResolution(unittest.TestCase):
+    """A relative --oracle/--port must not survive to the first chdir.
+
+    Every lane runs its two sides in a per-case scratch dir, so a relative binary
+    path stops resolving the moment the runner chdirs.  Nothing execs, the oracle
+    writes no pan.c, and every model is classified `reject`: one measured run
+    reported a 0% accept rate and 100% generator-bug for no reason but a relative
+    --port.  run.sh always passed absolute paths, which is why this hid.
+    """
+
+    def _args(self, oracle=None, port=None):
+        import types
+
+        return types.SimpleNamespace(oracle=oracle, port=port)
+
+    def test_relative_paths_are_made_absolute(self):
+        import os
+
+        import run as run_py
+
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("o.sh", "p.sh"):
+                f = pathlib.Path(td) / name
+                f.write_text("#!/bin/sh\nexit 0\n")
+                f.chmod(0o755)
+            cwd = os.getcwd()
+            try:
+                os.chdir(td)
+                o, p = run_py._binaries(self._args("o.sh", "./p.sh"))
+            finally:
+                os.chdir(cwd)
+        self.assertTrue(os.path.isabs(o), o)
+        self.assertTrue(os.path.isabs(p), p)
+
+    def test_a_missing_binary_stops_the_run(self):
+        import run as run_py
+
+        with self.assertRaises(SystemExit) as cm:
+            run_py._binaries(self._args(port="/no/such/binary/at/all"))
+        self.assertIn("not found", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

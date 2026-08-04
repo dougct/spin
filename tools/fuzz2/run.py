@@ -21,12 +21,35 @@ from fz.lanes import Subjects  # noqa: E402
 
 
 def _binaries(args) -> tuple[str, str]:
-    oracle = args.oracle or str(DEFAULT_ORACLE)
-    port = args.port or str(DEFAULT_PORT)
-    for label, path in (("oracle", oracle), ("port", port)):
+    """Resolve and validate the two subjects.
+
+    ABSOLUTE, always.  Every lane runs its two sides inside a per-case scratch dir
+    (SPIN writes pan.* into the CWD, so the sides must not share one), which means a
+    relative binary path stops resolving the moment we chdir.  The failure is silent
+    and total: neither side execs, the oracle writes no pan.c, and every model is
+    classified `reject` -- one measured run reported 100 % generator-bug and a 0 %
+    accept rate purely because `--port target/release/spin` was passed relative.
+    A path that cannot be run must stop the run, not quietly reclassify it.
+
+    abspath, not resolve(): normalising the path is the fix, and following symlinks
+    is a separate decision we have no reason to make for the caller.
+    """
+    resolved: list[str] = []
+    for label, given in (
+        ("oracle", args.oracle or str(DEFAULT_ORACLE)),
+        ("port", args.port or str(DEFAULT_PORT)),
+    ):
+        path = os.path.abspath(given)
+        if not os.path.isfile(path):
+            sys.exit(f"fuzz2: {label} binary not found: {given}" + _hint(given, path))
         if not os.access(path, os.X_OK):
             sys.exit(f"fuzz2: {label} binary not executable: {path}")
-    return oracle, port
+        resolved.append(path)
+    return resolved[0], resolved[1]
+
+
+def _hint(given: str, path: str) -> str:
+    return "" if given == path else f"\n       (resolved from the current directory to {path})"
 
 
 # --------------------------------------------------------------------------

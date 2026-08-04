@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""fuzz2 -- standalone entry point.  See tools/fuzz2/README.md.
+
+Deliberately independent of `run-tests.sh` and of everything under `tools/oracle/`:
+this framework is evaluated end to end on its own before any swap-in.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import shutil
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from fz import DEFAULT_ORACLE, DEFAULT_PORT, GENERATOR_VERSION, scratch_root  # noqa: E402
+from fz.lanes import Subjects  # noqa: E402
+
+
+def _binaries(args) -> tuple[str, str]:
+    oracle = args.oracle or str(DEFAULT_ORACLE)
+    port = args.port or str(DEFAULT_PORT)
+    for label, path in (("oracle", oracle), ("port", port)):
+        if not os.access(path, os.X_OK):
+            sys.exit(f"fuzz2: {label} binary not executable: {path}")
+    return oracle, port
+
+
+# --------------------------------------------------------------------------
+# `probes` -- Phase 0
+# --------------------------------------------------------------------------
+
+
+def cmd_probes(args) -> int:
+    from fz.probes import run_probes
+    from fz.probe_corpus import PROBES, sections
+
+    oracle, port = _binaries(args)
+    subj = Subjects(oracle, port, timeout=args.timeout)
+    groups = tuple(args.lanes.split(","))
+    modes = tuple(args.path_modes.split(","))
+
+    t0 = time.monotonic()
+    results = run_probes(
+        subj,
+        lane_groups=groups,
+        path_modes=modes,
+        jobs=args.jobs,
+        keep=args.keep,
+        only=args.only,
+    )
+    dt = time.monotonic() - t0
+
+    stale = [r for r in results if r.stale]
+    diverged = [r for r in results if r.diffs]
+    by_sig: dict[str, list] = {}
+    for r in diverged:
+        by_sig.setdefault(r.sig8, []).append(r)
+
+    if args.verbose or diverged:
+        print("--- divergences -------------------------------------------------")
+    for sig8, group in sorted(by_sig.items(), key=lambda kv: kv[1][0].probe):
+        head = group[0]
+        names = sorted({g.probe for g in group})
+        print(f"[{sig8}] {head.sig}")
+        print(f"        probes: {', '.join(names)}")
+        for d in head.diffs[: args.max_diff]:
+            first = d.detail.splitlines()
+            print(f"        {d.kind}: {first[0] if first else ''}")
+            for line in first[1 : args.diff_lines]:
+                print(f"          {line}")
+        print(f"        repro: {_repro_cmd(head)}")
+
+    if stale:
+        print("--- PROBE-STALE (declared expect != oracle behaviour) -----------")
+        for r in stale:
+            print(f"  {r.probe}: expect={r.expect} oracle={r.oracle_class}")
+
+    total = len(results)
+    matched = total - len(diverged)
+    print("-----------------------------------------------------------------")
+    print(f"FUZZ2 PROBES  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
+    print(f"  models        : {len(PROBES)}  sections={dict(sorted(sections().items()))}")
+    print(f"  comparisons   : {total}  (lanes={groups} path_modes={modes})")
+    print(f"  matched       : {matched}")
+    print(f"  DIVERGENT     : {len(diverged)} in {len(by_sig)} distinct signatures")
+    print(f"  PROBE-STALE   : {len(stale)}")
+    if args.report_only:
+        return 0
+    return 1 if (diverged or stale) else 0
+
+
+def _repro_cmd(r) -> str:
+    root = pathlib.Path(__file__).resolve().parent
+    return (
+        f"python3 {root}/run.py probes --only {r.probe} "
+        f"--lanes {'gen' if r.lane.startswith('L1') else 'inspect'} "
+        f"--path-modes {r.path_mode} --keep --jobs 1"
+    )
+
+
+# --------------------------------------------------------------------------
+# `materialize` -- write the probe corpus out as .pml files for hand repro
+# --------------------------------------------------------------------------
+
+
+def cmd_materialize(args) -> int:
+    from fz.probe_corpus import PROBES
+
+    out = pathlib.Path(args.dir).resolve()
+    models = out / "models"
+    if models.exists() and args.clean:
+        shutil.rmtree(models)
+    models.mkdir(parents=True, exist_ok=True)
+    lines = ["# name\texpect\tsection\tdescription"]
+    for p in PROBES:
+        (models / f"{p.name}.pml").write_text(p.text)
+        for rel, text in p.aux:
+            (models / rel).write_text(text)
+        lines.append(f"{p.name}\t{p.expect}\t{p.section}\t{p.desc}")
+    (out / "MANIFEST.txt").write_text("\n".join(lines) + "\n")
+    print(f"wrote {len(PROBES)} probes to {models} (+ MANIFEST.txt)")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# `selftest` -- the lane self-test that must pass before any campaign starts
+# --------------------------------------------------------------------------
+
+
+def cmd_selftest(args) -> int:
+    from fz.selftest import run_selftest
+
+    oracle, port = _binaries(args)
+    ok, lines = run_selftest(Subjects(oracle, port, timeout=args.timeout))
+    for line in lines:
+        print(line)
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------
+# `campaign` -- the generator-driven differential campaign
+# --------------------------------------------------------------------------
+
+
+def cmd_campaign(args) -> int:
+    from fz.campaign import Config, run_campaign
+
+    oracle, port = _binaries(args)
+    cfg = Config(
+        profile=args.profile,
+        seeds=tuple(int(s) for s in args.seeds.split(",")) if args.seeds else (),
+        models=args.models,
+        budget_s=args.budget,
+        jobs=args.jobs,
+        lanes=tuple(args.lanes.split(",")) if args.lanes else (),
+        keep=args.keep,
+        out=pathlib.Path(args.out).resolve(),
+        shrink=not args.no_shrink,
+        shrink_budget=args.shrink_budget,
+        invalid_frac=args.invalid_frac,
+        relative_frac=args.relative_frac,
+        stage_j=args.stage_j,
+        timeout=args.timeout,
+        max_diff=args.max_diff,
+        max_report=args.max_report,
+        max_shrink=args.max_shrink,
+        verbose=args.verbose,
+        update_baseline=args.update_baseline,
+    )
+    return run_campaign(Subjects(oracle, port, timeout=args.timeout), cfg)
+
+
+# --------------------------------------------------------------------------
+# `gen` -- dump generated models (generator inspection, no oracle involved)
+# --------------------------------------------------------------------------
+
+
+def cmd_accept(args) -> int:
+    from fz.accept import check_determinism, run_accept
+
+    oracle, _port = _binaries(args)
+    t0 = time.monotonic()
+    res = run_accept(
+        oracle,
+        n=args.models,
+        seeds=tuple(int(s) for s in args.seeds.split(",")),
+        jobs=args.jobs,
+        timeout=args.timeout,
+        out=pathlib.Path(args.rejects).resolve() if args.rejects else None,
+    )
+    dt = time.monotonic() - t0
+    if res.reasons:
+        print("--- oracle rejections -------------------------------------------")
+        for reason, n in res.reasons.most_common(15):
+            print(f"  {n:>4}  {reason}")
+        for case_id, reason, _t in res.rejected[:3]:
+            print(f"  e.g. {case_id}: {reason}")
+    bad = [] if args.no_determinism else check_determinism()
+    print("-----------------------------------------------------------------")
+    print(f"FUZZ2 GENERATOR SELF-TEST  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
+    print(f"  models        : {res.total}")
+    print(f"  oracle-accepted: {res.accepted}  ({res.rate:.2%}, threshold {args.threshold:.2%})")
+    print(f"  determinism   : {'OK (3 PYTHONHASHSEEDs agree)' if not bad else 'BROKEN: ' + str(bad[:5])}")
+    ok = res.rate >= args.threshold and not bad
+    print(f"  RESULT        : {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
+def cmd_gen(args) -> int:
+    from fz.build import generate
+
+    out = pathlib.Path(args.dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    for i in range(args.models):
+        m = generate(args.seed, i, lane=args.lane)
+        (out / f"m{i:05d}.pml").write_text(m.text)
+    print(f"wrote {args.models} models to {out} (seed={args.seed} lane={args.lane})")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="fuzz2", description=__doc__)
+    ap.add_argument("--oracle", help="path to the frozen C oracle (default tools/oracle/spin-oracle)")
+    ap.add_argument("--port", help="path to the shipped Rust CLI (default target/release/spin)")
+    ap.add_argument("--jobs", type=int, default=8, help="parallel jobs (default 8; the box is shared)")
+    ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--keep", action="store_true", help="keep scratch dirs")
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--max-diff", type=int, default=6, help="max Diff entries printed per finding")
+    ap.add_argument("--diff-lines", type=int, default=8)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("probes", help="Phase 0: the static feature-probe corpus")
+    p.add_argument("--lanes", default="gen", help="comma list of gen,inspect,pp,sim")
+    p.add_argument("--path-modes", default="absolute", help="absolute,relative,deep_relative")
+    p.add_argument("--only", help="substring filter on the probe name")
+    p.add_argument("--report-only", action="store_true", help="always exit 0")
+    p.set_defaults(func=cmd_probes)
+
+    p = sub.add_parser("materialize", help="write the probe corpus out as .pml + MANIFEST")
+    p.add_argument("dir")
+    p.add_argument("--clean", action="store_true")
+    p.set_defaults(func=cmd_materialize)
+
+    p = sub.add_parser("selftest", help="assert the harness itself is wired correctly")
+    p.set_defaults(func=cmd_selftest)
+
+    p = sub.add_parser("campaign", help="the generator-driven differential campaign")
+    p.add_argument("--profile", default="smoke", choices=("smoke", "nightly", "soak", "focus"))
+    p.add_argument("--seeds", default="", help="comma list; default derives from the profile")
+    p.add_argument("--models", type=int, default=0, help="models per seed (0 = profile default)")
+    p.add_argument("--budget", type=float, default=0.0, help="wall-clock budget in seconds (0 = none)")
+    p.add_argument("--lanes", default="", help="comma list of lane ids/groups; default = profile")
+    p.add_argument("--out", default=str(scratch_root() / "findings"))
+    p.add_argument("--no-shrink", action="store_true")
+    p.add_argument("--shrink-budget", type=int, default=300)
+    p.add_argument("--max-shrink", type=int, default=24, help="distinct signatures to shrink")
+    p.add_argument("--max-report", type=int, default=20, help="signatures printed in full")
+    p.add_argument("--update-baseline", action="store_true", help="rewrite coverage.baseline.json")
+    p.add_argument("--invalid-frac", type=float, default=0.15)
+    p.add_argument("--relative-frac", type=float, default=0.20)
+    p.add_argument("--stage-j", type=float, default=0.0, help="fraction of models to Stage-J verify")
+    p.set_defaults(func=cmd_campaign)
+
+    p = sub.add_parser("accept", help="generator self-test: oracle acceptance + determinism")
+    p.add_argument("--models", type=int, default=250, help="models per seed")
+    p.add_argument("--seeds", default="1,2")
+    p.add_argument("--threshold", type=float, default=0.995)
+    p.add_argument("--rejects", default="", help="dir to write rejected models to")
+    p.add_argument("--no-determinism", action="store_true")
+    p.set_defaults(func=cmd_accept)
+
+    p = sub.add_parser("gen", help="dump generated models without running anything")
+    p.add_argument("dir")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--models", type=int, default=20)
+    p.add_argument("--lane", default="general")
+    p.set_defaults(func=cmd_gen)
+
+    args = ap.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,67 @@
+# fuzz2 scope-out registry (FUZZ-V2-PLAN Sec 9).
+#
+# THE RULE: anything the framework declines to compare must be NAMED, COUNTED and
+# PRINTED on every run.  A silent cap reads as "we covered everything" when we
+# didn't.  There is no code path in this framework that suppresses a comparison
+# without incrementing a counter that appears in the footer.
+#
+# Entries are keyed on INPUTS (a CLI flag, a feature id, a model predicate) or, for
+# `known`, on the COARSE divergence signature plus a mandatory Phase-0 probe that
+# reproduces it minimally.  They are never keyed on an output hash: fuzz_v2's
+# registry was, which is why it could not express "-o5 is unimplemented" and could
+# not survive a change to the model text (F2).
+#
+# kinds
+#   cli        a CLI flag the port declares unsupported.  CROSS-CHECKED at startup:
+#              the port must actually print "unsupported feature"; if the feature
+#              has since landed, the loader FAILS LOUDLY rather than silently
+#              hiding a regression.
+#   feature    a generator feature id that is never drawn (pre-generation steering)
+#   shape      a post-generation predicate; the model is built, detected, discarded
+#   normalizer a named, reviewed line filter.  REQUIRES a `probe` naming an existing
+#              test, or the loader rejects it.
+#   known      a divergence that is already reproduced by a Phase-0 probe.  Moves it
+#              out of MISMATCH and into a `known` bucket that is ALWAYS printed with
+#              counts.  REQUIRES `probe`; the self-test asserts the probe still
+#              diverges, so a stale entry (the gap got fixed) fails loudly.
+#
+# `expires` is a review date, not an auto-delete: past it the run prints
+# `SCOPE-OUT REVIEW DUE: <id>` as a warning.  An expiry that fails the build only
+# teaches people to bump dates thoughtlessly.
+
+[[scope_out]]
+id = "cli.o5"
+kind = "cli"
+match = { flag = "-o5" }
+reason = "case caching deliberately unimplemented"
+evidence = "port prints 'spin -a: unsupported feature: -o5 (case caching)'"
+owner = "T5"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "cli.o6"
+kind = "cli"
+match = { flag = "-o6" }
+reason = "old priority rules deliberately unimplemented"
+evidence = "port prints 'spin -a: unsupported feature: -o6 (old priority rules)'"
+owner = "T5"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "cli.o7"
+kind = "cli"
+match = { flag = "-o7" }
+reason = "implied semicolons deliberately unimplemented"
+evidence = "port prints 'spin -a: unsupported feature: -o7 (implied semicolons)'"
+owner = "T5"
+expires = "2027-01-01"
+
+# ---------------------------------------------------------------------------
+# `known` entries.  Deliberately EMPTY on first landing.
+#
+# Every divergence this framework has found so far is reported as a FINDING with a
+# minimal repro, not absorbed here.  Populating this table is a triage decision for
+# the port owner (bug-to-fix vs documented deferral), and each entry must cite the
+# Phase-0 probe that reproduces it -- see `--known-report` for the candidate list
+# generated from an actual probe run.
+# ---------------------------------------------------------------------------

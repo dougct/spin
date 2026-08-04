@@ -1,0 +1,295 @@
+# fuzz2 — differential fuzzing for the SPIN 6.5.2 → Rust port
+
+Implementation of `plans/FUZZ-V2-PLAN.md`.
+
+**This tree is deliberately isolated.** Nothing under `tools/fuzz2/` is referenced by
+`run-tests.sh`, by anything under `tools/oracle/`, or by any crate. It is run
+manually via `tools/fuzz2/run.sh` and swapped into the gate later as a separate,
+deliberate step (see [Swap-in](#swap-in-into-run-testssh) below).
+
+---
+
+## Quick start
+
+```bash
+tools/fuzz2/run.sh            # tests + selftest + probes + generator self-test + campaign
+tools/fuzz2/run.sh tests      # 21 harness unit tests, no oracle needed, ~1 s
+tools/fuzz2/run.sh probes     # Phase 0 only, ~3 s
+tools/fuzz2/run.sh selftest   # is the harness wired correctly?  ~3 s
+tools/fuzz2/run.sh accept     # generator self-test (oracle acceptance + determinism)
+tools/fuzz2/run.sh campaign   # the differential campaign
+```
+
+Knobs (all environment variables, all optional):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FUZZ2_JOBS` | `8` | parallel jobs. **The box is shared; raising this is a deliberate act.** |
+| `FUZZ2_PROFILE` | `smoke` | `smoke` \| `nightly` \| `soak` \| `focus` |
+| `FUZZ2_SEEDS` | `1,2,3` | comma-separated seeds |
+| `FUZZ2_MODELS` | profile | models per seed |
+| `FUZZ2_BUDGET_S` | `0` | wall-clock cap for the campaign (0 = none) |
+| `FUZZ2_ORACLE` / `FUZZ2_PORT` | auto | binaries to diff |
+| `FUZZ2_OUT` | `/dev/shm/fuzz2-$UID/findings` | finding bundles |
+| `FUZZ2_SCRATCH` | `/dev/shm/fuzz2-$UID` | scratch root |
+| `FUZZ2_STRICT` | `0` | `1` ⇒ propagate a stage's non-zero exit |
+
+`run.py` is the real CLI if you want finer control:
+
+```bash
+python3 tools/fuzz2/run.py probes --lanes gen,inspect,pp,sim --path-modes absolute,relative
+python3 tools/fuzz2/run.py campaign --profile nightly --budget 300 --jobs 8
+python3 tools/fuzz2/run.py accept --models 500 --seeds 1,2,3,4
+python3 tools/fuzz2/run.py materialize /tmp/probes   # probes as .pml + MANIFEST.txt
+python3 tools/fuzz2/run.py gen /tmp/models --seed 1 --models 20   # generator only
+```
+
+---
+
+## What it is
+
+### The universal comparison record (`fz/runner.py`) — plan §6.0
+
+Every invocation, in every lane, on both sides produces the same record:
+
+```
+exit code + signal + stdout + stderr (SEPARATELY)
+          + the ENTIRE CWD file tree + the contents of every file in the union
+          + duration,   under an explicit `path_mode`
+```
+
+This closes all four audit blind spots **by construction**:
+
+| Blind spot | Closed by |
+|---|---|
+| 1 — relative model paths never compared | the `path_mode` axis (`absolute` / `relative` / `deep_relative`), sampled per case |
+| 2 — only 7 fixed filenames diffed | `Run.files` is a walk of the whole CWD; the comparison is over the **union** |
+| 3 — exit codes not compared | a compared field, never a validity classifier |
+| 4 — stdout+stderr merged | captured and compared separately |
+
+**The single most important correctness property:** the oracle and the port both
+write `pan.*` / `pan.pre` / `_spin_nvr.tmp` into their *current working directory*.
+Every invocation therefore gets its own freshly-created scratch dir. There is no
+code path that runs a subject in a caller-supplied CWD.
+
+Path handling: in `absolute` mode both sides are handed **the same** absolute path
+to **one** shared copy of the model, so no normalisation is needed at all. In the
+relative modes each side gets its own copy at the same relative path, and each
+side's own scratch prefix is rewritten to `<CWD>` — symmetrically, and **counted**
+(`normalised: N` in the footer), never as a regex over "something that looks like a
+path".
+
+### Phase 0 — the static feature-probe corpus (`fz/probe_corpus.py`)
+
+**166 probes**, one per `NONE`/`THIN` row of the plan's §3 coverage map, plus the
+plan's Appendix-A divergences and a reject-fidelity set. Each declares
+`expect ∈ {accept, nonfatal, reject}`, which is **checked against the oracle on
+every run**:
+
+```
+accept    oracle exit 0 and a non-empty pan.c
+nonfatal  oracle exit ≠ 0 but a non-empty pan.c   (SPIN's non_fatal())
+reject    no pan.c                                (fatal() / syntax error)
+```
+
+A probe whose oracle behaviour drifts is reported `PROBE-STALE` and **fails the
+run**. That is the check that would have caught fuzz_v2's F4: a probe that has
+quietly become a no-op must not read as coverage.
+
+They live in one module rather than 166 `.pml` files because the driver feeds model
+*text* to the runner and never a path — and `run.py materialize DIR` writes them out
+as `.pml` + `MANIFEST.txt` whenever you want files.
+
+### The typed IR + generator (`fz/ir.py`, `fz/build.py`, `fz/render.py`)
+
+Validity is an invariant, not a hope. A `Scope` is threaded through generation:
+`Send` can only be built with args matching the channel signature; `Break` only
+inside a loop; a `Goto` only to a label the body *will* emit; a `Remote` only to a
+proctype that has that label; no `goto`/remote-ref/rendezvous-i/o/`do` inside a
+`d_step`; side-effect-free guards only inside a `never`.
+
+Measured: **2 000 models, 100.00 % oracle-accepted**, and determinism verified
+across three `PYTHONHASHSEED`s (`run.sh accept`).
+
+Diversity, per plan §4.3: swarm configs (each model draws a lopsided 25–65 % feature
+subset), shape-hash dedup over the multiset of `(node kind, feature id, depth
+bucket)` — *not* the text, coverage-guided weighting, and a size distribution
+weighted hard toward small.
+
+Four renderers over one IR (`canonical` / `arrow` / `noise` / `cpp`) give the
+metamorphic lane for free.
+
+### Shrinking (`fz/shrink.py`) — plan §7
+
+ddmin over the IR with a **coarse** target signature
+`(lane, sorted diff kinds, first differing artifact, first-hunk line kind)`.
+Using the exact byte diff stalls the shrinker (every reduction moves line numbers);
+using "some difference exists" lets it drift onto a different, usually already-known
+bug.
+
+Dedup happens **before** shrinking, so 200 identical findings cost one shrink.
+Measured on a live campaign: 40-line originals reduce to **4–9 line** repros.
+
+### The invalid-input lane (`fz/mutate.py`) — plan §8
+
+**40 fault injectors** (27 IR-level, 13 text-level). Strategy: mutate valid, don't
+generate invalid — one fault per model, deep inside an otherwise well-formed model.
+Comparison is **exact bytes**, never a lossy `syntax`/`undeclared` bucket (that is
+what let fuzz_v2 pass the plan's `p09` probe, where both sides say "syntax" but the
+message *and the stream* differ).
+
+Each injector declares the oracle message it must provoke; one that never provokes
+it across a campaign is reported **BROKEN**, not silently counted as covered.
+
+### Scope-out accounting (`data/scope.toml`, `fz/scope.py`) — plan §9
+
+> Anything the framework declines to compare is **named, counted and printed**.
+
+There is no code path that suppresses a comparison without incrementing a counter
+that appears in the footer (`steered` / `filtered` / `absorbed`). Entries are keyed
+on **inputs** (a flag, a feature id, a predicate) — never on output hashes. Loader
+rules:
+
+* `kind = "normalizer"` or `"known"` **requires** a `probe` reference, or the loader
+  rejects it. A normalizer without a probe is a silent cap.
+* `kind = "cli"` entries are **cross-checked against the port at startup**: the port
+  must actually print "unsupported feature". If the feature has since landed, the
+  self-test **fails loudly** — the opposite of fuzz_v2, where a stale entry would
+  have hidden a regression.
+* `expires` is a review date: past it the run warns, it does not fail.
+
+Shipped scope-outs: `cli.o5`, `cli.o6`, `cli.o7` only. **No divergence found so far
+has been absorbed** — every one is reported as a finding with a minimal repro.
+Triaging them into `known` entries is a port-owner decision, not the harness's.
+
+### Lanes (`fz/lanes.py`) — plan §6.1
+
+L1 generation · L2 options (`-o1..-o7`, `-m`, `-D`, `-U`) · L3 `-S1`/`-S2` ·
+L4 `-d` · L5 `-C`, `-C -g` · L6 `-I` · L8 `-Z` · L9 `-pp` (the only stdin lane) ·
+L10 simulation with display-flag combos · L13 `-N` · L14 Stage-J verdict (normalised)
+· L17 the CLI's own error surface.
+
+### Report footer
+
+```
+FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
+  models        :    180 | compared: 349 cases / 698 invocations | matched: 186
+  MISMATCH      :    163 in 82 distinct signatures / 46 families
+  shrunk        :     22 of 82  (60 skipped: --max-shrink=24, or no IR)
+  steered       :     11  (cli.o6 5, cli.o7 4, cli.o5 2)
+  filtered      :      0
+  absorbed      :      0
+  oracle outcome: accept=159 non_fatal=4 reject=17  (accept-rate 90.6%)
+  generator-bug :      0  (0.00%, threshold 1%)
+  distinct shapes: 180/180 (100.0%)
+  coverage      : 148/160 features seen, 12 unrealised
+  injectors     : 18/40 exercised
+  NEW-UNCOVERED : 3
+```
+
+`generator-bug` is its own bucket: a model the oracle rejects that the generator
+declared valid does **not** implicate the port and does not fail the run unless the
+*rate* exceeds 1 %. Coverage is a report + ratchet and **never** the pass condition
+— fuzz_v2 failed clean runs on coverage quotas no generator could satisfy (F7).
+
+### Finding bundles
+
+```
+findings/<sig8>/
+  minimal.pml    the shrunk model
+  original.pml   the full generated model
+  repro.sh       standalone: needs only the two binaries, not this harness
+  diff.txt       every Diff, capped
+  record.json    argv, path_mode, exit codes, diff kinds, case id, injector,
+                 occurrence count, generator + oracle + port identity
+```
+
+---
+
+## Swap-in into `run-tests.sh`
+
+**Not done here, by design.** When you want it, these are the exact changes:
+
+1. **Background the campaign at the very top of `run-tests.sh`**, collect it last.
+   The suite is ~12 min of largely single-threaded cargo/oracle work on a 72-core
+   box, so a bounded 8-way campaign alongside it costs ≈ 0 additional wall time:
+
+   ```bash
+   # near the top, before step 1
+   FUZZ2_BUDGET_S="${FUZZ2_BUDGET_S:-90}"
+   if [ "$FUZZ2_BUDGET_S" != "0" ]; then
+     ( FUZZ2_JOBS=8 FUZZ2_BUDGET_S="$FUZZ2_BUDGET_S" \
+       bash tools/fuzz2/run.sh campaign > /tmp/fuzz2-gate.txt 2>&1 ) &
+     FUZZ2_PID=$!
+   fi
+   ```
+
+   ```bash
+   # as the last step
+   if [ -n "${FUZZ2_PID:-}" ]; then
+     wait "$FUZZ2_PID"; FUZZ2_RC=$?
+     cat /tmp/fuzz2-gate.txt
+     [ "$FUZZ2_RC" -ne 0 ] && bad "fuzz2 campaign reported mismatches"
+   fi
+   ```
+
+   `FUZZ2_BUDGET_S` bounds the campaign by **wall time**, not by count, so it can
+   never make the gate slower than intended; the footer reports how many cases it
+   managed, so a slow machine is visible rather than silently under-testing.
+
+2. **Add the probe corpus as its own fast step** (~3 s), which is worth doing even
+   if you never enable the campaign:
+
+   ```bash
+   step "feature probes"
+   python3 tools/fuzz2/run.py probes --jobs 8 || bad "feature probes"
+   ```
+
+   ⚠️ It currently reports 37 divergences (see the status doc). Triage them into
+   `data/scope.toml` `known` entries — each with the probe that reproduces it —
+   *before* wiring it as a hard gate, or land it with `--report-only` first.
+
+3. **Add the generator self-test to the nightly, not the per-commit gate** (~15 s
+   for 2 000 models): `python3 tools/fuzz2/run.py accept --models 500 --seeds 1,2,3,4`.
+
+4. **Only once the campaign reaches parity**, retire `gen_fuzz.sh`, `sim_fuzz.sh`
+   and `inline_fuzz.sh` — their generators become IR feature families — so the net
+   wall-time change is negative. **Do not do this before parity is measured.**
+
+5. **The LTL lanes**: the plan's Phase 1c recommends pointing `ltl_fuzz.sh` at the
+   shipped CLI instead of `target/debug/examples/ltl`. That is a change to an
+   existing file and is therefore **not** made here; fuzz2's L12 lane already uses
+   the shipped CLI on both sides.
+
+Nothing above has been applied. `git status` for this work touches only
+`tools/fuzz2/**` and `plans/FUZZ-V2-STATUS.md`.
+
+---
+
+## Layout
+
+```
+tools/fuzz2/
+  run.sh              standalone entry point (jobs/profile/seeds/budget flags)
+  run.py              the CLI: probes | selftest | accept | campaign | gen | materialize
+  data/features.toml  the feature catalog — the one file most contributions touch
+  data/scope.toml     the scope-out registry
+  fz/runner.py        the universal comparison record (§6.0)
+  fz/lanes.py         lane definitions + Stage-J verdict normalisation
+  fz/probe_corpus.py  166 Phase-0 feature probes
+  fz/probes.py        the Phase-0 driver
+  fz/ir.py            the typed Promela IR (§5.2) + features() + shape_hash()
+  fz/render.py        4 renderers (canonical/arrow/noise/cpp)
+  fz/catalog.py       catalog loader + swarm draw
+  fz/build.py         the generator — validity by construction
+  fz/mutate.py        40 fault injectors (invalid-input lane)
+  fz/shrink.py        ddmin over the IR
+  fz/scope.py         scope-out registry + counters
+  fz/selftest.py      harness wiring check
+  fz/accept.py        generator self-test (oracle acceptance + determinism)
+  fz/campaign.py      profiles, dedup, coverage ratchet, reporting
+```
+
+Python 3.11+ stdlib only (`tomllib`); no third-party dependencies, no build step.
+The generator must be independent of the implementation under test, so reusing
+`spin_ast` is disqualified.

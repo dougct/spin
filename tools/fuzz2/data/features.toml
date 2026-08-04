@@ -1,0 +1,499 @@
+# fuzz2 feature catalog (FUZZ-V2-PLAN Sec 5.3).
+#
+# The one file most contributions touch.  Every id here maps to exactly one row of
+# the plan's Sec 3 coverage map; `catalog.py` cross-checks in both directions:
+#
+#   * an id the builder queries but that is NOT declared here  -> loader error
+#   * an id declared here that the builder NEVER realises      -> reported as
+#     `unrealised` in the run footer, so a permanently dead feature is visible
+#     instead of silently absent.  (Sec 5.3: this is the failure mode fuzz_v2's
+#     coverage engine should have detected and instead turned into a hard gate.)
+#
+# `families` is shorthand for "these ids, this weight, no constraints".  A feature
+# with a real dependency gets its own [[feature]] table.
+
+[families.type]
+weight = 6
+ids = ["bit", "bool", "byte", "short", "int", "pid", "mtype", "unsigned",
+       "chan", "unsigned_bits", "struct"]
+
+[families.op]
+weight = 6
+ids = ["+", "-", "*", "/", "%", "&", "^", "|", "<<", ">>",
+       ">", "<", ">=", "<=", "==", "!=", "&&", "||",
+       "unary-", "unary!", "unary~"]
+
+[families.expr]
+weight = 5
+ids = ["const", "negative_const", "var", "array_index", "struct_field",
+       "char_literal", "ternary", "mtype_const", "underscore",
+       "pid", "nr_pr", "priority", "timeout", "true", "false", "skip"]
+
+[families.printf]
+weight = 4
+ids = ["c", "x", "o", "u", "e", "d", "%", "escape"]
+
+[families.stmt]
+weight = 6
+ids = ["assign", "incr", "decr", "printf", "assert", "expr_guard",
+       "skip", "else", "if", "do", "atomic", "block", "label"]
+
+[families.decl]
+weight = 5
+ids = ["var", "array", "scalar_init", "typedef", "mtype", "hidden", "show", "local"]
+
+[families.unit]
+weight = 5
+ids = ["proctype", "active", "init"]
+
+[families.cpp]
+weight = 4
+ids = ["define", "define_func", "ifdef", "ifndef", "undef", "if_arith", "line"]
+
+# ---------------------------------------------------------------------------
+# Features with structural dependencies.  `requires` is satisfied STRUCTURALLY
+# (the builder guarantees the dependency exists in scope before it may emit the
+# feature), never by post-filtering a rendered string.
+# ---------------------------------------------------------------------------
+
+[[feature]]
+id = "decl.chan_buffered"
+grammar = "spin.y:495 ch_init"
+weight = 8
+
+[[feature]]
+id = "decl.chan_rendezvous"
+grammar = "spin.y:495 ch_init, size 0"
+weight = 4
+
+[[feature]]
+id = "stmt.send"
+grammar = "spin.y:594 Special: varref SND margs"
+weight = 8
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.sorted_send"
+grammar = "spin.y:705 Stmnt: varref O_SND margs"
+weight = 4
+requires = ["decl.chan_buffered"]
+conflicts = ["decl.chan_rendezvous"]
+
+[[feature]]
+id = "stmt.recv_normal"
+grammar = "spin.y:588"
+weight = 8
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.recv_random"
+grammar = "spin.y:685 R_RCV"
+weight = 4
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.recv_poll"
+grammar = "spin.y:691 RCV LT rargs GT"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.recv_rpoll"
+grammar = "spin.y:698 R_RCV LT rargs GT"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.recv_sidefree"
+grammar = "Special / lexer: q?[args]"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.recv_rsidefree"
+grammar = "lexer: q??[args]"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.margs_paren"
+grammar = "spin.y:966 margs: expr l_par arg r_par"
+weight = 2
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "stmt.rargs_paren"
+grammar = "spin.y:1004 rargs: l_par rargs r_par"
+weight = 2
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "rarg.eval"
+grammar = "spin.y:986"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "rarg.neg_const"
+grammar = "spin.y:991 '-' CONST"
+weight = 2
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "rarg.dontcare"
+grammar = "PREDEF _"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "expr.len"
+grammar = "spin.y:852"
+weight = 4
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "expr.full"
+grammar = "spin.y:908 Probe"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "expr.nfull"
+grammar = "spin.y:908 Probe"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "expr.empty"
+grammar = "spin.y:908 Probe"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "expr.nempty"
+grammar = "spin.y:908 Probe"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "type.chan_of_chan"
+grammar = "spin.y typ_list"
+weight = 2
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "type.chan_of_struct"
+grammar = "spin.y:947 typ_list: UNAME"
+weight = 2
+requires = ["decl.chan_buffered", "decl.typedef"]
+
+[[feature]]
+id = "decl.xr"
+grammar = "spin.y:373 step: XU vref_lst"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "decl.xs"
+grammar = "spin.y:373 step: XU vref_lst"
+weight = 3
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "decl.array_list_init"
+grammar = "spin.y:456 ivar: vardcl ASGN '{' c_list '}'"
+weight = 3
+requires = ["decl.array"]
+
+[[feature]]
+id = "decl.array_name_bound"
+grammar = "spin.y:519 vardcl: NAME '[' NAME ']'"
+weight = 2
+
+[[feature]]
+id = "decl.mtype_named"
+grammar = "spin.y:390 osubt"
+weight = 3
+
+[[feature]]
+id = "decl.mtype_trailing_comma"
+grammar = "spin.y:1018 nlst: nlst ','"
+weight = 2
+requires = ["decl.mtype"]
+
+[[feature]]
+id = "stmt.goto"
+grammar = "spin.y:629 Special: GOTO NAME"
+weight = 7
+requires = ["stmt.label"]
+conflicts = ["stmt.d_step"]
+
+[[feature]]
+id = "stmt.label_bare"
+grammar = "spin.y:647 Special: NAME ':'"
+weight = 3
+
+[[feature]]
+id = "label.accept"
+grammar = "naming convention"
+weight = 3
+requires = ["stmt.label"]
+
+[[feature]]
+id = "label.end"
+grammar = "naming convention"
+weight = 3
+requires = ["stmt.label"]
+
+[[feature]]
+id = "label.progress"
+grammar = "naming convention"
+weight = 3
+requires = ["stmt.label"]
+
+[[feature]]
+id = "stmt.break"
+grammar = "spin.y:625"
+weight = 5
+requires = ["stmt.do"]
+
+[[feature]]
+id = "stmt.d_step"
+grammar = "spin.y:723"
+weight = 5
+
+[[feature]]
+id = "stmt.unless"
+grammar = "spin.y:377 step: stmnt UNLESS stmnt"
+weight = 4
+
+[[feature]]
+id = "stmt.for_range"
+grammar = "spin.y:601"
+weight = 4
+
+[[feature]]
+id = "stmt.for_post_semi"
+grammar = "spin.y:585 for_post: SEMI '{' ..."
+weight = 2
+requires = ["stmt.for_range"]
+
+[[feature]]
+id = "stmt.for_in"
+grammar = "spin.y:604"
+weight = 3
+requires = ["decl.array"]
+
+[[feature]]
+id = "stmt.select"
+grammar = "spin.y:607"
+weight = 3
+
+[[feature]]
+id = "stmt.printm"
+grammar = "spin.y:681"
+weight = 3
+requires = ["decl.mtype"]
+
+[[feature]]
+id = "stmt.printm_const"
+grammar = "spin.y:682 PRINTM l_par CONST r_par"
+weight = 2
+requires = ["decl.mtype"]
+
+[[feature]]
+id = "stmt.set_priority"
+grammar = "spin.y:677"
+weight = 2
+
+[[feature]]
+id = "expr.get_priority"
+grammar = "spin.y:854"
+weight = 2
+
+[[feature]]
+id = "stmt.c_code"
+grammar = "spin.y:684 Stmnt: ccode"
+weight = 2
+
+[[feature]]
+id = "expr.c_expr"
+grammar = "spin.y:334 cexpr"
+weight = 2
+
+[[feature]]
+id = "unit.c_code"
+grammar = "spin.y:312 ccode top level"
+weight = 2
+
+[[feature]]
+id = "unit.c_decl"
+grammar = "spin.y:329"
+weight = 2
+
+[[feature]]
+id = "unit.c_state"
+grammar = "spin.y:294 cstate"
+weight = 2
+
+[[feature]]
+id = "unit.c_track"
+grammar = "spin.y:299/305"
+weight = 2
+
+[[feature]]
+id = "unit.inline"
+grammar = "spin.y:281 ns"
+weight = 6
+
+[[feature]]
+id = "stmt.inline_call"
+grammar = "spin.y:739"
+weight = 6
+requires = ["unit.inline"]
+
+[[feature]]
+id = "stmt.inline_rvalue"
+grammar = "spin.y:746 varref ASGN INAME"
+weight = 3
+requires = ["unit.inline"]
+
+[[feature]]
+id = "stmt.return"
+grammar = "spin.y:752"
+weight = 2
+requires = ["unit.inline"]
+
+[[feature]]
+id = "unit.d_proctype"
+grammar = "spin.y:167 proctype: D_PROCTYPE"
+weight = 3
+
+[[feature]]
+id = "unit.active_name"
+grammar = "spin.y:177 ACTIVE '[' NAME ']'"
+weight = 2
+
+[[feature]]
+id = "unit.init_priority"
+grammar = "spin.y:191 init Opt_priority"
+weight = 2
+requires = ["unit.init"]
+
+[[feature]]
+id = "proc.param"
+grammar = "spin.y:129 proc decl"
+weight = 5
+
+[[feature]]
+id = "proc.priority"
+grammar = "spin.y:875 Opt_priority"
+weight = 3
+
+[[feature]]
+id = "proc.provided"
+grammar = "spin.y:914 Opt_enabler"
+weight = 3
+
+[[feature]]
+id = "expr.run"
+grammar = "spin.y:850"
+weight = 7
+requires = ["unit.proctype"]
+
+[[feature]]
+id = "expr.run_priority"
+grammar = "spin.y:850 Opt_priority"
+weight = 2
+requires = ["unit.proctype"]
+
+[[feature]]
+id = "expr.remote_label"
+grammar = "spin.y:858/862"
+weight = 4
+requires = ["unit.proctype", "stmt.label"]
+conflicts = ["stmt.d_step"]
+
+[[feature]]
+id = "expr.remote_var"
+grammar = "spin.y:860/864"
+weight = 3
+requires = ["unit.proctype"]
+conflicts = ["stmt.d_step"]
+
+[[feature]]
+id = "expr.remote_indexed"
+grammar = "spin.y:858 P[e]@L"
+weight = 3
+requires = ["unit.proctype"]
+
+[[feature]]
+id = "expr.enabled"
+grammar = "spin.y:853"
+weight = 3
+requires = ["unit.never"]
+
+[[feature]]
+id = "expr.pc_value"
+grammar = "spin.y:857"
+weight = 3
+requires = ["unit.never"]
+
+[[feature]]
+id = "expr.np"
+grammar = "spin.y:856 np_"
+weight = 3
+requires = ["unit.never"]
+
+[[feature]]
+id = "expr.last"
+grammar = "PREDEF _last"
+weight = 2
+requires = ["unit.never"]
+
+[[feature]]
+id = "unit.ltl"
+grammar = "spin.y:201"
+weight = 6
+
+[[feature]]
+id = "unit.ltl_unnamed"
+grammar = "spin.y optname2"
+weight = 2
+requires = ["unit.ltl"]
+
+[[feature]]
+id = "ltl.weak_until"
+grammar = "spin.y:887 ltl_expr W"
+weight = 3
+requires = ["unit.ltl"]
+
+[[feature]]
+id = "unit.never"
+grammar = "spin.y:211 claim"
+weight = 4
+conflicts = ["unit.ltl"]
+
+[[feature]]
+id = "unit.never_unnamed"
+grammar = "spin.y:226 optname"
+weight = 2
+requires = ["unit.never"]
+
+[[feature]]
+id = "unit.trace"
+grammar = "spin.y:244 events"
+weight = 2
+requires = ["decl.chan_buffered"]
+
+[[feature]]
+id = "unit.notrace"
+grammar = "spin.y:244 events"
+weight = 2
+requires = ["decl.chan_buffered"]
+conflicts = ["unit.trace"]
+
+[[feature]]
+id = "cpp.include"
+grammar = "cpp"
+weight = 2

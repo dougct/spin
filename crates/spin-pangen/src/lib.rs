@@ -471,6 +471,17 @@ fn generate_inner(
     // get expanded like any struct send/recv. Registers the synthetic `_f0r_t3mp` counters
     // (in C's `all_names` order) so `dolocal`/the state vector pick them up. The for-in-
     // array and for-range/`select` forms are lowered later in `spin_flow::build`.
+    //
+    // A struct index over a NON-channel is a parse-time fatal (flow.c:981) that the
+    // lowering below would erase, so it is checked first. The simulator reaches the same
+    // fatal through `spin_flow`'s own `for_index` port, which still sees the construct.
+    if let Some((name, line)) = forsel::check_chan_source(&lowered, &syms) {
+        return Err(Error::fatal_at(
+            format!("for ( {name} in .channel_name ) {{ ... }}"),
+            model_path,
+            line,
+        ));
+    }
     let (lowered, for_temps) = forsel::lower(lowered, &syms);
     for t in for_temps {
         syms.insert(t);

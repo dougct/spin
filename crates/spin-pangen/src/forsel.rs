@@ -37,7 +37,7 @@ use spin_ast::{
     BinOp, Decl, Expr, ForRange, Init, Program, RecvArg, Sequence, Step, StepKind, Stmt, Unit,
     VarRef,
 };
-use spin_sym::{Symbol, SymbolTable, BYTE, SHORT, STRUCT};
+use spin_sym::{Symbol, SymbolTable, BYTE, CHAN, SHORT, STRUCT};
 
 /// Lower every `for (structvar in chan)` in the program to its counting `do`-loop,
 /// returning the rewritten program and the synthetic counter symbols to register in the
@@ -158,6 +158,61 @@ fn lower_stmt_children(
         } => lower_stmt_children(inner, ctx, syms, chan_bufs, temps),
         _ => {}
     }
+}
+
+/// `for_index`'s struct-index branch requires a CHANNEL source (`a5->sym->type != CHAN`
+/// -> `for ( %s in .channel_name ) { ... }`, flow.c:981-983). C decides this at PARSE
+/// time, for every mode; the port's simulator gets it from `spin_flow`'s own `for_index`
+/// port, but the GENERATION path rewrites the loop here first, so the check has to run
+/// as a pre-pass — before [`lower`] erases the construct.
+///
+/// Returns the offending index variable and its line.
+///
+/// RESIDUAL: C's two further checks on the channel — `bad channel type %s in for` (it
+/// must carry exactly one STRUCT message field, flow.c:986-991) and `type of %s does not
+/// match chan` (`match_struct`, flow.c:993) — need the channel's message-type list, which
+/// the symbol table does not carry per-symbol. Both stay accepted.
+pub(crate) fn check_chan_source(prog: &Program, syms: &SymbolTable) -> Option<(String, u32)> {
+    fn seq(s: &Sequence, ctx: Option<&str>, syms: &SymbolTable) -> Option<(String, u32)> {
+        s.0.iter().find_map(|step| match &step.kind {
+            StepKind::Stmt(st) => stmt(st, step.line, ctx, syms),
+            _ => None,
+        })
+    }
+    fn stmt(s: &Stmt, line: u32, ctx: Option<&str>, syms: &SymbolTable) -> Option<(String, u32)> {
+        if let Stmt::For {
+            var,
+            range: ForRange::In(src, _),
+            ..
+        } = s
+        {
+            let idx_struct = syms.resolve(ctx, var).map(|r| r.type_code) == Some(STRUCT);
+            let src_chan = syms
+                .lookup(ctx, &src.name)
+                .is_some_and(|sy| sy.type_code == CHAN);
+            if idx_struct && !src_chan {
+                return Some((var.name.clone(), line));
+            }
+        }
+        match s {
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => opts.iter().find_map(|o| seq(o, ctx, syms)),
+            Stmt::Atomic(b, ..) | Stmt::DStep(b, ..) | Stmt::Block(b, ..) => seq(b, ctx, syms),
+            Stmt::For { body, .. } => seq(body, ctx, syms),
+            Stmt::Unless { body, escape } => {
+                stmt(body, line, ctx, syms).or_else(|| stmt(escape, line, ctx, syms))
+            }
+            Stmt::Label {
+                body: Some(inner), ..
+            } => stmt(inner, line, ctx, syms),
+            _ => None,
+        }
+    }
+    prog.0.iter().find_map(|u| match u {
+        Unit::Proc(p) => seq(&p.body, Some(&p.name), syms),
+        Unit::Init(i) => seq(&i.body, Some(":init:"), syms),
+        Unit::Never(n) => seq(&n.body, Some(&n.name), syms),
+        _ => None,
+    })
 }
 
 /// (line, file) of the `for` head — C stamps every synthesized node with `lineno` at

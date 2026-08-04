@@ -1825,3 +1825,42 @@ fn dstep_tail_after_nested_dstep_runs() {
     );
     assert_eq!(out, "1 process created\n");
 }
+
+// ===========================================================================
+// `for_index` (flow.c:965) in the simulator. The generator lowers a STRUCT-index
+// for-in pre-flow (`forsel`), but the simulator builds its flow from the un-lowered
+// program, so both of C's branches run here. Ground truth: `spin -n1 -u200`.
+// ===========================================================================
+
+/// The source is a struct's array FIELD: an array range over that field's bound. The port
+/// used to look only the BASE name up in a whole-program array map, miss it, and fall
+/// through to the channel-rotation branch.
+#[test]
+fn for_in_struct_array_field_iterates() {
+    let out = run(
+        "t.pml",
+        "typedef T{byte a[2]};\nactive proctype P(){ T s; byte i; s.a[0]=7; s.a[1]=9; for (i in s.a) { printf(\"%d\\n\", s.a[i]) } }\n",
+    );
+    assert_eq!(out, "      7\n      9\n1 process created\n");
+}
+
+/// A non-array source is `bad arrayname` — C resolves the leaf and REQUIRES an array,
+/// with no channel fallback (so `for (i in c)` over a channel is a fatal too).
+#[test]
+fn for_in_non_array_source_fatal() {
+    let out = run(
+        "t.pml",
+        "active proctype P(){ byte b; byte i; for (i in b) { skip } }\n",
+    );
+    assert_eq!(out, "spin: t.pml:1, Error: bad arrayname b\n");
+}
+
+/// A BARE struct source has no leaf at all (C's `leaf = leaf->lft` is null, flow.c:1032).
+#[test]
+fn for_in_bare_struct_source_fatal() {
+    let out = run(
+        "t.pml",
+        "typedef T{byte a[2]};\nactive proctype P(){ T s; byte i; for (i in s) { skip } }\n",
+    );
+    assert_eq!(out, "spin: t.pml:2, Error: unexpected type of for-loop\n");
+}

@@ -5858,3 +5858,87 @@ fn diagnostic_stream_is_source_ordered_matches_oracle() {
         )],
     );
 }
+
+/// Codex review #2/#3 — `for_index` (flow.c:965) resolves BOTH its operands through the
+/// symbol table, so the port must too. The discriminator is the INDEX variable's type
+/// (`a3->sym->type == STRUCT`, flow.c:980), and the non-struct branch descends the
+/// source's `.field` chain to a leaf that must be an array (flow.c:1023-1038).
+///
+/// The two cases an earlier whole-program name-keyed implementation got wrong are
+/// `shadowed_struct_field` (two proctypes each declaring `s` — it picked the other's
+/// bound, silently generating a verifier with the wrong loop count) and
+/// `struct_in_inline` (a struct declared inside an inline was invisible — a FALSE
+/// REJECT). Both are accepts here, checked byte-for-byte.
+#[test]
+fn for_in_array_source_matches_oracle() {
+    assert_all(
+        "for_in_ok",
+        &[
+            ("plain_local_array", "active proctype P(){ byte a[3]; byte i; for (i in a) { skip } }\n"),
+            ("global_array", "byte a[4];\nactive proctype P(){ byte i; for (i in a) { skip } }\n"),
+            // The source is a struct's array FIELD — formerly misclassified as a channel
+            // rotation, which emitted a `len()`-driven do-loop instead of `0 .. nel-1`.
+            (
+                "struct_array_field",
+                "typedef T{byte a[2]};\nactive proctype P(){ T s; byte i; for (i in s.a) { skip } }\n",
+            ),
+            // Same field NAME, different bound, in a sibling proctype.
+            (
+                "shadowed_struct_field",
+                "typedef A{byte a[2]};\ntypedef B{byte a[3]};\nactive proctype P(){ A s; byte i; for (i in s.a) { skip } }\nactive proctype Q(){ B s; byte j; j = 0 }\n",
+            ),
+            // Declared inside an inline: only scope resolution sees it.
+            (
+                "struct_in_inline",
+                "typedef T{byte a[2]};\ninline f(){ T s; byte i; for (i in s.a) { skip } }\nactive proctype P(){ f() }\n",
+            ),
+            // A STRUCT index rotates the channel instead (the other `for_index` branch).
+            (
+                "struct_index_rotates_chan",
+                "typedef T{byte a};\nchan c = [2] of {T};\nactive proctype P(){ T s; for (s in c) { skip } }\n",
+            ),
+        ],
+    );
+    assert_rejects(
+        "for_in_bad",
+        &[
+            // Not an array at all.
+            (
+                "scalar_source",
+                "active proctype P(){ byte b; byte i; for (i in b) { skip } }\n",
+                "bad arrayname b",
+            ),
+            // A channel with a NON-struct index: C requires an array here, so `for (i in c)`
+            // is a fatal, not a rotation — the port used to rotate it silently.
+            (
+                "chan_source_scalar_index",
+                "chan c = [1] of {byte};\nactive proctype P(){ byte i; for (i in c) { skip } }\n",
+                "bad arrayname c",
+            ),
+            // A struct field that is not an array.
+            (
+                "scalar_struct_field",
+                "typedef T{byte a};\nactive proctype P(){ T s; byte i; for (i in s.a) { skip } }\n",
+                "bad arrayname a",
+            ),
+            // ONE field deep: the leaf of `t.in1.arr` is `in1`, not `arr`.
+            (
+                "nested_field_leaf_is_first",
+                "typedef I{byte arr[2]};\ntypedef T{I in1};\nactive proctype P(){ T t; byte i; for (i in t.in1.arr) { skip } }\n",
+                "bad arrayname in1",
+            ),
+            // A bare struct source has no leaf at all (C's `!leaf`).
+            (
+                "bare_struct_source",
+                "typedef T{byte a[2]};\nactive proctype P(){ T s; byte i; for (i in s) { skip } }\n",
+                "unexpected type of for-loop",
+            ),
+            // A struct index REQUIRES a channel source (flow.c:981).
+            (
+                "struct_index_non_chan",
+                "typedef T{byte a[2]};\nactive proctype P(){ T s; byte q[2]; for (s in q) { skip } }\n",
+                "for ( s in .channel_name ) { ... }",
+            ),
+        ],
+    );
+}

@@ -26,7 +26,7 @@ use crate::model::*;
 /// Build the whole-program flow graph.
 pub fn build(prog: &Program) -> FlowGraph {
     let mut b = Builder {
-        array_lens: collect_array_lens(prog),
+        syms: spin_sym::build(prog),
         // C's `DstepStart` starts at -1 (flow.c:19), NOT 0 — 0 is a legal `d_step`
         // identity (the first `d_step` in the program opens at `Unique == 0`).
         dstep_start: -1,
@@ -211,67 +211,6 @@ fn synth_local_names(t0: i32, t1: i32) -> Vec<String> {
     (t0..t1).map(for_temp_name).collect()
 }
 
-fn collect_array_lens(prog: &Program) -> HashMap<String, i32> {
-    let mut out = HashMap::new();
-    for unit in &prog.0 {
-        match unit {
-            Unit::Decl(d) => collect_decl_array_lens(d, &mut out),
-            Unit::Proc(p) => {
-                for d in &p.params {
-                    collect_decl_array_lens(d, &mut out);
-                }
-                collect_seq_array_lens(&p.body, &mut out);
-            }
-            Unit::Init(i) => collect_seq_array_lens(&i.body, &mut out),
-            Unit::Never(n) => collect_seq_array_lens(&n.body, &mut out),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn collect_decl_array_lens(d: &spin_ast::Decl, out: &mut HashMap<String, i32>) {
-    for v in &d.vars {
-        if let Some(e) = v.array.as_deref().and_then(spin_ast::fold_const) {
-            out.insert(v.name.clone(), e);
-        }
-    }
-}
-
-fn collect_seq_array_lens(seq: &AstSeq, out: &mut HashMap<String, i32>) {
-    for step in &seq.0 {
-        match &step.kind {
-            StepKind::Decl(d) => collect_decl_array_lens(d, out),
-            StepKind::Stmt(s) => collect_stmt_array_lens(s, out),
-            StepKind::Xu { .. } => {}
-        }
-    }
-}
-
-fn collect_stmt_array_lens(s: &Stmt, out: &mut HashMap<String, i32>) {
-    match s {
-        Stmt::If(opts, _, _) | Stmt::Do(opts, _, _) => {
-            for seq in opts {
-                collect_seq_array_lens(seq, out);
-            }
-        }
-        Stmt::Atomic(seq, _, _)
-        | Stmt::DStep(seq, _, _)
-        | Stmt::Block(seq, _, _)
-        | Stmt::For { body: seq, .. } => {
-            collect_seq_array_lens(seq, out);
-        }
-        Stmt::Unless { body, escape } => {
-            collect_stmt_array_lens(body, out);
-            collect_stmt_array_lens(escape, out);
-        }
-        Stmt::Label {
-            body: Some(inner), ..
-        } => collect_stmt_array_lens(inner, out),
-        _ => {}
-    }
-}
-
 /// Collect the decomposed remote-label refs `RemoteLabelNum { proc, label }` that
 /// appear directly in a *leaf* statement's own expressions, in traversal order. C
 /// fires `rem_lab`/`fix_dest` (main.c:1425) as each `proc[i]@label` expression
@@ -439,8 +378,11 @@ struct Builder {
     /// line C's parser lookahead gives to an `if`/`do` join target (`.`).
     next_line: u32,
     next_file: Option<String>,
-    /// Constant array lengths, used to lower `for (i in array)` like `flow.c`.
-    array_lens: HashMap<String, i32>,
+    /// The model's symbol table — `flow.c` reads `a3->sym`/`leaf->sym` directly, and
+    /// `for_index` (flow.c:965) is the one place this builder needs a RESOLVED type
+    /// rather than a syntactic one. Built from the same (lowered) program, so it agrees
+    /// with the one the caller builds.
+    syms: spin_sym::SymbolTable,
     /// Name of the proctype/init/never/trace body currently being built. Lets
     /// `fix_dest` recognise a remote ref to the *current* (not-yet-`ready`) proctype's
     /// own label (C's `find_maxel` `Elcnt++` fallback, sched.c:161).
@@ -2021,14 +1963,54 @@ impl Builder {
         )
     }
 
-    // Only reached for a NON-struct index var (a for-in with a STRUCT index is lowered to a
-    // channel do-loop pre-flow by `spin-pangen::forsel`). ZERO-CORPUS GAP (codex review):
-    // `for (i in struct.arrayfield)` — where the source is a struct's array FIELD — should be
-    // an array-range over that field's bound (C's `for_index` descends the `.field` chain to
-    // the leaf and checks `leaf->sym->isarray`, flow.c:1023). Here we only look the base name
-    // up in `array_lens`, so a struct-field array source is misclassified as a channel
-    // rotation. No corpus model iterates a struct array field; a faithful fix needs the
-    // struct layout (which this builder does not carry).
+    /// `for_index`'s non-struct-index branch (flow.c:1022-1038): resolve the SOURCE to its
+    /// leaf symbol, which must be an array, and return its bound. `Err` carries C's fatal
+    /// message.
+    ///
+    /// The descent goes exactly ONE field deep. C walks `leaf->rgt` — which holds nothing
+    /// for a `.field` chain, since the deeper `.` hangs off `lft` — and then takes
+    /// `leaf->lft`, so the leaf of `t.in1.arr` is `in1`, and the oracle duly reports
+    /// `bad arrayname in1` rather than looking at `arr`. A BARE struct (`for (i in s)`)
+    /// has no `lft` at all, which is C's `!leaf` -> `unexpected type of for-loop`.
+    fn for_array_bound(&self, ctx: Option<&str>, src: &VarRef) -> Result<i32, String> {
+        let (name, is_array, nel) = match self.syms.lookup(ctx, &src.name) {
+            Some(b) if b.type_code == spin_sym::STRUCT => {
+                let Some(f) = src.field.as_deref() else {
+                    return Err("unexpected type of for-loop".to_string());
+                };
+                let fld = b
+                    .user_type
+                    .as_deref()
+                    .and_then(|t| self.syms.struct_def(t))
+                    .and_then(|sd| sd.fields.iter().find(|x| x.name == f.name));
+                match fld {
+                    Some(fd) => (f.name.clone(), fd.is_array, fd.nel),
+                    // An unknown field name — C would have rejected it earlier; report it
+                    // as a non-array leaf so the message still names the right symbol.
+                    None => (f.name.clone(), false, 0),
+                }
+            }
+            Some(b) => (b.name.clone(), b.is_array, b.nel),
+            None => (src.name.clone(), false, 0),
+        };
+        if !is_array || nel <= 0 {
+            return Err(format!("bad arrayname {name}"));
+        }
+        Ok(nel)
+    }
+
+    /// C's `for_index` (flow.c:965-1044). The discriminator is the INDEX variable's own
+    /// resolved type (`a3->sym->type == STRUCT`, flow.c:980), NOT the source's: a struct
+    /// index means "rotate the channel", anything else means "range over an array".
+    /// `spin_pangen::forsel` lowers the struct-index case pre-flow for CODEGEN, but the
+    /// simulator builds its flow from the un-lowered program, so both branches are live
+    /// here (`Examples/for_example.pml` is `for (foo in x)` with `m foo` — the struct one).
+    ///
+    /// Both branches read RESOLVED symbols. An earlier attempt used whole-program
+    /// name-keyed maps and got two things wrong that scope resolution gets right for free:
+    /// two proctypes each declaring `s` picked one another's array bound, and a struct
+    /// declared inside an inline was invisible (a false reject). C never had the problem —
+    /// it reads `a3->sym`, already bound by the parser.
     #[allow(clippy::too_many_arguments)]
     fn build_for_in(
         &mut self,
@@ -2039,18 +2021,49 @@ impl Builder {
         end_file: Option<String>,
         seq: &mut Sequence,
     ) -> ElId {
-        if var.field.is_none() {
-            if let Some(nel) = self.array_lens.get(&src.name).copied() {
-                return self.build_for_range(
-                    var,
-                    &Expr::Const(0),
-                    &Expr::Const((nel - 1).max(0) as i64),
-                    body,
-                    end_line,
-                    end_file,
-                    seq,
-                );
-            }
+        let ctx = self.cur_proc.clone();
+        let idx_is_struct = self
+            .syms
+            .resolve(ctx.as_deref(), var)
+            .is_some_and(|r| r.type_code == spin_sym::STRUCT);
+        if !idx_is_struct {
+            let bound = match self.for_array_bound(ctx.as_deref(), src) {
+                Ok(nel) => nel - 1,
+                Err(msg) => {
+                    self.set_fatal(Fatal::NonFatal {
+                        line: self.cur_line,
+                        msg,
+                    });
+                    // Still build SOMETHING so the walk can finish; the fatal makes every
+                    // consumer reject before an artifact is written.
+                    0
+                }
+            };
+            return self.build_for_range(
+                var,
+                &Expr::Const(0),
+                &Expr::Const(i64::from(bound)),
+                body,
+                end_line,
+                end_file,
+                seq,
+            );
+        }
+        // A struct index REQUIRES a channel source (flow.c:981).
+        if self
+            .syms
+            .lookup(ctx.as_deref(), &src.name)
+            .is_none_or(|s| s.type_code != spin_sym::CHAN)
+        {
+            // RESIDUAL: C's two further checks on the channel itself — `bad channel type
+            // %s in for` (it must carry exactly one STRUCT message field, flow.c:986-991)
+            // and `type of %s does not match chan` (`match_struct`, flow.c:993) — are not
+            // ported; they need the channel's message-type list, which the symbol table
+            // does not carry per-symbol. Both are invalid input the port still accepts.
+            self.set_fatal(Fatal::NonFatal {
+                line: self.cur_line,
+                msg: format!("for ( {} in .channel_name ) {{ ... }}", var.name),
+            });
         }
         // The channel-rotation fallback below is the SIMULATOR path only (codegen lowers a
         // struct-var for-in-channel pre-flow via `forsel`); the sim ignores source lines, so

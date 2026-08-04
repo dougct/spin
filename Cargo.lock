@@ -223,6 +223,7 @@ dependencies = [
  "spin-ast",
  "spin-lexer",
  "spin-parser",
+ "spin-sym",
 ]
 
 [[package]]

@@ -76,6 +76,8 @@ const PRINT_TOKEN: i64 = 258;
 const PRINTM_TOKEN: i64 = 259;
 const C_CODE_TOKEN: i64 = 261;
 const SET_P_TOKEN: i64 = 269;
+/// `break` reduces to `nn(ZN, GOTO, …)` too (spin.y:625), so both share this token.
+const GOTO_TOKEN: i64 = 279;
 
 /// The bison `ntyp` C's `putcode` default arm prints for `stmt` (dstep.c:275), or
 /// `None` if `stmt` is not a default-arm kind (the specially-cased kinds — Expr='c',
@@ -89,6 +91,12 @@ fn default_arm_token(stmt: &spin_ast::Stmt) -> Option<i64> {
         Stmt::Printm(_) => PRINTM_TOKEN,
         Stmt::CCode { .. } => C_CODE_TOKEN,
         Stmt::SetPriority(..) => SET_P_TOKEN,
+        // A `goto`/`break` opening a block nested in a `d_step`: `putcode` recurses into
+        // the block with `justguards = 1` (dstep.c:216) and the inner first statement
+        // lands on the default arm. (Such a jump usually leaves the step and is rejected
+        // by `cross_dsteps`/`Rjumpslocal` — but not when it OPENS the nested sequence,
+        // which nothing hunts onto, so this arm is reachable on accepted input.)
+        Stmt::Goto(_) | Stmt::Break => GOTO_TOKEN,
         _ => return None,
     })
 }
@@ -185,6 +193,9 @@ impl<'a> Dstep<'a> {
         body: SeqId,
         nxt: Option<ElId>,
         seqno: i32,
+        // C's `ln` (dstep.c:205) — the D_STEP element's own source line, used only for
+        // the `Uerror("block in d_step seq, line %d")` text.
+        ln: u32,
         // C's `justguards` (dstep.c:205): a `NON_ATOMIC` first statement recurses into
         // its block with `justguards = 1`, emitting only the inner first-stmt's guard +
         // reached preamble (returning before `sv_save()`); the outer call then emits its
@@ -202,7 +213,7 @@ impl<'a> Dstep<'a> {
         // the W14 residual, SPIN-RS-REMAINING-GAPS.md B1, still open; the pan.* mechanism,
         // normal-only emission, is what these gates check.)
         if let ElNode::Unless { normal, .. } = self.g.el(frst).node {
-            return self.putcode(tm, ctx, srcmap, normal, nxt, seqno, false);
+            return self.putcode(tm, ctx, srcmap, normal, nxt, seqno, ln, false);
         }
         let extent = self.g.seq(body).extent;
         // `s->frst->n->ntyp == NON_ATOMIC` (dstep.c:216/285): a nested `{…}` block (or a
@@ -215,6 +226,11 @@ impl<'a> Dstep<'a> {
             }
         );
 
+        // C's `isg` (dstep.c:206/225/232): set only by the `IF` and `.`-then-`DO` arms,
+        // and handed to `putCode` as its `isguard`. It makes the FIRST body statement bail
+        // to `NextLab[Level]` rather than the bare `Uerror(...)` — which at Level 0 is the
+        // `line`-carrying text installed below.
+        let mut isg = false;
         // Guard prefix — the first element decides how the d_step can block
         // (dstep.c:213-276). The corpus d_step (life) starts with a `'c'` guard.
         match &self.g.el(frst).node {
@@ -228,7 +244,7 @@ impl<'a> Dstep<'a> {
                 body: inner,
             } => {
                 let inner = *inner;
-                self.putcode(tm, ctx, srcmap, inner, None, seqno, true);
+                self.putcode(tm, ctx, srcmap, inner, None, seqno, ln, true);
                 if just_guards {
                     return self.last_goto;
                 }
@@ -253,6 +269,7 @@ impl<'a> Dstep<'a> {
                     tm.extend_from_slice(b"1");
                 }
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+                isg = true;
             }
             // case '.' (dstep.c:227-235): a `d_step` whose first element is a `.` join
             // whose successor is a `DO` loop — i.e. the d_step starts with a bare `do`.
@@ -277,6 +294,7 @@ impl<'a> Dstep<'a> {
                     tm.extend_from_slice(b"1");
                 }
                 tm.extend_from_slice(b"))\n\t\t\tcontinue;");
+                isg = true;
             }
             ElNode::Stmt(spin_ast::Stmt::Send { chan, .. }) => {
                 // case 's': `if ((boq != -1) || !(!q_full(ch))) continue;` (dstep.c:246).
@@ -319,6 +337,11 @@ impl<'a> Dstep<'a> {
             ElNode::Stmt(s) if default_arm_token(s).is_some() => {
                 write!(tm, "/* default {} */\n\t\t", default_arm_token(s).unwrap()).unwrap();
             }
+            // `goto`/`break` are `GOTO` nodes rather than `Stmt`s in this graph, but in C
+            // they are just another Lextok reaching the same default arm.
+            ElNode::Goto { .. } => {
+                write!(tm, "/* default {GOTO_TOKEN} */\n\t\t").unwrap();
+            }
             // Other first-statement kinds land with later models.
             _ => {}
         }
@@ -346,8 +369,16 @@ impl<'a> Dstep<'a> {
         }
         tm.extend_from_slice(b"\n\t\tsv_save();\n\t\t");
 
+        // `NextLab[0] = "Uerror(\"block in d_step seq, line %d\")"` (dstep.c:291-292),
+        // overwriting the `"continue"` it was initialised to at :209. A blocking guard at
+        // Level 0 — one not inside any `if`/`do` option, e.g. the `if (!(1))` a
+        // no-fall-through option list bails to — renders this instead.
+        let base = ctx.take_nextlab0();
+        ctx.set_nextlab0(format!("Uerror(\"block in d_step seq, line {ln}\")"));
+
         // The recursive body.
-        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, false);
+        self.put_code(tm, ctx, srcmap, Some(frst), extent, nxt, isg);
+        ctx.set_nextlab0(base);
 
         // Exit-label for the d_step's successor (dstep.c:302-310).
         if let Some(n) = nxt {
@@ -762,7 +793,7 @@ impl<'a> Dstep<'a> {
 
 #[cfg(test)]
 mod token_tests {
-    use super::{ASSERT_TOKEN, C_CODE_TOKEN, PRINTM_TOKEN, PRINT_TOKEN, SET_P_TOKEN};
+    use super::{ASSERT_TOKEN, C_CODE_TOKEN, GOTO_TOKEN, PRINTM_TOKEN, PRINT_TOKEN, SET_P_TOKEN};
 
     /// Every default-arm token must equal the oracle grammar's bison assignment
     /// (`Src/y.tab.h`), which C prints in `putcode`'s `default` arm (dstep.c:275).
@@ -787,5 +818,6 @@ mod token_tests {
         assert_eq!(PRINTM_TOKEN, tok("PRINTM"));
         assert_eq!(C_CODE_TOKEN, tok("C_CODE"));
         assert_eq!(SET_P_TOKEN, tok("SET_P"));
+        assert_eq!(GOTO_TOKEN, tok("GOTO"));
     }
 }

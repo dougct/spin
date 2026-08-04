@@ -1768,3 +1768,60 @@ fn message_loss_drop_in_sim() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ===========================================================================
+// C3 — `d_step` boundary jumps, and where each fatal lands in the output.
+// Ground truth: `spin -p -n1 <model>` for the ordering cases (the `creates proc`
+// block only appears under `-p`), `spin -n1` for the rest.
+// ===========================================================================
+
+/// `Rjumpslocal` (flow.c:216, via `close_seq(4)`) is raised while the `d_step` body is
+/// still being reduced, so it precedes every process announcement.
+#[test]
+fn dstep_nonlocal_jump_fatal() {
+    let out = run(
+        "t.pml",
+        "active proctype P(){ d_step { goto L; skip }; L: skip }\n",
+    );
+    assert_eq!(
+        out,
+        "spin: t.pml:1, Error: non_local jump in d_step sequence\n"
+    );
+}
+
+/// `cross_dsteps` for a jump in the `d_step`'s LAST element, which `Rjumpslocal`'s
+/// `f != stop` walk deliberately skips. In a simulation this surfaces from the
+/// post-parse `ana_src` sweep (main.c:1193).
+#[test]
+fn dstep_cross_jump_fatal() {
+    let out = run(
+        "t.pml",
+        "active proctype P(){ d_step { skip; goto L }; L: skip }\n",
+    );
+    assert_eq!(out, "spin: t.pml:1, Error: jump into d_step sequence\n");
+}
+
+/// A `goto` that OPENS a `{…}` nested in a `d_step` is missed by both parse-time
+/// mechanisms AND by `ana_src` (nothing ever hunts onto a sequence's first element), so
+/// only `eval_sub`'s own `cross_dsteps` (run.c:76) catches it — when the step executes.
+/// `spin -a` accepts this same model and writes a full verifier.
+#[test]
+fn dstep_cross_jump_opening_block_fatal() {
+    let out = run(
+        "t.pml",
+        "active proctype P(){ d_step { { goto L; skip }; skip }; L: skip }\n",
+    );
+    assert_eq!(out, "spin: t.pml:1, Error: jump into d_step sequence\n");
+}
+
+/// `unrem_Seq` (flow.c:61) resets to -1 instead of restoring the enclosing `d_step`, so
+/// the outer step's tail is OUTSIDE any scope and may jump out freely. Accepted by the
+/// oracle: the model runs to completion.
+#[test]
+fn dstep_tail_after_nested_dstep_runs() {
+    let out = run(
+        "t.pml",
+        "active proctype P(){ d_step { skip; d_step { skip }; goto L }; L: skip }\n",
+    );
+    assert_eq!(out, "1 process created\n");
+}

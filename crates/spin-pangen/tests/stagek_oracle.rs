@@ -5635,3 +5635,164 @@ fn unless_join_target_line_matches_oracle() {
         ],
     );
 }
+
+/// C3 — the two `d_step` jump mechanisms, which report DIFFERENT errors and fire at
+/// different times, so a single blanket "is this goto inside a d_step?" test cannot
+/// reproduce either. Both are driven by `indstep`, the `DstepStart` value `nn` stamps on
+/// every node (main.c:1360); `rem_Seq`/`unrem_Seq` (flow.c:52-62) set it from spin.y:723/730.
+///
+///  * `Rjumpslocal` (flow.c:64-84) runs inside `close_seq(4)` and reports `non_local jump
+///    in d_step sequence`. It scans the body `frst`..`last` EXCLUSIVE and recurses through
+///    `f->sub` only (`if`/`do` options, `unless` operands) — never into a nested wrapper's
+///    `n->sl`.
+///  * `cross_dsteps` (flow.c:86-96) reports `jump into d_step sequence` and is only ever
+///    called from inside `huntele` (pangen1.c:1246), so it sees a goto only when some
+///    `huntele` walk LANDS on it.
+///
+/// Those two narrownesses are what make the accept cases below accept. In particular a
+/// `goto` that OPENS a `{…}`/`atomic` nested in a `d_step` is invisible to both: nothing
+/// hunts onto it (it is a sequence's first element), so `spin -a` emits a full verifier —
+/// even though simulating the same model hits `eval_sub`'s own `cross_dsteps` (run.c:76)
+/// and dies. Verified against the oracle in both directions.
+#[test]
+fn dstep_jump_fatals_match_oracle() {
+    assert_rejects(
+        "dstep_jumps",
+        &[
+            // Goto is the d_step's LAST element -> Rjumpslocal's `f != stop` skips it,
+            // and `huntele` from the preceding `skip`'s successor lands on it.
+            (
+                "cross_fwd_last",
+                "active proctype P(){ d_step { skip; goto L }; L: skip }\n",
+                "jump into d_step sequence",
+            ),
+            (
+                "cross_bwd_last",
+                "active proctype P(){ L: skip; d_step { skip; goto L } }\n",
+                "jump into d_step sequence",
+            ),
+            // `break` is a GOTO to the enclosing loop's `:bN` target (spin.y:625).
+            (
+                "cross_break_last",
+                "active proctype P(){ do :: d_step { skip; break } od }\n",
+                "jump into d_step sequence",
+            ),
+            // ...and with special labels, which `add_el` splices a `(1)` skip in front of
+            // (flow.c:559) — the goto is still last.
+            (
+                "cross_break_labelled",
+                "active proctype P(){do :: d_step { skip; acceptA: progressB: break } od}\n",
+                "jump into d_step sequence",
+            ),
+            // A d_step nested in an atomic/block: the d_step is still its own scope.
+            (
+                "cross_dstep_in_atomic",
+                "active proctype P(){ atomic { d_step { skip; goto L } }; L: skip }\n",
+                "jump into d_step sequence",
+            ),
+            (
+                "cross_dstep_in_block",
+                "active proctype P(){ { d_step { skip; goto L } }; L: skip }\n",
+                "jump into d_step sequence",
+            ),
+            // Two sibling d_steps get distinct identities, so jumping from one INTO the
+            // other crosses a boundary just as leaving does.
+            (
+                "cross_sibling_dsteps",
+                "active proctype P(){ d_step { skip; L: skip }; d_step { skip; goto L } }\n",
+                "jump into d_step sequence",
+            ),
+            // A nested d_step's trailing goto: `unrem_Seq` has already reset the OUTER
+            // scope to -1, so the goto carries the INNER identity and still crosses.
+            (
+                "cross_nested_inner",
+                "active proctype P(){ d_step { skip; d_step { skip; goto L }; skip }; L: skip }\n",
+                "jump into d_step sequence",
+            ),
+            // Goto is NOT last -> Rjumpslocal catches it first, with its own message.
+            (
+                "local_fwd_notlast",
+                "active proctype P(){ d_step { goto L; skip }; L: skip }\n",
+                "non_local jump in d_step sequence",
+            ),
+            (
+                "local_bwd_notlast",
+                "active proctype P(){ L: skip; d_step { goto L; skip } }\n",
+                "non_local jump in d_step sequence",
+            ),
+            (
+                "local_break_notlast",
+                "active proctype P(){ do :: d_step { break; skip } od }\n",
+                "non_local jump in d_step sequence",
+            ),
+            // Rjumpslocal DOES recurse through `f->sub`: if/do options and unless operands.
+            (
+                "local_in_if_option",
+                "active proctype P(){ d_step { if :: goto L; skip :: skip fi; skip }; L: skip }\n",
+                "non_local jump in d_step sequence",
+            ),
+            (
+                "local_in_do_option",
+                "active proctype P(){ d_step { do :: goto L :: break od; skip }; L: skip }\n",
+                "non_local jump in d_step sequence",
+            ),
+            (
+                "local_in_unless_escape",
+                "active proctype P(){ d_step { skip unless goto L; skip }; L: skip }\n",
+                "non_local jump in d_step sequence",
+            ),
+            // Two faults: Rjumpslocal fires at parse, well before any goto analysis.
+            (
+                "local_wins_over_cross",
+                "active proctype P(){ d_step { goto L; goto M }; L: skip; M: skip }\n",
+                "non_local jump in d_step sequence",
+            ),
+            // `huntele` tests the self-loop BEFORE `cross_dsteps` (pangen1.c:1244 vs 1246).
+            (
+                "selfloop_beats_cross",
+                "active proctype P(){ d_step { skip; Z: goto Z } }\n",
+                "infinite goto loop",
+            ),
+        ],
+    );
+    assert_all(
+        "dstep_jumps_ok",
+        &[
+            // A goto that OPENS a nested wrapper inside a d_step: Rjumpslocal does not
+            // descend into `n->sl`, and no `huntele` starts on a sequence's first element,
+            // so the oracle generates a verifier for it.
+            (
+                "goto_opens_block_in_dstep",
+                "active proctype P(){ d_step { { goto L; skip }; skip }; L: skip }\n",
+            ),
+            (
+                "goto_opens_atomic_in_dstep",
+                "active proctype P(){ d_step { atomic { goto L; skip }; skip }; L: skip }\n",
+            ),
+            (
+                "goto_opens_block_in_if_in_dstep",
+                "active proctype P(){ d_step { if :: { goto L; skip } :: skip fi; skip }; L: skip }\n",
+            ),
+            // After a nested d_step closes, `unrem_Seq` leaves the OUTER tail at -1, so a
+            // goto there matches an outside target and is legal.
+            (
+                "tail_after_nested_dstep",
+                "active proctype P(){ d_step { skip; d_step { skip }; goto L }; L: skip }\n",
+            ),
+            // Wholly-internal jumps, and jumps with no d_step in sight.
+            (
+                "goto_within_dstep",
+                "active proctype P(){ d_step { goto M; M: skip } }\n",
+            ),
+            (
+                "goto_outside_any_dstep",
+                "active proctype P(){ d_step { skip; skip }; L: skip; goto L }\n",
+            ),
+            ("goto_opens_block", "active proctype P(){ { goto L; skip }; L: skip }\n"),
+            (
+                "goto_opens_atomic",
+                "active proctype P(){ atomic { goto L; skip }; L: skip }\n",
+            ),
+        ],
+    );
+}

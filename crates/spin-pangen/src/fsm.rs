@@ -234,16 +234,14 @@ pub(crate) fn huntele(g: &FlowGraph, f: ElId, o: u32, stopat: i32) -> ElId {
 /// call); the first failing goto in element (≈ source) order wins, mirroring C's
 /// first-fatal-aborts. Cross-fatal precedence for multiple distinct goto faults is not gated.
 ///
-/// SCOPED OUT — `cross_dsteps` ("jump into d_step sequence", flow.c:87) / `Rjumpslocal`
-/// ("non_local jump in d_step sequence", flow.c:216) are NOT ported (C3). A blanket
-/// `D_ATOM`-membership test FALSE-REJECTS valid Promela — C only fires `cross_dsteps`
-/// during specific `huntele`/`putproc` traversals, NOT for a goto out of a d_step nested
-/// in a `{…}`/`atomic` block (`putCode` resolves that target directly, dstep.c:339), and a
-/// top-level non-last d_step-exit goto is instead `Rjumpslocal`'s DIFFERENT message. A
-/// faithful port needs both mechanisms at C's exact call sites; since this is invalid-input
-/// only, the port keeps the pre-existing lenience (accepts a boundary-crossing goto) rather
-/// than risk rejecting a valid model. Documented residual (SPIN-RS-REMAINING-GAPS C3).
+/// Also carries `cross_dsteps` (flow.c:86-96), which C calls from inside this very walk
+/// (pangen1.c:1246). Its companion `Rjumpslocal` (flow.c:216) runs far earlier, in
+/// `close_seq(4)` — see `spin_flow`'s `Builder::check_rjumpslocal`. Both are driven by the
+/// real `indstep` identity C stamps on every node, NOT by a blanket `D_ATOM`-membership
+/// test: the latter would FALSE-REJECT valid Promela, since a `d_step` nested in a `{…}`
+/// keeps its own identity and `unrem_Seq` clears the enclosing one.
 pub(crate) fn check_goto_fatals(g: &FlowGraph, model_path: &str) -> Result<(), crate::Error> {
+    let checked = spin_flow::cross_dstep_checked(g);
     for (start, sel) in g.els.iter().enumerate() {
         if !matches!(
             sel.node,
@@ -277,6 +275,16 @@ pub(crate) fn check_goto_fatals(g: &FlowGraph, model_path: &str) -> Result<(), c
                             "infinite goto loop",
                             model_path,
                             sel.line,
+                        ));
+                    }
+                    // `cross_dsteps` sits immediately after the self-loop test in C's
+                    // `huntele` (pangen1.c:1246), so a `L: goto L` inside a `d_step`
+                    // reports `infinite goto loop`, not the boundary crossing.
+                    if checked[e] && g.el(e).indstep != g.el(t).indstep {
+                        return Err(crate::Error::fatal_at(
+                            "jump into d_step sequence",
+                            model_path,
+                            g.el(e).line,
                         ));
                     }
                     if (o & ATOM != 0) && (g.el(t).status & ATOM == 0) {

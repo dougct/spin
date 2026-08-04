@@ -10,20 +10,22 @@ use crate::{Expr, ForRange, Program, RecvArg, Sequence, StepKind, Stmt, Unit, Va
 /// at the reduction — e.g. the option-guard line in a multi-line `do`). Used by
 /// `spin_flow` to set the shared parse-time fatal (rejects both `spin -a` and `spin -n`).
 pub fn first_nonprogress_outside_claim(prog: &Program) -> Option<u32> {
-    for u in &prog.0 {
-        let body = match u {
-            Unit::Proc(p) => &p.body,
-            Unit::Init(i) => &i.body,
-            Unit::Trace(t) => &t.body,
-            // A never claim is the intended context for np_ (no fatal). Non-body units
-            // (decls, typedefs, mtype, inline, ltl) carry no np_.
-            _ => continue,
-        };
-        if let Some(l) = seq_first_np_line(body) {
-            return Some(l);
-        }
-    }
-    None
+    prog.0.iter().find_map(unit_nonprogress_line)
+}
+
+/// [`first_nonprogress_outside_claim`] restricted to ONE unit, so a caller walking the
+/// units in order can tell WHERE in the parse the fatal fires (which decides how many
+/// `creates proc` lines precede it).
+pub fn unit_nonprogress_line(u: &Unit) -> Option<u32> {
+    let body = match u {
+        Unit::Proc(p) => &p.body,
+        Unit::Init(i) => &i.body,
+        Unit::Trace(t) => &t.body,
+        // A never claim is the intended context for np_ (no fatal). Non-body units
+        // (decls, typedefs, mtype, inline, ltl) carry no np_.
+        _ => return None,
+    };
+    seq_first_np_line(body)
 }
 
 fn seq_first_np_line(seq: &Sequence) -> Option<u32> {

@@ -13,6 +13,127 @@ mod model;
 pub use build::build;
 pub use model::*;
 
+/// C's `cross_dsteps` (flow.c:86-96): a `goto` whose target statement was parsed in a
+/// different `d_step` scope is `fatal("jump into d_step sequence")`. The test is a bare
+/// `a->indstep != b->indstep` on the two statement nodes, so it fires in BOTH directions
+/// — jumping out of a `d_step` as well as into one — and equally between two sibling
+/// `d_step`s, each of which has its own [`Element::indstep`] identity.
+///
+/// Returns the offending goto, if any. `Rjumpslocal` (see `Builder::check_rjumpslocal`)
+/// has already rejected most boundary-crossing jumps at parse time with its own different
+/// message; what reaches here is the residue it deliberately skips.
+///
+/// Crucially, NOT every mismatched goto is reported: C only ever tests one inside
+/// `huntele` (pangen1.c:1246), so a goto is checked exactly when some `huntele` walk LANDS
+/// on it — see [`cross_dstep_checked`]. `d_step { { goto L; skip }; skip }` is the case
+/// that makes the difference: nothing hunts to that goto, and the oracle accepts it.
+pub fn cross_dsteps_offender(g: &FlowGraph) -> Option<&Element> {
+    let checked = cross_dstep_checked(g);
+    g.els.iter().enumerate().find_map(|(i, e)| {
+        let ElNode::Goto {
+            target: Some(t), ..
+        } = e.node
+        else {
+            return None;
+        };
+        (checked[i] && e.indstep != g.el(t).indstep).then_some(e)
+    })
+}
+
+/// Which elements a `huntele` walk lands on, and therefore which gotos `cross_dsteps` is
+/// ever applied to (pangen1.c:1246 is its only reachable call site before the oracle
+/// commits to output — `ana_src` runs at main.c:1193, ahead of BOTH `gensrc` and `sched`).
+///
+/// This mirrors `ana_seq` (pangen5.c:809-883), the traversal `ana_src` drives, reduced to
+/// its `huntele` call points:
+///  * a `goto` hunts from its TARGET (:854), so the goto itself is not checked by its own
+///    visit — only by whoever hunts onto it;
+///  * any other leaf hunts from its successor (:860), which IS how most gotos get checked;
+///  * an `if`/`do` option or a wrapper body is entered through `huntstart` (:828/:845),
+///    which follows only `.` and `unless` links and never lands on a goto.
+///
+/// The upshot: a `goto` that is the FIRST element of an option or a block body, with no
+/// predecessor hunting into it, is never checked. That is not a quirk worth smoothing
+/// over — it is the difference between the oracle accepting `d_step { { goto L; skip } }`
+/// and rejecting `d_step { skip; goto L }`.
+pub fn cross_dstep_checked(g: &FlowGraph) -> Vec<bool> {
+    // C's `DONE` status bit (pangen5.c:817-820): each element is analysed once.
+    let mut done = vec![false; g.els.len()];
+    let mut hit = vec![false; g.els.len()];
+    for p in &g.procs {
+        ana_seq(g, p.body, &mut done, &mut hit);
+    }
+    hit
+}
+
+fn ana_seq(g: &FlowGraph, sid: SeqId, done: &mut [bool], hit: &mut [bool]) {
+    let last = g.seq(sid).last;
+    let mut cur = g.seq(sid).frst;
+    while let Some(e) = cur {
+        if !done[e] {
+            done[e] = true;
+            let el = g.el(e);
+            match &el.node {
+                ElNode::Unless { normal, .. } => ana_seq(g, *normal, done, hit),
+                ElNode::Branch { options, .. } => {
+                    for &o in options {
+                        ana_seq(g, o, done, hit);
+                    }
+                }
+                ElNode::Seq { body, .. } => ana_seq(g, *body, done, hit),
+                ElNode::Goto {
+                    target: Some(t), ..
+                } => huntele_hits(g, *t, el.status, hit),
+                ElNode::Goto { target: None, .. } => {}
+                _ => {
+                    if let Some(n) = el.nxt {
+                        huntele_hits(g, n, el.status, hit);
+                    }
+                }
+            }
+        }
+        if Some(e) == last {
+            break;
+        }
+        cur = g.el(e).nxt;
+    }
+}
+
+/// `huntele` (pangen1.c:1229-1275) recording only what matters here: every GOTO element
+/// the walk stands on, which is where it would call `get_lab` + `cross_dsteps`.
+fn huntele_hits(g: &FlowGraph, start: ElId, o: u32, hit: &mut [bool]) {
+    let mut e = start;
+    for _ in 0..500 {
+        let el = g.el(e);
+        let next = match &el.node {
+            ElNode::Goto { target, .. } => {
+                hit[e] = true;
+                match *target {
+                    Some(t) => t,
+                    None => return,
+                }
+            }
+            ElNode::Nop | ElNode::Break => match el.nxt {
+                Some(n) => n,
+                None => return,
+            },
+            ElNode::Unless { normal, .. } => match g.seq(*normal).frst {
+                // C recurses, so the atomic-boundary test below is skipped for this hop.
+                Some(f) => {
+                    e = f;
+                    continue;
+                }
+                None => return,
+            },
+            _ => return,
+        };
+        if (o & ATOM != 0) && (g.el(next).status & ATOM == 0) {
+            return;
+        }
+        e = next;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

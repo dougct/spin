@@ -73,6 +73,19 @@ pub(crate) fn child_seqs(node: &ElNode) -> Vec<SeqId> {
     }
 }
 
+/// C's `Element.sub` specifically — the `if`/`do` option list (`if_seq`, flow.c:441) and
+/// the `unless` operands (`unless_seq`, flow.c:519). Deliberately NARROWER than
+/// [`child_seqs`]: an `atomic`/`d_step`/`{…}` wrapper keeps its body on `n->sl` and leaves
+/// `sub` null, so traversals that C writes as `for (h = f->sub; …)` must not descend into
+/// one. `Rjumpslocal` is such a traversal.
+pub fn sub_seqs(node: &ElNode) -> Vec<SeqId> {
+    match node {
+        ElNode::Branch { options, .. } => options.clone(),
+        ElNode::Unless { normal, escape } => vec![*normal, *escape],
+        _ => Vec::new(),
+    }
+}
+
 /// Which kind of sequence-wrapper an [`ElNode::Seq`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeqKind {
@@ -120,6 +133,16 @@ pub struct Element {
     /// The element carries a user label (`progress:`/`accept:`/`end…:`/named).
     /// `has_lab(e, 0)` in the C: a labelled step is never merge-eligible (pangen5.c:139).
     pub has_lab: bool,
+    /// C's `n->indstep` (`spin.h:30`, set by `nn`, main.c:1360) — the value of the
+    /// global `DstepStart` when this element's statement node was created. `-1` outside
+    /// any `d_step`; inside one, the element counter as it stood when the `d_step` opened
+    /// (`rem_Seq`, flow.c:55). Two `d_step`s therefore get distinct values, and
+    /// [`crate::cross_dsteps_offender`] rejects a `goto` whose target has a different one.
+    ///
+    /// Note `unrem_Seq` (flow.c:61) resets to `-1` rather than restoring the enclosing
+    /// value, so statements that FOLLOW a nested `d_step` inside an outer one carry `-1`
+    /// — reproduced here (the oracle accepts `d_step { skip; d_step{skip}; goto L }`).
+    pub indstep: i32,
 }
 
 impl Element {
@@ -135,6 +158,7 @@ impl Element {
             nxt: None,
             nxt_from_loose_ends: false,
             has_lab: false,
+            indstep: -1,
         }
     }
 }
@@ -206,6 +230,15 @@ pub struct FlowGraph {
     /// simulator renders + stops before running, matching the oracle (which aborts before
     /// any artifact / process output). `None` on every valid model. See [`Fatal`].
     pub fatal: Option<Fatal>,
+    /// WHERE in C's pipeline [`fatal`](Self::fatal) is raised. The simulator interleaves
+    /// its `creates proc` block with parsing, so this decides how much of that block
+    /// precedes the error. See [`FatalStage`].
+    pub fatal_stage: FatalStage,
+    /// For a [`FatalStage::Parse`] fatal: how many initial processes C had already
+    /// announced (`runnable(); announce(":root:")`, spin.y:149-150) when it fired —
+    /// i.e. the instance count of every `active`/`init` unit declared ahead of it.
+    /// Processes declared after it are never announced, because the parse stops.
+    pub fatal_announced: usize,
     /// Gensrc-time `non_fatal` diagnostics the flow builder detects (M7.5d), rendered
     /// into `gen.txt` by `spin_pangen::generate` while pan.* stays byte-exact.
     /// Currently the `cannot use an array list initializer here` warning (pangen2.c:
@@ -227,6 +260,30 @@ pub struct FlowGraph {
     /// [`FlowGraph::has_lab`]; elements are globally unique, so one list covers all
     /// proctypes exactly as C's single `labtab` does.
     pub labtab: Vec<(String, ElId)>,
+}
+
+/// When C raises a given [`Fatal`], which fixes how much simulator output precedes it.
+///
+/// `spin -p` prints its `creates proc` lines DURING the parse — one as each `active`/`init`
+/// declaration is reduced (spin.y:149-150) — so the two stages below bracket that block
+/// rather than both following it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FatalStage {
+    /// A grammar action raised it mid-parse: `close_seq`'s misplaced label and
+    /// `Rjumpslocal` (flow.c:161/216), `break_dest`'s misplaced `break` (flow.c:830),
+    /// `for_index`'s bad arrayname (flow.c:1042), `nn`'s `np_` check (main.c:1413).
+    /// Only the processes declared BEFORE it were announced.
+    #[default]
+    Parse,
+    /// Deferred to the post-parse `ana_src(dataflow, merger)` sweep (main.c:1193), which
+    /// runs between the last `creates proc` line and the first simulation step: it walks
+    /// every element through `huntele`, so this is where an undefined-label `goto`
+    /// (`get_lab(n,1)`, flow.c:688) surfaces if nothing reached it sooner.
+    ///
+    /// "Sooner" is possible: `runnable` resolves each process's START element with its own
+    /// `huntele` (sched.c:62) just before that process is announced. The simulator
+    /// reproduces that separately — see `Sim::emit_creates_and_startup_fatals`.
+    AnaSrc,
 }
 
 /// A flow-time fatal — invalid input the oracle rejects before emitting any artifact.

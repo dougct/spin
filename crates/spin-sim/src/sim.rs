@@ -156,6 +156,19 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// [`Sim::eval_fatal`] for a fatal that names an element other than the one whose line
+    /// `cur_line` happens to hold — the goto's own line, in C's `lineno = a->ln`
+    /// (flow.c:91).
+    fn step_fatal(&mut self, line: u32, msg: &str) {
+        if self.err.is_none() {
+            self.nr_errs += 1;
+            self.hard_exit = true;
+            self.fatal = true;
+            self.suppress_wrapup = true;
+            self.err = Some(self.fatal_line(line, msg));
+        }
+    }
+
     /// C's simulation exit status: `alldone(nr_errs)` (main.c:1196) unless the run left
     /// through `wrapup(1)` / `fatal()`, which pin it at 1 (see
     /// [`simulate_with_status`](crate::simulate_with_status)).
@@ -1980,7 +1993,18 @@ impl<'a> Sim<'a> {
                 }
                 let t = target?;
                 self.last_step = Some(e);
-                Some(self.huntele(t, self.flow.els[e].status))
+                let f = self.huntele(t, self.flow.els[e].status);
+                // `cross_dsteps(e->n, f->n)` (run.c:76) — against the HUNTED element, not
+                // the raw label target. This is the last line of defence for a
+                // boundary-crossing goto that neither `Rjumpslocal` nor `ana_src` sees,
+                // e.g. one opening a `{…}` nested in a `d_step`: nothing hunts onto it, so
+                // the oracle generates a verifier for that model yet still refuses to
+                // simulate it.
+                if self.flow.els[e].indstep != self.flow.els[f].indstep {
+                    self.step_fatal(self.flow.els[e].line, "jump into d_step sequence");
+                    return None;
+                }
+                Some(f)
             }
             ElNode::Unless { normal, .. } => {
                 let f = self.flow.seqs[normal].frst?;
@@ -2768,6 +2792,161 @@ impl<'a> Sim<'a> {
             s.push('\n');
             self.out.extend_from_slice(s.as_bytes());
         }
+    }
+
+    /// `spin: <file>:<line>, Error: <msg>` — `non_fatal`'s rendering (main.c:1253).
+    fn fatal_line(&self, line: u32, msg: &str) -> String {
+        format!("spin: {}:{line}, Error: {msg}\n", self.fname)
+    }
+
+    /// Render the flow build's recorded `fatal()` and mark the run dead (`alldone(1)`,
+    /// main.c:1273).
+    fn emit_flow_fatal(&mut self) {
+        let text = match self.flow.fatal.as_ref() {
+            // A misplaced label is `close_seq`'s bespoke multi-line block: its own
+            // `(file:line)`, no `spin: … Error:` prefix (W18).
+            Some(f @ spin_flow::Fatal::LabelPlaced { .. }) => {
+                f.placed_incorrectly_text(&self.fname).unwrap_or_default()
+            }
+            Some(spin_flow::Fatal::NonFatal { line, msg }) => self.fatal_line(*line, msg),
+            None => return,
+        };
+        self.out.extend_from_slice(text.as_bytes());
+        self.nr_errs += 1;
+        self.hard_exit = true;
+    }
+
+    /// Emit the initial `creates proc` block, interleaved with the fatals C can raise
+    /// while it is being printed. Returns `true` when one was emitted, in which case the
+    /// caller must stop — C leaves through `alldone(1)` without ever reaching `sched()`.
+    ///
+    /// The block is not printed all at once. C emits one line as each `active`/`init`
+    /// declaration is REDUCED (`runnable(); announce(":root:")`, spin.y:149-150), so
+    /// parsing is interleaved with it, and two things can cut it short:
+    ///  * a PARSE-time fatal inside proctype *k*'s body — `close_seq`'s misplaced label or
+    ///    `Rjumpslocal`, `break_dest`, `for_index` — lands after *k-1*'s line and before
+    ///    *k*'s ([`spin_flow::FatalStage::Parse`] carries the count);
+    ///  * `runnable` itself resolves the process's START element with `huntele`
+    ///    (sched.c:62), which fatals on a goto fault reachable along that chain — again
+    ///    just before that process's own line.
+    ///
+    /// Whatever neither catches waits for `ana_src` (main.c:1193), i.e. after the entire
+    /// block; that is the caller's remaining `flow.fatal`.
+    ///
+    /// The `creates proc` lines themselves are `-p`-gated, but the fatals are not — so the
+    /// walk runs even when nothing is printed.
+    pub(crate) fn emit_creates_and_startup_fatals(&mut self) -> bool {
+        let parse_cut = (self.flow.fatal_stage == spin_flow::FatalStage::Parse
+            && self.flow.fatal.is_some())
+        .then_some(self.flow.fatal_announced);
+        let rows: Vec<(i32, String, i64, Option<usize>)> = self
+            .rt
+            .procs
+            .iter()
+            .map(|p| {
+                (
+                    p.pid,
+                    p.name.clone(),
+                    p.priority,
+                    self.flow.seqs[p.body].frst,
+                )
+            })
+            .collect();
+        for (i, (pid, name, prio, frst)) in rows.into_iter().enumerate() {
+            if parse_cut == Some(i) {
+                self.emit_flow_fatal();
+                return true;
+            }
+            if let Some(text) = frst.and_then(|s| self.huntele_startup_fatal(s)) {
+                self.out.extend_from_slice(text.as_bytes());
+                self.nr_errs += 1;
+                self.hard_exit = true;
+                return true;
+            }
+            if self.verbose & 4 != 0 {
+                let mut s = format!("  0:\tproc  - (:root:) creates proc {pid:2} ({name})");
+                if prio > 1 {
+                    s.push_str(&format!(" priority {prio}"));
+                }
+                s.push('\n');
+                self.out.extend_from_slice(s.as_bytes());
+            }
+        }
+        // A parse-time fatal in a unit declared after the last initial process (or in a
+        // model with none) follows the whole block.
+        if parse_cut.is_some() {
+            self.emit_flow_fatal();
+            return true;
+        }
+        false
+    }
+
+    /// The `ana_src` sweep's share of the goto fatals (main.c:1193): whatever the parse
+    /// and `runnable`'s start-chain walk left. Returns `true` when one was emitted.
+    ///
+    /// `flow.fatal` (the undefined label) is reported before the `d_step` crossing when a
+    /// model somehow has both — C would report whichever element its `huntele` traversals
+    /// reached first, which for one traversal order is the same thing; picking a fixed
+    /// order here keeps a two-fault model deterministic rather than right.
+    pub(crate) fn emit_ana_src_fatal(&mut self) -> bool {
+        if self.flow.fatal.is_some() {
+            self.emit_flow_fatal();
+            return true;
+        }
+        let Some(e) = spin_flow::cross_dsteps_offender(self.flow) else {
+            return false;
+        };
+        let text = self.fatal_line(e.line, "jump into d_step sequence");
+        self.out.extend_from_slice(text.as_bytes());
+        self.nr_errs += 1;
+        self.hard_exit = true;
+        true
+    }
+
+    /// C's `huntele` (pangen1.c:1229-1275) as `runnable` calls it on a process's start
+    /// element (sched.c:62), reporting the `fatal()`s it raises on the way instead of the
+    /// element it lands on: an infinite `goto` self-loop (pangen1.c:1244), a `d_step`
+    /// boundary crossing (`cross_dsteps`, pangen1.c:1246) and an undefined label
+    /// (`get_lab(n, 1)`, flow.c:688). `None` when the walk reaches a real element, which
+    /// is every valid model.
+    fn huntele_startup_fatal(&self, start: usize) -> Option<String> {
+        let o = self.flow.els[start].status;
+        let mut e = start;
+        for _ in 0..500 {
+            let el = &self.flow.els[e];
+            let next = match &el.node {
+                ElNode::Goto { label, target } => {
+                    let Some(t) = *target else {
+                        return Some(self.fatal_line(el.line, &format!("undefined label {label}")));
+                    };
+                    if t == e {
+                        return Some(self.fatal_line(el.line, "infinite goto loop"));
+                    }
+                    if el.indstep != self.flow.els[t].indstep {
+                        return Some(self.fatal_line(el.line, "jump into d_step sequence"));
+                    }
+                    t
+                }
+                // `.` join and the do break-target both follow `nxt`; a dangling one ends
+                // the walk with no fault.
+                ElNode::Nop | ElNode::Break => el.nxt?,
+                ElNode::Unless { normal, .. } => match self.flow.seqs[*normal].frst {
+                    // C recurses here, so the atomic-boundary test below is skipped.
+                    Some(f) => {
+                        e = f;
+                        continue;
+                    }
+                    None => return None,
+                },
+                // leaf / branch / seq-wrapper / stop: a real element, walk over.
+                _ => return None,
+            };
+            if (o & ATOM != 0) && (self.flow.els[next].status & ATOM == 0) {
+                return None;
+            }
+            e = next;
+        }
+        None
     }
 
     /// The verbose per-step trace line (`spin -p`/`-v`): `p_talk(LastStep)` then

@@ -388,6 +388,15 @@ impl<'a> PutCtx<'a> {
     pub(crate) fn push_nextlab(&mut self, lab: String) {
         self.nextlab.push(lab);
     }
+    /// `NextLab[0]`, which `putcode` swaps for the d_step's own `Uerror(…, line N)`
+    /// around the body walk (dstep.c:291-292) — C simply assigns over the `"continue"`
+    /// set at :209.
+    pub(crate) fn set_nextlab0(&mut self, lab: String) {
+        self.nextlab[0] = lab;
+    }
+    pub(crate) fn take_nextlab0(&self) -> String {
+        self.nextlab[0].clone()
+    }
     pub(crate) fn pop_nextlab(&mut self) {
         self.nextlab.pop();
     }

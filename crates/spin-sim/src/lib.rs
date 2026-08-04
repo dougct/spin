@@ -214,12 +214,29 @@ pub fn simulate_with_status(
     // temp file (`put_deferred`, spinlex.c:1398) and re-parsed only AFTER the main parse, so
     // its echo trails every creates-proc line even when the `ltl` is first in the source. A
     // no-op unless `-p` is set.
-    s.emit_initial_creates();
+    // The creates block is interleaved with parsing, so the fatals C raises during the
+    // parse (and in `runnable`'s own `huntele`) land INSIDE it — see
+    // `Sim::emit_creates_and_startup_fatals`. A `true` return means C never reached
+    // `sched()`.
+    if s.emit_creates_and_startup_fatals() {
+        let st = s.status();
+        return (s.out, st);
+    }
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
             s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
+    }
+    // `ana_src(dataflow, merger)` (main.c:1193) runs between the parse and `sched()`, so
+    // AFTER every `creates proc`/`ltl` echo above but BEFORE the `sched` warnings below.
+    // It walks every element through `huntele`, which is where an undefined-label `goto`
+    // (`get_lab(n, 1)`, flow.c:688) or a `d_step` boundary crossing (`cross_dsteps`,
+    // pangen1.c:1246) surfaces if `runnable`'s narrower start-chain walk missed it. Both
+    // reject the model before a single step runs, as the oracle does (M7.5c / C3).
+    if s.emit_ana_src_fatal() {
+        let st = s.status();
+        return (s.out, st);
     }
     // Guided-trail replay needs the per-element merge linkage + `has_code` from the
     // generator's analysis (`spin_pangen::trail_info` = C's `ana_src(0,1)`); the random
@@ -257,30 +274,6 @@ pub fn simulate_with_status(
             s.out
                 .extend_from_slice(b"warning: trace assertion not used in random simulation\n");
         }
-    }
-
-    // An undefined-label `goto` (`get_lab(n, 1)`, run.c:74 / sched.c:395) aborts the
-    // oracle during setup — after the parse-time diagnostics above, before any process
-    // is scheduled. Emit the same fatal and stop, so the simulator rejects what the
-    // oracle rejects instead of running an invalid model (M7.5c).
-    if let Some(f) = &flow.fatal {
-        match f {
-            // A misplaced label is C's `close_seq` multi-line block, printed verbatim
-            // (its own `(file:line)`, no `spin: … Error:` prefix) — W18.
-            spin_flow::Fatal::LabelPlaced { .. } => {
-                let text = f.placed_incorrectly_text(fname).unwrap_or_default();
-                s.out.extend_from_slice(text.as_bytes());
-            }
-            spin_flow::Fatal::NonFatal { line, msg } => {
-                s.out
-                    .extend_from_slice(format!("spin: {fname}:{line}, Error: {msg}\n").as_bytes());
-            }
-        }
-        // A flow-build `fatal()` exits through `alldone(1)` (main.c:1273).
-        s.nr_errs += 1;
-        s.hard_exit = true;
-        let st = s.status();
-        return (s.out, st);
     }
 
     // Guided-trail replay (`-t`, T5.6) drives step selection from a `.trail` file via

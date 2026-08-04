@@ -1050,9 +1050,16 @@ impl Walk<'_> {
             format!("\tcase {casenr}: // STATE {seqno} - {file}:{line} - [D_STEP{line}]\n\t\t")
                 .as_bytes(),
         );
-        let last_goto =
-            self.dstep
-                .putcode(&mut b.tm, ctx, &mut self.srcmap, body, enxt, seqno, false);
+        let last_goto = self.dstep.putcode(
+            &mut b.tm,
+            ctx,
+            &mut self.srcmap,
+            body,
+            enxt,
+            seqno,
+            line,
+            false,
+        );
         if !last_goto {
             b.tm.extend_from_slice(
                 b"\n#if defined(C_States) && (HAS_TRACK==1)\n\t\tc_update((uchar *) &(now.c_state[0]));\n#endif\n\t\t",

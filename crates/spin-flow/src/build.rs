@@ -27,6 +27,9 @@ use crate::model::*;
 pub fn build(prog: &Program) -> FlowGraph {
     let mut b = Builder {
         array_lens: collect_array_lens(prog),
+        // C's `DstepStart` starts at -1 (flow.c:19), NOT 0 — 0 is a legal `d_step`
+        // identity (the first `d_step` in the program opens at `Unique == 0`).
+        dstep_start: -1,
         ..Default::default()
     };
     // One boundary per unit (in source order) so the `gensrc` array-list warnings can be
@@ -34,6 +37,10 @@ pub fn build(prog: &Program) -> FlowGraph {
     let mut seg_bounds: Vec<usize> = Vec::with_capacity(prog.0.len() + 1);
     for unit in &prog.0 {
         seg_bounds.push(b.g.warnings.len());
+        // Whether this unit inherited a fatal from an earlier one — used below to keep
+        // the within-unit `np_` ordering source-accurate without letting `np_` jump ahead
+        // of a fatal C had already raised in a PREVIOUS unit.
+        let fatal_before_unit = b.g.fatal.clone();
         match unit {
             Unit::Proc(p) => {
                 let t0 = b.for_temp;
@@ -144,6 +151,38 @@ pub fn build(prog: &Program) -> FlowGraph {
             }
             _ => {}
         }
+        // `np_` used OUTSIDE a never claim is a PARSE-time fatal raised by `nn` as the
+        // token is reduced (main.c:1413). Checked per unit, in source order, so it can
+        // neither be clobbered by nor clobber a fatal from a different unit; within a
+        // unit the earlier source line wins. The message is C's literal `fatal()` argument
+        // (which itself begins `spin: Error, ` and ends `\n`, main.c:1414) plus
+        // `non_fatal`'s ` near '<yytext>'` suffix — `yytext` is the just-reduced `np_` —
+        // so `spin -n` byte-matches. The shared `fatal` rejects `spin -a` (no artifacts)
+        // and `spin -n` (prints it, no scheduling) alike.
+        if let Some(line) = spin_ast::unit_nonprogress_line(unit) {
+            let beaten_in_this_unit = b.g.fatal.is_some()
+                && b.g.fatal != fatal_before_unit
+                && b.g.fatal.as_ref().is_some_and(|f| f.line() <= line);
+            if fatal_before_unit.is_none() && !beaten_in_this_unit {
+                b.g.fatal = None; // let `set_fatal` install it over a later same-unit fatal
+                b.set_fatal(Fatal::NonFatal {
+                    line,
+                    msg: "spin: Error, using np_ outside never claim\n near 'np_'".to_string(),
+                });
+            }
+        }
+        // C announces each initial process at the END of its declaration's reduction
+        // (`runnable(); announce(":root:")` per instance, spin.y:148-151; once for `init`,
+        // spin.y:195-196) — so a fatal raised while parsing the NEXT unit's body follows
+        // these lines, and one raised inside THIS body precedes them.
+        b.announced += match unit {
+            Unit::Proc(p) => p
+                .active
+                .as_deref()
+                .map_or(0, |e| spin_ast::active_count(e, prog).max(0) as usize),
+            Unit::Init(_) => 1,
+            _ => 0,
+        };
     }
     // C emits the `gensrc` array-list `= {list}` warnings (pangen2.c:3170) while walking
     // the READY list, which `mk_rdy` builds LIFO (each prepends → reverse declaration
@@ -157,19 +196,6 @@ pub fn build(prog: &Program) -> FlowGraph {
             b.g.warnings
                 .extend_from_slice(&all[seg_bounds[i]..seg_bounds[i + 1]]);
         }
-    }
-    // `np_` used OUTSIDE a never claim is a PARSE-time fatal in C (`nn`, main.c:1413) —
-    // it aborts before any flow-build fatal is even computed, so it takes precedence
-    // (overwrite). The shared `fatal` rejects both `spin -a` (no artifacts) and `spin -n`
-    // (prints the fatal, no scheduling). np_ inside a never claim is the intended use and
-    // draws no fatal. The message is C's literal `fatal()` arg (which itself begins
-    // `spin: Error, ` and ends `\n`, main.c:1414) plus `non_fatal`'s ` near '<yytext>'`
-    // suffix (main.c, `yytext` is the just-reduced `np_`) — so `spin -n` byte-matches.
-    if let Some(line) = spin_ast::first_nonprogress_outside_claim(prog) {
-        b.g.fatal = Some(Fatal::NonFatal {
-            line,
-            msg: "spin: Error, using np_ outside never claim\n near 'np_'".to_string(),
-        });
     }
     b.g
 }
@@ -433,6 +459,20 @@ struct Builder {
     /// top level. Monotonic true→false per body (C only re-sets it to 1 at the next
     /// body's `open_seq(top)` / `close_seq`, flow.c:158).
     init_ok: bool,
+    /// C's global `DstepStart` (flow.c:19). `-1` outside any `d_step`; on entering one,
+    /// `rem_Seq` (flow.c:55, fired from spin.y:723 right after `open_seq`) sets it to the
+    /// current element counter, giving each `d_step` a distinct identity. `unrem_Seq`
+    /// (flow.c:61, spin.y:730) resets it to `-1` — it does NOT restore an enclosing
+    /// `d_step`'s value, so the tail of an outer `d_step` after a nested one reads `-1`.
+    /// Stamped onto every element as [`Element::indstep`](crate::Element::indstep) and read
+    /// back by `Rjumpslocal` ([`Builder::rjumpslocal`]) and `cross_dsteps`
+    /// ([`crate::cross_dsteps_offender`]).
+    dstep_start: i32,
+    /// How many initial processes C has announced so far (`runnable(); announce(":root:")`
+    /// per instance, spin.y:148-151, and once for `init`, spin.y:195-196). Snapshotted by
+    /// [`Builder::set_fatal`] so the simulator can cut the `creates proc` block at the
+    /// point a parse-time fatal stopped C's parser. See [`FatalStage`].
+    announced: usize,
 }
 
 impl Builder {
@@ -442,8 +482,27 @@ impl Builder {
         let g = self.unique;
         self.elcnt += 1;
         self.unique += 1;
-        self.g
-            .add_el(node, s, g, self.cur_line, self.cur_file.clone())
+        let id = self
+            .g
+            .add_el(node, s, g, self.cur_line, self.cur_file.clone());
+        // `nn` stamps `DstepStart` onto every node it builds (main.c:1360). C does that at
+        // Lextok-construction time and `new_el` wraps the node immediately afterwards, so
+        // stamping the element here is the same instant.
+        self.g.els[id].indstep = self.dstep_start;
+        id
+    }
+
+    /// Record a PARSE-time `fatal()` — the first one wins, because C's `fatal` goes
+    /// straight to `alldone(1)` and nothing after it in the parse ever runs. Snapshots
+    /// how many initial processes had been announced, which is where the simulator has to
+    /// cut its `creates proc` block (see [`FatalStage::Parse`]).
+    fn set_fatal(&mut self, f: Fatal) {
+        if self.g.fatal.is_some() {
+            return;
+        }
+        self.g.fatal = Some(f);
+        self.g.fatal_stage = FatalStage::Parse;
+        self.g.fatal_announced = self.announced;
     }
 
     /// C's `set_lab` (flow.c:610): attach label `name` to element `el`. Records it both in
@@ -668,6 +727,11 @@ impl Builder {
             file,
         );
         self.g.els[y].nxt = orig_nxt;
+        // C reuses the SAME Lextok for the moved goto (`y->n = l->e->n`, flow.c:756), so it
+        // keeps the original's `indstep`; the element left behind gets a freshly-`nn`'d
+        // `(1)` skip (flow.c:762) and therefore the CURRENT `DstepStart`.
+        self.g.els[y].indstep = self.g.els[elid].indstep;
+        self.g.els[elid].indstep = self.dstep_start;
 
         // Turn the original element into the `(1)` skip that flows to the new goto. For a
         // self-ref the sequence is still being built, so the next `append` re-points this
@@ -1033,7 +1097,7 @@ impl Builder {
                     // just-reduced `break` keyword (no further token lexed), so the
                     // suffix is deterministically ` near 'break'` in every context
                     // (verified vs the oracle) — rendered here so `spin -n` byte-matches.
-                    self.g.fatal = Some(Fatal::NonFatal {
+                    self.set_fatal(Fatal::NonFatal {
                         line: self.cur_line,
                         msg: "misplaced break statement near 'break'".to_string(),
                     });
@@ -1387,6 +1451,11 @@ impl Builder {
                 };
                 // body (parse-time numbering + make_atomic), then escape, then wrapper el.
                 let body_id = self.build_wrapper_body(inner, *end_line, end_file.clone(), bits);
+                // The whole D_STEP production — including `unrem_Seq` (spin.y:730) — has
+                // already run by the time `do_unless` builds the escape, so escape nodes
+                // read `DstepStart == -1`. The wrapper's Lextok was `nn`'d back at spin.y:725
+                // though, so it keeps the d_step's own identity: carry it across by hand.
+                let ds = self.end_dstep_scope(bits);
                 let esc = self.build_operand_seq(escape, 1);
                 // The join `.` target keeps the escape's END line (C numbers `t` in
                 // unless_seq at the end of the reduction). `wrapper_el` moves `cur_line`
@@ -1394,6 +1463,7 @@ impl Builder {
                 // after, for the shared `after_line`/`after_file` capture below.
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
                 let wrapper = self.wrapper_el(kind, body_id, guard_line, guard_file.clone());
+                self.g.els[wrapper].indstep = ds;
                 // normal = the one-element sequence [wrapper]; freeze `extent` so
                 // `attach_escape` walks just the wrapper (recursing into its body).
                 let mut nseq = Sequence::default();
@@ -1581,6 +1651,11 @@ impl Builder {
         // 1. normal = the inner block's sequence, made_atomic at parse (no wrapper
         //    element — C uses `No->lft->sl` directly). Numbered first.
         let normal = self.build_wrapper_body(inner, inner_end_line, inner_end_file, bits);
+        // The D_STEP production (and its `unrem_Seq`) completed before `do_unless` ran.
+        // Unlike the un-labelled split above, the lifted outer wrapper here is a FRESH
+        // Lextok built inside `do_unless` (`Re = nn(ZN, tok, ZN, ZN)`, flow.c:258), so it
+        // takes the post-reset `DstepStart` — nothing to carry over.
+        self.end_dstep_scope(bits);
         // 2. escape.
         let esc = self.build_operand_seq(escape, 1);
         let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
@@ -1691,6 +1766,71 @@ impl Builder {
     /// alike — first-set wins. `nottop == 6` prints its block and CONTINUES, so it is a
     /// warning that lands in `gen.txt` while `pan.*` stays byte-exact, and C can print
     /// several of them. W5/W6/W18.
+    /// C's `Rjumpslocal` (flow.c:64-84) as `close_seq(4)` runs it (flow.c:216-218): no
+    /// `goto` inside a `d_step` may leave it. Records `non_local jump in d_step sequence`
+    /// at the offending goto's line.
+    ///
+    /// Two deliberate narrownesses of C's walk, both load-bearing (verified against the
+    /// oracle):
+    ///  * elements are scanned from `frst` up to but NOT including `last` (`f != stop`),
+    ///    so a `d_step` whose FINAL statement jumps out slips past this check and is
+    ///    caught later by `cross_dsteps` — with its different `jump into d_step sequence`
+    ///    message. That is why `d_step { skip; goto L }` and `d_step { goto L; skip }`
+    ///    produce two different errors.
+    ///  * the recursion follows `f->sub` ONLY: the `if`/`do` option list (`if_seq`,
+    ///    flow.c:441) and the `unless` operands (`unless_seq`, flow.c:519). A nested
+    ///    `atomic`/`d_step`/`{…}` hangs its body off `n->sl`, never `sub`, so a goto
+    ///    inside one is invisible here and again falls through to `cross_dsteps`.
+    ///
+    /// Labels resolve against the table as it stands NOW (C's `get_lab(f->n, 0)`, which
+    /// does not complain on a miss), so any FORWARD reference fails — including every
+    /// `break`, whose `:bN` target is only interned when the enclosing `do` closes.
+    fn check_rjumpslocal(&mut self, body: &Sequence) {
+        if self.g.fatal.is_some() {
+            return;
+        }
+        let Some(frst) = body.frst else { return };
+        if let Some(line) = self.rjumpslocal(frst, body.last) {
+            self.set_fatal(Fatal::NonFatal {
+                line,
+                msg: "non_local jump in d_step sequence".to_string(),
+            });
+        }
+    }
+
+    /// One `Rjumpslocal` frame: walk `q` through `nxt` up to (excluding) `stop`, returning
+    /// the source line of the first goto that leaves the enclosing `d_step`.
+    fn rjumpslocal(&self, q: ElId, stop: Option<ElId>) -> Option<u32> {
+        let mut f = Some(q);
+        while let Some(cur) = f {
+            if Some(cur) == stop {
+                break;
+            }
+            let el = self.g.el(cur);
+            if let ElNode::Goto { label, .. } = &el.node {
+                // `!lb || lb->Seqno < DstepStart` — unresolved, or interned before this
+                // `d_step` opened, i.e. anywhere outside it.
+                let inside = self
+                    .labels
+                    .get(label)
+                    .is_some_and(|&t| self.g.el(t).global >= self.dstep_start);
+                if !inside {
+                    return Some(el.line);
+                }
+            }
+            for sid in sub_seqs(&el.node) {
+                let s = self.g.seq(sid);
+                if let Some(sf) = s.frst {
+                    if let Some(line) = self.rjumpslocal(sf, s.last) {
+                        return Some(line);
+                    }
+                }
+            }
+            f = el.nxt;
+        }
+        None
+    }
+
     fn check_close_seq(&mut self, seq: &Sequence, nottop: u8) {
         // Once a fatal has fired, C is already inside `alldone(1)` — nothing later prints.
         if self.g.fatal.is_some() {
@@ -1708,7 +1848,7 @@ impl Builder {
                 .parse_diags
                 .push(spin_ast::Diagnostic::LabelOnOption { line, file, name });
         } else {
-            self.g.fatal = Some(Fatal::LabelPlaced {
+            self.set_fatal(Fatal::LabelPlaced {
                 line,
                 file,
                 name,
@@ -2039,8 +2179,25 @@ impl Builder {
         let wrapper_file = self.cur_file.clone();
         let body_id = self.build_wrapper_body(body, end_line, end_file, bits);
         let wrapper = self.wrapper_el(kind, body_id, wrapper_line, wrapper_file);
+        // spin.y:725-730 — the D_STEP node is `nn`'d (so it keeps the d_step's own
+        // identity) and only THEN does `unrem_Seq` fire.
+        self.end_dstep_scope(bits);
         self.append(seq, wrapper);
         wrapper
+    }
+
+    /// C's `unrem_Seq` (flow.c:58-62, spin.y:730): leave the current `d_step` scope.
+    /// Returns the identity that was in force, for the one caller that creates the D_STEP
+    /// wrapper element only LATER (`do_unless`'s body/wrapper split) and must still stamp
+    /// it with the value `nn` gave the wrapper's Lextok back at spin.y:725.
+    ///
+    /// Note C resets to `-1` unconditionally rather than restoring an enclosing `d_step`.
+    fn end_dstep_scope(&mut self, bits: u32) -> i32 {
+        let ds = self.dstep_start;
+        if bits & D_ATOM != 0 {
+            self.dstep_start = -1;
+        }
+        ds
     }
 
     /// Number an `atomic`/`d_step`/`{…}` block's BODY as its own sequence and run
@@ -2058,6 +2215,12 @@ impl Builder {
         end_file: Option<String>,
         bits: u32,
     ) -> SeqId {
+        // C's `rem_Seq` (flow.c:52-56), fired from spin.y:723 right after `open_seq(0)` and
+        // BEFORE the body is parsed: every node built inside the `d_step` is stamped with
+        // the element counter as it stands now, giving this `d_step` a distinct identity.
+        if bits & D_ATOM != 0 {
+            self.dstep_start = self.unique;
+        }
         let mut body_seq = self.build_seq_with_next(body, end_line, end_file);
         // C's `close_seq` nottop: `d_step`=4, `atomic`=3, a plain `{…}` block=5
         // (derived from the wrapper's atomicity bits). W18.
@@ -2069,6 +2232,12 @@ impl Builder {
             5
         };
         self.check_close_seq(&body_seq, nottop);
+        // C `close_seq` (flow.c:216-218) runs `Rjumpslocal` over the just-closed d_step
+        // body — AFTER the "label placed incorrectly" test above, which for `nottop == 4`
+        // ends in `alldone(1)` and so wins when both apply.
+        if nottop == 4 {
+            self.check_rjumpslocal(&body_seq);
+        }
         // C `close_seq` (flow.c:222) freezes `extent = last` for EVERY sequence,
         // wrapper bodies included; the port only did so for proctype bodies, branch
         // options, and unless operands. The d_step emitter reads a wrapper body's
@@ -2223,9 +2392,11 @@ impl Builder {
         // body's first bad goto — the LAST-declared body with one wins, matching C's
         // "last-declared reported first". `generate` → `Err(Error::Fatal)`, the
         // simulator → `spin: <file>:<line>, Error: undefined label X`. §3.10 / M7.5c.
-        // A parse-time `misplaced break` fatal (W1) outranks the codegen-time
-        // undefined-goto fatal in C's pipeline, so never let a goto clobber it.
-        if self.break_fatal {
+        // ANY parse-time fatal outranks this one: C's parser has already reached
+        // `alldone(1)` by the time `ana_src`/`gensrc` would resolve the label. (Originally
+        // guarded on `break_fatal` alone; every [`FatalStage::Parse`] fatal has the same
+        // precedence, so the guard is the stage itself.)
+        if self.g.fatal.is_some() && self.g.fatal_stage == FatalStage::Parse {
             return;
         }
         for el in self.g.els.iter().skip(start) {
@@ -2239,6 +2410,7 @@ impl Builder {
                         line: el.line,
                         msg: format!("undefined label {label}"),
                     });
+                    self.g.fatal_stage = FatalStage::AnaSrc;
                     break;
                 }
             }

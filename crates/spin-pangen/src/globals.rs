@@ -1118,7 +1118,9 @@ mod tests {
         let src = "chan c = [1] of {byte};\nactive proctype P() { xs c; empty(c) }\nltl f { [] (len(c) < 2) }\n";
         let prog = spin_parser::parse_program(src).expect("parse");
         // ProcMeta must be built from the LOWERED program so the never claim exists.
-        let lowered = crate::remote::decompose(crate::claims::lower_ltl(&prog));
+        let lowered = crate::remote::decompose(
+            crate::claims::lower_ltl(&prog).expect("test model translates"),
+        );
         let syms = spin_sym::build(&lowered);
         let g = spin_flow::build(&lowered);
         let m = ProcMeta::build(&lowered, &g, &syms, false, true);
@@ -1141,7 +1143,9 @@ mod tests {
         // discrimination via a claim-poll-only model (no xr/xs).
         let src2 = "chan c = [1] of {byte};\nactive proctype P() { empty(c) }\nltl f { [] (len(c) < 2) }\n";
         let prog2 = spin_parser::parse_program(src2).expect("parse");
-        let lowered2 = crate::remote::decompose(crate::claims::lower_ltl(&prog2));
+        let lowered2 = crate::remote::decompose(
+            crate::claims::lower_ltl(&prog2).expect("test model translates"),
+        );
         let syms2 = spin_sym::build(&lowered2);
         let g2 = spin_flow::build(&lowered2);
         let m2 = ProcMeta::build(&lowered2, &g2, &syms2, false, true);

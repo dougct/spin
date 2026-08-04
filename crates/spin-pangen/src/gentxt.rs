@@ -126,13 +126,36 @@ pub(crate) fn ltl_echo_prefix(
     let mtypes = MtypeTable::from_program(program);
     let proctypes = proctype_names(program);
 
+    let (echoes, echo_names) = ltl_echoes(program, &mtypes, &proctypes, &mut nltl, None);
+    out.extend_from_slice(&echoes);
+    names.extend(echo_names);
+
+    (out, names)
+}
+
+/// The `ltl <name>: <formula>` echo lines (`spin.y:1114`), optionally stopping after
+/// `limit` of them. C translates the claims one at a time in source order and echoes each
+/// as it goes, so a claim the translator REFUSES leaves exactly the echoes up to and
+/// including itself on stdout — see [`crate::claim_reject_error`].
+pub(crate) fn ltl_echoes(
+    program: &Program,
+    mtypes: &MtypeTable,
+    proctypes: &[String],
+    nltl: &mut u32,
+    limit: Option<usize>,
+) -> (Vec<u8>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut names = Vec::new();
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
+        if limit.is_some_and(|n| names.len() >= n) {
+            break;
+        }
         let name = match &p.name {
             Some(n) => n.clone(),
             None => {
                 let s = format!("ltl_{nltl}");
-                nltl += 1;
+                *nltl += 1;
                 s
             }
         };
@@ -142,13 +165,12 @@ pub(crate) fn ltl_echo_prefix(
         // The formula is raw text in the AST; parse it into the expr-leaf tree
         // and render. A parse failure leaves the formula blank (no corpus model
         // hits this — the spin-ltl golden gate covers all corpus formulas).
-        if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
-            render_ltl(&mut out, &tree, &mtypes);
+        if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, proctypes) {
+            render_ltl(&mut out, &tree, mtypes);
         }
         out.push(b'\n');
         names.push(name);
     }
-
     (out, names)
 }
 

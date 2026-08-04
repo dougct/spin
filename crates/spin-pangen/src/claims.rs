@@ -28,13 +28,30 @@ use spin_ast::{MtypeTable, Program, Unit};
 /// cache entries (the key includes this, so a bump simply misses the old files).
 const CLAIM_CACHE_VERSION: u32 = 1;
 
+/// A claim the translator REFUSED (codex review #4). C reaches `tl_main` for every `ltl`
+/// only on the paths `ltl_list` guards — `s_trail || analyze || dumptab` (main.c:1205), i.e.
+/// `-t`/`-a`/`-d` — and a rejected formula there prints `tl_non_fatal`'s three-line banner
+/// and `alldone(1)`s with NO artifacts. A plain simulation never translates at all, so it
+/// echoes the formula and runs on; `-C`/`-I` likewise (they return from `main` before
+/// `sched`). The port used to `continue` past the failure on every path: six pan.* and
+/// exit 0 where the oracle wrote nothing and exited 1.
+#[derive(Debug)]
+pub(crate) struct ClaimRejected {
+    /// How many `ltl` units precede the failing one, so the caller can echo exactly the
+    /// claims C had already echoed (it translates them one at a time, in source order).
+    pub(crate) echoed_before: usize,
+    /// C's `tl_spin:` banner, verbatim, newline-terminated.
+    pub(crate) banner: String,
+}
+
 /// A program with each `ltl` formula's never claim appended as a `Unit::Never`.
 /// Models without `ltl` are returned structurally unchanged (no claims appended).
-pub(crate) fn lower_ltl(program: &Program) -> Program {
+pub(crate) fn lower_ltl(program: &Program) -> Result<Program, ClaimRejected> {
     let mut units = program.0.clone();
     let mut claims: Vec<Unit> = Vec::new();
     let mut claim_labels: Vec<spin_ast::DumpLabel> = Vec::new(); // `-d` dumplabels (`.6`)
     let mut nltl = 0u32; // unnamed `ltl { }` counter (matches gentxt naming)
+    let mut nclaims_before = 0usize; // ltl units successfully translated so far
 
     // The claim is re-parsed from the translator's `never {…}` text, which carries no
     // mtype declarations. C keeps its mtype table across the `_spin_nvr.tmp` re-read
@@ -84,13 +101,22 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         // and is a real gap to close later. (Skipping a claim shifts the line numbers of
         // LATER claims vs C — an accepted divergence only for the already-diverging
         // malformed-formula model; see the panh multi-claim `nclaims` note, review #9.)
+        // A formula that does not RENDER never reached `tl_main` in C either (the echo
+        // itself would be empty), so it is skipped rather than rejected.
         let Some(fm) = crate::gentxt::render_formula(&p.formula, &mtype_table, &proctypes) else {
             continue;
         };
-        let Ok(never_text) = cached_translate_claim(&name, &format!("!({fm})")) else {
-            continue;
+        let never_text = match cached_translate_claim(&name, &format!("!({fm})")) {
+            Ok(t) => t,
+            Err(banner) => {
+                return Err(ClaimRejected {
+                    echoed_before: nclaims_before,
+                    banner,
+                })
+            }
         };
         nvr_text.push_str(&never_text);
+        nclaims_before += 1;
     }
     // C re-reads `_spin_nvr.tmp` with `lineno = 0` (main.c:1171-1172): the first physical
     // line is 0, file `_spin_nvr.tmp`. Parse the whole concatenation once with that origin.
@@ -119,7 +145,7 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
     // call-site actuals) IS preserved: the codegen passes that reproduce a remote actual's
     // per-caller effects (`collect_check2`, `body_refs_remote`, `proc_makes_remote_label_ref`)
     // run on the lowered program (W20, M6).
-    Program(
+    Ok(Program(
         units,
         program.1.clone(),
         Vec::new(),
@@ -130,7 +156,7 @@ pub(crate) fn lower_ltl(program: &Program) -> Program {
         // `dumplabels`; `generate` ignores it. Source labels stay on the original `.6`.
         claim_labels,
         0,
-    )
+    ))
 }
 
 /// C's `_:never_template:_` empty-claim name (`Src/pangen2.c:322`). Emitted verbatim

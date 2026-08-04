@@ -74,6 +74,34 @@ pub fn parse_ltl(src: &str) -> Result<spin_ast::Ltl, String> {
 /// generator threads the model's proctype names in here for the same effect (an
 /// unseeded `P:v` would parse the `:` as a ternary else-branch and fail).
 pub fn parse_ltl_seeded(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl, String> {
+    // MEMOIZED, and that is load-bearing rather than an optimization. C scans an `ltl {…}`
+    // body ONCE, from `lex()`, so every side effect of scanning it happens once — including
+    // the `strtol` out-of-range warning (`spinlex.c:1578-1585`), which goes straight to
+    // stderr as the token is read. The port instead raw-captures the body at parse time
+    // (`Parser::ltl_unit` -> `scan_braced_body`, mirroring C's deferral of ltl bodies to
+    // `_spin_nvr.tmp`, spinlex.c:1398) and re-parses that text at every downstream use —
+    // `hidden_globals` x4, `facts`, `render_formula`, `emit_tables`, `ltl_echo_prefix`.
+    // That was 8 re-parses for `spin -a`, hence 8 copies of a warning the oracle prints
+    // once. Parsing once and handing back a clone restores C's single scan.
+    //
+    // The key includes `proctypes` because it seeds the name table, so the same text can
+    // legitimately parse differently in two models — which matters in a test process that
+    // runs many.
+    /// `(formula text, seeded proctype names)` -> the parse result.
+    type LtlMemo = HashMap<(String, Vec<String>), Result<spin_ast::Ltl, String>>;
+    thread_local! {
+        static MEMO: std::cell::RefCell<LtlMemo> = std::cell::RefCell::new(HashMap::new());
+    }
+    let key = (src.to_string(), proctypes.to_vec());
+    if let Some(hit) = MEMO.with(|m| m.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let out = parse_ltl_seeded_uncached(src, proctypes);
+    MEMO.with(|m| m.borrow_mut().insert(key, out.clone()));
+    out
+}
+
+fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl, String> {
     let mut p = Parser::new(src);
     p.lx.ltl_mode = true;
     for name in proctypes {

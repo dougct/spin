@@ -260,6 +260,9 @@ pub struct FlowGraph {
     /// [`FlowGraph::has_lab`]; elements are globally unique, so one list covers all
     /// proctypes exactly as C's single `labtab` does.
     pub labtab: Vec<(String, ElId)>,
+    /// C's `has_accept` (flow.c:21, set at flow.c:623): the model has an `accept…` label
+    /// other than `accept_all…`. Read by `final_fiddle` (main.c:149) on the `-run` path.
+    pub has_accept: bool,
 }
 
 /// When C raises a given [`Fatal`], which fixes how much simulator output precedes it.

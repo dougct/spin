@@ -26,7 +26,7 @@ const USAGE: &str = include_str!("usage.txt");
 
 /// The parsed command line — C's `main()` globals (`main.c:44-61`), only the ones the
 /// driver acts on. Field names track the C globals.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Cli {
     // --- ported dispatches / flags ---
     analyze: bool,             // -a / -S1 / -S2 (analyze=1)
@@ -79,6 +79,11 @@ struct Cli {
     replay: bool,
     /// C's `norecompile` (main.c:971/1026) — `-W`, only meaningful with `-run`.
     norecompile: bool,
+    /// C's `pan_comptime`/`pan_runtime` (main.c:81-82): the flags forwarded to the C
+    /// COMPILER and to the generated `pan` binary respectively, accumulated by
+    /// [`add_comptime`]/[`add_runtime`] as `samecase` consumes the tail of the argv.
+    pan_comptime: String,
+    pan_runtime: String,
 
     file: Option<String>,
 }
@@ -143,13 +148,11 @@ impl Cli {
         if self.xyz {
             return Some("-X / -x / -Y (xspin hooks) [E5]");
         }
-        // `-run` / `-search` / `-replay` (C's `buzzed`) generate the verifier, then
-        // `alldone` (main.c:344-542) shells out to `cc -o pan pan.c` and `./pan`, or for
-        // `-replay` re-execs `spin -t` with a rebuilt flag string. The option GRAMMAR is
-        // ported (below) so these no longer masquerade as `-r`/`-s`, but the execution
-        // driver is not — refuse rather than run something else.
-        if self.buzzed != 0 {
-            return Some("-run / -search / -replay (compile and run the verifier)");
+        // `-run`/`-search`/`-x` compile and run the verifier ([`drive_verifier`]).
+        // `-replay` instead re-execs `spin -t` with a rebuilt flag string (main.c:290-341)
+        // or re-uses an existing `./pan` (:348-361); that half is not ported.
+        if self.replay {
+            return Some("-replay (re-run an existing error trail)");
         }
         None
     }
@@ -228,10 +231,8 @@ fn combine_fatal(msg: &str) -> ExitCode {
 /// Returns the index of the last argument consumed, so the caller's `i += 1` lands on the
 /// model file — C's `argc++; argv--;` fixup at main.c:992.
 ///
-/// The comptime/runtime strings C accumulates (`add_comptime`/`add_runtime`, main.c:768/
-/// 819, with substring dedup and a `pats[]` prefix table) are NOT built: the port refuses
-/// to compile and run `pan`, so they would be write-only. Porting them is the first step
-/// of wiring the execution driver.
+/// Every forwarded flag goes through [`add_runtime`], which is where C decides whether it
+/// is really a COMPILE-time define instead (`pats[]`, main.c:780-803).
 fn samecase(cli: &mut Cli, argv: &[String], start: usize) -> Result<usize, ExitCode> {
     // main.c:951 — `-x` (buzzed 1) already claimed the run, or a second `-run`/`-search`/
     // `-replay` did (buzzed 2).
@@ -244,15 +245,118 @@ fn samecase(cli: &mut Cli, argv: &[String], start: usize) -> Result<usize, ExitC
     cli.analyze = true;
     let mut i = start + 1;
     while i < argv.len() && argv[i].starts_with('-') {
-        let a = &argv[i];
+        let a = argv[i].clone();
         match a.as_bytes().get(1).copied().unwrap_or(0) as char {
+            // `-D<macro>` / `-O<n>` / `-U<macro>` are compiler flags (main.c:957-963).
+            // C's `case 'E'` is commented out there — it conflicts with a runtime arg.
+            'D' | 'O' | 'U' => add_comptime(cli, &a),
             'W' => cli.norecompile = true,
-            'l' if a == "-ltl" || a == "-link" => i += 1, // takes the next argument
-            _ => {}
+            'l' if a == "-ltl" => {
+                // `-ltl <name>` selects one claim: forwarded as pan's `-N <name>`.
+                add_runtime(cli, "-N")?;
+                i += 1;
+                if let Some(name) = argv.get(i) {
+                    add_runtime(cli, name)?;
+                }
+            }
+            'l' if a == "-link" => {
+                // `-link <file>` adds a C file to the COMPILE line.
+                i += 1;
+                if let Some(f) = argv.get(i) {
+                    add_comptime(cli, f);
+                }
+            }
+            _ => add_runtime(cli, &a)?,
         }
         i += 1;
     }
     Ok(i - 1)
+}
+
+/// C's `pats[]` (main.c:780-803): a forwarded runtime flag whose PREFIX matches becomes a
+/// compile-time define instead. The `keeparg` column means it is also kept as a runtime
+/// flag (it carries a value pan needs), rather than being consumed.
+const PATS: &[(&str, &str, bool)] = &[
+    ("-bfspar", "-DBFS_PAR", false),
+    ("-bfs", "-DBFS", false),
+    ("-bcs", "-DBCS", false),
+    ("-bitstate", "-DBITSTATE", false),
+    ("-bit", "-DBITSTATE", false),
+    ("-hc", "-DHC4", false),
+    ("-collapse", "-DCOLLAPSE", false),
+    ("-noclaim", "-DNOCLAIM", false),
+    ("-noreduce", "-DNOREDUCE", false),
+    ("-np", "-DNP", false),
+    ("-permuted", "-DPERMUTED", false),
+    ("-p_permute", "-DPERMUTED", true),
+    ("-p_rotate", "-DPERMUTED", true),
+    ("-p_reverse", "-DPERMUTED", true),
+    ("-rhash", "-DPERMUTED", true),
+    ("-safety", "-DSAFETY", false),
+    ("-i", "-DREACH", true),
+    ("-l", "-DNP", true),
+];
+
+/// C's `add_comptime` (main.c:767-778) — append unless already present as a SUBSTRING.
+fn add_comptime(cli: &mut Cli, s: &str) {
+    if s.is_empty() || cli.pan_comptime.contains(s) {
+        return;
+    }
+    cli.pan_comptime.push(' ');
+    cli.pan_comptime.push_str(s);
+}
+
+/// C's `add_runtime` (main.c:818-865). Note it does NOT dedup — only `add_comptime` does.
+fn add_runtime(cli: &mut Cli, s: &str) -> Result<(), ExitCode> {
+    // `-swarm`/`-biterate` (main.c:823-847) drive `alldone`'s iterative-search-refinement
+    // loop (main.c:494-534), which randomises `-w`/`-h`/`-k`/`-T`/`-P`/`-p_rotate`/`-RS`
+    // across repeated runs. That loop is NOT ported, and a silently-single run would be a
+    // wrong answer rather than a missing one, so refuse.
+    if s.starts_with("-swarm") || s.starts_with("-biterate") {
+        eprintln!("spin: {s} (iterative search refinement) is not supported by spin-rs");
+        return Err(ExitCode::FAILURE);
+    }
+    for (ifsee, thendo, keeparg) in PATS {
+        if s.starts_with(ifsee) {
+            add_comptime(cli, thendo);
+            if *keeparg {
+                break;
+            }
+            return Ok(());
+        }
+    }
+    if s.starts_with("-dfspar") {
+        add_comptime(cli, "-DNCORE=4");
+        return Ok(());
+    }
+    cli.pan_runtime.push(' ');
+    cli.pan_runtime.push_str(s);
+    Ok(())
+}
+
+/// C's `final_fiddle` (main.c:130-162), run just before the compile line is assembled:
+/// pick a search mode when the user named none.
+fn final_fiddle(cli: &mut Cli, has_accept: bool) {
+    let has_a = |c: &Cli| c.pan_runtime.contains("-a");
+    let has_l = |c: &Cli| c.pan_runtime.contains("-l");
+    let has_f = cli.pan_runtime.contains("-f");
+
+    if !has_l(cli) && !has_a(cli) && cli.pan_comptime.contains("-DNP") {
+        cli.pan_runtime.push_str(" -l");
+    }
+    if !has_a(cli) && !has_l(cli) && !cli.pan_comptime.contains("-DSAFETY") {
+        if has_accept
+            && !cli.pan_comptime.contains("-DBFS")
+            && !cli.pan_comptime.contains("-DNOCLAIM")
+        {
+            cli.pan_runtime.push_str(" -a");
+        } else {
+            add_comptime(cli, "-DSAFETY");
+        }
+    }
+    if (has_a(cli) || has_l(cli)) && !has_f && !cli.pan_comptime.contains("-DNOFAIR") {
+        add_comptime(cli, "-DNOFAIR");
+    }
 }
 
 fn run(argv: &[String]) -> ExitCode {
@@ -383,6 +487,7 @@ fn run(argv: &[String]) -> ExitCode {
                         return combine_fatal("cannot combine -x with -run -search or -replay");
                     }
                     cli.buzzed = 1; // main.c:1031 — implies `-a -o3`, `pan_runtime = "-d"`
+                    cli.pan_runtime = " -d".to_string();
                 }
                 cli.xyz = true;
             }
@@ -576,6 +681,80 @@ fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
 /// `spin -a` (`gensrc`): write the six `pan.*` files to the CWD and print `gen.txt`
 /// (ltl echoes + parse/gensrc diagnostics) to stdout. A fatal → the message to stderr,
 /// no artifacts (matching the oracle, which `unlink`s on `fatal`).
+/// C's `alldone` compile-and-run driver (main.c:344-542) for `-run`/`-search`/`-x`: build
+/// the verifier that `-a` just wrote, run it, then delete the six `pan.*` sources.
+///
+/// The command C assembles is one string handed to `system()`:
+/// `"%s %s %s %s %s"` = `PreProc C_X pan_comptime "-o pan pan.c && ./pan" pan_runtime`
+/// (main.c:453). It is split at `" && "` so the compile and the run are separate
+/// `system()` calls, and the run is skipped when the compile fails (main.c:465-493).
+///
+/// `PreProc` starts as the cpp command and is turned into a COMPILER command at the
+/// `recompile:` label (main.c:436-440): a command whose name contains `cpp` becomes plain
+/// `gcc`, otherwise the `-E` is stripped in place. `C_X` is `-O` for `-run`/`-search`
+/// (`buzzed == 2`) and empty for `-x`.
+///
+/// NOT ported, and refused rather than approximated: `-replay` (rejected by
+/// `Cli::unsupported`), and the `-swarm`/`-biterate` iterative-refinement loop
+/// (main.c:494-534), rejected by [`add_runtime`]. C also unlinks `_spin_nvr.tmp` here when
+/// `has_ltl` (main.c:470); the port never writes that file (gap G10), so there is nothing
+/// to remove.
+fn drive_verifier(cli: &mut Cli, has_accept: bool) -> ExitCode {
+    final_fiddle(cli, has_accept);
+
+    // `recompile:` — the port's cpp command is the same `gcc … -E -x c` C uses
+    // (`spin_lexer::CPP`), whose name contains `cpp`? It does not, so take C's second
+    // branch and strip the preprocessing flags at `-E`.
+    let cc: String = spin_lexer::preprocess::DEFAULT_CPP
+        .iter()
+        .take_while(|a| **a != "-E")
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let c_x = if cli.buzzed == 2 { "-O" } else { "" };
+    let compile = format!("{cc} {c_x}{} -o pan pan.c", cli.pan_comptime);
+    let runit = format!("./pan{}", cli.pan_runtime);
+
+    // main.c:474-481 — make sure a failed compile cannot leave a stale binary that the
+    // run step would then execute.
+    if !cli.norecompile {
+        let _ = std::fs::remove_file("./pan");
+    }
+
+    // `e_system(1, s)` (main.c:244-260) echoes the command under `-v`/`-w` and returns
+    // `system()`'s status.
+    let mut status = e_system(cli, &compile);
+    if status == 0 {
+        status = e_system(cli, &runit);
+    }
+
+    // `skipahead:` (main.c:535-541) — the generated sources are scratch; `./pan` stays.
+    for f in ["pan.b", "pan.c", "pan.h", "pan.m", "pan.p", "pan.t"] {
+        let _ = std::fs::remove_file(f);
+    }
+    ExitCode::from(status as u8)
+}
+
+/// C's `e_system(1, s)` (main.c:244-260): echo the command under `-v`/`-w`, suppress the
+/// call itself under `-w` alone, and return the child's status.
+fn e_system(cli: &Cli, cmd: &str) -> i32 {
+    use std::process::Command;
+    if cli.verbose & (32 | 64) != 0 {
+        // C's counter is a `static int count = 1` shared by every call in the process.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        println!("cmd{n:02}: {cmd}");
+    }
+    if cli.verbose & 64 != 0 {
+        return 0;
+    }
+    Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .status()
+        .map_or(1, |s| s.code().unwrap_or(1))
+}
+
 fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
     match spin_pangen::generate_with_opts(prog, file, &cli.gen_opts()) {
         Ok(pan) => {
@@ -607,6 +786,12 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
             }
             // gen.txt is C's captured stdout (ltl echoes, multi-claim block, diagnostics).
             std::io::stdout().write_all(&pan.gen_txt).ok();
+            // `-run`/`-search`/`-x`: `alldone` compiles and runs the verifier it just
+            // wrote (main.c:344-542). Guarded on `!estatus` there, so a non-zero
+            // `nr_errs` skips it.
+            if cli.buzzed != 0 && pan.nr_errs == 0 {
+                return drive_verifier(&mut cli.clone(), pan.has_accept);
+            }
             // `sched()` returns straight after `gensrc()` (sched.c:653) into
             // `alldone(nr_errs)` (main.c:1196), so `spin -a` exits with the `non_fatal`
             // COUNT — a model can carry a diagnostic and still write all six pan.*.

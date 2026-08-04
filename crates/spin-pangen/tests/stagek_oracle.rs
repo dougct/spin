@@ -5942,3 +5942,48 @@ fn for_in_array_source_matches_oracle() {
         ],
     );
 }
+
+/// Codex review #4 — an `ltl {}` formula the translator refuses.
+///
+/// C reaches `tl_main` only on the paths `ltl_list` guards — `s_trail || analyze ||
+/// dumptab` (main.c:1205) — and there a rejected formula prints `tl_non_fatal`'s
+/// three-line banner (tl_main.c:254-278) and `alldone(1)`s with no artifacts. The port
+/// used to `continue` past the failure: six pan.* and exit 0.
+///
+/// The shapes below all fail for the same reason, and it is not the out-of-range literal
+/// itself: C's tl lexer reads `<-` greedily as the start of `<->` (tl_lex.c:207-213), so
+/// ANY formula whose ECHO contains `<` immediately followed by `-` fails to re-parse —
+/// including `x < (-1)`, where the parentheses do not help because the echo drops them.
+///
+/// The claims already translated are echoed first, the failing one last, and the ones
+/// after it never at all — C translates them one at a time in source order.
+#[test]
+fn ltl_translate_failure_rejects_matches_oracle() {
+    assert_rejects(
+        "ltl_reject",
+        &[
+            (
+                "out_of_range_clamps_to_minus_one",
+                "byte x;\nltl p { x < 99999999999999999999 }\ninit { skip }\n",
+                "tl_spin: expected '<->', saw 'predicate'",
+            ),
+            (
+                "plain_negative_literal",
+                "int x;\nltl p { x < -1 }\ninit { skip }\n",
+                "tl_spin: expected '<->', saw 'predicate'",
+            ),
+            // Parenthesised: the echo is still `(x<-1)`, so it fails identically.
+            (
+                "parenthesised_negative",
+                "int x;\nltl p { x < (-1) }\ninit { skip }\n",
+                "tl_spin: expected '<->', saw 'predicate'",
+            ),
+            // Earlier claims are echoed, later ones are not.
+            (
+                "second_of_three_fails",
+                "byte x;\nltl a { [] x }\nltl p { x < 99999999999999999999 }\nltl b { <> x }\ninit { skip }\n",
+                "ltl a: [] (x)",
+            ),
+        ],
+    );
+}

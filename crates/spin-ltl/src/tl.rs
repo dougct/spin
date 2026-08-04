@@ -2456,7 +2456,11 @@ fn translate_named(formula: &str, claim_name: &str) -> Result<String, String> {
     let mut t = Tl::new();
     t.uform = formula.to_string();
     t.claim_name = claim_name.to_string();
-    let p = t.parse(formula)?;
+    // The Err is C's `tl_non_fatal` BANNER (`tl_main.c:254-278`), not a bare message: when
+    // `ltl_list` translates a claim (`main.c:1205` — i.e. under `-a`/`-d`/`-t`) a rejected
+    // formula prints those three lines to stdout and `alldone(1)`s with no artifacts. The
+    // caller reproduces that; a plain message could not.
+    let p = t.parse_diag(formula).map_err(|e| tl_banner(formula, &e))?;
     t.trans(p);
     if t.too_many_untils {
         // C `Fatal`s during liveness; we discard the (now-irrelevant) output.

@@ -261,3 +261,108 @@ fn relative_model_path_is_kept_verbatim() {
     assert!(text.contains("m.pml:1 (state 1)"), "sim trace: {text}");
     assert!(!text.contains(dir.to_str().unwrap()), "sim trace: {text}");
 }
+
+/// Codex review #4 — the `strtol` out-of-range warning inside an `ltl {}` body must print
+/// ONCE. C scans the body once from `lex()` (spinlex.c:1578); the port raw-captures it and
+/// re-parses on demand at 8 downstream sites, so it used to print 8 identical copies. The
+/// warning is on stderr and the model is rejected (see the stagek `ltl_reject` probes).
+#[test]
+fn ltl_out_of_range_warns_once() {
+    let o = run(
+        "byte x;\nltl p { x < 99999999999999999999 }\ninit { skip }\n",
+        &["-a"],
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        err.matches("value out of range").count(),
+        1,
+        "stderr: {err}"
+    );
+    assert_eq!(code(&o), 1);
+}
+
+// ===========================================================================
+// `-run` / `-search` — `alldone`'s compile-and-run driver (main.c:344-542).
+// Each of these shells out to gcc, so they cost a second or two; they skip when
+// gcc is absent rather than failing.
+// ===========================================================================
+
+fn have_gcc() -> bool {
+    std::process::Command::new("gcc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `-run` compiles `pan.c`, runs `./pan`, and deletes the six generated sources — leaving
+/// only the `pan` binary (and a `.trail` if the search found an error). Ground truth:
+/// the 6.5.2 oracle's own `-run` on the same model.
+#[test]
+fn run_compiles_and_executes_the_verifier() {
+    if !have_gcc() {
+        eprintln!("skipping: no gcc");
+        return;
+    }
+    let o = run(
+        "active proctype P(){ byte x; x=1; assert(x==1) }\n",
+        &["-run"],
+    );
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(code(&o), 0, "stdout: {out}");
+    assert!(out.contains("Full statespace search for:"), "stdout: {out}");
+    assert!(out.contains("errors: 0"), "stdout: {out}");
+}
+
+/// `final_fiddle` (main.c:147-156): with no search mode named and no `accept…` label, the
+/// verifier is compiled `-DSAFETY`, which pan reports as a disabled cycle check.
+#[test]
+fn run_without_accept_compiles_safety() {
+    if !have_gcc() {
+        eprintln!("skipping: no gcc");
+        return;
+    }
+    let o = run("active proctype P(){ byte x; x=1 }\n", &["-run"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("cycle checks       \t- (disabled by -DSAFETY)"),
+        "stdout: {out}"
+    );
+}
+
+/// ...and WITH an `accept…` label it adds `-a` to the runtime flags instead, so pan runs
+/// an acceptance-cycle search.
+#[test]
+fn run_with_accept_label_adds_dash_a() {
+    if !have_gcc() {
+        eprintln!("skipping: no gcc");
+        return;
+    }
+    let o = run(
+        "active proctype P(){ byte x; accept_here: x=1 }\n",
+        &["-run"],
+    );
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("acceptance   cycles \t+"), "stdout: {out}");
+}
+
+/// `pats[]` (main.c:780-803) maps a forwarded RUNTIME flag onto a COMPILE-time define:
+/// `-bfs` becomes `-DBFS`, which pan reports as a breadth-first search.
+#[test]
+fn run_bfs_maps_to_compile_time_define() {
+    if !have_gcc() {
+        eprintln!("skipping: no gcc");
+        return;
+    }
+    let o = run("active proctype P(){ byte x; x=1 }\n", &["-run", "-bfs"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("+ Breadth-First Search"), "stdout: {out}");
+}
+
+/// The iterative-search-refinement loop (main.c:494-534) is NOT ported, and a silently
+/// single run would be a wrong answer rather than a missing one.
+#[test]
+fn run_swarm_is_refused() {
+    let o = run("active proctype P(){ skip }\n", &["-run", "-swarm"]);
+    assert_eq!(code(&o), 1);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not supported"));
+}

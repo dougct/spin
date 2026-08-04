@@ -195,7 +195,10 @@ pub(crate) fn dumplabels(
 ) -> Result<(String, Vec<spin_ast::Diagnostic>), Error> {
     // Build the flow graph exactly as `generate` does (so state numbers match pan.t), but
     // stop at the flow — no codegen. `-d` needs the claims flowed (their labels are dumped).
-    let lowered = crate::claims::lower_ltl(program);
+    let lowered = match crate::claims::lower_ltl(program) {
+        Ok(p) => p,
+        Err(e) => return Err(crate::claim_reject_error(program, model_path, &e)),
+    };
     // `.6` (the ltl-generated claim labels) is dropped by the lowering passes below, which
     // rebuild the program — capture it first.
     let claim_labels = lowered.6.clone();

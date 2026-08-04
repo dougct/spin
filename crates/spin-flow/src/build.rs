@@ -454,6 +454,12 @@ impl Builder {
     /// `has_lab` bit (a labelled step is never merge-eligible, pangen5.c:139), and an
     /// `end…` label marks a valid end state (`has_lab(e, 2)`).
     fn set_lab(&mut self, name: &str, el: ElId) {
+        // C's `has_accept` (flow.c:623-626), set in `set_lab` itself: an `accept…` label
+        // that is not exactly the `accept_all` prefix. `final_fiddle` (main.c:149) reads it
+        // to decide whether `-run` adds `-a` or compiles with `-DSAFETY`.
+        if name.starts_with("accept") && !name.starts_with("accept_all") {
+            self.g.has_accept = true;
+        }
         self.labels.insert(name.to_string(), el);
         self.g.labtab.push((name.to_string(), el));
         self.g.els[el].has_lab = true;

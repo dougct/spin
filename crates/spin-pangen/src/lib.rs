@@ -97,6 +97,11 @@ pub struct GeneratedPan {
     /// — `label X redeclared`, a misplaced initialized-channel declaration — exits
     /// non-zero with all six pan.* on disk. Zero for every valid model.
     pub nr_errs: u32,
+    /// C's `has_accept` (flow.c:21/623): the model has an `accept…` label that is not
+    /// `accept_all…`. `final_fiddle` (main.c:147-156) reads it on the `-run` path to
+    /// decide between adding `-a` to the verifier's runtime flags and compiling it
+    /// `-DSAFETY`.
+    pub has_accept: bool,
 }
 
 /// Generation failure. Raised for (a) a model feature or Tier-5 CLI flag the
@@ -337,6 +342,31 @@ pub(crate) fn parse_fatal(program: &spin_ast::Program, model_path: &str) -> Opti
     Some(Error::FatalVerbatim(out))
 }
 
+/// C's stdout for a claim the translator REFUSED (`claims::ClaimRejected`): the parse-time
+/// diagnostics, then the `ltl <name>: <formula>` echoes for every claim it had already
+/// translated PLUS the failing one, then `tl_non_fatal`'s banner. `alldone(1)` follows, so
+/// no artifact is written and the exit status is 1.
+pub(crate) fn claim_reject_error(
+    program: &spin_ast::Program,
+    model_path: &str,
+    e: &claims::ClaimRejected,
+) -> Error {
+    let mut s = parse_diag_prefix(program, &[], model_path);
+    let mtypes = spin_ast::MtypeTable::from_program(program);
+    let proctypes = gentxt::proctype_names(program);
+    let mut nltl = 0u32;
+    let (echoes, _) = gentxt::ltl_echoes(
+        program,
+        &mtypes,
+        &proctypes,
+        &mut nltl,
+        Some(e.echoed_before + 1),
+    );
+    s.push_str(&String::from_utf8_lossy(&echoes));
+    s.push_str(&e.banner);
+    Error::FatalVerbatim(s)
+}
+
 /// Render every PARSE-time diagnostic C had already printed by the time a later fatal
 /// fires — the parser's (`program.2`) and the flow build's (`close_seq(6)`), interleaved
 /// into C's single stdout order. Dropping either group would under-report a rejected
@@ -393,7 +423,10 @@ fn generate_inner(
     // Lower each `ltl name { f }` to its never-claim proctype (as `spin -a` does),
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
     // proctypes; gen.txt/facts stay on the original (they key off the `ltl` units).
-    let mut lowered = claims::lower_ltl(program);
+    let mut lowered = match claims::lower_ltl(program) {
+        Ok(p) => p,
+        Err(e) => return Err(claim_reject_error(program, model_path, &e)),
+    };
 
     // `-S1` on a model with NO claim: C injects a synthetic `_:never_template:_` never
     // (empty body, `s->minel = -1`, pangen2.c:318-324) so the model side compiles
@@ -736,6 +769,7 @@ fn generate_inner(
         pan_p: bufs.tp,
         gen_txt,
         nr_errs,
+        has_accept: flow.has_accept,
     })
 }
 

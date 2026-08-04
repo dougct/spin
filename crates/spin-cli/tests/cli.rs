@@ -8,6 +8,14 @@ use predicates::prelude::*;
 
 const SPIN_VERSION: &str = "Spin Version 6.5.2 -- 18 September 2025";
 
+/// `-run` shells out to gcc; skip those assertions where it is absent.
+fn have_gcc() -> bool {
+    std::process::Command::new("gcc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn spin() -> Command {
     Command::cargo_bin("spin").unwrap()
 }
@@ -828,19 +836,36 @@ fn run_search_replay_are_not_r_and_s() {
     let dir = tempdir();
     let model = dir.join("m.pml");
     std::fs::write(&model, "byte v;\nactive proctype P() { v = 1 }\n").unwrap();
-    // `-run`/`-search`/`-replay` set C's `buzzed`, which means "generate, compile and run
-    // pan" — refused up front rather than silently simulating.
-    for flag in ["-run", "-search", "-replay"] {
-        spin()
-            .current_dir(&dir)
-            .arg(flag)
-            .arg(&model)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(
-                "-run / -search / -replay (compile and run the verifier)",
-            ));
+    // `-run`/`-search` set C's `buzzed`: generate, compile and RUN pan. The observable
+    // that separates them from `-r`/`-s` is that they produce a VERIFICATION report, never
+    // a simulation trace. (`-replay` re-execs `spin -t`, which is not ported.)
+    if have_gcc() {
+        for flag in ["-run", "-search"] {
+            let o = spin()
+                .current_dir(&dir)
+                .arg(flag)
+                .arg(&model)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&o.stdout);
+            assert!(
+                out.contains("Full statespace search for:"),
+                "{flag} must verify, not simulate; stdout: {out}"
+            );
+            assert!(
+                !out.contains("process created"),
+                "{flag} must not run a simulation; stdout: {out}"
+            );
+            let _ = std::fs::remove_file(dir.join("pan"));
+        }
     }
+    spin()
+        .current_dir(&dir)
+        .arg("-replay")
+        .arg(&model)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("-replay"));
     // `-simulate` is an EXACT no-op in C (`break;`), so it must run the DEFAULT
     // simulation — in particular without turning on `-s` send events.
     let plain = spin()
@@ -867,23 +892,22 @@ fn run_consumes_trailing_pan_flags() {
     let dir = tempdir();
     let model = dir.join("m.pml");
     std::fs::write(&model, "byte v;\nactive proctype P() { v = 1 }\n").unwrap();
-    // With a model file the run is refused (buzzed), not reported as file-less.
-    for extra in [
-        vec!["-bfs"],
-        vec!["-DNP", "-a"],
-        vec!["-W"],
-        vec!["-ltl", "p"],
-        vec!["-link", "extra.c"],
-    ] {
+    // With a model file the flags reach pan, and the model file is still found — so the
+    // run never reports itself as file-less. (`-ltl p` names a claim this model does not
+    // have and `-link extra.c` names a missing file, so those two legitimately fail
+    // downstream in pan / the compiler; what matters is WHERE the failure comes from.)
+    for extra in [vec!["-bfs"], vec!["-DNP", "-a"], vec!["-W"]] {
         let mut c = spin();
         c.current_dir(&dir).arg("-run");
         for e in &extra {
             c.arg(e);
         }
-        c.arg(&model)
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("compile and run the verifier"));
+        let o = c.arg(&model).output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&o.stderr).contains("no filename specified"),
+            "{extra:?}: the model file must still be found"
+        );
+        let _ = std::fs::remove_file(dir.join("pan"));
     }
     // No model file at all: the inner loop eats `-bfs`, so C reports the missing file
     // (main.c:1134) rather than the unsupported feature — the gate runs after.
@@ -914,25 +938,32 @@ fn x_combined_with_run_is_fatal() {
             .failure()
             .stdout("spin: nofilename:1, Error: cannot combine -x with -run -replay or -search\n");
     }
+    if !have_gcc() {
+        return;
+    }
     // A second `-run` is NOT fatal — the inner loop reached it first and forwarded it to
-    // pan as a runtime flag (verified: the oracle runs, and pan reports `there are 0
-    // trail files`). Only the OUTER loop's `case 'x'` / `samecase` guards can fire.
-    spin()
+    // pan as a runtime flag. Only the OUTER loop's `case 'x'` / `samecase` guards can
+    // fire. Ground truth: the oracle compiles and runs, and pan reports the forwarded
+    // `-run` as a trail-replay request it cannot satisfy.
+    let o = spin()
         .current_dir(&dir)
         .args(["-run", "-run"])
         .arg(&model)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("compile and run the verifier"));
-    // `-run -x` is likewise NOT fatal: the inner loop swallows `-x` as a pan runtime
-    // flag, so it never reaches spin's own `case 'x'`.
-    spin()
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("there are 0 trail files"), "stdout: {out}");
+    let _ = std::fs::remove_file(dir.join("pan"));
+    // `-run -x` is likewise NOT fatal: the inner loop swallows `-x` as a pan runtime flag,
+    // so it never reaches spin's own `case 'x'`, and the verification runs normally.
+    let o = spin()
         .current_dir(&dir)
         .args(["-run", "-x"])
         .arg(&model)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("compile and run the verifier"));
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("Full statespace search for:"), "stdout: {out}");
 }
 
 /// A bare `-`: C's loop guard is only `argv[1][0] == '-'` (main.c:900), so it enters,

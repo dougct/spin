@@ -461,6 +461,97 @@ impl Builder {
         }
     }
 
+    /// C's `mov_lab` (flow.c:709-723): move ONE `labtab` entry from element `e` to `y`
+    /// — the FIRST match walking C's newest-first list, i.e. the LAST-interned label,
+    /// which for a stacked `L1: L2: stmt` is the OUTER `L1`. Note C passes the symbol it
+    /// found with `has_lab(e, 1|2|4)` but never compares against it, so the label that
+    /// MOVES need not be the special one that triggered the move.
+    ///
+    /// The cached `has_lab` bit and the `ENDSTATE` status of both elements are then
+    /// recomputed from `labtab`, which is C's only source of truth (its `has_lab` is a
+    /// live scan, not a cache).
+    fn mov_lab(&mut self, e: ElId, y: ElId) {
+        let Some(idx) = self.g.labtab.iter().rposition(|(_, l)| *l == e) else {
+            // C `fatal("cannot happen - mov_lab %s")` — unreachable: the caller only gets
+            // here because `has_lab(e, …)` just matched.
+            return;
+        };
+        let name = self.g.labtab[idx].0.clone();
+        self.g.labtab[idx].1 = y;
+        // The name -> element map used to resolve `goto`/remote references follows the
+        // label (C resolves both through `labtab`).
+        self.labels.insert(name, y);
+        for el in [e, y] {
+            let labs: Vec<&str> = self
+                .g
+                .labtab
+                .iter()
+                .filter(|(_, l)| *l == el)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            let has = !labs.is_empty();
+            let is_end = labs.iter().any(|n| n.starts_with("end"));
+            self.g.els[el].has_lab = has;
+            if is_end {
+                self.g.els[el].status |= ENDSTATE;
+            } else {
+                self.g.els[el].status &= !ENDSTATE;
+            }
+        }
+    }
+
+    /// C's `add_el` goto guard (flow.c:559-566), run once per statement after `colons`
+    /// has interned the whole label chain:
+    ///
+    /// ```c
+    /// if (e->n->ntyp == GOTO) {
+    ///     Symbol *z = has_lab(e, (1|2|4));
+    ///     if (z) { Element *y = mk_skip(); mov_lab(z, e, y); add_el(y, s); }
+    /// }
+    /// ```
+    ///
+    /// An `accept`/`end`/`progress` label must mark a REAL state, and a bare `goto` is
+    /// not one — so C splices a `(1)` skip in FRONT of the goto and moves a label onto
+    /// it. Both flow to the goto's target (`huntele`). The skip is created AFTER the goto
+    /// (`mk_skip` at `add_el` time), so the goto keeps the lower seqno, and it takes the
+    /// enclosing continuation line (C's `lineno` at `add_el`).
+    ///
+    /// Two things the old AST-level version got wrong, both verified against the oracle:
+    /// the test is `has_lab` over the BUILT element, so `end0: L1: goto end0` — where the
+    /// special label is not the goto's DIRECT parent — was missed entirely (and `-a` then
+    /// FALSE-REJECTED it with `infinite goto loop`); and only ONE label moves, so
+    /// `accept: progress: goto L` leaves one marker on the goto instead of putting both
+    /// on the skip (which shifted `progstate` and changed a verification verdict).
+    ///
+    /// A `break` parses AS a goto in C (`spin.y` BREAK -> `nn(…,GOTO,…)`) and builds an
+    /// `ElNode::Goto` here too, so it takes the same path. Runs BEFORE the remote-label
+    /// branch: `fix_dest` later sees a skip, not a goto, so it only marks CHECK2 and does
+    /// no remote split. Returns the element the statement's label chain now fronts.
+    fn add_el_goto_skip(&mut self, e: ElId, prev_last: Option<ElId>, seq: &mut Sequence) -> ElId {
+        if !matches!(self.g.els[e].node, ElNode::Goto { .. }) {
+            return e;
+        }
+        if !self
+            .g
+            .labtab
+            .iter()
+            .rev()
+            .any(|(n, l)| *l == e && is_special_label(n))
+        {
+            return e;
+        }
+        self.cur_line = self.next_line;
+        self.cur_file = self.next_file.clone();
+        let skip = self.new_el(ElNode::Stmt(skip_stmt()));
+        match prev_last {
+            Some(p) => self.g.els[p].nxt = Some(skip),
+            None => seq.frst = Some(skip),
+        }
+        self.g.els[skip].nxt = Some(e);
+        self.mov_lab(e, skip);
+        skip
+    }
+
     /// Append `el` to the end of `seq`, linking the previous last's `nxt`.
     fn append(&mut self, seq: &mut Sequence, el: ElId) {
         match seq.last {
@@ -862,6 +953,7 @@ impl Builder {
                                 line: decl_line,
                                 file: decl_file.clone(),
                                 msg: "cannot use an array list initializer here".to_string(),
+                                counts: true,
                             });
                             Expr::CommaList(vals.clone())
                         };
@@ -962,73 +1054,55 @@ impl Builder {
                 self.append(seq, e);
                 Some(e)
             }
-            Stmt::Label {
-                name,
-                body_line: inner_line,
-                body_file: inner_file,
-                body: inner,
-            } => {
-                let entry = match inner {
-                    Some(inner) => {
-                        // The labelled statement keeps its own source line (the
-                        // label may sit on a separate line — C's `colons` numbers
-                        // the inner node, not the colon). A labelled inline call
-                        // also carries the inline definition's file, so the wrapper
-                        // element takes both (C switches `lineno` AND `Fname`).
-                        if *inner_line != 0 {
-                            self.cur_line = *inner_line;
-                        }
-                        if let Some(f) = inner_file {
-                            self.cur_file = Some(f.clone());
-                        }
-                        if is_special_label(name)
-                            && matches!(inner.as_ref(), Stmt::Goto(_) | Stmt::Break)
-                        {
-                            // `add_el` (flow.c:559): an accept/end/progress label on a
-                            // `goto` must mark a REAL state, so C inserts a `(1)` skip. A
-                            // `break` parses AS a GOTO in C (spin.y BREAK -> `nn(…,GOTO,…)`)
-                            // and builds a `Goto` element here too, so it takes the same path
-                            // (F2) — the labeled-break skip carries the accept/end/progress
-                            // marker, otherwise the label lands on the goto and its state
-                            // number / `accpstate` / `_endstate` shift by one.
-                            // that inherits the label and is placed BEFORE the goto in
-                            // the sequence — but created AFTER it (`mk_skip` at add_el
-                            // time), so the goto keeps the lower seqno. The skip takes
-                            // the enclosing continuation line (C's `lineno` at add_el),
-                            // and both flow to the goto's target (huntele). This runs
-                            // BEFORE the remote-label branch: `add_el` fires during flow
-                            // build, so a label that is BOTH special AND remotely
-                            // referenced becomes this skip, and `fix_dest` later sees a
-                            // skip (not a goto) → it only marks CHECK2, no remote split.
-                            let prev_last = seq.last;
-                            let goto_eid = self.build_stmt(inner, seq).expect("goto el");
-                            self.cur_line = self.next_line;
-                            self.cur_file = self.next_file.clone();
-                            let skip = self.new_el(ElNode::Stmt(skip_stmt()));
-                            match prev_last {
-                                Some(p) => self.g.els[p].nxt = Some(skip),
-                                None => seq.frst = Some(skip),
-                            }
-                            self.g.els[skip].nxt = Some(goto_eid);
-                            Some(skip)
-                        } else {
-                            // A plain (non-special) label on a `goto` is built as an
-                            // ordinary goto. If it is remotely referenced, C's
-                            // `fix_dest` rewrites it into a `(1)` skip + a new goto with
-                            // a LATE `Unique` — but only when the ref parses (mid-claim),
-                            // so that split runs later in [`Builder::fix_dest`], not here.
-                            self.build_stmt(inner, seq)
-                        }
+            Stmt::Label { .. } => {
+                // C's `colons` (flow.c:580-592) walks the WHOLE `:` chain down to one
+                // statement node, builds that node's element once, and `set_lab`s every
+                // label onto it — innermost first, because it recurses into `n->lft`
+                // before calling `set_lab`. Only then does `add_seq` call `add_el`, which
+                // is where the goto/skip split happens. Peel the chain here rather than
+                // recursing through `build_stmt`, so the split sees the whole chain
+                // exactly once and in C's order.
+                let mut names: Vec<&str> = Vec::new(); // outermost first
+                let mut cur = s;
+                while let Stmt::Label {
+                    name,
+                    body_line,
+                    body_file,
+                    body,
+                } = cur
+                {
+                    names.push(name);
+                    // The labelled statement keeps its own source line (the label may sit
+                    // on a separate line — `colons` numbers the inner node, not the
+                    // colon). A labelled inline call also carries the inline definition's
+                    // file, so the element takes both (C switches `lineno` AND `Fname`).
+                    // Each level overrides in turn, so the innermost wins.
+                    if *body_line != 0 {
+                        self.cur_line = *body_line;
                     }
-                    None => {
+                    if let Some(f) = body_file {
+                        self.cur_file = Some(f.clone());
+                    }
+                    match body {
+                        Some(inner) => cur = inner,
                         // A bare label guards a `skip`.
-                        let e = self.new_el(ElNode::Stmt(skip_stmt()));
-                        self.append(seq, e);
-                        Some(e)
+                        None => {
+                            let e = self.new_el(ElNode::Stmt(skip_stmt()));
+                            self.append(seq, e);
+                            for name in names.iter().rev() {
+                                self.set_lab(name, e);
+                            }
+                            return Some(e);
+                        }
                     }
-                };
+                }
+                let prev_last = seq.last;
+                let entry = self.build_stmt(cur, seq);
                 if let Some(e) = entry {
-                    self.set_lab(name, e);
+                    for name in names.iter().rev() {
+                        self.set_lab(name, e);
+                    }
+                    return Some(self.add_el_goto_skip(e, prev_last, seq));
                 }
                 entry
             }

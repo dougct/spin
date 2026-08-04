@@ -585,6 +585,9 @@ impl Parser {
             line,
             file,
             msg: format!("dubious use of 'else' combined with i/o,{suffix}"),
+            // flow.c:433-436 — `non_fatal(...)` then `nr_errs--`, so this one prints
+            // without contributing to the exit status.
+            counts: false,
         });
     }
 

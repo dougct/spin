@@ -5385,6 +5385,83 @@ fn label_on_upfront_target_is_accepted_matches_oracle() {
     );
 }
 
+/// C's `add_el` goto guard (flow.c:559-566) + `mov_lab` (flow.c:709-723). An
+/// `accept`/`end`/`progress` label must mark a REAL state, so a bare `goto` gets a `(1)`
+/// skip spliced in front of it and ONE label moved onto the skip. Two properties the
+/// AST-level version missed:
+///  * the test is `has_lab(e, 1|2|4)` over the BUILT element, so the special label need
+///    not be the goto's DIRECT parent — `end0: L1: goto end0` was missed entirely, and
+///    `spin -a` then FALSE-REJECTED it with `infinite goto loop`;
+///  * `mov_lab` moves exactly ONE entry, the newest-interned (= OUTERMOST) label, and not
+///    necessarily the special one that triggered the move — so `accept: progress: goto L`
+///    leaves one marker on the goto. Getting this wrong shifted `progstate` onto the
+///    wrong state, i.e. changed a verification verdict.
+#[test]
+fn special_label_on_goto_skip_matches_oracle() {
+    assert_gen_txt(
+        "add_el_mov_lab",
+        &[
+            // The false-reject shapes: a special label that is not the goto's parent.
+            (
+                "ml_selfloop_end_plain",
+                "active proctype P() { end0: L1: goto end0 }\n",
+            ),
+            (
+                "ml_selfloop_accept_plain",
+                "active proctype P() { accept: L1: goto accept }\n",
+            ),
+            (
+                "ml_outer_end_inner_plain",
+                "byte x;\nactive proctype P() { M: x=1; end0: L1: goto M }\n",
+            ),
+            // Stacked specials: only ONE moves.
+            (
+                "ml_accept_progress",
+                "byte x;\nactive proctype P() { L: x=1; accept: progress: goto L }\n",
+            ),
+            (
+                "ml_triple",
+                "byte x;\nactive proctype P() { M: x=1; accept: progress: end0: goto M }\n",
+            ),
+            // Plain outer + special inner: the PLAIN one is what moves.
+            (
+                "ml_plain_outer_accept_inner",
+                "byte x;\nactive proctype P() { M: x=1; L1: accept: goto M }\n",
+            ),
+            (
+                "ml_plain_outer_end_inner",
+                "byte x;\nactive proctype P() { L1: x=1; L1b: end0: goto L1 }\n",
+            ),
+            // `break` parses as a goto, so it takes the same path.
+            (
+                "ml_accept_break",
+                "byte x;\nactive proctype P() { do :: x=1; accept: break od }\n",
+            ),
+            (
+                "ml_stacked_break",
+                "byte x;\nactive proctype P() { do :: x=1; accept: progress: break od }\n",
+            ),
+            // --- controls: no skip may appear. ---
+            (
+                "ml_plain_goto",
+                "byte x;\nactive proctype P() { L: x=1; goto L }\n",
+            ),
+            (
+                "ml_plain_stacked_goto",
+                "byte x;\nactive proctype P() { M: x=1; L1: L2: goto M }\n",
+            ),
+            (
+                "ml_special_nongoto",
+                "byte x;\nactive proctype P() { accept: progress: x=1; x=2 }\n",
+            ),
+            (
+                "ml_forward_goto",
+                "byte x;\nactive proctype P() { accept: goto M; M: x=1 }\n",
+            ),
+        ],
+    );
+}
+
 /// `end_labs` (pangen1.c:466-472): an `end`/`progress`/`accept` label marking a state
 /// that no observer can ever see draws `spin: %3d:%s, warning, <kind> label inside
 /// d_step - is invisible`. `D_ATOM` warns for all three kinds; a plain `atomic` warns

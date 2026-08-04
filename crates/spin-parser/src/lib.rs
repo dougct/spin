@@ -488,6 +488,7 @@ impl Parser {
                 line,
                 file,
                 msg: format!("label {name} redeclared{suffix}"),
+                counts: true,
             });
         }
         self.label_decls.push(LabelDecl {

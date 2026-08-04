@@ -109,6 +109,25 @@ pub fn simulate_with_opts(
     fname: &str,
     opts: &SimOpts,
 ) -> Vec<u8> {
+    simulate_with_status(prog, seed, cutoff, fname, opts).0
+}
+
+/// [`simulate_with_opts`] plus the process EXIT STATUS the oracle would use.
+///
+/// C leaves the simulation path through `alldone(nr_errs)` (main.c:1196), where `nr_errs`
+/// counts `non_fatal` calls (main.c:1256) — so three out-of-range assignments and no
+/// assertion exit **3**, not 1. The exceptions are the paths that never reach that line:
+/// a violated assertion goes through `wrapup(1)` -> `alldone(1)` (run.c:469, sched.c:368)
+/// and a `fatal()` through `alldone(1)` (main.c:1273), both pinning the status at 1
+/// however many `non_fatal`s came first. Under `-t` an assertion does NOT wrap up
+/// (run.c:468 returns), so the run still ends in `alldone(nr_errs)`.
+pub fn simulate_with_status(
+    prog: &spin_ast::Program,
+    seed: u32,
+    cutoff: i32,
+    fname: &str,
+    opts: &SimOpts,
+) -> (Vec<u8>, i32) {
     use spin_ast::Unit;
     // Never run a half-wired option: a non-default field whose milestone has not landed
     // would silently produce wrong bytes (e.g. `s_trail` would run the RANDOM scheduler
@@ -168,6 +187,13 @@ pub fn simulate_with_opts(
     for d in prog.2.iter().chain(&flow.parse_diags) {
         s.out.extend_from_slice(d.render(fname).as_bytes());
         s.out.push(b'\n');
+        // A `non_fatal` diagnostic also bumps C's `nr_errs` (main.c:1256), which becomes
+        // the exit status — except at the one site that decrements it again
+        // (flow.c:436). `close_seq(6)` and the `%3d: … warning` forms are plain
+        // `printf`s, so they never contribute.
+        if matches!(d, spin_ast::Diagnostic::NonFatal { counts: true, .. }) {
+            s.nr_errs += 1;
+        }
     }
     s.out
         .extend_from_slice(spin_ast::parse_time_warnings(prog, fname).as_bytes());
@@ -241,7 +267,11 @@ pub fn simulate_with_opts(
                     .extend_from_slice(format!("spin: {fname}:{line}, Error: {msg}\n").as_bytes());
             }
         }
-        return s.out;
+        // A flow-build `fatal()` exits through `alldone(1)` (main.c:1273).
+        s.nr_errs += 1;
+        s.hard_exit = true;
+        let st = s.status();
+        return (s.out, st);
     }
 
     // Guided-trail replay (`-t`, T5.6) drives step selection from a `.trail` file via
@@ -255,7 +285,8 @@ pub fn simulate_with_opts(
     } else {
         s.run(cutoff);
     }
-    s.out
+    let st = s.status();
+    (s.out, st)
 }
 
 /// Collect label names referenced via `@label` across all `ltl { }` formulas,

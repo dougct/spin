@@ -624,9 +624,13 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
 fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
     use std::io::Write;
     let seed = cli.seed.unwrap_or_else(now_seed) as u32;
-    let bytes = spin_sim::simulate_with_opts(prog, seed, cli.cutoff, file, &cli.sim_opts());
+    let (bytes, status) =
+        spin_sim::simulate_with_status(prog, seed, cli.cutoff, file, &cli.sim_opts());
     std::io::stdout().write_all(&bytes).ok();
-    ExitCode::SUCCESS
+    // C ends the simulation path with `alldone(nr_errs)` (main.c:1196) — the exit status
+    // is the COUNT of `non_fatal`s, not a boolean, except on the `wrapup(1)`/`fatal()`
+    // paths that pin it at 1. `exit()` keeps only the low byte, like C.
+    ExitCode::from(status as u8)
 }
 
 /// `-F file`: read the LTL formula from the file's first line (`main.c:1063`, a

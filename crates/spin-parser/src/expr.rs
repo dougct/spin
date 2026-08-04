@@ -202,6 +202,7 @@ impl Parser {
                         line,
                         file,
                         msg: format!("c_expr {name} has side-effects near 'c_expr'"),
+                        counts: true,
                     });
                 }
                 Ok(Expr::CExpr {

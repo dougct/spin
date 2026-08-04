@@ -365,6 +365,7 @@ pub(crate) fn array_init_diags(f: &ModelFacts) -> Vec<spin_ast::Diagnostic> {
                 line: c.line,
                 file: c.file.clone(),
                 msg: format!("array initialization error, c_state ({p})"),
+                counts: true,
             })
         })
         .collect()

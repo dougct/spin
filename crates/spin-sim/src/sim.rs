@@ -38,6 +38,16 @@ pub struct Sim<'a> {
     /// guided-trail replay ([`crate::trail`]) can emit it inline after `eval_sub`
     /// (C's `non_fatal` prints during the statement, not deferred).
     pub(crate) err: Option<String>,
+    /// C's `nr_errs` (main.c:44), incremented by every `non_fatal` (main.c:1256). The
+    /// simulation path ends in `alldone(nr_errs)` (main.c:1196), so this IS the process
+    /// exit code — verified: three out-of-range assignments and no assert exit **3**.
+    pub(crate) nr_errs: u32,
+    /// Set when C would leave through `wrapup(1)` (`alldone(1)`, sched.c:368) or a
+    /// `fatal()` (main.c:1273) instead of the normal `alldone(nr_errs)`, which pins the
+    /// exit code at 1 no matter how many `non_fatal`s preceded it. The only `wrapup(1)`
+    /// in the simulator is a violated assertion (run.c:469); `fatal()` covers division by
+    /// zero (run.c:381) and `enabled(pid=thisproc)` (run.c:681).
+    pub(crate) hard_exit: bool,
     /// pids currently blocked since the last successful step (`is_blocked`);
     /// when all live processes are blocked, a timeout/deadlock is detected.
     blocked: std::collections::HashSet<i32>,
@@ -130,6 +140,33 @@ struct RvousRecv {
 }
 
 impl<'a> Sim<'a> {
+    /// C's `fatal(msg)` raised from `eval` (run.c:381/388): `non_fatal` prints
+    /// `spin: <file>:<line>, Error: <msg>` and bumps `nr_errs`, then `alldone(1)` exits
+    /// — no `#processes` dump and no "N processes created" line.
+    fn eval_fatal(&mut self, msg: &str) {
+        if self.err.is_none() {
+            self.nr_errs += 1;
+            self.hard_exit = true;
+            self.fatal = true;
+            self.suppress_wrapup = true;
+            self.err = Some(format!(
+                "spin: {}:{}, Error: {msg}\n",
+                self.fname, self.cur_line
+            ));
+        }
+    }
+
+    /// C's simulation exit status: `alldone(nr_errs)` (main.c:1196) unless the run left
+    /// through `wrapup(1)` / `fatal()`, which pin it at 1 (see
+    /// [`simulate_with_status`](crate::simulate_with_status)).
+    pub(crate) fn status(&self) -> i32 {
+        if self.hard_exit {
+            1
+        } else {
+            self.nr_errs as i32
+        }
+    }
+
     pub fn new(rt: Runtime, flow: &'a FlowGraph, sym: &'a SymbolTable) -> Self {
         Sim {
             rt,
@@ -137,6 +174,8 @@ impl<'a> Sim<'a> {
             sym,
             out: Vec::new(),
             err: None,
+            nr_errs: 0,
+            hard_exit: false,
             blocked: std::collections::HashSet::new(),
             rvous: false,
             rvous_done: false,
@@ -274,6 +313,8 @@ impl<'a> Sim<'a> {
                     self.fname, self.cur_line
                 )
             });
+            self.nr_errs += 1; // `fatal` calls `non_fatal` first (main.c:1262)
+            self.hard_exit = true;
             self.fatal = true;
             self.suppress_wrapup = true;
             return 0;
@@ -392,6 +433,7 @@ impl<'a> Sim<'a> {
                  spin: {}:{}, Error: refers to wrong proctype '{yname}'\n",
                 self.fname, self.cur_line
             );
+            self.nr_errs += 1; // sched.c:1175 `non_fatal`
             self.emit(&msg);
         }
         // C `if (strcmp(n->sym->name, "_p") == 0) { if (Y->pc) return Y->pc->seqno; }`
@@ -429,7 +471,10 @@ impl<'a> Sim<'a> {
             BinOp::Mul => a * b,
             BinOp::Div => {
                 if b == 0 {
-                    self.err.get_or_insert_with(|| "division by zero".into());
+                    // run.c:381 `fatal("division by zero")` -> `non_fatal` (the
+                    // `spin: <file>:<line>, Error: <msg>` line + `nr_errs++`) then
+                    // `alldone(1)`, so there is NO end-of-run wrapup dump.
+                    self.eval_fatal("division by zero");
                     0
                 } else {
                     a / b
@@ -437,8 +482,8 @@ impl<'a> Sim<'a> {
             }
             BinOp::Mod => {
                 if b == 0 {
-                    self.err
-                        .get_or_insert_with(|| "taking modulo of zero".into());
+                    // run.c:388, the same `fatal`.
+                    self.eval_fatal("taking modulo of zero");
                     0
                 } else {
                     a % b
@@ -540,6 +585,7 @@ impl<'a> Sim<'a> {
                     return;
                 };
             if truncated {
+                self.nr_errs += 1; // vars.c:192 `non_fatal`
                 self.emit(&format!(
                     "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
                     self.fname, self.cur_line, v, masked, type_code
@@ -583,7 +629,9 @@ impl<'a> Sim<'a> {
             return;
         };
         if truncated {
-            // `cast_val`'s non-fatal "value truncated in assignment" warning.
+            // `cast_val`'s non-fatal "value truncated in assignment" warning
+            // (vars.c:192 `non_fatal`).
+            self.nr_errs += 1;
             self.emit(&format!(
                 "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
                 self.fname, self.cur_line, v, masked, type_code
@@ -831,6 +879,7 @@ impl<'a> Sim<'a> {
                 "spin: indexing {}[{}] - size is {}\n",
                 vr.name, raw, nel
             ));
+            self.nr_errs += 1; // sched.c:997 `non_fatal`
             self.emit(&format!(
                 "spin: {}:{}, Error: indexing array '{}'\n",
                 self.fname, self.cur_line, vr.name
@@ -902,6 +951,13 @@ impl<'a> Sim<'a> {
                     // `spin: file:line, Error: assertion violated` then the text
                     // of the failed assertion (`run.c` ASSERT case).
                     let text = render_expr(e);
+                    // run.c:464 `non_fatal("assertion violated")`, then `wrapup(1)` —
+                    // except under `-t`, where run.c:468 returns and the run continues to
+                    // its normal `alldone(nr_errs)`.
+                    if self.err.is_none() {
+                        self.nr_errs += 1;
+                        self.hard_exit = !self.s_trail;
+                    }
                     self.err.get_or_insert_with(|| {
                         format!(
                             "spin: {}:{}, Error: assertion violated\n\
@@ -1124,6 +1180,7 @@ impl<'a> Sim<'a> {
             };
             let (masked, truncated) = spin_sym::cast_val(code, v, nbits);
             if truncated {
+                self.nr_errs += 1; // vars.c:192 `non_fatal`
                 self.emit(&format!(
                     "spin: {}:{}, Error: value ({}->{} ({})) truncated in assignment\n",
                     self.fname, self.cur_line, v, masked, code
@@ -2281,6 +2338,9 @@ impl<'a> Sim<'a> {
                         // X_lst = X_lst->nxt ?: run_lst
                         x = self.rt.run_lst[pos.min(self.rt.run_lst.len() - 1)];
                     } else if in_dstep {
+                        if self.err.is_none() {
+                            self.nr_errs += 1; // sched.c:742 `non_fatal`
+                        }
                         self.err
                             .get_or_insert_with(|| "stmnt in d_step blocks".into());
                         break;

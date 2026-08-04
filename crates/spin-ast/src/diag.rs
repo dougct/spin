@@ -24,6 +24,13 @@ pub enum Diagnostic {
         line: u32,
         file: Option<String>,
         msg: String,
+        /// Whether this call site leaves C's `nr_errs` incremented. `non_fatal` always
+        /// does `nr_errs++` (main.c:1256), and `alldone(nr_errs)` (main.c:1196) makes
+        /// that the simulation's EXIT STATUS — but `flow.c:436` immediately undoes it
+        /// with `nr_errs--` for the `else` + i/o warning, which is therefore the one
+        /// diagnostic that prints without affecting the exit code (verified: the oracle
+        /// exits 0 on an else+i/o model and 1 on a c_expr-side-effects one).
+        counts: bool,
     },
     /// C's empty-inline `printf` (`spinlex.c:1267`): `%3d: <file>, warning: empty
     /// inline definition (<name>)` — a distinct format (line first, 3-wide, no
@@ -61,7 +68,9 @@ impl Diagnostic {
     /// (cpp `#line`) file.
     pub fn render(&self, model_file: &str) -> String {
         match self {
-            Diagnostic::NonFatal { line, file, msg } => {
+            Diagnostic::NonFatal {
+                line, file, msg, ..
+            } => {
                 let f = file.as_deref().unwrap_or(model_file);
                 format!("spin: {f}:{line}, Error: {msg}")
             }

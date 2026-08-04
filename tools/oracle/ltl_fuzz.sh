@@ -10,8 +10,14 @@
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 ORACLE="$ROOT/tools/oracle/spin-oracle"
-cargo build -q -p spin-ltl --example ltl 2>/dev/null
-RS="$ROOT/target/debug/examples/ltl"
+# Drive the SHIPPED binary, not a library helper. `examples/ltl` calls
+# `spin_ltl::translate` directly, so it exercises neither the CLI's `-f` argument
+# handling nor its error rendering nor its exit code — it prints `ERROR: {e}` where the
+# real binary prints C's `tl_spin:` banner, which is why the malformed-formula half of
+# the space was structurally unable to match. Measured on a mixed sample: the helper
+# matched the oracle 9/11, the shipped CLI 11/11 including exit codes.
+cargo build -q -p spin-cli --bin spin 2>/dev/null
+RS="$ROOT/target/debug/spin"
 N="${1:-200}"; shift || true
 SEEDS="${*:-1 2 3}"
 T="${FUZZ_TIMEOUT:-5}"
@@ -19,14 +25,16 @@ total=0; match=0; skip=0; fails=()
 for seed in $SEEDS; do
   while IFS= read -r F; do
     o=$(timeout "$T" "$ORACLE" -f "$F" </dev/null 2>&1); oc=$?
-    r=$(timeout "$T" "$RS" "$F" 2>&1); rc=$?
+    r=$(timeout "$T" "$RS" -f "$F" </dev/null 2>&1); rc=$?
     # Skip formulas where either side times out / is killed (tableau blowup):
     # 124 = timeout fired, >=128 = killed by signal (e.g. OOM).
     if [[ $oc -eq 124 || $rc -eq 124 || $oc -ge 128 || $rc -ge 128 ]]; then
       skip=$((skip+1)); continue
     fi
     total=$((total+1))
-    if [[ "$o" == "$r" ]]; then match=$((match+1)); else [[ ${#fails[@]} -lt 12 ]] && fails+=("$F"); fi
+    # Compare the EXIT CODE too: the shipped binary has one, and a malformed formula is
+    # exactly where it matters (oracle exits 1).
+    if [[ "$o" == "$r" && $oc -eq $rc ]]; then match=$((match+1)); else [[ ${#fails[@]} -lt 12 ]] && fails+=("$F"); fi
   done < <(python3 "$ROOT/tools/oracle/genltl.py" "$seed" "$N")
 done
 echo "FUZZ: $match/$total match${skip:+, $skip skipped (timeout/blowup)}"

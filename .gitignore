@@ -20,5 +20,15 @@ tests/thirdparty/report/
 /pan.p
 /_spin_nvr.tmp
 
+# `pan.pre` is NOT root-anchored, unlike the six above. The oracle writes it as the
+# cpp output for whatever CWD it runs in, and -C/-I return from main() WITHOUT the
+# alldone() that unlinks it (main.c:270-272, 1182-1199 — that is ROADMAP 6.6/PD-2),
+# so it lands anywhere someone ran the oracle: it has turned up in Examples/ as well
+# as the root. No pan.pre is ever a tracked golden, so an unanchored rule is safe.
+pan.pre
+
+# Python bytecode from the harness scripts (tools/oracle, tools/fuzz2).
+__pycache__/
+
 # Claude Code session workspace (agent worktrees etc.) — never part of the port.
 /.claude/

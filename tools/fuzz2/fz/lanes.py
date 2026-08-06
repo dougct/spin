@@ -98,6 +98,27 @@ def ltl_lane(formula: str) -> Lane:
 
 CLAIM_LANE = _l("L13.claim", "-a", "-N", "claim.pml", "@MODEL@")
 
+
+def all_lane_flags() -> set[str]:
+    """Every flag token any lane can present to `Registry.lane_blocked`.
+
+    This is the input side of the scope registry's REVERSE cross-check.  The
+    registry already checks the forward direction (a `cli` scope-out must still be
+    refused by the port).  The reverse -- a flag the campaign emits, that the port
+    refuses, with no scope.toml entry -- had no check at all, and cost ~10 % of all
+    mismatches (12 signatures / 15 occurrences) as by-design noise reported as port
+    defects: SIM_DISPLAY_COMBOS drove `-c` and `-p -l` at a build that refuses both.
+
+    Built by walking the lane objects rather than hand-listing, so a new lane cannot
+    introduce a flag that escapes the check.
+    """
+    flags: set[str] = set()
+    for lane in [GENERATION, PRETTY, CLAIM_LANE] + OPTION_LANES + SEPARATE_LANES + list(INSPECT_LANES):
+        flags |= set(lane.flags)
+    for display in SIM_DISPLAY_COMBOS:
+        flags |= set(sim_lane(1, 10, display).flags)
+    return flags
+
 # L17: the CLI's own error surface.  Fixed set, every run, no model needed.
 CLI_SURFACE: list[tuple[str, tuple[str, ...], dict]] = [
     ("L17.version", ("-V",), {}),

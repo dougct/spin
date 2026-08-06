@@ -22,9 +22,25 @@ import shutil
 
 from . import scratch_root
 from .catalog import Catalog
-from .lanes import GENERATION, INSPECT_LANES, PRETTY, Subjects
+from .lanes import GENERATION, INSPECT_LANES, PRETTY, Subjects, all_lane_flags
 from .runner import Invocation, compare, run_one
 from .scope import Registry
+
+# The port refuses a flag in two different shapes, from two different layers, and
+# BOTH cross-checks below share this predicate so they cannot drift apart:
+#
+#   spin-cli/src/main.rs:557        "spin: {what} is not yet supported by this build"
+#   spin-pangen/src/lib.rs:170      "spin -a: unsupported feature: {what}"
+#
+# The forward check knew only the second, so registering a Cli::unsupported flag
+# made the self-test report the scope-out as stale -- the exact opposite of what
+# had happened.
+REFUSAL_MARKERS = ("is not yet supported by this build", "unsupported feature")
+
+
+def refused(blob: str) -> bool:
+    return any(m in blob for m in REFUSAL_MARKERS)
+
 
 SELFTEST_MODELS = {
     "trivial": "byte g;\nactive proctype P() { g = 1 }\n",
@@ -106,9 +122,30 @@ def run_selftest(subj: Subjects, keep: bool = False) -> tuple[bool, list[str]]:
             blob = (r.stdout + r.stderr).decode("utf-8", "replace")
             check(
                 f"scope-out {sid} is still real ({flag})",
-                "unsupported feature" in blob,
-                "the port now supports it -- REMOVE the scope-out" if "unsupported" not in blob else "",
+                refused(blob),
+                "" if refused(blob) else "the port now accepts it -- REMOVE the scope-out",
             )
+        # 3b. THE REVERSE DIRECTION.  Above asks "is every registered scope-out
+        # still real?"  This asks "is every real one registered?" -- the direction
+        # that had no check, and the one that actually cost us: the campaign emitted
+        # -c and -p -l against a build that refuses both, so ~10 % of all mismatches
+        # (12 signatures / 15 occurrences) were by-design noise filed as port
+        # defects.  An unregistered refusal is a harness bug, so it FAILS here
+        # rather than surfacing as findings later.
+        registered = set(reg.blocked_flags())
+        for flag in sorted(all_lane_flags() - registered):
+            cd = scratch / f"unreg-{flag.lstrip('-') or 'dash'}"
+            cd.mkdir(parents=True, exist_ok=True)
+            inv = Invocation(args=("-a", flag, "@MODEL@"), model_text=SELFTEST_MODELS["trivial"])
+            r, _ = run_one(inv, "port", subj.port, cd, subj.timeout)
+            blob = (r.stdout + r.stderr).decode("utf-8", "replace")
+            if refused(blob):
+                check(
+                    f"lane flag {flag} is refused by the port but NOT registered",
+                    False,
+                    "add a kind=\"cli\" scope_out for it, or every lane using it "
+                    "reports by-design noise as port defects",
+                )
         due = reg.due_for_review()
         if due:
             out.append(f"  [warn] SCOPE-OUT REVIEW DUE: {', '.join(due)}")

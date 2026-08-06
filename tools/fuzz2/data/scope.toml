@@ -56,6 +56,24 @@ evidence = "port prints 'spin -a: unsupported feature: -o7 (implied semicolons)'
 owner = "T5"
 expires = "2027-01-01"
 
+[[scope_out]]
+id = "cli.msc"
+kind = "cli"
+match = { flag = "-c" }
+reason = "message-sequence-chart / column output deliberately not ported yet"
+evidence = "port prints 'spin: -c / -M (message-sequence-chart / column output) [E2] is not yet supported by this build'"
+owner = "E2"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "cli.verbose_lvw"
+kind = "cli"
+match = { flag = "-l" }
+reason = "the -l/-v/-w verbose sim display bits are not wired (-p/-g/-r/-s are)"
+evidence = "port prints 'spin: -l / -v / -w (verbose sim display) [E3] is not yet supported by this build'"
+owner = "E3"
+expires = "2027-01-01"
+
 # ---------------------------------------------------------------------------
 # `known` entries.  Deliberately EMPTY on first landing.
 #

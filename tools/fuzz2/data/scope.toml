@@ -22,8 +22,20 @@
 #              test, or the loader rejects it.
 #   known      a divergence that is already reproduced by a Phase-0 probe.  Moves it
 #              out of MISMATCH and into a `known` bucket that is ALWAYS printed with
-#              counts.  REQUIRES `probe`; the self-test asserts the probe still
-#              diverges, so a stale entry (the gap got fixed) fails loudly.
+#              counts.  REQUIRES `probe` -- the loader enforces that much.
+#
+#              !! TWO GUARDS THIS KIND NEEDS DO NOT EXIST YET.  Read before adding
+#              the first entry (there are none today, so nothing is unguarded now):
+#                a) NOTHING asserts a `known` entry's probe still diverges.  When the
+#                   underlying gap gets fixed the entry goes stale and starts hiding
+#                   a real regression -- silently.  selftest.py Sec 3 already does
+#                   exactly this cross-check for `kind = "cli"`; `known` needs the
+#                   same shape.
+#                b) `match_known` is consulted by campaign.py ONLY (:317).  The
+#                   `probes` lane never calls it, so an entry added today would not
+#                   move the probe matrix's DIVERGENT count at all.
+#              Both are prerequisites for making `probes` a hard gate; see
+#              plans/ROADMAP.md F8.
 #
 # `expires` is a review date, not an auto-delete: past it the run prints
 # `SCOPE-OUT REVIEW DUE: <id>` as a warning.  An expiry that fails the build only
@@ -80,6 +92,6 @@ expires = "2027-01-01"
 # Every divergence this framework has found so far is reported as a FINDING with a
 # minimal repro, not absorbed here.  Populating this table is a triage decision for
 # the port owner (bug-to-fix vs documented deferral), and each entry must cite the
-# Phase-0 probe that reproduces it -- see `--known-report` for the candidate list
-# generated from an actual probe run.
+# Phase-0 probe that reproduces it.  The candidate list is the `[sig8] ...` block
+# `run.py probes` prints: each one names the probes that produce it.
 # ---------------------------------------------------------------------------

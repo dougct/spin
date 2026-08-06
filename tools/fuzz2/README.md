@@ -2,10 +2,10 @@
 
 Implementation of `plans/FUZZ-V2-PLAN.md`.
 
-**This tree is deliberately isolated.** Nothing under `tools/fuzz2/` is referenced by
-`run-tests.sh`, by anything under `tools/oracle/`, or by any crate. It is run
-manually via `tools/fuzz2/run.sh` and swapped into the gate later as a separate,
-deliberate step (see [Swap-in](#swap-in-into-run-testssh) below).
+**This tree owns its own entry point.** Nothing under `tools/fuzz2/` depends on
+`run-tests.sh`, on anything under `tools/oracle/`, or on any crate — the dependency
+runs one way only. `run-tests.sh` step 5d calls four of these lanes; everything else
+is run manually via `tools/fuzz2/run.sh` (see [Swap-in](#swap-in-into-run-testssh)).
 
 ---
 
@@ -13,7 +13,7 @@ deliberate step (see [Swap-in](#swap-in-into-run-testssh) below).
 
 ```bash
 tools/fuzz2/run.sh            # tests + selftest + probes + generator self-test + campaign
-tools/fuzz2/run.sh tests      # 21 harness unit tests, no oracle needed, ~1 s
+tools/fuzz2/run.sh tests      # 33 harness unit tests; needs NEITHER binary, ~1 s
 tools/fuzz2/run.sh probes     # Phase 0 only, ~3 s
 tools/fuzz2/run.sh selftest   # is the harness wired correctly?  ~3 s
 tools/fuzz2/run.sh accept     # generator self-test (oracle acceptance + determinism)
@@ -270,7 +270,49 @@ a fresh one during triage.
 
 ## Swap-in into `run-tests.sh`
 
-**Not done here, by design.** When you want it, these are the exact changes:
+### What has landed (step 5d, 10-12 s measured)
+
+| lane | verdict | why |
+|---|---|---|
+| `tests` | **HARD** | pure Python; compares nothing, so it needs neither binary and never skips |
+| `selftest` | **HARD** | the two binaries agree on a trivial tuple; the scope registry is cross-checked in *both* directions |
+| `accept` (250 models × 2 seeds) | **HARD** | a *generator* test — it runs the oracle only, so it is independent of the port and could be hard from day one |
+| `probes --lanes gen` | **report-only findings, hard everything else** | 35 divergences / 14 signatures today, all real; 13 are `plans/ROADMAP.md` Stage P entries, the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7 |
+
+"Report-only" applies to `probes`' **findings** and nothing else. The lane still
+fails the gate if it does not produce a footer (it did not run) or if any probe is
+**PROBE-STALE** — a probe whose declared `expect` no longer matches the oracle has
+stopped testing what it claims, which is a harness defect, not a port finding.
+
+It will become fully hard once the 14 signatures are triaged into `data/scope.toml`
+`known` entries — each citing the probe that reproduces it, so the self-test fails
+loudly when one gets fixed and the entry goes stale.
+
+The gate reads each verdict out of the lane's log rather than out of an exit code,
+because which findings are *fatal* is `run-tests.sh`'s policy decision, not this
+harness's. Every one of those greps fails **closed**: change a footer's shape and
+the lane reports `[FAIL]`, never a silent pass.
+
+### And under `FUZZ2_NIGHTLY=1` (~63 s, ROADMAP F9)
+
+The wider probe matrix, `accept` at 1 000 × 4 seeds, and a 30 s campaign — same
+rule as above, port findings are reports and harness defects are hard. The campaign
+deliberately runs **without** `--gate`: coverage-biased generation does not replay,
+which is a defect in a gate and the entire point in a hunt.
+
+The probe matrix runs `--path-modes absolute` only. Measured 2026-08-06 over all
+four lanes, 166 probes:
+
+| path modes | comparisons | signatures | wall |
+|---|---|---|---|
+| `absolute` | 1 326 | 39 | 8 s |
+| `absolute,relative,deep_relative` | 3 978 | **39** | 28 s |
+
+The two relative modes cost 3.5× and find **zero** additional signatures. That is a
+statement about today's port, not a property of the harness — re-measure before
+relying on it.
+
+### Still available, not wired
 
 1. **Background the campaign at the very top of `run-tests.sh`**, collect it last.
    The suite is ~12 min of largely single-threaded cargo/oracle work on a 72-core
@@ -311,32 +353,15 @@ a fresh one during triage.
    such a run as a **sample**: it is evidence of the bugs it found, never evidence
    of their absence.
 
-2. **Add the probe corpus as its own fast step** (~3 s), which is worth doing even
-   if you never enable the campaign:
+2. **Retiring the old fuzz lanes** — `gen_fuzz.sh`, `sim_fuzz.sh` and
+   `inline_fuzz.sh` stay until parity is **measured**, not assumed. fuzz2's
+   generator is stronger on grammar breadth, but it is the old lanes that are
+   seed-deterministic, and breadth does not replace reproducibility. See
+   `plans/ROADMAP.md` F10.
 
-   ```bash
-   step "feature probes"
-   python3 tools/fuzz2/run.py probes --jobs 8 || bad "feature probes"
-   ```
-
-   ⚠️ It currently reports 37 divergences (see the status doc). Triage them into
-   `data/scope.toml` `known` entries — each with the probe that reproduces it —
-   *before* wiring it as a hard gate, or land it with `--report-only` first.
-
-3. **Add the generator self-test to the nightly, not the per-commit gate** (~15 s
-   for 2 000 models): `python3 tools/fuzz2/run.py accept --models 500 --seeds 1,2,3,4`.
-
-4. **Only once the campaign reaches parity**, retire `gen_fuzz.sh`, `sim_fuzz.sh`
-   and `inline_fuzz.sh` — their generators become IR feature families — so the net
-   wall-time change is negative. **Do not do this before parity is measured.**
-
-5. **The LTL lanes**: the plan's Phase 1c recommends pointing `ltl_fuzz.sh` at the
-   shipped CLI instead of `target/debug/examples/ltl`. That is a change to an
-   existing file and is therefore **not** made here; fuzz2's L12 lane already uses
-   the shipped CLI on both sides.
-
-Nothing above has been applied. `git status` for this work touches only
-`tools/fuzz2/**` and `plans/FUZZ-V2-STATUS.md`.
+3. **The LTL lanes**: the plan's Phase 1c recommendation — point `ltl_fuzz.sh` at
+   the shipped CLI instead of `target/debug/examples/ltl` — landed separately in
+   `e0668b0`. fuzz2's L12 lane already used the shipped CLI on both sides.
 
 ---
 

@@ -62,15 +62,11 @@ python3 - <<'PY' || { echo "fuzz2: SKIP (python3 >= 3.11 required for tomllib)";
 import sys
 sys.exit(0 if sys.version_info >= (3, 11) else 1)
 PY
-[ -x "$ORACLE" ] || { echo "fuzz2: SKIP (no oracle at $ORACLE)"; exit 0; }
-if [ ! -x "$PORT" ]; then
-  echo "fuzz2: port binary missing at $PORT -- building it"
-  (cd "$ROOT" && cargo build --release -p spin-cli) || { echo "fuzz2: SKIP (build failed)"; exit 0; }
-  PORT="$ROOT/target/release/spin"
-fi
-
-COMMON=(--oracle "$ORACLE" --port "$PORT" --jobs "$JOBS")
 RC=0
+unit_tests() {
+  echo "### fuzz2: harness unit tests (no oracle, no port)"
+  python3 -m unittest discover -s "$HERE/tests" "$@" || RC=1
+}
 stage() {
   local name="$1"; shift
   echo
@@ -81,15 +77,47 @@ stage() {
   return 0
 }
 
+# Extra args are FORWARDED to the stage.  They used to be silently dropped, so
+# `run.sh accept --models 250` quietly ran the default model count -- the caller
+# got a real answer to a question it had not asked.
 WHAT="${1:-all}"
+[ $# -gt 0 ] && shift
+
+# The binary preflight belongs to the stages that COMPARE two binaries.  It used to
+# run ahead of the dispatch, so on a source-only checkout `run.sh tests` -- pure
+# Python over the harness's own code, comparing nothing -- printed SKIP and ran 0 of
+# its 33 unit tests.  A lane decayed into a no-op: the failure mode F5/F6 exist to
+# prevent.
+if [ "$WHAT" != "tests" ]; then
+  # A binary the caller NAMED is a different case from one we merely defaulted to.
+  # Defaults may be absent -- a source-only checkout legitimately has no oracle, and
+  # that is a SKIP.  An explicit FUZZ2_ORACLE/FUZZ2_PORT that is not there is a caller
+  # error: substituting a different binary (as this did, silently falling back to
+  # target/release/spin) answers a question nobody asked.  Same rule as F1b.
+  if [ ! -x "$ORACLE" ]; then
+    [ -n "${FUZZ2_ORACLE:-}" ] && {
+      echo "fuzz2: FATAL (FUZZ2_ORACLE=$ORACLE is not executable)"; exit 2; }
+    echo "fuzz2: SKIP (no oracle at $ORACLE)"; exit 0
+  fi
+  if [ ! -x "$PORT" ]; then
+    [ -n "${FUZZ2_PORT:-}" ] && {
+      echo "fuzz2: FATAL (FUZZ2_PORT=$PORT is not executable)"; exit 2; }
+    echo "fuzz2: port binary missing at $PORT -- building it"
+    # NOT a SKIP either.  A skip says "this environment cannot answer the question"
+    # and is read as benign; a failed build says the question has no answer yet and
+    # the caller must be told.  Conflating them turned a broken tree into a green gate.
+    (cd "$ROOT" && cargo build --release -p spin-cli) \
+      || { echo "fuzz2: FATAL (cannot build the port at $PORT)"; exit 2; }
+    PORT="$ROOT/target/release/spin"
+  fi
+  COMMON=(--oracle "$ORACLE" --port "$PORT" --jobs "$JOBS")
+fi
+
 case "$WHAT" in
-  tests)
-    echo "### fuzz2: harness unit tests (no oracle, no port)"
-    python3 -m unittest discover -s "$HERE/tests" || RC=1
-    ;;
-  probes)   stage "Phase 0 -- feature probes" probes ;;
-  selftest) stage "harness self-test" selftest ;;
-  accept)   stage "generator self-test" accept ;;
+  tests)    unit_tests "$@" ;;
+  probes)   stage "Phase 0 -- feature probes" probes "$@" ;;
+  selftest) stage "harness self-test" selftest "$@" ;;
+  accept)   stage "generator self-test" accept "$@" ;;
   campaign)
     ARGS=(campaign --profile "$PROFILE" --seeds "$SEEDS" --budget "$BUDGET")
     [ "$MODELS" != "0" ] && ARGS+=(--models "$MODELS")
@@ -97,8 +125,7 @@ case "$WHAT" in
     stage "campaign ($PROFILE)" "${ARGS[@]}"
     ;;
   all)
-    echo "### fuzz2: harness unit tests (no oracle, no port)"
-    python3 -m unittest discover -s "$HERE/tests" 2>&1 | tail -3 || RC=1
+    unit_tests
     stage "harness self-test" selftest
     stage "Phase 0 -- feature probes" probes --report-only
     stage "generator self-test" accept --models 250 --seeds 1,2

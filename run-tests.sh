@@ -12,6 +12,9 @@
 #                       the verdict/counts to the oracle (VERIFY_PAN=1)
 #   5b. variants      — (opt-in) compile+run a sample under -DSAFETY/-DBFS/-DBITSTATE
 #                       (VERIFY_PAN_VARIANTS=1; a non-gating compile-mode smoke, T5.5)
+#   5d. fuzz2         — the differential harness in tools/fuzz2: the only lane that
+#                       compares the WHOLE CWD file set, exit codes and
+#                       stdout-vs-stderr separation (FUZZ2=0 to skip)
 #
 # Usage:
 #   ./run-tests.sh               # full suite (fuzz: 500 formulas x 5 seeds)
@@ -21,6 +24,8 @@
 #   VERIFY_PAN_VARIANTS=1 ./run-tests.sh  # also the -DSAFETY/-DBFS/-DBITSTATE smoke
 #   SIM_FUZZ_N=100 ./run-tests.sh # also differential-fuzz the simulator (D1)
 #   INLINE_FUZZ_N=40 ./run-tests.sh # also differential-fuzz the inline expander (D2)
+#   FUZZ2=0     ./run-tests.sh    # skip the fuzz2 harness (step 5d, 10-12 s)
+#   FUZZ2_NIGHTLY=1 ./run-tests.sh # + the 3 wider fuzz2 lanes (~63 s, ROADMAP F9)
 #
 # Exits non-zero if any step fails. Per-step logs are written under /tmp.
 set -uo pipefail
@@ -216,7 +221,172 @@ else
     fi
 fi
 
+step "5d fuzz2 differential harness (tools/fuzz2, 10-12s measured)"
+# The lanes below see three classes of defect the older harnesses structurally
+# cannot: the WHOLE CWD file set (the corpus diff compares six fixed filenames, so
+# a stray or missing pan.pre / _spin_nvr.tmp is invisible to it), exit codes, and
+# stdout-vs-stderr separation. Validated independently in plans/FUZZ-V2-VALIDATION.md:
+# nine sabotaged ports were all caught and no reported divergence was a false positive.
+#
+#   tests     harness unit tests, no oracle, no port          HARD
+#   selftest  the two binaries agree on a trivial tuple; the  HARD
+#             scope registry cross-checks BOTH directions
+#   accept    a GENERATOR test (oracle only), so it is        HARD
+#             independent of the port and hard from day one
+#   probes    166 feature probes, gen lane                    REPORT-ONLY
+#
+# probes reports 35 divergences / 14 signatures today, all of them real: 13 are
+# plans/ROADMAP.md Stage P entries and the 14th is the oracle SIGABRT under that
+# file's "Explicitly DO NOT DO" #7. Making it hard now would only wedge the gate on
+# known bugs; the path to hard is to triage them into scope.toml `known` entries,
+# which needs two guards that do not exist yet (see the `known` comment in
+# tools/fuzz2/data/scope.toml). "Report-only" covers its FINDINGS and nothing else
+# -- a lane that fails to run, or a STALE probe, is still hard.
+#
+# Each lane decides its own availability: `tests` is pure Python and always runs;
+# the other three SKIP when python3 is older than 3.11 or the oracle is absent.
+# There is deliberately no second oracle check here -- duplicating run.sh's would
+# drift from it, and would suppress `tests`, which needs no oracle at all.
+#
+# FUZZ2_NIGHTLY=1 adds three wider lanes (~63s measured) that are too slow to run
+# per-commit; see the bottom of this step.
+FUZZ2="${FUZZ2:-1}"
+# One verdict reader for BOTH probe lanes (the gate's gen lane and the nightly full
+# matrix). Findings are reports; a missing footer or a STALE probe is not.
+fuzz2_probes_verdict() {
+    local log="$1" label="$2" div stale
+    div=$(sed -n 's/^  DIVERGENT *: *//p' "$log" | head -1)
+    stale=$(sed -n 's/^  PROBE-STALE *: *\([0-9]*\).*/\1/p' "$log" | head -1)
+    if [ -z "$stale" ]; then
+        # No footer at all means the lane did not finish. Report-only applies to
+        # its FINDINGS, not to the lane failing to run.
+        bad "fuzz2 $label produced no footer -> $log"
+        tail -5 "$log"
+    elif [ "$stale" != 0 ]; then
+        # Staleness IS hard even though divergence is not: a probe whose declared
+        # expect no longer matches the oracle has stopped testing what it claims.
+        # That is a harness defect, not a port finding, and it is exactly how a
+        # probe decays into a no-op.
+        bad "fuzz2 $label: $stale probe(s) STALE -> $log"
+        grep -A5 "PROBE-STALE (declared" "$log" | head -6
+    else
+        printf '  [INFO] fuzz2 %s: %s DIVERGENT (findings report-only; triaged in plans/ROADMAP.md Stage P)\n' \
+            "$label" "${div:-?}"
+    fi
+}
+if [ "$FUZZ2" = 0 ]; then
+    printf '  [SKIP] FUZZ2=0\n'
+else
+    f2_fatal=0
+    # run.sh exits 0 unless FUZZ2_STRICT=1, so each verdict is read from its log.
+    # That is deliberate: a stage's findings are reports, and which of them the GATE
+    # treats as fatal is this file's decision, not the harness's. Every verdict grep
+    # below fails CLOSED -- if a footer ever changes shape, the lane reports [FAIL],
+    # not a silent pass.
+    for f2 in tests selftest accept probes; do
+        case "$f2" in
+            accept) f2argv=(accept --models 250 --seeds 1,2) ;;
+            probes) f2argv=(probes --lanes gen --report-only) ;;
+            *)      f2argv=("$f2") ;;
+        esac
+        tools/fuzz2/run.sh "${f2argv[@]}" >"$LOG/fuzz2-$f2.log" 2>&1
+        if grep -q "fuzz2: FATAL" "$LOG/fuzz2-$f2.log"; then
+            # The harness could not obtain the binaries it was told to compare
+            # (a named binary missing, or the port failed to build). That is not a
+            # skip, and the remaining lanes would fail identically.
+            bad "fuzz2: $(grep -m1 'fuzz2: FATAL' "$LOG/fuzz2-$f2.log" | sed 's/^fuzz2: FATAL (//;s/)$//') -> $LOG/fuzz2-$f2.log"
+            f2_fatal=1
+            break
+        fi
+        if grep -q "fuzz2: SKIP" "$LOG/fuzz2-$f2.log"; then
+            printf '  [SKIP] fuzz2 %s: %s\n' "$f2" \
+                "$(grep -m1 'fuzz2: SKIP' "$LOG/fuzz2-$f2.log" | sed 's/.*SKIP (//;s/)$//')"
+            continue
+        fi
+        case "$f2" in
+            tests)
+                if grep -qE "^OK$" "$LOG/fuzz2-$f2.log"; then
+                    pass "fuzz2 harness unit tests ($(grep -oE 'Ran [0-9]+ tests' "$LOG/fuzz2-$f2.log" | tail -1))"
+                else
+                    bad "fuzz2 harness unit tests -> $LOG/fuzz2-$f2.log"
+                fi ;;
+            selftest)
+                if grep -q "SELFTEST: PASS" "$LOG/fuzz2-$f2.log"; then
+                    pass "fuzz2 selftest (binaries agree; scope registry cross-checked both ways)"
+                else
+                    bad "fuzz2 selftest -> $LOG/fuzz2-$f2.log"
+                    grep -E "^  \[FAIL\]" "$LOG/fuzz2-$f2.log" | head
+                fi ;;
+            accept)
+                if grep -q "RESULT        : PASS" "$LOG/fuzz2-$f2.log"; then
+                    pass "fuzz2 accept ($(grep -m1 'oracle-accepted' "$LOG/fuzz2-$f2.log" | sed 's/^ *//'))"
+                else
+                    bad "fuzz2 accept: the generator emits models the oracle rejects -> $LOG/fuzz2-$f2.log"
+                    grep -E "oracle-accepted|RESULT" "$LOG/fuzz2-$f2.log" | head
+                fi ;;
+            probes) fuzz2_probes_verdict "$LOG/fuzz2-$f2.log" "probes (gen)" ;;
+        esac
+    done
+
+    # ---- F9 nightly lanes (opt-in) ------------------------------------------
+    # Too slow for a 13-minute per-commit budget, too valuable to lose. Same rule
+    # as above: PORT findings are reports, HARNESS defects are hard.
+    #
+    #   probes, all 4 lanes    8s   1326 comparisons, 39 signatures
+    #   accept 1000 x 4 seeds  27s  4000 models, hard (oracle-only)
+    #   campaign, 30s budget   31s  hunting; coverage-biased ON on purpose
+    #
+    # The probe matrix runs --path-modes absolute only: measured 2026-08-06, adding
+    # `relative,deep_relative` triples the comparisons (1326 -> 3978) and the wall
+    # clock (8s -> 28s) for ZERO additional signatures (39 either way). That is a
+    # fact about today's port, not a property of the harness -- re-measure before
+    # relying on it.
+    #
+    # The campaign deliberately does NOT pass --gate: coverage-biased generation
+    # does not replay, which is a defect in a gate and the entire point in a hunt.
+    # Use `--gate` when confirming a fix (see ROADMAP F4).
+    if [ "$f2_fatal" = 0 ] && [ "${FUZZ2_NIGHTLY:-0}" != 0 ]; then
+        tools/fuzz2/run.sh probes --lanes gen,inspect,pp,sim --path-modes absolute \
+            --report-only >"$LOG/fuzz2-nightly-probes.log" 2>&1
+        fuzz2_probes_verdict "$LOG/fuzz2-nightly-probes.log" "probes (nightly, 4 lanes)"
+
+        tools/fuzz2/run.sh accept --models 1000 --seeds 1,2,3,4 \
+            >"$LOG/fuzz2-nightly-accept.log" 2>&1
+        if grep -q "RESULT        : PASS" "$LOG/fuzz2-nightly-accept.log"; then
+            pass "fuzz2 accept nightly ($(grep -m1 'oracle-accepted' "$LOG/fuzz2-nightly-accept.log" | sed 's/^ *//'))"
+        else
+            bad "fuzz2 accept nightly -> $LOG/fuzz2-nightly-accept.log"
+            grep -E "oracle-accepted|RESULT" "$LOG/fuzz2-nightly-accept.log" | head
+        fi
+
+        FUZZ2_BUDGET_S=30 tools/fuzz2/run.sh campaign --no-shrink \
+            >"$LOG/fuzz2-nightly-campaign.log" 2>&1
+        cmis=$(sed -n 's/^  MISMATCH *: *//p' "$LOG/fuzz2-nightly-campaign.log" | head -1)
+        cerr=$(sed -n 's/^  errored *: *\([0-9]*\).*/\1/p' "$LOG/fuzz2-nightly-campaign.log" | head -1)
+        if [ -z "$cerr" ]; then
+            bad "fuzz2 campaign produced no footer -> $LOG/fuzz2-nightly-campaign.log"
+            tail -5 "$LOG/fuzz2-nightly-campaign.log"
+        elif [ "$cerr" != 0 ]; then
+            # A comparison the harness could not perform is a harness defect, in the
+            # same class as a STALE probe -- and it is the F1 finding: 33% of cases
+            # once vanished into a bare `except`, with no counter and no exit code.
+            bad "fuzz2 campaign: $cerr comparison(s) ERRORED -> $LOG/fuzz2-nightly-campaign.log"
+        else
+            printf '  [INFO] fuzz2 campaign (report-only): %s\n' "${cmis:-?}"
+        fi
+    fi
+fi
+
 step "6 differential generator fuzzer (§6.B HARD GATE)"
+# NOTE (ROADMAP F10) steps 6/6b/6c are NOT superseded by step 5d, and must not be
+# retired until parity with fuzz2 is MEASURED rather than assumed. fuzz2's generator
+# is far broader on grammar (153/164 catalogued features in a 180-model run, against
+# these lanes' 45 models per commit containing no goto, inline, xr/xs, poll, timeout,
+# _pid, enabled, D_proctype, named mtype, preprocessor directive, embedded C, ++ or
+# ternary, and no printf conversion but %d) — but these lanes are SEED-DETERMINISTIC
+# and fuzz2's campaign is not unless it is run with --gate. Breadth does not replace
+# reproducibility; keep both until someone measures the overlap.
+#
 # Generates VALID random Promela over the FULL closed feature set — all GENFUZZ_* knobs
 # ON (findings 001-005, 007-011, 016, 018 all fixed; d_step x unless is steered around as
 # a documented §3.4 bail) — and diffs ALL SEVEN pan.* artifacts vs the live oracle

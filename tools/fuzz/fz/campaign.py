@@ -59,7 +59,7 @@ from .lanes import (
     stage_j,
 )
 from .mutate import ALL_IDS as INJECTOR_IDS
-from .mutate import mutate
+from .mutate import expectation, mutate, observed_outcome
 from .render import render
 from .runner import Diff, Invocation, compare, signature, signature_hash
 from .scope import Registry
@@ -161,6 +161,7 @@ class Stats:
     coverage: Counter = dataclasses.field(default_factory=Counter)
     injector_hit: Counter = dataclasses.field(default_factory=Counter)
     injector_expect_ok: Counter = dataclasses.field(default_factory=Counter)
+    injector_outcome_ok: Counter = dataclasses.field(default_factory=Counter)
     outcome: Counter = dataclasses.field(default_factory=Counter)
     normaliser_hits: int = 0
     dup_shapes: int = 0
@@ -333,16 +334,15 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
                     ] += 1
                     if invalid:
                         blob = (o.stdout + o.stderr).decode("utf-8", "replace")
-                        from .mutate import IR_INJECTORS, TEXT_INJECTORS
-
-                        want = next(
-                            (i.expect_substr for i in IR_INJECTORS if i.id == injector),
-                            TEXT_INJECTORS.get(injector, ("", "", None))[1],
-                        )
-                        if want and want in blob:
+                        want, want_sig, want_outcome = expectation(injector)
+                        # NO free pass for an injector that declares nothing -- that
+                        # branch used to be `elif not want: ok += 1`, so 25 of the 40
+                        # injectors satisfied the BROKEN check by declaring nothing.
+                        # mutate.py now refuses to import such an injector at all.
+                        if (want and want in blob) or (want_sig and o.signal == want_sig):
                             local.injector_expect_ok[injector] += 1
-                        elif not want:
-                            local.injector_expect_ok[injector] += 1
+                        if observed_outcome(wrote, o.exit_code) == want_outcome:
+                            local.injector_outcome_ok[injector] += 1
                     elif not wrote:
                         # `accepted` = "the oracle wrote a complete artifact set".
                         local.genbug += 1
@@ -410,6 +410,7 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             st.coverage.update(local.coverage)
             st.injector_hit.update(local.injector_hit)
             st.injector_expect_ok.update(local.injector_expect_ok)
+            st.injector_outcome_ok.update(local.injector_outcome_ok)
             st.outcome.update(local.outcome)
             # DEDUP BEFORE SHRINK (Sec 7.3): 200 identical findings must cost one
             # shrink, not 200.
@@ -508,12 +509,18 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     return 1 if findings else 0
 
 
-def _injectors_declaring_a_message() -> int:
-    """How many of the injectors the BROKEN check can actually test."""
-    from .mutate import IR_INJECTORS, TEXT_INJECTORS
+def _expectation_kinds() -> tuple[int, int]:
+    """(injectors declaring a message, injectors declaring a signal).
 
-    return sum(1 for i in IR_INJECTORS if i.expect_substr) + sum(
-        1 for v in TEXT_INJECTORS.values() if v[1]
+    NOT "how many declare anything" -- that is now an import-time contract in
+    mutate.py, so printing it would be a number that cannot move.  These two say
+    WHICH kind of expectation the BROKEN check is testing, and they can.
+    """
+    from .mutate import ALL_INJECTORS
+
+    return (
+        sum(1 for i in ALL_INJECTORS if i.expect_substr),
+        sum(1 for i in ALL_INJECTORS if not i.expect_substr and i.expect_signal),
     )
 
 
@@ -798,6 +805,20 @@ def _report(
         out.append("--- BROKEN INJECTORS (never provoked their expected message) ---")
         for i in sorted(broken):
             out.append(f"  {i}: {st.injector_hit[i]} attempts, 0 matched the expectation")
+    # The other declared axis.  `outcome` was carried by every injector from the
+    # start and read by nothing, so three of them claimed `fatal` while the oracle
+    # exited 0 with a full artifact set; wiring this found all three.
+    misdeclared = [
+        i for i, n in st.injector_hit.items()
+        if n >= 3 and st.injector_outcome_ok.get(i, 0) == 0
+    ]
+    if misdeclared:
+        out.append("--- MISDECLARED OUTCOMES (declared fatal/non_fatal/warning) ----")
+        for i in sorted(misdeclared):
+            out.append(
+                f"  {i}: {st.injector_hit[i]} attempts, 0 produced the declared "
+                f"{expectation(i)[2]!r} outcome"
+            )
 
     dedup_ratio = len(st.shapes) / max(1, st.models)
     out.append("-----------------------------------------------------------------")
@@ -881,13 +902,13 @@ def _report(
     if unrealised:
         out.append(f"    unrealised  : {', '.join(unrealised[:14])}" + (" ..." if len(unrealised) > 14 else ""))
     inj_seen = len(st.injector_hit)
-    # `declaring` matters because the BROKEN-INJECTOR check above can only fire on
-    # an injector that declares the message it must provoke; the other 25 pass it
-    # unconditionally.  Printing only "N/40 exercised" implied all 40 were checked.
-    declaring = _injectors_declaring_a_message()
+    # Every injector declares an expectation (mutate.py enforces it at import), so
+    # "N/M exercised" no longer overstates what was checked -- what it still cannot
+    # say is which KIND, so say that instead.
+    by_msg, by_sig = _expectation_kinds()
     out.append(
-        f"  injectors     : {inj_seen}/{len(INJECTOR_IDS)} exercised; "
-        f"{declaring}/{len(INJECTOR_IDS)} declare a message the BROKEN check can test"
+        f"  injectors     : {inj_seen}/{len(INJECTOR_IDS)} exercised; expectations "
+        f"declared: {by_msg} message, {by_sig} signal"
     )
     # The invalid lane is smaller than --invalid-frac asks for whenever an injector
     # finds no site in the drawn model.  That is expected; being silent about it is

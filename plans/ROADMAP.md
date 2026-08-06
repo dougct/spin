@@ -287,3 +287,9 @@ Each of these has bitten someone before.
    C at `spinlex.c:1714` (`scope_level > 0`), exit 134, core dumped. The port's clean exit 1 is
    correct — register it as a scope-out so the fuzzer stops reporting it.
 8. **Do not retire the old fuzz lanes before F10's parity measurement.**
+9. **Do not "fix" the oracle SIGSEGV either** (NEW, found by F11d). `byte g; active proctype
+   P(){ g = 1; return 1 }` — a `return` outside an inline — segfaults C: signal 11, core
+   dumped, **no diagnostic whatsoever**, and it leaves `pan.pre` behind. The port's
+   `spin: return statement outside inline` is correct. Second oracle crash in the corpus and
+   the only one that says nothing on the way down, which is why `mutate.py`'s
+   `return.outside_inline` declares `expect_signal = 11` rather than a message.

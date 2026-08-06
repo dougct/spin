@@ -139,17 +139,40 @@ Measured on a live campaign: 40-line originals reduce to **4–9 line** repros.
 
 ### The invalid-input lane (`fz/mutate.py`) — plan §8
 
-**40 fault injectors** (27 IR-level, 13 text-level). Strategy: mutate valid, don't
+**39 fault injectors** (26 IR-level, 13 text-level). Strategy: mutate valid, don't
 generate invalid — one fault per model, deep inside an otherwise well-formed model.
 Comparison is **exact bytes**, never a lossy `syntax`/`undeclared` bucket (that is
 what let fuzz_v2 pass the plan's `p09` probe, where both sides say "syntax" but the
 message *and the stream* differ).
 
-**15 of the 40** declare the oracle message they must provoke; one that never
-provokes it across a campaign is reported **BROKEN**, not silently counted as
-covered. The other 25 have an empty `expect_substr` and pass that check
-unconditionally, so "exercised" is all the BROKEN check can claim for them — the
-footer prints both counts. Giving the remaining 25 real expectations is open work.
+**Every** injector declares what the oracle must do, on **two** axes, and both are
+checked against a campaign:
+
+* `expect_substr` — the message it must provoke. Never provoked ⇒ **BROKEN**.
+  38 declare a message; the 39th declares `expect_signal = 11` instead, because its
+  target is an oracle **segfault** with no diagnostic at all. Declaring neither is
+  refused at import: 25 of the original 40 declared nothing and therefore
+  *auto-passed* the BROKEN check.
+* `outcome` — `fatal` (no artifacts) / `non_fatal` (artifacts, exit ≠ 0) /
+  `warning` (artifacts, exit 0). Never produced ⇒ **MISDECLARED**. The field had
+  been declared on every injector since the beginning and read by **nothing**;
+  wiring it immediately found three injectors claiming `fatal` while the oracle
+  wrote a full artifact set.
+
+Both ask "did it *ever*", not "does it always", and each declared value is the
+majority measured over the real generated corpus — where a text-level fault lands
+decides whether `pan.*` was already on disk when SPIN gave up, so the same injector
+is honestly `fatal` on a three-line model and `non_fatal` on a forty-line one.
+
+The outcome is decided from **artifacts + exit status only**, never from "something
+was printed": `cpp` writes notes to stderr on perfectly clean models.
+
+`chan.arity_under` was **deleted** rather than declared. It truncated a send's
+argument list, and C accepts that at generation time — too *few* parameters is a
+runtime `uerror` compiled into the verifier (`pangen1.c:1531`), only too *many* is a
+generation-time `fatal` (`pangen2.c:2649`). Measured: 6/6 exit 0 with a complete
+`pan.*`. It injected no fault, so every draw of it reported invalid-lane coverage
+for a run over a valid model.
 
 ### Scope-out accounting (`data/scope.toml`, `fz/scope.py`) — plan §9
 
@@ -226,7 +249,7 @@ FUZZ smoke  gen=fuzz.1  48.8s  jobs=8
   generator-bug :      0  (0.00%, threshold 1%)
   distinct shapes: 180/180 (100.0%)
   coverage      : 148/160 features seen, 12 unrealised
-  injectors     : 18/40 exercised; 15/40 declare a message the BROKEN check can test
+  injectors     : 18/39 exercised; expectations declared: 38 message, 1 signal
   invalid lane  :     47 applied of 56 drawn  (9 declined: no site for the chosen injector)
   NEW-UNCOVERED : 3
 ```
@@ -410,7 +433,7 @@ tools/fuzz/
   fz/render.py        4 renderers (canonical/arrow/noise/cpp)
   fz/catalog.py       catalog loader + swarm draw
   fz/build.py         the generator — validity by construction
-  fz/mutate.py        40 fault injectors (invalid-input lane)
+  fz/mutate.py        39 fault injectors (invalid-input lane)
   fz/shrink.py        ddmin over the IR
   fz/scope.py         scope-out registry + counters
   fz/selftest.py      harness wiring check

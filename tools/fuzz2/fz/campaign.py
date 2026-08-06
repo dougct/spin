@@ -54,6 +54,7 @@ from .lanes import (
     Lane,
     Subjects,
     have_cc,
+    sim_display_by_tag,
     sim_lane,
     stage_j,
 )
@@ -171,6 +172,10 @@ class Stats:
     # Cases never attempted because --budget ran out.  A truncated run that does
     # not say how much it truncated reads exactly like a complete one.
     budget_skipped: int = 0
+    # Invalid-lane draws requested vs actually mutated.  `mutate` declines whenever
+    # the chosen injector finds no site; the difference used to vanish.
+    invalid_drawn: int = 0
+    invalid_applied: int = 0
 
 
 def _lane_plan(cfg: Config, rng: random.Random, res: dict) -> list[tuple[Lane, str]]:
@@ -200,7 +205,35 @@ def _select_lanes(cfg: Config, plan):
     return [(ln, pm) for ln, pm in plan if any(t in ln.id for t in cfg.lanes)]
 
 
+# Every lane id `--lanes` could legitimately select.  A token matching none of them
+# is a typo, and a typo used to mean "run nothing and exit 0": `--lanes
+# definitely-not-a-lane` reported `compared: 0 / MISMATCH: 0` as a clean run.  The
+# selector is checked ONCE, up front, against this set rather than per-model -- a
+# per-model check cannot distinguish "this model drew no matching lane" (normal, the
+# plan is random) from "no lane can ever match" (a typo).
+def _all_lane_ids() -> set[str]:
+    ids = {GENERATION.id, PRETTY.id}
+    for group in (OPTION_LANES, SEPARATE_LANES, INSPECT_LANES):
+        ids |= {ln.id for ln in group}
+    # sim lanes are built per-model; their ids share one stable prefix.
+    ids.add(sim_lane(1, 200, SIM_DISPLAY_COMBOS[0]).id)
+    return ids
+
+
+def _check_lane_selectors(cfg: Config) -> None:
+    if not cfg.lanes:
+        return
+    known = _all_lane_ids()
+    bad = [t for t in cfg.lanes if not any(t in i for i in known)]
+    if bad:
+        raise SystemExit(
+            f"fuzz2: --lanes matches no lane: {', '.join(bad)}\n"
+            f"       known lane ids: {', '.join(sorted(known))}"
+        )
+
+
 def run_campaign(subj: Subjects, cfg: Config) -> int:
+    _check_lane_selectors(cfg)
     res = cfg.resolved()
     reg = Registry()
     steer = ScopeSteer(reg.blocked_features())
@@ -244,10 +277,17 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
         invalid = rng.random() < cfg.invalid_frac
         text, aux, injector, model = g.text, g.aux, "", g.model
         if invalid:
+            # Both outcomes are counted. `mutate` returns None when the chosen
+            # injector finds no site, when a text injector is a no-op, and when
+            # render() throws -- and the draw simply reverted to the valid model with
+            # nothing said. Measured over one smoke plan: 56 draws, 47 applied, 9
+            # dropped silently. The invalid lane was 16% smaller than it reported.
+            local.invalid_drawn += 1
             mu = mutate(g.model, g.text, rng)
             if mu is None:
                 invalid = False
             else:
+                local.invalid_applied += 1
                 text, injector, model = mu.text, mu.injector, mu.model
                 local.injector_hit[injector] += 1
 
@@ -361,6 +401,8 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             st.errors += local.errors
             st.error_kinds.update(local.error_kinds)
             st.budget_skipped += local.budget_skipped
+            st.invalid_drawn += local.invalid_drawn
+            st.invalid_applied += local.invalid_applied
             before = len(st.shapes)
             st.shapes |= local.shapes
             if len(st.shapes) == before and local.shapes:
@@ -416,6 +458,10 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
                 shrunk_diffs[sig8] = dfs
 
     _write_bundles(cfg, findings, shrunk, subj, shrunk_diffs)
+    # Fold the builder-side steering tally back into the registry before reporting:
+    # `kind = "feature"` steering is counted by the ScopeSteer adapter, and the footer
+    # reads the registry. Without this a feature scope-out that fired printed 0.
+    reg.note_steered(steer.steered)
     lines = _report(
         cfg, res, st, reg, findings, shrunk, time.monotonic() - t0, baseline_path,
         shrink_skipped, shrink_skipped_budget, shrink_failed, stale_bundles,
@@ -432,6 +478,22 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
         print(
             f"  HARNESS ERRORS {st.errors} -- {st.errors} comparison(s) could not be "
             "performed, so this run proves nothing about the port."
+        )
+        return 3
+
+    # A campaign that compared NOTHING proves nothing, and used to say so with exit 0
+    # and a footer full of zeroes.  Same class as HARNESS ERRORS above: the run did
+    # not fail to find bugs, it failed to look.
+    #
+    # `budget_skipped` is the exception, and the reason this is not a bare
+    # `cases == 0`: a run the deadline truncated to nothing has ALREADY said so, by
+    # name and with a count, in the BUDGET CUT line -- that is F2 working, not a lane
+    # going quiet.  What must fail is 0 cases with nothing to explain them, which is
+    # what `--lanes <typo>` produced.
+    if st.cases == 0 and not st.budget_skipped:
+        print(
+            "  NO WORK -- 0 cases compared and the budget did not cut them.  A "
+            "campaign that never ran a comparison is not a green run; check --lanes."
         )
         return 3
 
@@ -543,7 +605,11 @@ def _lane_by_id(lane_id: str) -> Lane | None:
     if lane_id.startswith("L10.sim."):
         _, _, rest = lane_id.partition("L10.sim.")
         seed_s, _, tag = rest.partition(".")
-        display = () if tag == "plain" else tuple("-" + c for c in tag)
+        # Decode through the table that ENCODED it (lanes.sim_display_by_tag), never
+        # by splitting the tag -- see sim_tag's docstring for what that cost.
+        display = sim_display_by_tag(tag)
+        if display is None:
+            return None
         return sim_lane(int(seed_s[1:]), 200, display)
     return None
 
@@ -603,11 +669,17 @@ def _write_bundles(
         # reproduce under an absolute path (that is exactly audit blind spot 1), so
         # repro.sh must stage the model the same way the campaign did.
         if f.path_mode == "absolute":
+            # NO aux copy here.  In absolute mode the model is used where it lies, so
+            # `$HERE/inc0.pml` -- which the bundle already contains -- is exactly the
+            # `#include` target.  Rewriting the destination to $HERE turned the copy
+            # into `cp X X`, which under `set -eu` aborts repro.sh before either
+            # binary runs: the one artefact documented as needing only the two
+            # binaries was broken for every finding with an `#include`.
             stage = (
                 "stage() {\n"
                 '  mkdir -p "$1"\n'
                 '  MODEL="$HERE/minimal.pml"\n'
-                "%s}\n" % aux_copy.replace('"$1/', '"$HERE/')
+                "}\n"
             )
         else:
             sub = "" if f.path_mode == "relative" else "sub/dir/"
@@ -816,6 +888,19 @@ def _report(
     out.append(
         f"  injectors     : {inj_seen}/{len(INJECTOR_IDS)} exercised; "
         f"{declaring}/{len(INJECTOR_IDS)} declare a message the BROKEN check can test"
+    )
+    # The invalid lane is smaller than --invalid-frac asks for whenever an injector
+    # finds no site in the drawn model.  That is expected; being silent about it is
+    # not -- the declined draws simply reverted to the valid model and the lane
+    # under-tested by however much, invisibly.
+    out.append(
+        f"  invalid lane  : {st.invalid_applied:>6} applied of {st.invalid_drawn} drawn"
+        + (
+            f"  ({st.invalid_drawn - st.invalid_applied} declined: no site for the "
+            "chosen injector)"
+            if st.invalid_drawn > st.invalid_applied
+            else ""
+        )
     )
     if baseline_path.exists():
         out.append(

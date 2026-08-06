@@ -11,31 +11,32 @@
 # registry was, which is why it could not express "-o5 is unimplemented" and could
 # not survive a change to the model text (F2).
 #
-# kinds
-#   cli        a CLI flag the port declares unsupported.  CROSS-CHECKED at startup:
-#              the port must actually print "unsupported feature"; if the feature
-#              has since landed, the loader FAILS LOUDLY rather than silently
-#              hiding a regression.
+# kinds -- exactly three.  `shape` and `normalizer` appear in FUZZ-V2-PLAN Sec 9 but
+# nothing implements them, so the loader REJECTS them: an entry that suppresses
+# nothing and counts nothing is worse than no entry, because it reads as coverage.
+#   cli        a CLI flag the port declares unsupported.  CROSS-CHECKED at startup in
+#              BOTH directions: the port must still print "unsupported feature" (a
+#              landed feature fails loudly rather than hiding a regression), and a
+#              lane flag the port refuses but nobody registered fails too.
 #   feature    a generator feature id that is never drawn (pre-generation steering)
-#   shape      a post-generation predicate; the model is built, detected, discarded
-#   normalizer a named, reviewed line filter.  REQUIRES a `probe` naming an existing
-#              test, or the loader rejects it.
 #   known      a divergence that is already reproduced by a Phase-0 probe.  Moves it
 #              out of MISMATCH and into a `known` bucket that is ALWAYS printed with
-#              counts.  REQUIRES `probe` -- the loader enforces that much.
+#              counts.  REQUIRES a `probe`, and the name must RESOLVE to a probe in
+#              fz/probe_corpus.py -- the loader used to accept any string, so the
+#              citation requirement enforced a spelling rather than a repro.
 #
-#              !! TWO GUARDS THIS KIND NEEDS DO NOT EXIST YET.  Read before adding
+#              !! TWO GUARDS THIS KIND NEEDS STILL DO NOT EXIST.  Read before adding
 #              the first entry (there are none today, so nothing is unguarded now):
-#                a) NOTHING asserts a `known` entry's probe still diverges.  When the
+#                a) NOTHING asserts a `known` entry's probe still DIVERGES.  When the
 #                   underlying gap gets fixed the entry goes stale and starts hiding
-#                   a real regression -- silently.  selftest.py Sec 3 already does
-#                   exactly this cross-check for `kind = "cli"`; `known` needs the
-#                   same shape.
-#                b) `match_known` is consulted by campaign.py ONLY (:317).  The
-#                   `probes` lane never calls it, so an entry added today would not
-#                   move the probe matrix's DIVERGENT count at all.
-#              Both are prerequisites for making `probes` a hard gate; see
-#              plans/ROADMAP.md F8.
+#                   a real regression -- silently.  Two models for it already exist:
+#                   selftest.py Sec 3 for `kind = "cli"`, and its
+#                   TOLERATED_SELFTEST_DIVERGENCE registry.  ROADMAP F11a.
+#                b) `match_known` is consulted by campaign.py ONLY.  The `probes`
+#                   lane never calls it, so an entry added today would not move the
+#                   probe matrix's DIVERGENT count at all.  ROADMAP F11b.
+#              Both are prerequisites for making `probes` a hard gate (F11c).
+#              What IS now enforced: the probe name must resolve (above).
 #
 # `expires` is a review date, not an auto-delete: past it the run prints
 # `SCOPE-OUT REVIEW DUE: <id>` as a warning.  An expiry that fails the build only

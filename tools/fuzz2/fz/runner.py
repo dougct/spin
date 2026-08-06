@@ -81,15 +81,20 @@ class Diff:
         return f"{self.kind}: {self.detail}"
 
 
-def _walk_files(root: pathlib.Path, skip: frozenset[str]) -> dict[str, bytes]:
+def _walk_files(root: pathlib.Path) -> dict[str, bytes]:
+    """Every file under `root`, INCLUDING the ones we planted there.
+
+    There used to be a `skip` set holding exactly the planted inputs, which meant the
+    module docstring's "the ENTIRE CWD file set" excluded the files most likely to
+    reveal a badly behaved subject: one that rewrites or deletes its own input
+    compared as `matched`.
+    """
     out: dict[str, bytes] = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         for fn in sorted(filenames):
             p = pathlib.Path(dirpath) / fn
             rel = str(p.relative_to(root))
-            if rel in skip:
-                continue
             try:
                 if p.is_symlink() or not p.is_file():
                     out[rel] = b"<not-a-regular-file>"
@@ -151,12 +156,10 @@ def run_one(
         shutil.rmtree(side_dir)
     side_dir.mkdir(parents=True)
 
-    planted: set[str] = set()
     for rel, text in inv.plant.items():
         p = side_dir / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
-        planted.add(rel)
 
     # The model.  In `absolute` mode there is ONE copy, shared by both sides, so the
     # path string in `#line` directives and diagnostics is literally identical.  In
@@ -178,10 +181,8 @@ def run_one(
             sub.mkdir(parents=True)
             prefix = pathlib.Path("sub") / "dir"
         (sub / inv.model_name).write_text(inv.model_text)
-        planted.add(str(prefix / inv.model_name))
         for rel, text in inv.aux.items():
             (sub / rel).write_text(text)
-            planted.add(str(prefix / rel))
         model_arg = str(prefix / inv.model_name)
     else:  # pragma: no cover - guarded by the CLI
         raise ValueError(f"unknown path_mode {inv.path_mode!r}")
@@ -223,7 +224,13 @@ def run_one(
     cwd_str = str(side_dir)
     out, n1 = _normalise(out, cwd_str)
     err, n2 = _normalise(err, cwd_str)
-    files = _walk_files(side_dir, frozenset(planted))
+    # The inputs are walked TOO.  They used to be skipped -- the set was built purely
+    # to exclude them -- which made "we compare the whole CWD" untrue in the one
+    # direction nobody would think to check: a subject that MODIFIED or DELETED its
+    # own input was invisible, and two runs where one side rewrote m.pml compared as
+    # `matched`.  Both sides plant byte-identical content, so an untouched input
+    # contributes no diff; only a subject that touched it does, which is the point.
+    files = _walk_files(side_dir)
     hits = n1 + n2
     for k, v in files.items():
         files[k], n = _normalise(v, cwd_str)

@@ -156,21 +156,36 @@ footer prints both counts. Giving the remaining 25 real expectations is open wor
 > Anything the framework declines to compare is **named, counted and printed**.
 
 There is no code path that suppresses a comparison without incrementing a counter
-that appears in the footer (`steered` / `filtered` / `absorbed`). Entries are keyed
-on **inputs** (a flag, a feature id, a predicate) — never on output hashes. Loader
-rules:
+that appears in the footer (`steered` / `absorbed`). Entries are keyed on **inputs**
+(a flag, a feature id) — never on output hashes. Loader rules:
 
-* `kind = "normalizer"` or `"known"` **requires** a `probe` reference, or the loader
-  rejects it. A normalizer without a probe is a silent cap.
+* Kinds are `cli`, `feature` and `known`. The plan also describes `shape`
+  (build-then-discard filtering) and `normalizer`; **nothing implements either**, so
+  the loader now **rejects** them rather than accepting an entry that would suppress
+  nothing and count nothing. A `shape` matching every model once loaded clean and
+  filtered zero of 684 comparisons. Wire the mechanism first, then re-admit the kind.
+* `kind = "known"` **requires** a `probe` reference **that resolves** to a probe in
+  `fz/probe_corpus.py`. The name-resolution half was missing, so the citation
+  requirement enforced a string rather than a reproduction.
 * `kind = "cli"` entries are **cross-checked against the port at startup**: the port
   must actually print "unsupported feature". If the feature has since landed, the
   self-test **fails loudly** — the opposite of fuzz_v2, where a stale entry would
-  have hidden a regression.
+  have hidden a regression. The **reverse** check is there too: a lane flag the port
+  refuses but nobody registered also fails the self-test.
 * `expires` is a review date: past it the run warns, it does not fail.
 
-Shipped scope-outs: `cli.o5`, `cli.o6`, `cli.o7` only. **No divergence found so far
-has been absorbed** — every one is reported as a finding with a minimal repro.
-Triaging them into `known` entries is a port-owner decision, not the harness's.
+Shipped scope-outs: **five** — `cli.o5`, `cli.o6`, `cli.o7`, and (since F3
+`d3fc4e9`) `cli.msc` (`-c`) and `cli.verbose_lvw` (`-l`). **No divergence found so
+far has been absorbed** — every one is reported as a finding with a minimal repro.
+Triaging them into `known` entries is a port-owner decision, not the harness's, and
+needs the F11a staleness guard first (see `plans/ROADMAP.md`).
+
+The self-test carries a second, separate registry: `TOLERATED_SELFTEST_DIVERGENCE`
+in `fz/selftest.py`, the eleven `(lane, model)` pairs allowed to differ on its
+three-line tuple. Same both-directions rule — an unlisted divergence fails, and so
+does a listed one that stopped diverging. Before it existed, *any* file-level
+difference in the self-test was downgraded to a `[note]`, so a "port" that ran the
+real binary and then deleted every `pan.*` it produced passed.
 
 ### Lanes (`fz/lanes.py`) — plan §6.1
 
@@ -195,13 +210,13 @@ FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
   errored       :      0  (comparisons the harness could not perform)
   shrunk        :     22 of 82  (60 skipped: --max-shrink=24, or no IR)
   steered       :     11  (cli.o6 5, cli.o7 4, cli.o5 2)
-  filtered      :      0
   absorbed      :      0
   oracle outcome: accept=159 non_fatal=4 reject=17  (accept-rate 90.6%)
   generator-bug :      0  (0.00%, threshold 1%)
   distinct shapes: 180/180 (100.0%)
   coverage      : 148/160 features seen, 12 unrealised
   injectors     : 18/40 exercised; 15/40 declare a message the BROKEN check can test
+  invalid lane  :     47 applied of 56 drawn  (9 declined: no site for the chosen injector)
   NEW-UNCOVERED : 3
 ```
 
@@ -270,7 +285,7 @@ a fresh one during triage.
 
 ## Swap-in into `run-tests.sh`
 
-### What has landed (step 5d, 10-12 s measured)
+### What has landed (step 5d, ~10 s)
 
 | lane | verdict | why |
 |---|---|---|
@@ -293,7 +308,7 @@ because which findings are *fatal* is `run-tests.sh`'s policy decision, not this
 harness's. Every one of those greps fails **closed**: change a footer's shape and
 the lane reports `[FAIL]`, never a silent pass.
 
-### And under `FUZZ2_NIGHTLY=1` (~63 s, ROADMAP F9)
+### And under `FUZZ2_NIGHTLY=1` (~52 s, ROADMAP F9)
 
 The wider probe matrix, `accept` at 1 000 × 4 seeds, and a 30 s campaign — same
 rule as above, port findings are reports and harness defects are hard. The campaign
@@ -301,15 +316,17 @@ deliberately runs **without** `--gate`: coverage-biased generation does not repl
 which is a defect in a gate and the entire point in a hunt.
 
 The probe matrix runs `--path-modes absolute` only. Measured 2026-08-06 over all
-four lanes, 166 probes:
+four lanes, 166 probes, by three independent runs:
 
-| path modes | comparisons | signatures | wall |
+| path modes | comparisons | signatures | wall (3 runs) |
 |---|---|---|---|
-| `absolute` | 1 326 | 39 | 8 s |
-| `absolute,relative,deep_relative` | 3 978 | **39** | 28 s |
+| `absolute` | 1 326 | 39 | 7–11 s |
+| `absolute,relative,deep_relative` | 3 978 | **39** | 21–31 s |
 
-The two relative modes cost 3.5× and find **zero** additional signatures. That is a
-statement about today's port, not a property of the harness — re-measure before
+The two relative modes cost ~3× and find **zero** additional signatures. The counts
+are exact and reproduced in every run; the seconds are load-dependent on a shared
+box and are an order of magnitude, not a benchmark. "Zero additional signatures" is
+a statement about today's port, not a property of the harness — re-measure before
 relying on it.
 
 ### Still available, not wired

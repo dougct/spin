@@ -1207,6 +1207,23 @@ init { skip }
 
 PROBES: tuple[Probe, ...] = tuple(_P)
 
+# A COVERAGE FLOOR, in the sense ROADMAP 0e means it ("give each a processed-count
+# floor like corpus_gen.rs:316").  Every other count in this harness is derived from
+# `PROBES`, which means a bug that DROPS probes shrinks the expectation with it and
+# reports a clean run over whatever survived: deleting all but one probe per section
+# left 11 of 166, and both the lane and the unit tests stayed green -- the matrix had
+# quietly stopped testing 93 % of what it claims to.
+#
+# Raise this when you add probes.  That is a deliberate act and the point: the number
+# is not fitted to today's run, it is the contract the corpus is asserted against.
+MIN_PROBES = 166
+if len(PROBES) < MIN_PROBES:  # pragma: no cover - import-time contract
+    raise AssertionError(
+        f"probe corpus shrank: {len(PROBES)} probes, floor is {MIN_PROBES}. "
+        "If probes were removed on purpose, lower MIN_PROBES in the same commit "
+        "and say why."
+    )
+
 
 def by_name(name: str) -> Probe:
     for p in PROBES:

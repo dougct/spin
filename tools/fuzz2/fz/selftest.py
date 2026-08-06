@@ -48,6 +48,34 @@ SELFTEST_MODELS = {
     "claim": "byte x;\nactive proctype P() { x = 1 }\nltl a { [] (x < 2) }\n",
 }
 
+# Every (lane, model) pair allowed to differ on this three-line tuple, and in which
+# way.  NOT a tolerance band -- a NAMED registry, cross-checked in both directions
+# exactly like the `kind = "cli"` scope-outs below:
+#
+#   an unlisted divergence  -> FAIL.  Previously any file-level difference was
+#       downgraded to a [note], so a "port" that ran the real binary, forwarded its
+#       stdout/stderr/exit status and then deleted every pan.* it produced passed
+#       the self-test.  The check that was supposed to catch a wrong subject was
+#       `"examples" not in subj.port` -- a path-name test, not a subject test.
+#   a listed one that no longer diverges -> FAIL.  The gap got fixed; delete the row
+#       rather than leaving a hole the next regression can hide in.
+#
+# All eleven are the same two ROADMAP items: -C/-I leave pan.pre behind (6.6/PD-2),
+# and an `ltl {}` model leaves _spin_nvr.tmp (6.5/N2/PD-1).  Both are fileset-only.
+TOLERATED_SELFTEST_DIVERGENCE: dict[tuple[str, str], tuple[str, ...]] = {
+    ("L5.chanaccess", "trivial"): ("fileset",),
+    ("L5.chanaccess_g", "trivial"): ("fileset",),
+    ("L6.inlineonly", "trivial"): ("fileset",),
+    ("L5.chanaccess", "chan"): ("fileset",),
+    ("L5.chanaccess_g", "chan"): ("fileset",),
+    ("L6.inlineonly", "chan"): ("fileset",),
+    ("L1.generation", "claim"): ("fileset",),
+    ("L4.dump", "claim"): ("fileset",),
+    ("L5.chanaccess", "claim"): ("fileset",),
+    ("L5.chanaccess_g", "claim"): ("fileset",),
+    ("L6.inlineonly", "claim"): ("fileset",),
+}
+
 
 def run_selftest(subj: Subjects, keep: bool = False) -> tuple[bool, list[str]]:
     out: list[str] = []
@@ -77,32 +105,55 @@ def run_selftest(subj: Subjects, keep: bool = False) -> tuple[bool, list[str]]:
     )
 
     # 2. the shipped CLI is the subject on BOTH sides -------------------------
+    # A cheap sanity screen, NOT subject validation -- the real defence is the
+    # tolerated-divergence registry below, which a wrong subject cannot satisfy.
     check(
-        "port is the shipped CLI, not a test helper",
+        "port path does not look like a test helper",
         "examples" not in subj.port,
         subj.port,
     )
     lanes = [GENERATION, PRETTY] + list(INSPECT_LANES)
     notes: list[str] = []
+    compared = 0
+    seen_tolerated: set[tuple[str, str]] = set()
     for name, text in SELFTEST_MODELS.items():
         for lane in lanes:
             cd = scratch / f"st-{name}-{lane.id}"
             cd.mkdir(parents=True, exist_ok=True)
             diffs, _o, _r, _ = subj.compare_lane(lane, text, cd)
+            compared += 1
             if not diffs:
                 continue
-            kinds = sorted({d.kind for d in diffs})
-            # HARNESS-CRITICAL vs FINDING.  A diagnostic-stream or exit-code
-            # difference on a three-line model is the F1 signature (comparing the
-            # wrong binary) and must stop the run.  A file-set or artifact-content
-            # difference is a genuine port divergence -- a finding to report, not a
-            # reason to distrust the harness.
-            critical = [k for k in kinds if k in ("exit", "signal", "stdout", "stderr")]
-            if critical:
-                check(f"lane {lane.id} on {name}", False, f"differs: {','.join(kinds)}")
+            kinds = tuple(sorted({d.kind for d in diffs}))
+            allowed = TOLERATED_SELFTEST_DIVERGENCE.get((lane.id, name))
+            if allowed is not None and kinds == allowed:
+                seen_tolerated.add((lane.id, name))
+                notes.append(
+                    f"  [note] registered divergence: {lane.id} on {name} -> {','.join(kinds)}"
+                )
             else:
-                notes.append(f"  [note] pre-existing divergence: {lane.id} on {name} -> {','.join(kinds)}")
-    check("lane self-test tuple completed", True, f"{len(lanes)} lanes x {len(SELFTEST_MODELS)} models")
+                check(
+                    f"lane {lane.id} on {name}",
+                    False,
+                    f"differs: {','.join(kinds)}"
+                    + ("" if allowed is None else f" (registered as {','.join(allowed)})"),
+                )
+    # The reverse direction, same as the cli scope-outs: a registered divergence that
+    # stopped diverging is a stale entry, and a stale entry is a hole.
+    for key in sorted(set(TOLERATED_SELFTEST_DIVERGENCE) - seen_tolerated):
+        check(
+            f"registered divergence {key[0]} on {key[1]} still diverges",
+            False,
+            "it no longer does -- delete the TOLERATED_SELFTEST_DIVERGENCE row",
+        )
+    # NOT `True`.  This assertion used to be the literal constant, so setting
+    # `lanes = []` reported "[ok] 0 lanes x 3 models" and SELFTEST: PASS -- which is
+    # the string run-tests.sh greps for.  ROADMAP 0e calls this out for corpus_sym.rs.
+    check(
+        "lane self-test tuple completed",
+        compared == len(lanes) * len(SELFTEST_MODELS) and compared > 0,
+        f"{compared} comparisons ({len(lanes)} lanes x {len(SELFTEST_MODELS)} models)",
+    )
     out += notes
 
     # 3. scope registry ------------------------------------------------------

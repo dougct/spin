@@ -2,7 +2,8 @@
 """Run the full probe matrix and emit a machine-readable triage table."""
 import collections, json, pathlib, sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+# .parent.parent: `fz` lives in tools/fuzz2/, this script in tools/fuzz2/validation/.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from fz.lanes import Subjects
 from fz.probes import run_probes
 from fz.probe_corpus import PROBES

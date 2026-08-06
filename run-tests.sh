@@ -24,8 +24,8 @@
 #   VERIFY_PAN_VARIANTS=1 ./run-tests.sh  # also the -DSAFETY/-DBFS/-DBITSTATE smoke
 #   SIM_FUZZ_N=100 ./run-tests.sh # also differential-fuzz the simulator (D1)
 #   INLINE_FUZZ_N=40 ./run-tests.sh # also differential-fuzz the inline expander (D2)
-#   FUZZ2=0     ./run-tests.sh    # skip the fuzz2 harness (step 5d, 10-12 s)
-#   FUZZ2_NIGHTLY=1 ./run-tests.sh # + the 3 wider fuzz2 lanes (~63 s, ROADMAP F9)
+#   FUZZ2=0     ./run-tests.sh    # skip the fuzz2 harness (step 5d, ~10 s)
+#   FUZZ2_NIGHTLY=1 ./run-tests.sh # + the 3 wider fuzz2 lanes (~52 s, ROADMAP F9)
 #
 # Exits non-zero if any step fails. Per-step logs are written under /tmp.
 set -uo pipefail
@@ -221,7 +221,7 @@ else
     fi
 fi
 
-step "5d fuzz2 differential harness (tools/fuzz2, 10-12s measured)"
+step "5d fuzz2 differential harness (tools/fuzz2, ~10s)"
 # The lanes below see three classes of defect the older harnesses structurally
 # cannot: the WHOLE CWD file set (the corpus diff compares six fixed filenames, so
 # a stray or missing pan.pre / _spin_nvr.tmp is invisible to it), exit codes, and
@@ -248,20 +248,26 @@ step "5d fuzz2 differential harness (tools/fuzz2, 10-12s measured)"
 # There is deliberately no second oracle check here -- duplicating run.sh's would
 # drift from it, and would suppress `tests`, which needs no oracle at all.
 #
-# FUZZ2_NIGHTLY=1 adds three wider lanes (~63s measured) that are too slow to run
+# FUZZ2_NIGHTLY=1 adds three wider lanes (~52s) that are too slow to run
 # per-commit; see the bottom of this step.
 FUZZ2="${FUZZ2:-1}"
 # One verdict reader for BOTH probe lanes (the gate's gen lane and the nightly full
 # matrix). Findings are reports; a missing footer or a STALE probe is not.
 fuzz2_probes_verdict() {
-    local log="$1" label="$2" div stale
+    local log="$1" label="$2" div stale cmp
     div=$(sed -n 's/^  DIVERGENT *: *//p' "$log" | head -1)
     stale=$(sed -n 's/^  PROBE-STALE *: *\([0-9]*\).*/\1/p' "$log" | head -1)
-    if [ -z "$stale" ]; then
-        # No footer at all means the lane did not finish. Report-only applies to
-        # its FINDINGS, not to the lane failing to run.
-        bad "fuzz2 $label produced no footer -> $log"
+    cmp=$(sed -n 's/^  comparisons *: *\([0-9]*\).*/\1/p' "$log" | head -1)
+    if [ -z "$stale" ] || [ -z "$div" ] || [ -z "$cmp" ]; then
+        # A footer is only a footer if EVERY counter this verdict rests on is in it.
+        # Requiring just one let a log truncated mid-footer read as a pass.
+        bad "fuzz2 $label produced no complete footer -> $log"
         tail -5 "$log"
+    elif [ "$cmp" = 0 ]; then
+        # A lane that compared nothing is the F5/F6 failure mode applied to the whole
+        # lane: `--only <typo>` and an unknown --lanes both printed a clean footer.
+        # "0 divergent" out of 0 comparisons is not a pass, it is a lane that vanished.
+        bad "fuzz2 $label made 0 comparisons -- the selection matched no work -> $log"
     elif [ "$stale" != 0 ]; then
         # Staleness IS hard even though divergence is not: a probe whose declared
         # expect no longer matches the oracle has stopped testing what it claims.
@@ -274,8 +280,64 @@ fuzz2_probes_verdict() {
             "$label" "${div:-?}"
     fi
 }
+# Run one lane into its log and classify the OUTCOME (not the findings):
+#   0  a verdict should be read from the log
+#   1  the lane declined for a declared environment reason -- already reported
+#   2  the harness could not obtain the binaries it was told to compare
+# Shared by the per-commit loop and the nightly block; the nightly block had no SKIP
+# handling of its own, so FUZZ2_NIGHTLY=1 on an oracle-less checkout turned three
+# clean skips into three [FAIL]s.
+fuzz2_run() {
+    local log="$1" label="$2"; shift 2
+    tools/fuzz2/run.sh "$@" >"$log" 2>&1
+    if grep -q "fuzz2: FATAL" "$log"; then
+        bad "fuzz2: $(grep -m1 'fuzz2: FATAL' "$log" | sed 's/^fuzz2: FATAL (//;s/)$//') -> $log"
+        return 2
+    fi
+    if grep -q "fuzz2: SKIP" "$log"; then
+        printf '  [SKIP] fuzz2 %s: %s\n' "$label" \
+            "$(grep -m1 'fuzz2: SKIP' "$log" | sed 's/.*SKIP (//;s/)$//')"
+        return 1
+    fi
+    return 0
+}
+# Same rule as the probe verdict: the FINDINGS are a report, everything that says the
+# run was not a real run is hard.
+fuzz2_campaign_verdict() {
+    local log="$1" mis err cmp
+    mis=$(sed -n 's/^  MISMATCH *: *//p' "$log" | head -1)
+    err=$(sed -n 's/^  errored *: *\([0-9]*\).*/\1/p' "$log" | head -1)
+    cmp=$(sed -n 's/^  compared *: *\([0-9]*\).*/\1/p' "$log" | head -1)
+    if [ -z "$mis" ] || [ -z "$err" ] || [ -z "$cmp" ]; then
+        # Every counter the verdict rests on must be present. Keying on `errored`
+        # alone let a log truncated one line later report "[INFO] ... ?" as a pass.
+        bad "fuzz2 campaign produced no complete footer -> $log"
+        tail -5 "$log"
+    elif [ "$cmp" = 0 ]; then
+        bad "fuzz2 campaign compared 0 cases -- it did not fail to find bugs, it failed to look -> $log"
+    elif [ "$err" != 0 ]; then
+        # A comparison the harness could not perform is a harness defect, in the same
+        # class as a STALE probe -- and it is the F1 finding: a third of all cases
+        # once vanished into a bare `except`, with no counter and no exit code.
+        bad "fuzz2 campaign: $err comparison(s) ERRORED -> $log"
+    elif grep -q "GENERATOR-BUG RATE" "$log"; then
+        # The campaign's own exit-2 verdict. A generator that emits models the oracle
+        # rejects is a HARNESS defect and says nothing about the port, so a run that
+        # trips it is not evidence either way -- and it was being read as one.
+        bad "fuzz2 campaign: $(grep -m1 'GENERATOR-BUG RATE' "$log" | sed 's/^ *//') -> $log"
+    else
+        printf '  [INFO] fuzz2 campaign (report-only): %s over %s cases\n' "$mis" "$cmp"
+    fi
+}
 if [ "$FUZZ2" = 0 ]; then
     printf '  [SKIP] FUZZ2=0\n'
+elif ! cargo build --release -p spin-cli >"$LOG/fuzz2-build.log" 2>&1; then
+    # OWN the build rather than letting run.sh do it. run.sh builds only when the
+    # binary is ABSENT, never when it is STALE, and this file's only other release
+    # build sits behind CLI_DIFF=1 at step 7b -- after this step. A default
+    # ./run-tests.sh could therefore compare the oracle against a months-old binary
+    # and report [PASS]. A no-op cargo build costs ~0.1 s; being wrong costs a stage.
+    bad "spin-cli release build failed -> $LOG/fuzz2-build.log"
 else
     f2_fatal=0
     # run.sh exits 0 unless FUZZ2_STRICT=1, so each verdict is read from its log.
@@ -289,26 +351,20 @@ else
             probes) f2argv=(probes --lanes gen --report-only) ;;
             *)      f2argv=("$f2") ;;
         esac
-        tools/fuzz2/run.sh "${f2argv[@]}" >"$LOG/fuzz2-$f2.log" 2>&1
-        if grep -q "fuzz2: FATAL" "$LOG/fuzz2-$f2.log"; then
-            # The harness could not obtain the binaries it was told to compare
-            # (a named binary missing, or the port failed to build). That is not a
-            # skip, and the remaining lanes would fail identically.
-            bad "fuzz2: $(grep -m1 'fuzz2: FATAL' "$LOG/fuzz2-$f2.log" | sed 's/^fuzz2: FATAL (//;s/)$//') -> $LOG/fuzz2-$f2.log"
-            f2_fatal=1
-            break
-        fi
-        if grep -q "fuzz2: SKIP" "$LOG/fuzz2-$f2.log"; then
-            printf '  [SKIP] fuzz2 %s: %s\n' "$f2" \
-                "$(grep -m1 'fuzz2: SKIP' "$LOG/fuzz2-$f2.log" | sed 's/.*SKIP (//;s/)$//')"
-            continue
-        fi
+        fuzz2_run "$LOG/fuzz2-$f2.log" "$f2" "${f2argv[@]}"; f2rc=$?
+        [ "$f2rc" = 2 ] && { f2_fatal=1; break; }
+        [ "$f2rc" = 1 ] && continue
         case "$f2" in
             tests)
-                if grep -qE "^OK$" "$LOG/fuzz2-$f2.log"; then
+                # `Ran [1-9]` as well as OK: on python 3.11 -- the documented floor --
+                # a discovery that finds NOTHING still prints a bare "OK", which would
+                # have read as [PASS] (Ran 0 tests). 3.12 prints NO TESTS RAN.
+                if grep -qE "^OK$" "$LOG/fuzz2-$f2.log" \
+                   && grep -qE "^Ran [1-9][0-9]* tests?" "$LOG/fuzz2-$f2.log"; then
                     pass "fuzz2 harness unit tests ($(grep -oE 'Ran [0-9]+ tests' "$LOG/fuzz2-$f2.log" | tail -1))"
                 else
                     bad "fuzz2 harness unit tests -> $LOG/fuzz2-$f2.log"
+                    grep -E "^(FAILED|ERROR|Ran |NO TESTS)" "$LOG/fuzz2-$f2.log" | head
                 fi ;;
             selftest)
                 if grep -q "SELFTEST: PASS" "$LOG/fuzz2-$f2.log"; then
@@ -332,47 +388,44 @@ else
     # Too slow for a 13-minute per-commit budget, too valuable to lose. Same rule
     # as above: PORT findings are reports, HARNESS defects are hard.
     #
-    #   probes, all 4 lanes    8s   1326 comparisons, 39 signatures
-    #   accept 1000 x 4 seeds  27s  4000 models, hard (oracle-only)
-    #   campaign, 30s budget   31s  hunting; coverage-biased ON on purpose
+    #   probes, all 4 lanes    7-11s   1326 comparisons, 39 signatures
+    #   accept 1000 x 4 seeds  26-28s  4000 models, hard (oracle-only)
+    #   campaign, 30s budget   ~31s    hunting; coverage-biased ON on purpose
     #
-    # The probe matrix runs --path-modes absolute only: measured 2026-08-06, adding
-    # `relative,deep_relative` triples the comparisons (1326 -> 3978) and the wall
-    # clock (8s -> 28s) for ZERO additional signatures (39 either way). That is a
-    # fact about today's port, not a property of the harness -- re-measure before
-    # relying on it.
+    # (~52 s in total. It was ~65 s until --no-shrink started being forwarded:
+    # run.sh's campaign arm dropped its arguments, so the lane spent a third of
+    # its time shrinking findings it had explicitly asked not to shrink.)
+    #
+    # The probe matrix runs --path-modes absolute only. Measured 2026-08-06 by three
+    # independent runs: adding `relative,deep_relative` triples the comparisons
+    # (1326 -> 3978) and the wall clock (7-11s -> 21-31s) for ZERO additional
+    # signatures -- 39 either way, in every run. The COUNTS are exact and reproduce;
+    # the seconds are load-dependent on a shared box, so treat them as an order of
+    # magnitude. And "zero extra signatures" is a fact about today's port, not a
+    # property of the harness: re-measure before relying on it.
     #
     # The campaign deliberately does NOT pass --gate: coverage-biased generation
     # does not replay, which is a defect in a gate and the entire point in a hunt.
     # Use `--gate` when confirming a fix (see ROADMAP F4).
     if [ "$f2_fatal" = 0 ] && [ "${FUZZ2_NIGHTLY:-0}" != 0 ]; then
-        tools/fuzz2/run.sh probes --lanes gen,inspect,pp,sim --path-modes absolute \
-            --report-only >"$LOG/fuzz2-nightly-probes.log" 2>&1
-        fuzz2_probes_verdict "$LOG/fuzz2-nightly-probes.log" "probes (nightly, 4 lanes)"
-
-        tools/fuzz2/run.sh accept --models 1000 --seeds 1,2,3,4 \
-            >"$LOG/fuzz2-nightly-accept.log" 2>&1
-        if grep -q "RESULT        : PASS" "$LOG/fuzz2-nightly-accept.log"; then
-            pass "fuzz2 accept nightly ($(grep -m1 'oracle-accepted' "$LOG/fuzz2-nightly-accept.log" | sed 's/^ *//'))"
-        else
-            bad "fuzz2 accept nightly -> $LOG/fuzz2-nightly-accept.log"
-            grep -E "oracle-accepted|RESULT" "$LOG/fuzz2-nightly-accept.log" | head
+        if fuzz2_run "$LOG/fuzz2-nightly-probes.log" "probes (nightly)" \
+               probes --lanes gen,inspect,pp,sim --path-modes absolute --report-only; then
+            fuzz2_probes_verdict "$LOG/fuzz2-nightly-probes.log" "probes (nightly, 4 lanes)"
         fi
 
-        FUZZ2_BUDGET_S=30 tools/fuzz2/run.sh campaign --no-shrink \
-            >"$LOG/fuzz2-nightly-campaign.log" 2>&1
-        cmis=$(sed -n 's/^  MISMATCH *: *//p' "$LOG/fuzz2-nightly-campaign.log" | head -1)
-        cerr=$(sed -n 's/^  errored *: *\([0-9]*\).*/\1/p' "$LOG/fuzz2-nightly-campaign.log" | head -1)
-        if [ -z "$cerr" ]; then
-            bad "fuzz2 campaign produced no footer -> $LOG/fuzz2-nightly-campaign.log"
-            tail -5 "$LOG/fuzz2-nightly-campaign.log"
-        elif [ "$cerr" != 0 ]; then
-            # A comparison the harness could not perform is a harness defect, in the
-            # same class as a STALE probe -- and it is the F1 finding: 33% of cases
-            # once vanished into a bare `except`, with no counter and no exit code.
-            bad "fuzz2 campaign: $cerr comparison(s) ERRORED -> $LOG/fuzz2-nightly-campaign.log"
-        else
-            printf '  [INFO] fuzz2 campaign (report-only): %s\n' "${cmis:-?}"
+        if fuzz2_run "$LOG/fuzz2-nightly-accept.log" "accept (nightly)" \
+               accept --models 1000 --seeds 1,2,3,4; then
+            if grep -q "RESULT        : PASS" "$LOG/fuzz2-nightly-accept.log"; then
+                pass "fuzz2 accept nightly ($(grep -m1 'oracle-accepted' "$LOG/fuzz2-nightly-accept.log" | sed 's/^ *//'))"
+            else
+                bad "fuzz2 accept nightly -> $LOG/fuzz2-nightly-accept.log"
+                grep -E "oracle-accepted|RESULT" "$LOG/fuzz2-nightly-accept.log" | head
+            fi
+        fi
+
+        if fuzz2_run "$LOG/fuzz2-nightly-campaign.log" "campaign (nightly)" \
+               campaign --budget 30 --no-shrink; then
+            fuzz2_campaign_verdict "$LOG/fuzz2-nightly-campaign.log"
         fi
     fi
 fi

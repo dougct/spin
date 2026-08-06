@@ -20,8 +20,8 @@ from fz import DEFAULT_ORACLE, DEFAULT_PORT, GENERATOR_VERSION, scratch_root  # 
 from fz.lanes import Subjects  # noqa: E402
 
 
-def _binaries(args) -> tuple[str, str]:
-    """Resolve and validate the two subjects.
+def _binaries(args, need: tuple[str, ...] = ("oracle", "port")) -> tuple[str, str]:
+    """Resolve and validate the subjects this stage actually runs.
 
     ABSOLUTE, always.  Every lane runs its two sides inside a per-case scratch dir
     (SPIN writes pan.* into the CWD, so the sides must not share one), which means a
@@ -33,19 +33,24 @@ def _binaries(args) -> tuple[str, str]:
 
     abspath, not resolve(): normalising the path is the fix, and following symlinks
     is a separate decision we have no reason to make for the caller.
+
+    `need` exists because `accept` is an ORACLE-ONLY test -- cmd_accept discards the
+    port -- and validating a binary the stage never execs made the documented
+    port-independent lane refuse to run without one.  Validate what you use.
     """
-    resolved: list[str] = []
+    resolved: dict[str, str] = {}
     for label, given in (
         ("oracle", args.oracle or str(DEFAULT_ORACLE)),
         ("port", args.port or str(DEFAULT_PORT)),
     ):
         path = os.path.abspath(given)
-        if not os.path.isfile(path):
-            sys.exit(f"fuzz2: {label} binary not found: {given}" + _hint(given, path))
-        if not os.access(path, os.X_OK):
-            sys.exit(f"fuzz2: {label} binary not executable: {path}")
-        resolved.append(path)
-    return resolved[0], resolved[1]
+        if label in need:
+            if not os.path.isfile(path):
+                sys.exit(f"fuzz2: {label} binary not found: {given}" + _hint(given, path))
+            if not os.access(path, os.X_OK):
+                sys.exit(f"fuzz2: {label} binary not executable: {path}")
+        resolved[label] = path
+    return resolved["oracle"], resolved["port"]
 
 
 def _hint(given: str, path: str) -> str:
@@ -127,9 +132,18 @@ def cmd_probes(args) -> int:
         f"  PROBE-STALE   : {len(stale)}  (classified {len(run.oracle_class)} probes, "
         "every one the run considered)"
     )
-    if args.report_only:
-        return 0
-    return 1 if (diverged or stale) else 0
+    # A run that compared NOTHING is a harness defect, not an absence of findings.
+    # `--only <typo>` and an unknown `--lanes` value both produced this clean footer
+    # and exit 0 -- the F5/F6 failure mode (a check decaying into a no-op) applied to
+    # the whole lane at once.  --report-only suppresses FINDINGS; it cannot suppress
+    # this, and it cannot suppress staleness, which is equally a defect in the probe
+    # rather than in the port.
+    if total == 0:
+        print("  FATAL         : 0 comparisons -- the lane/probe selection matched no work")
+        return 1
+    if stale:
+        return 1
+    return 0 if args.report_only else (1 if diverged else 0)
 
 
 def _repro_cmd(r) -> str:
@@ -222,7 +236,7 @@ def cmd_campaign(args) -> int:
 def cmd_accept(args) -> int:
     from fz.accept import check_determinism, run_accept
 
-    oracle, _port = _binaries(args)
+    oracle, _port = _binaries(args, need=("oracle",))
     t0 = time.monotonic()
     res = run_accept(
         oracle,

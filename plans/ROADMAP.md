@@ -78,18 +78,34 @@ all now fixed in `5061987`: `run.sh tests` ran 0 of its 33 unit tests when the o
 (and said SKIP); an explicitly named `FUZZ2_PORT`/`FUZZ2_ORACLE` that did not exist was silently
 replaced by `target/release/spin`; and a failed `cargo build` of the port reported `SKIP`.
 
+## The adversarial review of Stage F
+
+Two independent reviews (Opus 5 in a worktree, codex; same brief) found **21 findings**, 6 of
+them BLOCKING, all fixed in `9c0b4a1`. They barely overlapped — only 1 of 21 was reported by
+both — and every one was established by fault injection rather than by reading. Four were
+defects in the F8/F9 commit itself, the worst being that `run.sh`'s `campaign` arm was the one
+branch of five that still dropped its arguments, so the new nightly lane's `--no-shrink` was
+silently ignored (visible in its own output as `shrunk: 10 of 106`, and unnoticed).
+
+The rest were pre-existing and mostly of one kind: **a check that cannot fail.** A 166→11 probe
+collapse stayed green because every count was derived from `PROBES` itself; the self-test's
+coverage assertion passed a literal `True`; a "port" that ran the real binary and deleted every
+artifact passed the self-test; `--only <typo>` compared nothing and exited 0.
+
 ## Still open, inherited from Stage F
 
-These are the prerequisites for making `probes` a **hard** gate rather than report-only. Neither
-is urgent — there are no `known` entries today, so nothing is currently unguarded — but the first
-`known` entry must not land before both exist. Recorded in `tools/fuzz2/data/scope.toml` at the
-point where someone would add one.
+The prerequisites for making `probes` a **hard** gate rather than report-only. Not urgent —
+there are no `known` entries today, so nothing is currently unguarded — but the first `known`
+entry must not land before F11a exists. Recorded in `tools/fuzz2/data/scope.toml` at the point
+where someone would add one.
 
 | id | Change | Effort |
 |---|---|---|
-| **F11a** | **`known` entries have no staleness cross-check.** `selftest.py` §3 does exactly this for `kind = "cli"` (assert the port still refuses the flag); `known` needs the same shape — assert the named probe still diverges, so an entry whose gap got fixed fails loudly instead of hiding the regression. | **S** |
-| **F11b** | **`probes` never calls `match_known`** — only `campaign.py:317` does. An entry added today would not move the probe matrix's `DIVERGENT` count at all. | **S** |
+| **F11a** | **`known` entries have no staleness cross-check.** Assert the named probe still *diverges*, so an entry whose gap got fixed fails loudly instead of hiding the regression. Two working models to copy: `selftest.py` §3 for `kind = "cli"`, and the `TOLERATED_SELFTEST_DIVERGENCE` registry the review added. *(The weaker half — the cited probe name must exist — is now enforced by the loader.)* | **S** |
+| **F11b** | **`probes` never calls `match_known`** — only `campaign.py` does. An entry added today would not move the probe matrix's `DIVERGENT` count at all. | **S** |
 | **F11c** | **Triage the 14 gen-lane signatures into `known`, then flip `probes` to hard.** 13 map to Stage P entries below; the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7, which that entry already says to register as a scope-out. | **M** |
+| **F11d** | **Give the other 25 fault injectors a declared message.** Only 15 of 40 name what they must provoke; the rest auto-pass the BROKEN check. The footer prints both numbers, so this is honest, not hidden — just incomplete. | **M** |
+| **F11e** | **Wire or delete the unscheduled lanes.** `stage_j` (compile-and-compare verdict), `ltl_lane` and `CLI_SURFACE` are defined and never called, so `--stage-j` and the nightly/soak profiles' `stage_j` values do nothing. The footer says so. *(`shape`/`normalizer` scope kinds were the same class of thing and were deleted rather than wired.)* | **M** |
 
 > The F0-F10 sections that used to stand here were step-by-step instructions for work that
 > is now done. Each item's evidence — the fault-injection numbers, the measured before/after

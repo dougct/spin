@@ -19,8 +19,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from fz import ir  # noqa: E402
 from fz.build import generate  # noqa: E402
 from fz.catalog import Catalog, ScopeSteer, draw_swarm  # noqa: E402
+from fz.lanes import (  # noqa: E402
+    SIM_DISPLAY_COMBOS,
+    sim_display_by_tag,
+    sim_lane,
+    sim_tag,
+)
 from fz.mutate import ALL_IDS, mutate  # noqa: E402
-from fz.probe_corpus import PROBES  # noqa: E402
+from fz.probe_corpus import MIN_PROBES, PROBES  # noqa: E402
 from fz.render import STYLES, render  # noqa: E402
 from fz.runner import Diff, compare, signature  # noqa: E402
 from fz.scope import Registry  # noqa: E402
@@ -63,19 +69,59 @@ class TestScopeRegistry(unittest.TestCase):
         p.write_text(body)
         return p
 
-    def test_normalizer_without_probe_is_rejected(self):
-        """A normalizer with no probe is a silent cap; the loader must refuse it."""
-        p = self._write(
-            '[[scope_out]]\nid="n"\nkind="normalizer"\nreason="r"\n'
-            'match={stream="stdout",regex="x"}\naction="truncate"\n'
-        )
-        with self.assertRaises(ValueError):
-            Registry(p)
+    def test_unimplemented_kinds_are_rejected_and_say_why(self):
+        """`shape` and `normalizer` are described by the plan and wired by nothing.
+
+        The loader used to ACCEPT them: a shape matching every model and a normalizer
+        matching every line both loaded clean and then suppressed nothing, silently.
+        A registry whose thesis is "nothing is suppressed without a counter" must not
+        ship a kind that suppresses nothing and counts nothing.
+        """
+        for kind in ("shape", "normalizer"):
+            p = self._write(
+                f'[[scope_out]]\nid="x"\nkind="{kind}"\nreason="r"\n'
+                'match={predicate="True"}\nprobe="u01_active_name_count"\n'
+            )
+            with self.assertRaises(ValueError) as cm:
+                Registry(p)
+            self.assertIn("NOTHING", str(cm.exception), kind)
 
     def test_known_without_probe_is_rejected(self):
         p = self._write('[[scope_out]]\nid="k"\nkind="known"\nreason="r"\nmatch={signature="s"}\n')
         with self.assertRaises(ValueError):
             Registry(p)
+
+    def test_a_probe_reference_must_resolve(self):
+        """Citing a probe that does not exist enforced a string, not a repro."""
+        p = self._write(
+            '[[scope_out]]\nid="k"\nkind="known"\nreason="r"\n'
+            'match={signature="s"}\nprobe="no_such_probe_anywhere"\n'
+        )
+        with self.assertRaises(ValueError) as cm:
+            Registry(p)
+        self.assertIn("does not exist", str(cm.exception))
+
+    def test_a_resolving_probe_reference_loads(self):
+        p = self._write(
+            '[[scope_out]]\nid="k"\nkind="known"\nreason="r"\n'
+            'match={signature="s"}\nprobe="u01_active_name_count"\n'
+        )
+        self.assertEqual(len(Registry(p).entries), 1)
+
+    def test_feature_steering_reaches_the_footer(self):
+        """The builder counts feature steering in an adapter; the footer reads the
+        registry.  The two were never connected, so a feature scope-out that fired
+        five times still printed `steered: 0`."""
+        from collections import Counter
+
+        p = self._write(
+            '[[scope_out]]\nid="feat.x"\nkind="feature"\nreason="r"\n'
+            'match={features=["decl.bit"]}\n'
+        )
+        reg = Registry(p)
+        self.assertIn("steered       :      0", "\n".join(reg.summary_lines()))
+        reg.note_steered(Counter({"feat.x": 5}))
+        self.assertIn("feat.x 5", "\n".join(reg.summary_lines()))
 
     def test_duplicate_id_is_rejected(self):
         p = self._write(
@@ -192,6 +238,41 @@ class TestProbeCorpus(unittest.TestCase):
         secs = {p.section for p in PROBES}
         for want in ("3.1", "3.2", "3.3", "3.4", "3.5", "3.6"):
             self.assertIn(want, secs)
+
+    def test_corpus_does_not_shrink(self):
+        """The one assertion in this file that does not derive from PROBES.
+
+        Every other count here is computed FROM the corpus, so a bug that drops
+        probes drops the expectation with it: cutting the corpus to one probe per
+        section left 11 of 166 and this whole suite -- plus the gate lane -- stayed
+        green over the survivors.  `test_covers_every_section` passed too, because
+        one probe per section satisfies it.  MIN_PROBES is the external contract.
+        """
+        self.assertGreaterEqual(len(PROBES), MIN_PROBES)
+
+
+class TestSimLaneTagRoundTrip(unittest.TestCase):
+    """A finding must be shrunk and bundled against the invocation that found it.
+
+    The lane id carries the display combo as a tag ("q1", "pg", "plain"), and the
+    decoder used to rebuild the flags by splitting that tag one character at a time.
+    That is right only while every flag is a single letter: ("-q1",) came back as
+    ("-q", "-1") and ("-j2",) as ("-j", "-2"), so a -q1 finding was re-run -- and
+    written into its repro bundle -- as something SPIN parses differently.
+    """
+
+    def test_every_declared_combo_round_trips(self):
+        for combo in SIM_DISPLAY_COMBOS:
+            self.assertEqual(sim_display_by_tag(sim_tag(combo)), combo, combo)
+
+    def test_lane_id_decodes_back_to_the_same_args(self):
+        for combo in SIM_DISPLAY_COMBOS:
+            lane = sim_lane(3, 200, combo)
+            back = sim_lane(3, 200, sim_display_by_tag(sim_tag(combo)))
+            self.assertEqual(back.args, lane.args, lane.id)
+
+    def test_an_unknown_tag_is_none_not_a_guess(self):
+        self.assertIsNone(sim_display_by_tag("zz9"))
 
 
 class TestErrorAccounting(unittest.TestCase):

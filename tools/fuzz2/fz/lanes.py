@@ -82,10 +82,36 @@ SIM_DISPLAY_COMBOS = (
 )
 
 
+def sim_tag(display: tuple[str, ...]) -> str:
+    """The lane-id suffix for a display combo.
+
+    ONE definition, shared by the encoder (`sim_lane`) and the decoder
+    (`sim_display_by_tag`), because they must not drift -- and they did: the decoder
+    rebuilt the flags by splitting the tag character by character, which is right
+    only while every flag is a single letter.  `("-q1",)` came back as
+    `("-q", "-1")` and `("-j2",)` as `("-j", "-2")`, so a finding from `spin -q1`
+    was shrunk, and written into its bundle, against an invocation that could not
+    have produced it.
+    """
+    return "".join(display).replace("-", "") or "plain"
+
+
+def sim_display_by_tag(tag: str) -> tuple[str, ...] | None:
+    """Inverse of `sim_tag`, over the declared combos only.
+
+    The tag is lossy in general -- `("-p", "-g")` and a hypothetical `("-pg",)` both
+    render `pg` -- so it is invertible against SIM_DISPLAY_COMBOS and by no other
+    means.  A tag that matches no combo returns None rather than a guess.
+    """
+    for combo in SIM_DISPLAY_COMBOS:
+        if sim_tag(combo) == tag:
+            return combo
+    return None
+
+
 def sim_lane(seed: int, steps: int, display: tuple[str, ...]) -> Lane:
-    tag = "".join(display).replace("-", "") or "plain"
     return Lane(
-        f"L10.sim.n{seed}.{tag}",
+        f"L10.sim.n{seed}.{sim_tag(display)}",
         ("-n%d" % seed, "-u%d" % steps) + display + ("@MODEL@",),
         cost_ms=50,
         flags=display,

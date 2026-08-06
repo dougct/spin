@@ -83,35 +83,52 @@ stage() {
 WHAT="${1:-all}"
 [ $# -gt 0 ] && shift
 
-# The binary preflight belongs to the stages that COMPARE two binaries.  It used to
-# run ahead of the dispatch, so on a source-only checkout `run.sh tests` -- pure
-# Python over the harness's own code, comparing nothing -- printed SKIP and ran 0 of
-# its 33 unit tests.  A lane decayed into a no-op: the failure mode F5/F6 exist to
-# prevent.
-if [ "$WHAT" != "tests" ]; then
-  # A binary the caller NAMED is a different case from one we merely defaulted to.
-  # Defaults may be absent -- a source-only checkout legitimately has no oracle, and
-  # that is a SKIP.  An explicit FUZZ2_ORACLE/FUZZ2_PORT that is not there is a caller
-  # error: substituting a different binary (as this did, silently falling back to
-  # target/release/spin) answers a question nobody asked.  Same rule as F1b.
-  if [ ! -x "$ORACLE" ]; then
-    [ -n "${FUZZ2_ORACLE:-}" ] && {
-      echo "fuzz2: FATAL (FUZZ2_ORACLE=$ORACLE is not executable)"; exit 2; }
-    echo "fuzz2: SKIP (no oracle at $ORACLE)"; exit 0
-  fi
-  if [ ! -x "$PORT" ]; then
-    [ -n "${FUZZ2_PORT:-}" ] && {
-      echo "fuzz2: FATAL (FUZZ2_PORT=$PORT is not executable)"; exit 2; }
-    echo "fuzz2: port binary missing at $PORT -- building it"
-    # NOT a SKIP either.  A skip says "this environment cannot answer the question"
-    # and is read as benign; a failed build says the question has no answer yet and
-    # the caller must be told.  Conflating them turned a broken tree into a green gate.
-    (cd "$ROOT" && cargo build --release -p spin-cli) \
-      || { echo "fuzz2: FATAL (cannot build the port at $PORT)"; exit 2; }
-    PORT="$ROOT/target/release/spin"
-  fi
-  COMMON=(--oracle "$ORACLE" --port "$PORT" --jobs "$JOBS")
+# Validate what the stage actually runs, nothing more.  A preflight that ran ahead of
+# the dispatch demanded both binaries from every stage, and two stages need fewer:
+#
+#   tests   NEITHER -- pure Python over the harness's own code, compares nothing.
+#           It printed SKIP and ran 0 of its 33 unit tests on any checkout without an
+#           oracle, i.e. the suite silently evaporated.
+#   accept  ORACLE ONLY -- cmd_accept discards the port (run.py).  This is exactly the
+#           property that makes it hard from day one in the gate, so demanding a port
+#           contradicted the reason it is there.
+#
+# Everything else compares two binaries and needs both.
+RUN_TESTS_FIRST=0
+case "$WHAT" in
+  tests)  NEEDS_ORACLE=0; NEEDS_PORT=0 ;;
+  accept) NEEDS_ORACLE=1; NEEDS_PORT=0 ;;
+  all)    NEEDS_ORACLE=1; NEEDS_PORT=1; RUN_TESTS_FIRST=1 ;;
+  *)      NEEDS_ORACLE=1; NEEDS_PORT=1 ;;
+esac
+
+# `all` OPENS with the unit tests, which need neither binary.  Run them ahead of the
+# preflight, or `all` reproduces on its own the bug `tests` was just fixed for: a
+# source-only checkout skipping 33 tests it could have run.
+[ "$RUN_TESTS_FIRST" = 1 ] && unit_tests
+
+# A binary the caller NAMED is a different case from one we merely defaulted to.
+# Defaults may be absent -- a source-only checkout legitimately has no oracle, and
+# that is a SKIP.  An explicit FUZZ2_ORACLE/FUZZ2_PORT that is not there is a caller
+# error: substituting a different binary (as this did, silently falling back to
+# target/release/spin) answers a question nobody asked.  Same rule as F1b.
+if [ "$NEEDS_ORACLE" = 1 ] && [ ! -x "$ORACLE" ]; then
+  [ -n "${FUZZ2_ORACLE:-}" ] && {
+    echo "fuzz2: FATAL (FUZZ2_ORACLE=$ORACLE is not executable)"; exit 2; }
+  echo "fuzz2: SKIP (no oracle at $ORACLE)"; exit 0
 fi
+if [ "$NEEDS_PORT" = 1 ] && [ ! -x "$PORT" ]; then
+  [ -n "${FUZZ2_PORT:-}" ] && {
+    echo "fuzz2: FATAL (FUZZ2_PORT=$PORT is not executable)"; exit 2; }
+  echo "fuzz2: port binary missing at $PORT -- building it"
+  # NOT a SKIP either.  A skip says "this environment cannot answer the question"
+  # and is read as benign; a failed build says the question has no answer yet and
+  # the caller must be told.  Conflating them turned a broken tree into a green gate.
+  (cd "$ROOT" && cargo build --release -p spin-cli) \
+    || { echo "fuzz2: FATAL (cannot build the port at $PORT)"; exit 2; }
+  PORT="$ROOT/target/release/spin"
+fi
+COMMON=(--oracle "$ORACLE" --port "$PORT" --jobs "$JOBS")
 
 case "$WHAT" in
   tests)    unit_tests "$@" ;;
@@ -122,10 +139,14 @@ case "$WHAT" in
     ARGS=(campaign --profile "$PROFILE" --seeds "$SEEDS" --budget "$BUDGET")
     [ "$MODELS" != "0" ] && ARGS+=(--models "$MODELS")
     [ -n "$OUT" ] && ARGS+=(--out "$OUT")
-    stage "campaign ($PROFILE)" "${ARGS[@]}"
+    # "$@" LAST so an explicit flag wins over the env-derived default (argparse keeps
+    # the last occurrence).  This arm was the one that kept dropping its arguments:
+    # `run.sh campaign --no-shrink` shrank anyway, which is how the nightly lane was
+    # measured at 31 s doing work it had asked not to do.
+    stage "campaign ($PROFILE)" "${ARGS[@]}" "$@"
     ;;
   all)
-    unit_tests
+    # unit_tests already ran, above the preflight.
     stage "harness self-test" selftest
     stage "Phase 0 -- feature probes" probes --report-only
     stage "generator self-test" accept --models 250 --seeds 1,2

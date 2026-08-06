@@ -1,13 +1,22 @@
 """The scope-out registry (FUZZ-V2-PLAN Sec 9).
 
-Loads `data/scope.toml`, enforces its schema rules, and provides the three
-suppression *mechanisms* the plan keeps deliberately distinct:
+Loads `data/scope.toml`, enforces its schema rules, and provides the suppression
+*mechanisms* that are actually wired:
 
-    steering  (pre-generation)   a feature/pair is dropped from the swarm draw
-    filtering (post-generation)  a built model is detected and discarded
-    absorbing (post-comparison)  a normalizer or a `known` entry reclassifies a diff
+    steering  (pre-generation)   a feature or CLI flag is dropped from the draw
+    absorbing (post-comparison)  a `known` entry reclassifies a diff
 
-All three increment a named counter that the footer prints unconditionally.
+All of them increment a named counter that the footer prints unconditionally.
+
+The plan also describes `filtering` (build a model, detect it, discard it) via a
+`shape` kind, and a `normalizer` kind.  Neither was ever wired -- `shape_predicates`,
+`note_filtered` and `normalizers` had zero callers anywhere in the tree -- while the
+loader happily ACCEPTED entries of both kinds.  A `shape` matching every model and a
+`normalizer` matching every line both loaded clean and then did nothing, with the
+footer reporting `filtered: 0` over 684 comparisons.  A registry whose whole thesis
+is "nothing is suppressed without a counter" cannot ship kinds that suppress nothing
+and say nothing, so the kinds are REJECTED rather than silently ignored.  Implement
+one and re-admit it in the same commit; do not re-admit it first.
 """
 
 from __future__ import annotations
@@ -20,7 +29,10 @@ from collections import Counter
 
 from . import DATA_DIR
 
-VALID_KINDS = ("cli", "feature", "shape", "normalizer", "known")
+VALID_KINDS = ("cli", "feature", "known")
+# Kinds the plan describes but nothing implements.  Named separately so the loader can
+# say WHY rather than "unknown kind", which would read like a typo.
+UNIMPLEMENTED_KINDS = ("shape", "normalizer")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -34,6 +46,27 @@ class ScopeOut:
     expires: str = ""
     probe: str = ""
     action: str = ""
+
+
+def _unresolvable_probes(entries: list[ScopeOut]) -> list[str]:
+    """Every `probe` reference must name a probe that exists.
+
+    The loader demanded that a `known` entry CITE a probe but never checked the name
+    resolved, so `probe = "typo_here"` satisfied the rule while reproducing nothing --
+    the citation requirement enforced a string, not a repro.  Imported lazily: the
+    probe corpus is ~1200 lines of data and nothing needs it when no entry cites one.
+    """
+    cited = {e.id: e.probe for e in entries if e.probe}
+    if not cited:
+        return []
+    from .probe_corpus import PROBES
+
+    names = {p.name for p in PROBES}
+    return [
+        f"{sid}: probe {probe!r} does not exist in the probe corpus"
+        for sid, probe in sorted(cited.items())
+        if probe not in names
+    ]
 
 
 class Registry:
@@ -54,23 +87,39 @@ class Registry:
                 e.get("probe", ""),
                 e.get("action", ""),
             )
-            if so.kind not in VALID_KINDS:
+            if so.kind in UNIMPLEMENTED_KINDS:
+                errors.append(
+                    f"{so.id}: kind={so.kind!r} is declared by the plan but NOTHING "
+                    "consumes it -- this entry would suppress nothing and count "
+                    "nothing.  Wire the mechanism first, then re-admit the kind"
+                )
+            elif so.kind not in VALID_KINDS:
                 errors.append(f"{so.id}: unknown kind {so.kind!r}")
             if so.id in seen:
                 errors.append(f"{so.id}: duplicate id")
             seen.add(so.id)
             if not so.reason:
                 errors.append(f"{so.id}: missing `reason`")
-            # A normalizer without a probe is a silent cap; the loader rejects it.
-            if so.kind in ("normalizer", "known") and not so.probe:
+            # A `known` entry without a probe is a silent cap; the loader rejects it.
+            if so.kind == "known" and not so.probe:
                 errors.append(f"{so.id}: kind={so.kind} requires a `probe` reference")
             self.entries.append(so)
+        errors += _unresolvable_probes(self.entries)
         if errors:
             raise ValueError("scope.toml: " + "; ".join(errors))
 
         self.steered: Counter[str] = Counter()
-        self.filtered: Counter[str] = Counter()
         self.absorbed: Counter[str] = Counter()
+
+    def note_steered(self, counts: Counter[str]) -> None:
+        """Fold in steering tallied elsewhere.
+
+        `kind = "feature"` steering happens in `catalog.ScopeSteer`, an adapter that
+        exists so the builder never imports this module.  Its counter was never folded
+        back, so a feature scope-out that fired five times still printed
+        `steered: 0` -- the registry's one rule, broken by its own indirection.
+        """
+        self.steered.update(counts)
 
     # -- steering ---------------------------------------------------------
     def blocked_features(self) -> dict[str, str]:
@@ -97,21 +146,7 @@ class Registry:
                 return bf[f]
         return None
 
-    # -- filtering --------------------------------------------------------
-    def shape_predicates(self) -> list[tuple[str, str]]:
-        return [
-            (e.id, e.match.get("predicate", ""))
-            for e in self.entries
-            if e.kind == "shape"
-        ]
-
-    def note_filtered(self, sid: str) -> None:
-        self.filtered[sid] += 1
-
     # -- absorbing --------------------------------------------------------
-    def normalizers(self) -> list[ScopeOut]:
-        return [e for e in self.entries if e.kind == "normalizer"]
-
     def match_known(self, sig: str, detail: str) -> str | None:
         for e in self.entries:
             if e.kind != "known":
@@ -151,6 +186,5 @@ class Registry:
 
         return [
             fmt("steered", self.steered),
-            fmt("filtered", self.filtered),
             fmt("absorbed", self.absorbed),
         ]

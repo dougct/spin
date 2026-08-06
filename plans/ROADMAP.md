@@ -3,7 +3,7 @@
 One document for everything still open, in the order it should be done:
 
 * ~~**Stage F — enable the new fuzzer**~~ — **COMPLETE 2026-08-06** (F0-F10). It went first
-  because it is what makes the rest verifiable. Three items it spawned (F11a-c) are still open.
+  because it is what makes the rest verifiable. Five items it spawned (F11a-e) are still open.
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
   landed since, and merged with the 13 new defects the fuzz-v2 validation found. **← start here**
 
@@ -54,8 +54,8 @@ Codex findings still open: **#4** (ltl formula parsed 8×, translate failure sil
 (`FUZZ-V2-VALIDATION.md`): the numbers reproduce, it genuinely diffs the whole CWD (9 of 9
 sabotaged ports caught), and **not one of its reported divergences was a false positive**.
 
-It is now `run-tests.sh` **step 5d** (10-12 s measured, ~1.5 % of the gate), plus three wider
-lanes behind `FUZZ2_NIGHTLY=1` (~63 s). It makes three whole classes of defect visible that the
+It is now `run-tests.sh` **step 5d** (~10 s, ~1.5 % of the gate), plus three wider
+lanes behind `FUZZ2_NIGHTLY=1` (~52 s). It makes three whole classes of defect visible that the
 rest of the gate structurally cannot see: whole-CWD filesets, exit codes, and stderr-vs-stdout
 separation.
 

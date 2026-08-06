@@ -254,6 +254,46 @@ class TestErrorAccounting(unittest.TestCase):
         self.assertFalse(any("NOT TRUSTWORTHY" in ln for ln in lines))
 
 
+class TestBudget(unittest.TestCase):
+    """`--budget` must bound the whole run, and say what it cut.
+
+    It used to bound only the comparison phase: shrinking ran afterwards with its
+    own per-finding 8 s, so a measured `--budget 5` took 60.3 s.  Nothing in the
+    report distinguished a budget-truncated run from a complete one.
+    """
+
+    def test_an_expired_budget_skips_every_case_and_says_so(self):
+        import contextlib
+        import io
+
+        from fz.campaign import Config, run_campaign
+        from fz.lanes import Subjects
+
+        class NeverCalled(Subjects):
+            def run_pair(self, inv, case_dir):  # pragma: no cover - must not run
+                raise AssertionError("no case may run after the deadline")
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Config(
+                profile="smoke", seeds=(1,), models=5, jobs=1,
+                budget_s=1e-6, out=pathlib.Path(td) / "findings",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = run_campaign(NeverCalled("/nonexistent/o", "/nonexistent/p"), cfg)
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("BUDGET CUT", out)
+        self.assertIn("5 of 5 models never attempted", out)
+        self.assertIn("SAMPLE, not a sweep", out)
+
+    def test_shrink_bounds_are_ordered(self):
+        from fz.campaign import SHRINK_MAX_S, SHRINK_MIN_S
+
+        self.assertLess(SHRINK_MIN_S, SHRINK_MAX_S)
+        self.assertGreater(SHRINK_MIN_S, 0.0)
+
+
 class TestSubjectResolution(unittest.TestCase):
     """A relative --oracle/--port must not survive to the first chdir.
 

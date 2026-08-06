@@ -253,6 +253,18 @@ findings/<sig8>/
    never make the gate slower than intended; the footer reports how many cases it
    managed, so a slow machine is visible rather than silently under-testing.
 
+   The deadline covers **both** phases — comparison and shrinking. Shrinking is
+   any-time, so a finding that runs out of budget is simply reported unshrunk, and
+   the footer says how many (`N skipped: out of budget`). Measured: `--budget 3`
+   → 3.7 s, `--budget 5` → 5.8 s. The residual overshoot is bounded by whatever
+   was already in flight when the deadline passed — an in-progress case owns two
+   live subprocesses and cannot be cancelled — plus bundle writing, so the worst
+   case is one case's lanes × `--timeout`.
+
+   A budget-truncated run says `BUDGET CUT: N of M models never attempted`. Treat
+   such a run as a **sample**: it is evidence of the bugs it found, never evidence
+   of their absence.
+
 2. **Add the probe corpus as its own fast step** (~3 s), which is worth doing even
    if you never enable the campaign:
 

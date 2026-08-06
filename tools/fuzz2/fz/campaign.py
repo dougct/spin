@@ -62,6 +62,11 @@ from .render import render
 from .runner import Diff, Invocation, compare, signature, signature_hash
 from .scope import Registry
 
+# Per-finding shrink bounds, in seconds.  MAX is the ceiling when there is budget
+# to spare; MIN is the floor below which a shrink is not worth starting.
+SHRINK_MAX_S = 8.0
+SHRINK_MIN_S = 0.5
+
 PROFILES = {
     #             models/seed  seeds              sim  optmode  stagej
     "smoke": dict(models=120, seeds=(1, 2, 3), sim_frac=0.20, opt_frac=0.25, stage_j=0.0),
@@ -145,6 +150,9 @@ class Stats:
     # is indistinguishable from a passing one in every other number on the report.
     errors: int = 0
     error_kinds: Counter = dataclasses.field(default_factory=Counter)
+    # Cases never attempted because --budget ran out.  A truncated run that does
+    # not say how much it truncated reads exactly like a complete one.
+    budget_skipped: int = 0
 
 
 def _lane_plan(cfg: Config, rng: random.Random, res: dict) -> list[tuple[Lane, str]]:
@@ -198,6 +206,7 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
         local = Stats()
         found: list[Finding] = []
         if time.monotonic() > deadline:
+            local.budget_skipped = 1
             return local, found
         rng = random.Random(f"{GENERATOR_VERSION}|plan|{seed}|{index}")
         g = generate(seed, index, "general", steer, dict(st.coverage), bias=1.0)
@@ -311,6 +320,15 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=cfg.jobs) as pool:
         futs = {pool.submit(one_case, s, i): (s, i) for s, i in work}
         for fut in concurrent.futures.as_completed(futs):
+            # as_completed yields cancelled futures too, and .result() on one raises
+            # CancelledError -- which would abort the run with a traceback instead of
+            # a report, losing every finding already collected.  Latent until the
+            # budget path started cancelling reliably: with many fast no-op cases the
+            # cancel() calls all lose the race and return False, so this only bites
+            # when the deadline lands while work is genuinely pending.
+            if fut.cancelled():
+                st.budget_skipped += 1
+                continue
             local, found = fut.result()
             st.cases += local.cases
             st.invocations += local.invocations
@@ -322,6 +340,7 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             st.normaliser_hits += local.normaliser_hits
             st.errors += local.errors
             st.error_kinds.update(local.error_kinds)
+            st.budget_skipped += local.budget_skipped
             before = len(st.shapes)
             st.shapes |= local.shapes
             if len(st.shapes) == before and local.shapes:
@@ -342,22 +361,34 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
                     other.cancel()
 
     # -- shrink one representative per distinct signature --------------------
+    # Shrinking is INSIDE the deadline.  It used to sit outside it, which made
+    # `--budget` bound only the comparison phase: a measured `--budget 5` took
+    # 60.3 s, because up to --max-shrink findings each got their own 8 s.  Since
+    # shrinking is any-time -- it returns the best model found so far -- honouring
+    # the deadline costs nothing but a smaller reduction on the last few findings.
     shrunk: dict[str, str] = {}
     shrink_skipped = 0
+    shrink_skipped_budget = 0
     if cfg.shrink:
         ranked = sorted(findings.items(), key=lambda kv: -kv[1].count)
         for n, (sig8, f) in enumerate(ranked):
             if f.model is None or n >= cfg.max_shrink:
                 shrink_skipped += 1
                 continue
-            txt = _shrink_finding(subj, f, cfg, scratch)
+            # Below SHRINK_MIN_S there is no useful reduction to be had, only the
+            # cost of starting one, so stop rather than pretend.
+            remaining = deadline - time.monotonic()
+            if remaining < SHRINK_MIN_S:
+                shrink_skipped_budget += 1
+                continue
+            txt = _shrink_finding(subj, f, cfg, scratch, min(SHRINK_MAX_S, remaining))
             if txt is not None:
                 shrunk[sig8] = txt
 
     _write_bundles(cfg, findings, shrunk, subj)
     lines = _report(
         cfg, res, st, reg, findings, shrunk, time.monotonic() - t0, baseline_path,
-        shrink_skipped,
+        shrink_skipped, shrink_skipped_budget,
     )
     for ln in lines:
         print(ln)
@@ -385,7 +416,10 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     return 1 if findings else 0
 
 
-def _shrink_finding(subj: Subjects, f: Finding, cfg: Config, scratch: pathlib.Path) -> str | None:
+def _shrink_finding(
+    subj: Subjects, f: Finding, cfg: Config, scratch: pathlib.Path,
+    max_seconds: float = SHRINK_MAX_S,
+) -> str | None:
     from .shrink import shrink
 
     lane = _lane_by_id(f.lane)
@@ -413,7 +447,7 @@ def _shrink_finding(subj: Subjects, f: Finding, cfg: Config, scratch: pathlib.Pa
             shutil.rmtree(cd, ignore_errors=True)
 
     try:
-        res = shrink(f.model, still, cfg.shrink_budget, max_seconds=8.0)
+        res = shrink(f.model, still, cfg.shrink_budget, max_seconds=max_seconds)
     except Exception:  # pragma: no cover
         return None
     finally:
@@ -540,7 +574,7 @@ def _family(f: Finding) -> str:
 
 def _report(
     cfg, res, st: Stats, reg: Registry, findings, shrunk, dt, baseline_path,
-    shrink_skipped: int = 0,
+    shrink_skipped: int = 0, shrink_skipped_budget: int = 0,
 ) -> list[str]:
     cat = catalog()
     total_ids = len(cat.ids())
@@ -609,6 +643,15 @@ def _report(
         + (f"  budget={cfg.budget_s:.0f}s" if cfg.budget_s else "")
     )
     out.append(f"  models        : {st.models:>6}  (seeds={list(res['seeds'])} x {res['models']})")
+    if st.budget_skipped:
+        # The overshoot is bounded by whatever was already in flight when the
+        # deadline passed -- an in-progress case owns two live subprocesses and is
+        # not cancellable -- so the worst case is one case's lanes x --timeout.
+        out.append(
+            f"  BUDGET CUT    : {st.budget_skipped:>6} of "
+            f"{len(res['seeds']) * res['models']} models never attempted "
+            f"(--budget {cfg.budget_s:.0f}s); this run is a SAMPLE, not a sweep"
+        )
     out.append(f"  compared      : {st.cases:>6} cases / {st.invocations} invocations")
     out.append(f"  matched       : {st.matched:>6}")
     # Printed unconditionally, including the 0.  A line that only appears when
@@ -626,7 +669,8 @@ def _report(
     )
     out.append(
         f"  shrunk        : {len(shrunk):>6} of {len(findings)}"
-        f"  ({shrink_skipped} skipped: --max-shrink={cfg.max_shrink}, or no IR)"
+        f"  ({shrink_skipped} skipped: --max-shrink={cfg.max_shrink}, or no IR"
+        + (f"; {shrink_skipped_budget} skipped: out of budget)" if shrink_skipped_budget else ")")
     )
     out += reg.summary_lines()
     out.append(f"  normalised    : {st.normaliser_hits:>6}  (scratch-prefix rewrites, both sides)")

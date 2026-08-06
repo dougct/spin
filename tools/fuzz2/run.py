@@ -58,13 +58,17 @@ def _hint(given: str, path: str) -> str:
 
 
 def cmd_probes(args) -> int:
-    from fz.probes import run_probes
+    from fz.probes import probe_plan, run_probes
     from fz.probe_corpus import PROBES, sections
 
     oracle, port = _binaries(args)
     subj = Subjects(oracle, port, timeout=args.timeout)
     groups = tuple(args.lanes.split(","))
     modes = tuple(args.path_modes.split(","))
+    # probe_plan is pure and cheap, and run_probes plans identically from the same
+    # arguments; `comparisons == len(plan.work)` is asserted by the harness tests so
+    # the reported skips cannot drift from the ones actually taken.
+    plan = probe_plan(groups, modes, args.only)
 
     t0 = time.monotonic()
     results = run_probes(
@@ -108,6 +112,13 @@ def cmd_probes(args) -> int:
     print(f"FUZZ2 PROBES  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
     print(f"  models        : {len(PROBES)}  sections={dict(sorted(sections().items()))}")
     print(f"  comparisons   : {total}  (lanes={groups} path_modes={modes})")
+    n_skipped = sum(plan.skipped.values())
+    print(
+        f"  skipped       : {n_skipped}"
+        + (f"  of {plan.total_possible()} possible" if n_skipped else "")
+    )
+    for reason, n in sorted(plan.skipped.items(), key=lambda kv: -kv[1]):
+        print(f"    {n:>6}  {reason}")
     print(f"  matched       : {matched}")
     print(f"  DIVERGENT     : {len(diverged)} in {len(by_sig)} distinct signatures")
     print(f"  PROBE-STALE   : {len(stale)}")

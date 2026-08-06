@@ -294,6 +294,37 @@ class TestBudget(unittest.TestCase):
         self.assertGreater(SHRINK_MIN_S, 0.0)
 
 
+class TestProbePlan(unittest.TestCase):
+    """Every comparison the probe matrix declines must be counted.
+
+    336 of 2 988 possible comparisons were dropped by a `continue` nobody counted,
+    so the reported 2 652 read as the whole matrix.
+    """
+
+    def test_skips_are_counted_not_dropped(self):
+        from fz.probes import PROBE_LANES, probe_plan
+
+        groups = ("gen", "inspect", "pp", "sim")
+        modes = ("absolute", "relative")
+        plan = probe_plan(groups, modes)
+
+        # The identity, derived rather than hardcoded, so adding probes cannot
+        # quietly invalidate it: a declared-reject probe is skipped on every
+        # non-gen lane, in every path mode.
+        n_reject = len([p for p in PROBES if p.expect == "reject" and not p.lanes])
+        n_nongen = sum(len(PROBE_LANES[g]) for g in groups if g != "gen")
+        want = n_reject * n_nongen * len(modes)
+        self.assertEqual(plan.skipped["expect=reject (declared) on a non-gen lane"], want)
+        self.assertEqual(plan.total_possible(), len(plan.work) + sum(plan.skipped.values()))
+
+    def test_the_gen_lane_alone_skips_nothing(self):
+        from fz.probes import probe_plan
+
+        plan = probe_plan(("gen",), ("absolute",))
+        self.assertEqual(sum(plan.skipped.values()), 0)
+        self.assertEqual(len(plan.work), len([p for p in PROBES if not p.lanes]))
+
+
 class TestGateDeterminism(unittest.TestCase):
     """Under --gate, generation must not read the shared coverage counter.
 

@@ -19,6 +19,7 @@ import concurrent.futures
 import dataclasses
 import pathlib
 import shutil
+from collections import Counter
 
 from . import scratch_root
 from .lanes import GENERATION, INSPECT_LANES, PRETTY, Lane, Subjects, sim_lane
@@ -98,6 +99,52 @@ def _run_probe(
             shutil.rmtree(case_dir, ignore_errors=True)
 
 
+@dataclasses.dataclass
+class Plan:
+    """What a probe run will and will not compare.
+
+    Kept as a separate, pure function so the skips are a first-class number rather
+    than a `continue` nobody counts.  336 comparisons -- 21 declared-reject probes
+    x 8 non-gen lanes x 2 path modes -- were dropped silently, so the reported
+    2 652 read as the whole matrix when the matrix is 2 988.
+    """
+
+    work: list[tuple[Probe, Lane, str]]
+    skipped: Counter  # reason -> count
+
+    def total_possible(self) -> int:
+        return len(self.work) + sum(self.skipped.values())
+
+
+def probe_plan(
+    lane_groups: tuple[str, ...] = ("gen",),
+    path_modes: tuple[str, ...] = ("absolute",),
+    only: str | None = None,
+) -> Plan:
+    probes = [p for p in PROBES if not only or only in p.name]
+    work: list[tuple[Probe, Lane, str]] = []
+    skipped: Counter = Counter()
+    for p in probes:
+        for grp in lane_groups:
+            for lane in PROBE_LANES[grp]:
+                n = len(path_modes)
+                if p.lanes and lane.id not in p.lanes:
+                    skipped[f"probe restricted to lanes={','.join(p.lanes)}"] += n
+                    continue
+                # A model the oracle rejects has nothing to inspect/simulate; the
+                # `-a` lane already compares the rejection in full.  NOTE this keys
+                # on the DECLARED expect, not on what the oracle actually did -- a
+                # probe whose declaration has decayed is skipped on the strength of
+                # the decayed declaration.  The staleness check is what defends
+                # this, which is why it has to cover every cell (F6).
+                if p.expect == "reject" and grp not in ("gen",):
+                    skipped["expect=reject (declared) on a non-gen lane"] += n
+                    continue
+                for pm in path_modes:
+                    work.append((p, lane, pm))
+    return Plan(work, skipped)
+
+
 def run_probes(
     subj: Subjects,
     lane_groups: tuple[str, ...] = ("gen",),
@@ -109,19 +156,7 @@ def run_probes(
 ) -> list[ProbeResult]:
     scratch = scratch or (scratch_root() / "probes")
     scratch.mkdir(parents=True, exist_ok=True)
-    probes = [p for p in PROBES if not only or only in p.name]
-    work: list[tuple[Probe, Lane, str]] = []
-    for p in probes:
-        for grp in lane_groups:
-            for lane in PROBE_LANES[grp]:
-                if p.lanes and lane.id not in p.lanes:
-                    continue
-                # A model the oracle rejects has nothing to inspect/simulate; the
-                # `-a` lane already compares the rejection in full.
-                if p.expect == "reject" and grp not in ("gen",):
-                    continue
-                for pm in path_modes:
-                    work.append((p, lane, pm))
+    work = probe_plan(lane_groups, path_modes, only).work
 
     results: list[ProbeResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:

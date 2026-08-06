@@ -2,9 +2,10 @@
 
 One document for everything still open, in the order it should be done:
 
-* **Stage F — enable the new fuzzer** (first, because it is what makes the rest verifiable)
+* ~~**Stage F — enable the new fuzzer**~~ — **COMPLETE 2026-08-06** (F0-F10). It went first
+  because it is what makes the rest verifiable. Three items it spawned (F11a-c) are still open.
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
-  landed since, and merged with the 13 new defects the fuzz-v2 validation found
+  landed since, and merged with the 13 new defects the fuzz-v2 validation found. **← start here**
 
 Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases),
 `FUZZ-V2-PLAN.md`, `FUZZ-V2-STATUS.md` (what was built),
@@ -47,143 +48,64 @@ Codex findings still open: **#4** (ltl formula parsed 8×, translate failure sil
 
 ---
 
-# Stage F — enable the new fuzzer
+# Stage F — enable the new fuzzer · **COMPLETE (F0-F10, 2026-08-06)**
 
-`tools/fuzz2/` (22 files, ~7 000 lines, Python 3.11 stdlib only) currently lives in the worktree
-`.claude/worktrees/agent-a1a1cb250d8439c5f`. It has been independently validated
+`tools/fuzz2/` (22 files, ~7 000 lines, Python 3.11 stdlib only) has been independently validated
 (`FUZZ-V2-VALIDATION.md`): the numbers reproduce, it genuinely diffs the whole CWD (9 of 9
 sabotaged ports caught), and **not one of its reported divergences was a false positive**.
 
-Do Stage F before Stage P. It is ~1 % of the gate's runtime and it makes three whole classes of
-defect visible that the current gate structurally cannot see: whole-CWD filesets, exit codes,
-and stderr-vs-stdout separation.
+It is now `run-tests.sh` **step 5d** (10-12 s measured, ~1.5 % of the gate), plus three wider
+lanes behind `FUZZ2_NIGHTLY=1` (~63 s). It makes three whole classes of defect visible that the
+rest of the gate structurally cannot see: whole-CWD filesets, exit codes, and stderr-vs-stdout
+separation.
 
-## F0 — land the tree · [MECH] · **XS**
-
-Move `tools/fuzz2/` and `plans/FUZZ-V2-STATUS.md` from the build worktree into the main tree, and
-`plans/FUZZ-V2-VALIDATION.md` from the validation worktree. Add nothing to `run-tests.sh` yet.
-Drop the validation-only scripts (`dif.sh`, `matrix.sh`, `strict_accept.py`, `triage.py`) or keep
-them under a `tools/fuzz2/validation/` subdir — they are not part of the harness.
-
-**Verify** `tools/fuzz2/run.sh tests` and `run.sh selftest` pass from the main tree.
-**Then** remove both worktrees.
-
-## F1 — count the swallowed exceptions · **BLOCKING** · [MECH] · **XS**
-
-`fz/campaign.py:236-238` is a bare `except Exception: continue`, and the `cases`/`invocations`
-counters increment *after* it. Proven by fault injection (`OSError(ENOSPC)` every 3rd call):
-
-```
-clean:  compared 64 cases | matched 44 | MISMATCH 20 in 16 sigs
-fault:  compared 43 cases | matched 29 | MISMATCH 14 in 12 sigs
-```
-
-21 of 64 cases (33 %) vanished with no counter, no warning and no exit-code change — and
-`models: 30` was unchanged, so it is not even inferable from the footer. If the lost third had
-held the only mismatches the run would exit 0.
-
-**Change** count into `local.errors`, print `errored: N` in the footer, and make `errors > 0`
-fail the run.
-**Why blocking** without it a green campaign is not evidence of anything.
-
-## F2 — make `--budget` actually bound the run · **BLOCKING for the README recipe** · **S**
-
-`--budget 5` measured **60.3 s**; with `--no-shrink`, 5.7 s. The shrink phase sits outside the
-deadline, so the README's `FUZZ2_BUDGET_S=90` recipe can cost several minutes.
-
-**Change** either put shrinking inside the deadline, or delete the README's claim that `--budget`
-bounds the run and rename the flag to what it does (`--compare-budget`).
-
-## F3 — register the deliberate scope-outs, and cross-check them · **BLOCKING for greenability** · **S**
-
-`-c`/`-M` and `-l`/`-v`/`-w` are deliberately unsupported (`spin-cli/src/main.rs:105,112`) but
-absent from `data/scope.toml`, while `SIM_DISPLAY_COMBOS` drives them anyway: **12 signatures /
-15 occurrences (~10 % of all mismatches) are by-design noise.**
-
-**Change** add the entries, and add a **reverse** cross-check: an `unsupported()` arm in the CLI
-with no `scope.toml` entry must fail `selftest`, not surface as 12 mismatches.
-
-## F4 — freeze coverage under `--gate` so runs replay · **BLOCKING for a gate** · **S**
-
-`campaign.py:198` biases generation on the live, shared, concurrently-mutated coverage counter.
-Two identical invocations gave 39 vs 40 signatures with 2 findings unique to each, and `case_id`
-does not replay (`run.py gen` passes no coverage). **A green re-run therefore does not prove a
-fix.**
-
-**Change** pass a frozen snapshot (or `bias=0`) when `--gate` is set. Keep the live bias for
-nightly hunting, where non-determinism is a feature.
-
-## F5 — report what is skipped · SHOULD · **XS**
-
-Exactly **336** probe comparisons are silently dropped (21 `expect="reject"` probes × 8 non-gen
-lanes × 2 path modes; 2 988 possible − 336 = the 2 652 reported). There is no `skipped:` line, and
-the skip keys on the *declared* expect rather than observed behaviour.
-
-**Change** print `skipped: N (expect=reject on non-gen lanes)`.
-
-## F6 — make PROBE-STALE cover every cell · SHOULD · **S**
-
-Staleness is only evaluated for the gen lane in absolute-path mode. Demonstrated by mislabelling
-a probe `accept`→`reject`: `--lanes gen` reports `STALE: 1`; `--lanes inspect` makes the probe
-**silently vanish** (`comparisons: 0, STALE: 0`); `--path-modes relative` reports `STALE: 0`.
-So a probe *can* decay into a no-op — the exact failure mode the mechanism exists to prevent.
-
-**Change** evaluate staleness on whatever cell the run actually contains.
-
-## F7 — bundle hygiene and honest docs · SHOULD · **XS**
-
-* `diff.txt` holds the **original** model's diff while `minimal.pml` is the shrunk one; for
-  finding `d13e2ffc` they describe different root causes. Write the minimal model's diff.
-* The findings dir is never cleared (240 bundles accumulated across two port builds).
-* `shrunk 22 of 118 (95 skipped)` is off by one.
-* README lists L12/L13/L14/L17 as lanes; `stage_j`, `CLI_SURFACE` and `ltl_lane` are never called
-  by the campaign. Either schedule them or delete them from the list.
-* README says each of the 40 injectors declares the message it must provoke; **25 have an empty
-  `expect_substr`** and auto-pass the BROKEN check. Say "15 of 40".
-* `accept`'s "100 % oracle-accepted" is measured as *"pan.c non-empty"* (`accept.py:68`), not
-  exit 0. Strictly re-measured: **99.45 %** — 22 of 4 000 models draw a diagnostic, ~6 of them
-  hard `Error:`s. Either tighten the check or state the threshold as 99.5 %.
-
-## F8 — the swap-in · [MECH] · **S**
-
-Add ONE serial step to `run-tests.sh`, before the existing fuzz steps:
-
-```
-tools/fuzz2/run.sh tests                                   # 0.7 s   HARD
-tools/fuzz2/run.py selftest                                # 1.8 s   HARD (after F3)
-tools/fuzz2/run.py accept --models 250 --seeds 1,2         # 2.8 s   HARD at the 99.5 % threshold
-tools/fuzz2/run.py probes --lanes gen --report-only        # 2.2 s   REPORT-ONLY
-```
-
-**≈ 7.5 s total, ~1 % of the 13-minute budget.** `accept` is a *generator* test and independent
-of the port, so it can be hard from day one. `probes --lanes gen` becomes hard once PD-A and PD-Q
-(below) are either fixed or triaged into `known` entries — it is the cheapest high-value lane in
-the harness (35 divergences / 14 signatures today).
-
-## F9 — nightly lanes · **XS**
-
-| lane | time | note |
+| item | commit | note |
 |---|---|---|
-| `probes` full matrix | 13.8 s | drop `--path-modes relative` → ~7 s; it adds **zero** signatures today |
-| `accept --models 1000 --seeds 1,2,3,4` | 25.6 s | |
-| `campaign --profile smoke --no-shrink --budget 30` | ~30 s | report-only, and only after F1/F2/F4 |
+| F0 land the tree | `59ee0c8` | |
+| F1 count the swallowed exceptions | `6f24a5f` | + F1b relative `--oracle`/`--port` `8c1af28` |
+| F2 `--budget` bounds the run | `d7d7ba5` | |
+| F3 register the CLI scope-outs | `d3fc4e9` | both directions |
+| F4 `--gate` makes a campaign replay | `fac7282` | |
+| F5 report what is skipped | `115a0c6` | |
+| F6 PROBE-STALE covers every cell | `610a5d7` | |
+| F7 bundle hygiene, honest docs | `f2c1d57` | |
+| **F8** the swap-in | `5061987` | step 5d, four lanes |
+| **F9** nightly lanes | `5061987` | `FUZZ2_NIGHTLY=1` |
+| **F10** do NOT retire the old fuzzers | `5061987` | note written above step 6, not only here |
 
-## F10 — do NOT retire the old fuzzers yet
+**Found while doing F8** — three ways a lane could go quiet, all in `run.sh`'s own preflight and
+all now fixed in `5061987`: `run.sh tests` ran 0 of its 33 unit tests when the oracle was absent
+(and said SKIP); an explicitly named `FUZZ2_PORT`/`FUZZ2_ORACLE` that did not exist was silently
+replaced by `target/release/spin`; and a failed `cargo build` of the port reported `SKIP`.
 
-`gen_fuzz.sh` / `sim_fuzz.sh` / `inline_fuzz.sh` stay until parity is **measured**. fuzz2's
-generator is stronger on grammar breadth (153/164 catalogued features in a 180-model run, versus
-a current gate whose 45 models per commit contain no goto, inline, `xr`/`xs`, poll, `timeout`,
-`_pid`, `enabled`, `D_proctype`, named mtype, preprocessor directive, embedded C, `++` or ternary,
-and no printf conversion but `%d`) — but it is currently non-reproducible (F4) while the old
-lanes are seed-deterministic.
+## Still open, inherited from Stage F
+
+These are the prerequisites for making `probes` a **hard** gate rather than report-only. Neither
+is urgent — there are no `known` entries today, so nothing is currently unguarded — but the first
+`known` entry must not land before both exist. Recorded in `tools/fuzz2/data/scope.toml` at the
+point where someone would add one.
+
+| id | Change | Effort |
+|---|---|---|
+| **F11a** | **`known` entries have no staleness cross-check.** `selftest.py` §3 does exactly this for `kind = "cli"` (assert the port still refuses the flag); `known` needs the same shape — assert the named probe still diverges, so an entry whose gap got fixed fails loudly instead of hiding the regression. | **S** |
+| **F11b** | **`probes` never calls `match_known`** — only `campaign.py:317` does. An entry added today would not move the probe matrix's `DIVERGENT` count at all. | **S** |
+| **F11c** | **Triage the 14 gen-lane signatures into `known`, then flip `probes` to hard.** 13 map to Stage P entries below; the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7, which that entry already says to register as a scope-out. | **M** |
+
+> The F0-F10 sections that used to stand here were step-by-step instructions for work that
+> is now done. Each item's evidence — the fault-injection numbers, the measured before/after
+> — lives in its commit message; the table above is the index. Deleted so this file keeps
+> meaning what it says it means: everything still open.
 
 ---
 
 # Stage P — the phase gaps
 
-Phase 0 first: **every confirmed finding sits in one of its four holes.** Note that Stage F
-already closes two of them from a different direction (whole-CWD filesets and stream separation),
-so F8 landing first shrinks Phase 0.
+Phase 0 first: **every confirmed finding sits in one of its four holes.** Stage F has landed and
+already covers two of them from a different direction — step 5d compares the whole-CWD fileset
+and separates stdout from stderr on every probe — so Phase 0 is smaller than it reads. Check what
+5d already sees before building a lane for it: **0b is arguably done** (fuzz2 has separated the
+streams since F0 and reports 10 probes' worth of N1/PD-Q divergence), and 0f's "beyond the corpus"
+motive is partly served by the probe corpus.
 
 ## Phase 0 — make the findings visible to the gate · **M** · [MECH]
 

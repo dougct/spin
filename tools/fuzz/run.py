@@ -187,6 +187,40 @@ def _repro_cmd(r) -> str:
 # --------------------------------------------------------------------------
 
 
+def cmd_surface(args) -> int:
+    from fz.surface import cases, run_surface
+
+    oracle, port = _binaries(args)
+    subj = Subjects(oracle, port, timeout=args.timeout)
+    t0 = time.monotonic()
+    results = run_surface(subj, jobs=args.jobs, keep=args.keep, only=args.only)
+    dt = time.monotonic() - t0
+
+    diverged = [r for r in results if r.diffs]
+    if diverged:
+        print("--- divergences -------------------------------------------------")
+    for r in diverged:
+        print(f"[{r.sig8}] {r.case}  argv={' '.join(r.argv)!r}")
+        for d in r.diffs[: args.max_diff]:
+            head = d.detail.splitlines()
+            print(f"        {d.kind}: {head[0] if head else ''}")
+            for line in head[1 : args.diff_lines]:
+                print(f"          {line}")
+
+    total = len(results)
+    print("-----------------------------------------------------------------")
+    print(f"FUZZ SURFACE  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
+    print(f"  comparisons   : {total}  (of {len(cases())} declared cases)")
+    print(f"  matched       : {total - len(diverged)}")
+    print(f"  DIVERGENT     : {len(diverged)} in {len({r.sig8 for r in diverged})} distinct signatures")
+    # Same rule as `probes`: a lane that compared nothing is a defect in the lane,
+    # and --report-only cannot suppress it.
+    if total == 0:
+        print("  FATAL         : 0 comparisons -- the --only filter matched no case")
+        return 1
+    return 0 if args.report_only else (1 if diverged else 0)
+
+
 def cmd_materialize(args) -> int:
     from fz.probe_corpus import PROBES
 
@@ -243,7 +277,6 @@ def cmd_campaign(args) -> int:
         shrink_budget=args.shrink_budget,
         invalid_frac=args.invalid_frac,
         relative_frac=args.relative_frac,
-        stage_j=args.stage_j,
         timeout=args.timeout,
         max_diff=args.max_diff,
         max_report=args.max_report,
@@ -331,6 +364,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report-only", action="store_true", help="always exit 0")
     p.set_defaults(func=cmd_probes)
 
+    p = sub.add_parser("surface", help="the fixed CLI error surface (L17) and -f formulas (L12)")
+    p.add_argument("--only", help="substring filter on the case id")
+    p.add_argument("--report-only", action="store_true", help="always exit 0")
+    p.set_defaults(func=cmd_surface)
+
     p = sub.add_parser("materialize", help="write the probe corpus out as .pml + MANIFEST")
     p.add_argument("dir")
     p.add_argument("--clean", action="store_true")
@@ -353,7 +391,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--update-baseline", action="store_true", help="rewrite coverage.baseline.json")
     p.add_argument("--invalid-frac", type=float, default=0.15)
     p.add_argument("--relative-frac", type=float, default=0.20)
-    p.add_argument("--stage-j", type=float, default=0.0, help="fraction of models to Stage-J verify")
     p.add_argument(
         "--gate",
         action="store_true",

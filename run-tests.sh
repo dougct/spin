@@ -239,6 +239,7 @@ step "5d fuzz differential harness (tools/fuzz, ~10s)"
 #   accept    a GENERATOR test (oracle only), so it is        HARD
 #             independent of the port and hard from day one
 #   probes    166 feature probes, gen lane                    REPORT-ONLY
+#   surface   20 fixed CLI-error and -f formula cases         REPORT-ONLY
 #
 # probes reports 35 divergences / 14 signatures today, all of them real: 13 are
 # plans/ROADMAP.md Stage P entries and the 14th is the oracle SIGABRT under that
@@ -247,6 +248,11 @@ step "5d fuzz differential harness (tools/fuzz, ~10s)"
 # which needs two guards that do not exist yet (see the `known` comment in
 # tools/fuzz/data/scope.toml). "Report-only" covers its FINDINGS and nothing else
 # -- a lane that fails to run, or a STALE probe, is still hard.
+#
+# surface reports 3 divergences over 20 cases today: two are ROADMAP 6.7 (PD-S, the
+# cpp failure surface -- the oracle's `spin: preprocessing failed gcc ...` on stdout
+# against the port's `spin: cannot preprocess ...` on stderr) and one is 1.3
+# (N1/PD-Q, a missing file:line on an empty model). All 8 `-f` formula cases match.
 #
 # Each lane decides its own availability: `tests` is pure Python and always runs;
 # the other three SKIP when python3 is older than 3.11 or the oracle is absent.
@@ -358,11 +364,12 @@ else
     # treats as fatal is this file's decision, not the harness's. Every verdict grep
     # below fails CLOSED -- if a footer ever changes shape, the lane reports [FAIL],
     # not a silent pass.
-    for f2 in tests selftest accept probes; do
+    for f2 in tests selftest accept probes surface; do
         case "$f2" in
-            accept) f2argv=(accept --models 250 --seeds 1,2) ;;
-            probes) f2argv=(probes --lanes gen --report-only) ;;
-            *)      f2argv=("$f2") ;;
+            accept)  f2argv=(accept --models 250 --seeds 1,2) ;;
+            probes)  f2argv=(probes --lanes gen --report-only) ;;
+            surface) f2argv=(surface --report-only) ;;
+            *)       f2argv=("$f2") ;;
         esac
         fuzz_run "$LOG/fuzz-$f2.log" "$f2" "${f2argv[@]}"; f2rc=$?
         [ "$f2rc" = 2 ] && { f2_fatal=1; break; }
@@ -394,6 +401,21 @@ else
                     grep -E "oracle-accepted|RESULT" "$LOG/fuzz-$f2.log" | head
                 fi ;;
             probes) fuzz_probes_verdict "$LOG/fuzz-$f2.log" "probes (gen)" ;;
+            surface)
+                # Same policy as probes: findings are reports, a lane that did not
+                # run is not. Both counters must be present or the footer changed
+                # shape and the grep must fail closed.
+                s_div=$(sed -n 's/^  DIVERGENT *: *//p' "$LOG/fuzz-$f2.log" | head -1)
+                s_cmp=$(sed -n 's/^  comparisons *: *\([0-9]*\).*/\1/p' "$LOG/fuzz-$f2.log" | head -1)
+                if [ -z "$s_div" ] || [ -z "$s_cmp" ]; then
+                    bad "fuzz surface produced no complete footer -> $LOG/fuzz-$f2.log"
+                    tail -5 "$LOG/fuzz-$f2.log"
+                elif [ "$s_cmp" = 0 ]; then
+                    bad "fuzz surface made 0 comparisons -> $LOG/fuzz-$f2.log"
+                else
+                    printf '  [INFO] fuzz surface: %s over %s cases (report-only; ROADMAP 6.7/1.3)\n' \
+                        "$s_div" "$s_cmp"
+                fi ;;
         esac
     done
 

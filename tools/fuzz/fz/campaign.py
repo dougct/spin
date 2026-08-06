@@ -53,10 +53,8 @@ from .lanes import (
     SIM_DISPLAY_COMBOS,
     Lane,
     Subjects,
-    have_cc,
     sim_display_by_tag,
     sim_lane,
-    stage_j,
 )
 from .mutate import ALL_IDS as INJECTOR_IDS
 from .mutate import expectation, mutate, observed_outcome
@@ -83,11 +81,11 @@ SHRINK_MIN_S = 0.5
 COVERAGE_BIAS = 1.0
 
 PROFILES = {
-    #             models/seed  seeds              sim  optmode  stagej
-    "smoke": dict(models=120, seeds=(1, 2, 3), sim_frac=0.20, opt_frac=0.25, stage_j=0.0),
-    "nightly": dict(models=4000, seeds=(1, 2, 3, 4, 5, 6, 7, 8), sim_frac=0.25, opt_frac=0.35, stage_j=0.01),
-    "soak": dict(models=100000, seeds=tuple(range(1, 33)), sim_frac=0.25, opt_frac=0.35, stage_j=0.01),
-    "focus": dict(models=400, seeds=(1,), sim_frac=0.50, opt_frac=0.50, stage_j=0.0),
+    #             models/seed  seeds                     sim  optmode
+    "smoke": dict(models=120, seeds=(1, 2, 3), sim_frac=0.20, opt_frac=0.25),
+    "nightly": dict(models=4000, seeds=(1, 2, 3, 4, 5, 6, 7, 8), sim_frac=0.25, opt_frac=0.35),
+    "soak": dict(models=100000, seeds=tuple(range(1, 33)), sim_frac=0.25, opt_frac=0.35),
+    "focus": dict(models=400, seeds=(1,), sim_frac=0.50, opt_frac=0.50),
 }
 
 
@@ -110,7 +108,6 @@ class Config:
     max_shrink: int = 24
     invalid_frac: float = 0.15
     relative_frac: float = 0.20
-    stage_j: float = 0.0
     timeout: float = 30.0
     max_diff: int = 6
     max_report: int = 20
@@ -128,8 +125,6 @@ class Config:
             p["seeds"] = self.seeds
         if self.models:
             p["models"] = self.models
-        if self.stage_j:
-            p["stage_j"] = self.stage_j
         return p
 
 
@@ -927,16 +922,6 @@ def _report(
         out.append(
             f"  NEW-UNCOVERED : {len(new_uncovered)}"
             + (f"  {new_uncovered[:8]}" if new_uncovered else "")
-        )
-    if res.get("stage_j"):
-        # `lanes.stage_j` exists and works, but the campaign never calls it, so
-        # --stage-j (and the nightly/soak profiles, which set it to 0.01) silently
-        # did nothing while the report implied a cc check was the only obstacle.
-        # Say what is true; wiring it is its own change.
-        out.append(
-            f"  stage-j       : NOT WIRED -- requested {res['stage_j']:.0%} of models, "
-            "ran 0.  lanes.stage_j is not called by the campaign"
-            + ("" if have_cc() else "; also no cc on PATH")
         )
     if dedup_ratio < 0.9 and st.models >= 100:
         out.append(

@@ -9,6 +9,7 @@
 #   tools/fuzz/run.sh                       # probes + selftest + accept + smoke
 #   tools/fuzz/run.sh tests                 # harness unit tests, no oracle (~1 s)
 #   tools/fuzz/run.sh probes                # Phase 0 only (~3 s)
+#   tools/fuzz/run.sh surface               # the fixed CLI/-f surface (<1 s)
 #   tools/fuzz/run.sh selftest              # harness wiring check (~2 s)
 #   tools/fuzz/run.sh accept                # generator self-test (~15 s)
 #   tools/fuzz/run.sh campaign              # the differential campaign
@@ -133,6 +134,7 @@ COMMON=(--oracle "$ORACLE" --port "$PORT" --jobs "$JOBS")
 case "$WHAT" in
   tests)    unit_tests "$@" ;;
   probes)   stage "Phase 0 -- feature probes" probes "$@" ;;
+  surface)  stage "CLI surface (L17) + -f formulas (L12)" surface "$@" ;;
   selftest) stage "harness self-test" selftest "$@" ;;
   accept)   stage "generator self-test" accept "$@" ;;
   campaign)
@@ -149,13 +151,14 @@ case "$WHAT" in
     # unit_tests already ran, above the preflight.
     stage "harness self-test" selftest
     stage "Phase 0 -- feature probes" probes --report-only
+    stage "CLI surface (L17) + -f formulas (L12)" surface --report-only
     stage "generator self-test" accept --models 250 --seeds 1,2
     ARGS=(campaign --profile "$PROFILE" --seeds "$SEEDS" --budget "$BUDGET")
     [ "$MODELS" != "0" ] && ARGS+=(--models "$MODELS")
     [ -n "$OUT" ] && ARGS+=(--out "$OUT")
     stage "campaign ($PROFILE)" "${ARGS[@]}"
     ;;
-  *) echo "usage: $0 [tests|probes|selftest|accept|campaign|all]"; exit 2 ;;
+  *) echo "usage: $0 [tests|probes|surface|selftest|accept|campaign|all]"; exit 2 ;;
 esac
 
 echo

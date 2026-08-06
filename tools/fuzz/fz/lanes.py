@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
-import shutil
-import subprocess
 
 from . import PAN_ARTIFACTS
 from .runner import Diff, Invocation, Run, compare, run_one
@@ -195,64 +193,24 @@ class Subjects:
         return compare(o, r, PAN_ARTIFACTS), o, r, hits
 
 
-# --- L14 Stage-J: compile pan.c on both sides and compare the normalised verdict --
-
-_VERDICT_KEYS = (
-    "errors:",
-    "states, stored",
-    "states, matched",
-    "transitions (",
-    "atomic steps",
-)
-
-
-def normalise_verdict(out: str) -> list[str]:
-    """Keep only the semantic lines; memory/elapsed/hash sizes are env noise."""
-    keep = []
-    for line in out.splitlines():
-        s = line.strip()
-        if any(k in s for k in _VERDICT_KEYS):
-            keep.append(" ".join(s.split()))
-        elif s.startswith("pan:") and "elapsed" not in s:
-            keep.append(" ".join(s.split()))
-    return keep
-
-
-def stage_j(
-    side_dir: pathlib.Path, cc: str = "cc", max_steps: int = 10000, timeout: float = 60.0
-) -> tuple[int | None, list[str], str]:
-    """Compile the pan.c already in `side_dir` and run it.  Returns (rc, verdict, cc_err)."""
-    panc = side_dir / "pan.c"
-    if not panc.exists():
-        return None, [], "no pan.c"
-    cp = subprocess.run(
-        [cc, "-O0", "-w", "-DSAFETY", "-o", "pan", "pan.c"],
-        cwd=str(side_dir),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        timeout=timeout,
-        check=False,
-    )
-    if cp.returncode != 0:
-        return None, [], cp.stdout.decode("utf-8", "replace")[:2000]
-    try:
-        run = subprocess.run(
-            ["./pan", "-m%d" % max_steps],
-            cwd=str(side_dir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None, [], "pan timed out"
-    finally:
-        for junk in ("pan", "pan.o"):
-            p = side_dir / junk
-            if p.exists():
-                p.unlink()
-    return run.returncode, normalise_verdict(run.stdout.decode("utf-8", "replace")), ""
-
-
-def have_cc(cc: str = "cc") -> bool:
-    return shutil.which(cc) is not None
+# --- L14 Stage-J: DELETED, not wired (ROADMAP F11e) --------------------------
+#
+# `stage_j` compiled each side's pan.c and compared the normalised verifier verdict.
+# It was never called; `--stage-j` and the nightly/soak profiles' `stage_j = 0.01`
+# did nothing, and the footer said so.
+#
+# It was deleted rather than wired because in THIS harness it cannot produce a
+# verdict the existing comparison has not already produced.  Every lane compares the
+# whole CWD file set byte for byte, so pan.c is always compared:
+#
+#   pan.c identical  -> same C source, same compiler, same flags -> same verdict.
+#                       Compiling both sides can only confirm it, at the cost of two
+#                       compiles and two model-checking runs per sampled model.
+#   pan.c different  -> already a MISMATCH, reported with a minimal repro.
+#
+# So the byte comparison strictly subsumes it.  What Stage J is genuinely for --
+# "does the port's pan.c COMPILE and behave, judged on its own rather than against
+# the oracle's bytes" -- is a different question with an existing owner:
+# run-tests.sh step 5 (`VERIFY_PAN=1`, crates/spin-pangen's compile_verifier), and
+# ROADMAP 0f, which extends exactly that lane beyond the corpus.  Duplicating a
+# weaker copy of it here would have been the second implementation, not coverage.

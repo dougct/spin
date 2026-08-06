@@ -542,6 +542,56 @@ class TestKnownAbsorbing(unittest.TestCase):
         self.assertIsNone(reg.match_known("L1.generation|nope|nope|nope", "unrelated detail"))
 
 
+class TestSurfaceLane(unittest.TestCase):
+    """L17 + L12 are SCHEDULED now, not merely defined (ROADMAP F11e)."""
+
+    def test_every_declared_case_is_scheduled(self):
+        from fz.lanes import CLI_SURFACE
+        from fz.surface import LTL_FORMULAS, cases
+
+        cs = cases()
+        self.assertEqual(len(cs), len(CLI_SURFACE) + len(LTL_FORMULAS))
+        # Same floor as MIN_PROBES: a count derived only from the list it measures
+        # cannot notice the list shrinking.
+        self.assertGreaterEqual(len(cs), 20)
+
+    def test_case_ids_are_unique(self):
+        """ltl_lane names every formula L12.ltl_f, so the id needs the index --
+        duplicates would silently collapse in the scratch dir and the report."""
+        from fz.surface import cases
+
+        ids = [c.id for c in cases()]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_the_ltl_cases_come_from_ltl_lane(self):
+        from fz.lanes import ltl_lane
+        from fz.surface import LTL_FORMULAS, cases
+
+        ltl = [c for c in cases() if c.id.startswith("L12.")]
+        self.assertEqual(len(ltl), len(LTL_FORMULAS))
+        for c, formula in zip(ltl, LTL_FORMULAS):
+            self.assertEqual(c.args, ltl_lane(formula).args)
+            self.assertEqual(c.args[0], "-f")
+
+    def test_stdin_is_distinguished_from_no_stdin(self):
+        """`{"stdin": ""}` must mean "feed empty stdin", not "no stdin" -- the two
+        differ for `-pp`, and `opts.get("stdin")` returning "" made them one."""
+        from fz.surface import cases
+
+        by_id = {c.id: c for c in cases()}
+        self.assertEqual(by_id["L17.stdin_pp_empty"].stdin, "")
+        self.assertIsNone(by_id["L17.noargs"].stdin)
+
+    def test_stage_j_is_gone_not_merely_unused(self):
+        """It was deleted rather than wired; `--stage-j` must not linger either."""
+        from fz import lanes
+        from fz.campaign import Config
+
+        self.assertFalse(hasattr(lanes, "stage_j"))
+        self.assertFalse(hasattr(lanes, "have_cc"))
+        self.assertFalse(hasattr(Config(), "stage_j"))
+
+
 class TestGateDeterminism(unittest.TestCase):
     """Under --gate, generation must not read the shared coverage counter.
 

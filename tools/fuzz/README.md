@@ -4,7 +4,7 @@ Implementation of `plans/FUZZ-V2-PLAN.md`.
 
 **This tree owns its own entry point.** Nothing under `tools/fuzz/` depends on
 `run-tests.sh`, on anything under `tools/oracle/`, or on any crate — the dependency
-runs one way only. `run-tests.sh` step 5d calls four of these lanes; everything else
+runs one way only. `run-tests.sh` step 5d calls five of these lanes; everything else
 is run manually via `tools/fuzz/run.sh` (see [Swap-in](#swap-in-into-run-testssh)).
 
 ---
@@ -12,9 +12,10 @@ is run manually via `tools/fuzz/run.sh` (see [Swap-in](#swap-in-into-run-testssh
 ## Quick start
 
 ```bash
-tools/fuzz/run.sh            # tests + selftest + probes + generator self-test + campaign
-tools/fuzz/run.sh tests      # 33 harness unit tests; needs NEITHER binary, ~1 s
+tools/fuzz/run.sh            # tests + selftest + probes + surface + accept + campaign
+tools/fuzz/run.sh tests      # 52 harness unit tests; needs NEITHER binary, ~1 s
 tools/fuzz/run.sh probes     # Phase 0 only, ~3 s
+tools/fuzz/run.sh surface    # the fixed CLI-error and -f cases, <1 s
 tools/fuzz/run.sh selftest   # is the harness wired correctly?  ~3 s
 tools/fuzz/run.sh accept     # generator self-test (oracle acceptance + determinism)
 tools/fuzz/run.sh campaign   # the differential campaign
@@ -40,6 +41,7 @@ Knobs (all environment variables, all optional):
 python3 tools/fuzz/run.py probes --lanes gen,inspect,pp,sim --path-modes absolute,relative
 python3 tools/fuzz/run.py campaign --profile nightly --budget 300 --jobs 8
 python3 tools/fuzz/run.py accept --models 500 --seeds 1,2,3,4
+python3 tools/fuzz/run.py surface --only L12          # just the -f formula cases
 python3 tools/fuzz/run.py materialize /tmp/probes   # probes as .pml + MANIFEST.txt
 python3 tools/fuzz/run.py gen /tmp/models --seed 1 --models 20   # generator only
 ```
@@ -227,13 +229,27 @@ real binary and then deleted every `pan.*` it produced passed.
 `-U`) · L3 `-S1`/`-S2` · L4 `-d` · L5 `-C`, `-C -g` · L6 `-I` · L8 `-Z` · L9 `-pp`
 (the only stdin lane) · L10 simulation with display-flag combos.
 
-**Defined but NOT scheduled** — they exist in `lanes.py` and nothing calls them:
-L12 `ltl_lane`, L13 `CLAIM_LANE` (`-N`), L14 `stage_j` (compile-and-compare
-verdict), L17 `CLI_SURFACE`. L13 is reachable through `_lane_by_id` when
-reproducing a finding, so it is not dead code, but no campaign run will ever
-produce an L13 finding. `--stage-j` and the `stage_j` values in the nightly/soak
-profiles therefore do nothing; the footer says so rather than implying a missing
-`cc` is the only obstacle. Wiring any of them is a change of its own.
+**Scheduled by the `surface` lane** (`fz/surface.py`): L17 `CLI_SURFACE` — 12 fixed
+CLI-error cases (missing file, a directory where a model should be, two models,
+unknown flag, `--`, empty stdin, …) — and L12 `ltl_lane`, 8 fixed `-f` formulas.
+Both were defined and called by nothing until F11e.
+
+Step 4's LTL fuzzer is far broader on `-f` (2 498 random formulas); this lane is
+narrow on purpose and earns its place on **shape**, because it runs the universal
+comparison record — stdout and stderr **separately**, plus the whole CWD file set —
+where step 4 compares `2>&1` merged and never looks at the directory.
+
+**Reachable but never scheduled:** L13 `CLAIM_LANE` (`-N`). `_lane_by_id` resolves
+it when reproducing a finding, so it is not dead code, but no campaign run will
+produce an L13 finding.
+
+**Deleted (F11e):** L14 `stage_j`, which compiled each side's `pan.c` and compared
+the verifier verdict. In *this* harness it cannot reach a verdict the existing
+comparison has not: every lane compares the whole CWD byte for byte, so identical
+`pan.c` ⇒ same compiler, same flags, same verdict, and differing `pan.c` is already
+a MISMATCH. The question it *was* for — does the port's `pan.c` compile and behave,
+judged on its own — belongs to `run-tests.sh` step 5 (`VERIFY_PAN=1`) and ROADMAP
+0f, which extends exactly that lane beyond the corpus.
 
 ### Report footer
 
@@ -327,6 +343,7 @@ a fresh one during triage.
 | `selftest` | **HARD** | the two binaries agree on a trivial tuple; the scope registry is cross-checked in *both* directions |
 | `accept` (250 models × 2 seeds) | **HARD** | a *generator* test — it runs the oracle only, so it is independent of the port and could be hard from day one |
 | `probes --lanes gen` | **report-only findings, hard everything else** | 35 divergences / 14 signatures today, all real; 13 are `plans/ROADMAP.md` Stage P entries, the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7 |
+| `surface` | **report-only findings, hard everything else** | 20 fixed CLI-error and `-f` cases; 3 divergences today — two are ROADMAP 6.7 (PD-S, the cpp failure surface) and one is 1.3 (N1/PD-Q). All 8 `-f` cases match |
 
 "Report-only" applies to `probes`' **findings** and nothing else. The lane still
 fails the gate if it does not produce a footer (it did not run), if any probe is

@@ -111,6 +111,13 @@ proctype that has that label; no `goto`/remote-ref/rendezvous-i/o/`do` inside a
 Measured: **2 000 models, 100.00 % oracle-accepted**, and determinism verified
 across three `PYTHONHASHSEED`s (`run.sh accept`).
 
+*Accepted* means the oracle wrote a complete artifact set, **not** that it exited 0
+— SPIN emits a full `pan.*` and exits 1 on any `non_fatal`, so the exit code is a
+compared field, never a validity classifier. Both numbers are now reported. At
+4 000 models the artifact rate is 100 % and the **clean** rate — accepted *and*
+exit 0 — is **99.45 %**: 22 models draw a diagnostic, about 6 of them hard
+`Error:`s. The threshold is on the artifact rate, at 99.5 %.
+
 Diversity, per plan §4.3: swarm configs (each model draws a lopsided 25–65 % feature
 subset), shape-hash dedup over the multiset of `(node kind, feature id, depth
 bucket)` — *not* the text, coverage-guided weighting, and a size distribution
@@ -138,8 +145,11 @@ Comparison is **exact bytes**, never a lossy `syntax`/`undeclared` bucket (that 
 what let fuzz_v2 pass the plan's `p09` probe, where both sides say "syntax" but the
 message *and the stream* differ).
 
-Each injector declares the oracle message it must provoke; one that never provokes
-it across a campaign is reported **BROKEN**, not silently counted as covered.
+**15 of the 40** declare the oracle message they must provoke; one that never
+provokes it across a campaign is reported **BROKEN**, not silently counted as
+covered. The other 25 have an empty `expect_substr` and pass that check
+unconditionally, so "exercised" is all the BROKEN check can claim for them — the
+footer prints both counts. Giving the remaining 25 real expectations is open work.
 
 ### Scope-out accounting (`data/scope.toml`, `fz/scope.py`) — plan §9
 
@@ -164,10 +174,17 @@ Triaging them into `known` entries is a port-owner decision, not the harness's.
 
 ### Lanes (`fz/lanes.py`) — plan §6.1
 
-L1 generation · L2 options (`-o1..-o7`, `-m`, `-D`, `-U`) · L3 `-S1`/`-S2` ·
-L4 `-d` · L5 `-C`, `-C -g` · L6 `-I` · L8 `-Z` · L9 `-pp` (the only stdin lane) ·
-L10 simulation with display-flag combos · L13 `-N` · L14 Stage-J verdict (normalised)
-· L17 the CLI's own error surface.
+**Scheduled by the campaign:** L1 generation · L2 options (`-o1..-o7`, `-m`, `-D`,
+`-U`) · L3 `-S1`/`-S2` · L4 `-d` · L5 `-C`, `-C -g` · L6 `-I` · L8 `-Z` · L9 `-pp`
+(the only stdin lane) · L10 simulation with display-flag combos.
+
+**Defined but NOT scheduled** — they exist in `lanes.py` and nothing calls them:
+L12 `ltl_lane`, L13 `CLAIM_LANE` (`-N`), L14 `stage_j` (compile-and-compare
+verdict), L17 `CLI_SURFACE`. L13 is reachable through `_lane_by_id` when
+reproducing a finding, so it is not dead code, but no campaign run will ever
+produce an L13 finding. `--stage-j` and the `stage_j` values in the nightly/soak
+profiles therefore do nothing; the footer says so rather than implying a missing
+`cc` is the only obstacle. Wiring any of them is a change of its own.
 
 ### Report footer
 
@@ -184,7 +201,7 @@ FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
   generator-bug :      0  (0.00%, threshold 1%)
   distinct shapes: 180/180 (100.0%)
   coverage      : 148/160 features seen, 12 unrealised
-  injectors     : 18/40 exercised
+  injectors     : 18/40 exercised; 15/40 declare a message the BROKEN check can test
   NEW-UNCOVERED : 3
 ```
 
@@ -237,10 +254,17 @@ findings/<sig8>/
   minimal.pml    the shrunk model
   original.pml   the full generated model
   repro.sh       standalone: needs only the two binaries, not this harness
-  diff.txt       every Diff, capped
+  diff.txt       every Diff, capped -- OF minimal.pml when it was shrunk, and
+                 its first line says which model it describes
   record.json    argv, path_mode, exit codes, diff kinds, case id, injector,
                  occurrence count, generator + oracle + port identity
 ```
+
+The findings directory is cleared of previous runs' bundles at the start of each
+campaign (only directories named as an 8-hex signature; anything else you keep
+there is left alone), and the count is reported. It used to accumulate — 240
+bundles across two port builds — which is how a stale bundle once got mistaken for
+a fresh one during triage.
 
 ---
 

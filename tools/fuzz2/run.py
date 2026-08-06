@@ -243,7 +243,16 @@ def cmd_accept(args) -> int:
     print("-----------------------------------------------------------------")
     print(f"FUZZ2 GENERATOR SELF-TEST  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
     print(f"  models        : {res.total}")
+    # Two numbers, because one of them was being read as the other.  `accepted` is
+    # the pass criterion and means "the oracle wrote a full artifact set"; `clean`
+    # means it also exited 0.  Reporting only the first let "100 % oracle-accepted"
+    # be heard as "the oracle was perfectly happy", which at 4 000 models was
+    # 99.45 % true -- 22 models drew a diagnostic, ~6 of them hard Error:s.
     print(f"  oracle-accepted: {res.accepted}  ({res.rate:.2%}, threshold {args.threshold:.2%})")
+    print(
+        f"  ...of which clean: {res.clean}  ({res.clean_rate:.2%} exited 0; the rest "
+        "wrote artifacts AND drew a diagnostic)"
+    )
     print(f"  determinism   : {'OK (3 PYTHONHASHSEEDs agree)' if not bad else 'BROKEN: ' + str(bad[:5])}")
     ok = res.rate >= args.threshold and not bad
     print(f"  RESULT        : {'PASS' if ok else 'FAIL'}")

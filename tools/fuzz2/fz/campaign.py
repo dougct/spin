@@ -35,6 +35,7 @@ import dataclasses
 import json
 import pathlib
 import random
+import re
 import shutil
 import time
 from collections import Counter
@@ -210,6 +211,7 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True, exist_ok=True)
     cfg.out.mkdir(parents=True, exist_ok=True)
+    stale_bundles = _clear_stale_bundles(cfg.out)
 
     t0 = time.monotonic()
     deadline = t0 + cfg.budget_s if cfg.budget_s > 0 else float("inf")
@@ -385,8 +387,10 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     # shrinking is any-time -- it returns the best model found so far -- honouring
     # the deadline costs nothing but a smaller reduction on the last few findings.
     shrunk: dict[str, str] = {}
+    shrunk_diffs: dict[str, list[Diff]] = {}
     shrink_skipped = 0
     shrink_skipped_budget = 0
+    shrink_failed = 0
     if cfg.shrink:
         ranked = sorted(findings.items(), key=lambda kv: -kv[1].count)
         for n, (sig8, f) in enumerate(ranked):
@@ -399,14 +403,22 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             if remaining < SHRINK_MIN_S:
                 shrink_skipped_budget += 1
                 continue
-            txt = _shrink_finding(subj, f, cfg, scratch, min(SHRINK_MAX_S, remaining))
-            if txt is not None:
-                shrunk[sig8] = txt
+            txt, dfs = _shrink_finding(subj, f, cfg, scratch, min(SHRINK_MAX_S, remaining))
+            if txt is None:
+                # Attempted, did not reduce.  Counted separately: lumping it into
+                # `skipped` made `shrunk N of M (K skipped)` not add up, and lumping
+                # it into neither is how it came to be reported as "22 of 118 (95
+                # skipped)" -- one short, with no hint that 1 had been tried and lost.
+                shrink_failed += 1
+                continue
+            shrunk[sig8] = txt
+            if dfs is not None:
+                shrunk_diffs[sig8] = dfs
 
-    _write_bundles(cfg, findings, shrunk, subj)
+    _write_bundles(cfg, findings, shrunk, subj, shrunk_diffs)
     lines = _report(
         cfg, res, st, reg, findings, shrunk, time.monotonic() - t0, baseline_path,
-        shrink_skipped, shrink_skipped_budget,
+        shrink_skipped, shrink_skipped_budget, shrink_failed, stale_bundles,
     )
     for ln in lines:
         print(ln)
@@ -434,19 +446,63 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
     return 1 if findings else 0
 
 
+def _injectors_declaring_a_message() -> int:
+    """How many of the injectors the BROKEN check can actually test."""
+    from .mutate import IR_INJECTORS, TEXT_INJECTORS
+
+    return sum(1 for i in IR_INJECTORS if i.expect_substr) + sum(
+        1 for v in TEXT_INJECTORS.values() if v[1]
+    )
+
+
+_BUNDLE_DIR = re.compile(r"^[0-9a-f]{8}$")
+
+
+def _clear_stale_bundles(out: pathlib.Path) -> int:
+    """Remove bundles from previous runs, and say how many.
+
+    The findings dir was never cleared: 240 bundles accumulated across two port
+    builds, so `ls findings/` mixed live findings with ones fixed weeks earlier.
+    That is not just untidy -- during F4 verification a stale bundle was picked up
+    by signature and compared against a fresh model, which looked like a
+    reproducibility failure until the bundle's date gave it away.
+
+    Only directories whose name is exactly an 8-hex signature are removed, never
+    `out` itself, so pointing --out at a directory holding anything else cannot
+    destroy it.
+    """
+    n = 0
+    for child in sorted(out.iterdir()):
+        if child.is_dir() and _BUNDLE_DIR.match(child.name):
+            shutil.rmtree(child, ignore_errors=True)
+            n += 1
+    return n
+
+
 def _shrink_finding(
     subj: Subjects, f: Finding, cfg: Config, scratch: pathlib.Path,
     max_seconds: float = SHRINK_MAX_S,
-) -> str | None:
+) -> tuple[str | None, list[Diff] | None]:
+    """Returns (minimal model text, ITS diffs) -- both, or neither.
+
+    The diffs matter: the bundle used to pair `minimal.pml` with the ORIGINAL
+    model's diff.txt.  For finding d13e2ffc the two described different root
+    causes, so a reviewer reading the bundle was reading about a different bug from
+    the one the minimal model reproduces.
+    """
     from .shrink import shrink
 
     lane = _lane_by_id(f.lane)
     if lane is None:
-        return None
+        return None, None
     target = f.sig
     sdir = scratch / f"shrink-{f.sig8}"
     sdir.mkdir(parents=True, exist_ok=True)
     counter = {"n": 0}
+    # Diffs of every candidate that still reproduced, keyed by its text.  shrink()
+    # re-verifies its final choice through this same predicate, so the winner's
+    # entry is always present -- no extra invocation needed to recover it.
+    seen: dict[str, list[Diff]] = {}
 
     def still(model) -> bool:
         counter["n"] += 1
@@ -460,17 +516,23 @@ def _shrink_finding(
         try:
             o, r, _ = subj.run_pair(inv, cd)
             d = compare(o, r, PAN_ARTIFACTS)
-            return bool(d) and signature(lane.id, d) == target
+            ok = bool(d) and signature(lane.id, d) == target
+            if ok:
+                seen[txt] = d
+            return ok
         finally:
             shutil.rmtree(cd, ignore_errors=True)
 
     try:
         res = shrink(f.model, still, cfg.shrink_budget, max_seconds=max_seconds)
     except Exception:  # pragma: no cover
-        return None
+        return None, None
     finally:
         shutil.rmtree(sdir, ignore_errors=True)
-    return render(res.model) if res.verified else None
+    if not res.verified:
+        return None, None
+    txt = render(res.model)
+    return txt, seen.get(txt)
 
 
 def _lane_by_id(lane_id: str) -> Lane | None:
@@ -486,7 +548,11 @@ def _lane_by_id(lane_id: str) -> Lane | None:
     return None
 
 
-def _write_bundles(cfg: Config, findings: dict[str, Finding], shrunk: dict[str, str], subj: Subjects) -> None:
+def _write_bundles(
+    cfg: Config, findings: dict[str, Finding], shrunk: dict[str, str], subj: Subjects,
+    shrunk_diffs: dict[str, list[Diff]] | None = None,
+) -> None:
+    shrunk_diffs = shrunk_diffs or {}
     for sig8, f in findings.items():
         d = cfg.out / sig8
         d.mkdir(parents=True, exist_ok=True)
@@ -495,8 +561,14 @@ def _write_bundles(cfg: Config, findings: dict[str, Finding], shrunk: dict[str, 
         (d / "minimal.pml").write_text(minimal)
         for rel, txt in f.aux.items():
             (d / rel).write_text(txt)
-        first = next((x for x in f.diffs if x.kind.startswith("file:")), f.diffs[0])
-        (d / "diff.txt").write_text("\n".join(str(x) for x in f.diffs)[:200_000])
+        # diff.txt must describe the model sitting next to it.  It used to always
+        # be the ORIGINAL's diff even when minimal.pml was the shrunk model.
+        diffs = shrunk_diffs.get(sig8, f.diffs)
+        first = next((x for x in diffs if x.kind.startswith("file:")), diffs[0])
+        (d / "diff.txt").write_text(
+            f"# diff of {'minimal.pml' if sig8 in shrunk_diffs else 'original.pml'}\n"
+            + "\n".join(str(x) for x in diffs)[:200_000]
+        )
         (d / "record.json").write_text(
             json.dumps(
                 {
@@ -593,6 +665,7 @@ def _family(f: Finding) -> str:
 def _report(
     cfg, res, st: Stats, reg: Registry, findings, shrunk, dt, baseline_path,
     shrink_skipped: int = 0, shrink_skipped_budget: int = 0,
+    shrink_failed: int = 0, stale_bundles: int = 0,
 ) -> list[str]:
     cat = catalog()
     total_ids = len(cat.ids())
@@ -699,11 +772,24 @@ def _report(
         f"  MISMATCH      : {st.mismatched:>6} in {len(findings)} distinct signatures"
         f" / {len({_family(f) for f in findings.values()})} families"
     )
+    # Every finding is in exactly one of these buckets, so the four add up to
+    # len(findings).  They did not before: a finding that was ATTEMPTED and did not
+    # reduce fell into no bucket at all, which is how "22 of 118 (95 skipped)" came
+    # to be one short.
     out.append(
         f"  shrunk        : {len(shrunk):>6} of {len(findings)}"
         f"  ({shrink_skipped} skipped: --max-shrink={cfg.max_shrink}, or no IR"
-        + (f"; {shrink_skipped_budget} skipped: out of budget)" if shrink_skipped_budget else ")")
+        + (f"; {shrink_skipped_budget} skipped: out of budget" if shrink_skipped_budget else "")
+        + (f"; {shrink_failed} attempted, no reduction" if shrink_failed else "")
+        + ")"
     )
+    accounted = len(shrunk) + shrink_skipped + shrink_skipped_budget + shrink_failed
+    if cfg.shrink and accounted != len(findings):  # pragma: no cover - invariant
+        out.append(
+            f"  BUG: shrink buckets account for {accounted} of {len(findings)} findings"
+        )
+    if stale_bundles:
+        out.append(f"  cleared       : {stale_bundles:>6}  stale bundles from earlier runs")
     out += reg.summary_lines()
     out.append(f"  normalised    : {st.normaliser_hits:>6}  (scratch-prefix rewrites, both sides)")
     acc = st.outcome.get("accept", 0) + st.outcome.get("non_fatal", 0)
@@ -723,14 +809,29 @@ def _report(
     if unrealised:
         out.append(f"    unrealised  : {', '.join(unrealised[:14])}" + (" ..." if len(unrealised) > 14 else ""))
     inj_seen = len(st.injector_hit)
-    out.append(f"  injectors     : {inj_seen}/{len(INJECTOR_IDS)} exercised")
+    # `declaring` matters because the BROKEN-INJECTOR check above can only fire on
+    # an injector that declares the message it must provoke; the other 25 pass it
+    # unconditionally.  Printing only "N/40 exercised" implied all 40 were checked.
+    declaring = _injectors_declaring_a_message()
+    out.append(
+        f"  injectors     : {inj_seen}/{len(INJECTOR_IDS)} exercised; "
+        f"{declaring}/{len(INJECTOR_IDS)} declare a message the BROKEN check can test"
+    )
     if baseline_path.exists():
         out.append(
             f"  NEW-UNCOVERED : {len(new_uncovered)}"
             + (f"  {new_uncovered[:8]}" if new_uncovered else "")
         )
-    if cfg.stage_j and not have_cc():
-        out.append("  stage-j       : SKIPPED (no cc on PATH)")
+    if res.get("stage_j"):
+        # `lanes.stage_j` exists and works, but the campaign never calls it, so
+        # --stage-j (and the nightly/soak profiles, which set it to 0.01) silently
+        # did nothing while the report implied a cc check was the only obstacle.
+        # Say what is true; wiring it is its own change.
+        out.append(
+            f"  stage-j       : NOT WIRED -- requested {res['stage_j']:.0%} of models, "
+            "ran 0.  lanes.stage_j is not called by the campaign"
+            + ("" if have_cc() else "; also no cc on PATH")
+        )
     if dedup_ratio < 0.9 and st.models >= 100:
         out.append(
             f"  NOTE: distinct-shape ratio {dedup_ratio:.1%} < 90% -- the generator has "

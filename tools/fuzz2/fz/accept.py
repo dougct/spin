@@ -34,13 +34,24 @@ class AcceptResult:
     accepted: int
     rejected: list[tuple[str, str, str]]  # (case_id, reason, text)
     reasons: collections.Counter
+    # Models on which the oracle ALSO exited 0, i.e. drew no diagnostic at all.
+    # `accepted` is the right pass criterion -- SPIN emits a full pan.* and exits 1
+    # on any non_fatal, so exit code is a compared field, not a validity classifier
+    # -- but reporting only `accepted` let "100 % oracle-accepted" be read as "the
+    # oracle was perfectly happy", which at 4 000 models was 99.45 % true.
+    clean: int = 0
 
     @property
     def rate(self) -> float:
         return self.accepted / max(1, self.total)
 
+    @property
+    def clean_rate(self) -> float:
+        return self.clean / max(1, self.total)
 
-def _classify(oracle: str, text: str, aux: dict, timeout: float) -> tuple[bool, str]:
+
+def _classify(oracle: str, text: str, aux: dict, timeout: float) -> tuple[bool, str, bool]:
+    """(wrote a full artifact set, first diagnostic if not, also exited 0)."""
     d = pathlib.Path(tempfile.mkdtemp(prefix="fz-acc-"))
     try:
         mdir = d / "model"
@@ -62,18 +73,18 @@ def _classify(oracle: str, text: str, aux: dict, timeout: float) -> tuple[bool, 
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return False, "TIMEOUT"
+            return False, "TIMEOUT", False
         # `accepted` = the oracle wrote a complete artifact set, NEVER "exit 0":
         # SPIN emits a full pan.* and exits 1 on any non_fatal.
         if (w / "pan.c").exists() and (w / "pan.c").stat().st_size > 0:
-            return True, ""
+            return True, "", p.returncode == 0
         blob = (p.stdout + p.stderr).decode("utf-8", "replace")
         reason = "silent"
         for line in blob.splitlines():
             if "Error" in line or "error" in line:
                 reason = line.split(", ", 1)[-1].strip()[:80]
                 break
-        return False, reason
+        return False, reason, False
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -87,16 +98,18 @@ def run_accept(
     def one(si):
         s, i = si
         g = generate(s, i)
-        ok, reason = _classify(oracle, g.text, g.aux, timeout)
-        return g.case_id, ok, reason, g.text
+        ok, reason, clean = _classify(oracle, g.text, g.aux, timeout)
+        return g.case_id, ok, reason, g.text, clean
 
     rejected: list[tuple[str, str, str]] = []
     reasons: collections.Counter = collections.Counter()
     accepted = 0
+    clean_n = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for case_id, ok, reason, text in pool.map(one, work):
+        for case_id, ok, reason, text, clean in pool.map(one, work):
             if ok:
                 accepted += 1
+                clean_n += bool(clean)
             else:
                 rejected.append((case_id, reason, text))
                 reasons[reason] += 1
@@ -108,7 +121,7 @@ def run_accept(
         for case_id, reason, text in rejected[:200]:
             safe = case_id.replace(":", "_")
             (out / f"{safe}.pml").write_text(f"/* oracle: {reason} */\n{text}")
-    return AcceptResult(len(work), accepted, rejected, reasons)
+    return AcceptResult(len(work), accepted, rejected, reasons, clean_n)
 
 
 def check_determinism(seeds=(1, 2), n: int = 40) -> list[str]:

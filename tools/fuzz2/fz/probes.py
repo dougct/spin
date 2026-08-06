@@ -78,9 +78,11 @@ def _run_probe(
         )
         o, r, _ = subj.run_pair(inv, case_dir)
         diffs = compare(o, r)
-        # The oracle's classification is only meaningful for the `-a` lane.
+        # Only the `-a` lane writes pan.c, so only it can classify.  Both fields are
+        # overwritten in `run_probes` from the run-wide per-probe classification --
+        # staleness is a property of the PROBE, not of whichever cell happens to be
+        # in this run.
         ocls = classify(o) if lane is GENERATION else probe.expect
-        stale = lane is GENERATION and path_mode == "absolute" and ocls != probe.expect
         sig = signature(f"probe/{lane.id}", diffs) if diffs else ""
         return ProbeResult(
             probe.name,
@@ -89,7 +91,7 @@ def _run_probe(
             path_mode,
             ocls,
             probe.expect,
-            stale,
+            False,  # filled in by run_probes, run-wide
             diffs,
             sig,
             signature_hash(sig) if sig else "",
@@ -145,6 +147,49 @@ def probe_plan(
     return Plan(work, skipped)
 
 
+def classification_gaps(probes: list[Probe], known: dict[str, str]) -> list[Probe]:
+    """Probes the lane matrix did not classify, and which therefore need their own run.
+
+    The invariant this exists to make testable: EVERY probe the run considered gets
+    classified, whether or not any cell ran it.  A probe with no cell at all -- a
+    declared-reject probe under `--lanes inspect`, say -- must still be checked for
+    staleness, because "no cell ran it" is exactly how a decayed probe hides.
+    """
+    return [p for p in probes if p.name not in known]
+
+
+def _classify_probe(subj: Subjects, probe: Probe, scratch: pathlib.Path, keep: bool) -> str:
+    """The oracle's own verdict on a probe, from a canonical `-a` absolute run."""
+    case_dir = scratch / f"class-{probe.name}"
+    if case_dir.exists():
+        shutil.rmtree(case_dir)
+    case_dir.mkdir(parents=True)
+    try:
+        inv = Invocation(args=GENERATION.args, model_text=probe.text, aux=probe.aux_files)
+        o, _ = run_one(inv, "oracle", subj.oracle, case_dir, subj.timeout)
+        return classify(o)
+    finally:
+        if not keep:
+            shutil.rmtree(case_dir, ignore_errors=True)
+
+
+@dataclasses.dataclass
+class ProbeRun:
+    results: list[ProbeResult]
+    plan: Plan
+    # probe name -> the oracle's actual classification, for EVERY probe the run
+    # considered, including ones no cell ran.
+    oracle_class: dict[str, str]
+    stale: list[str]
+
+    def __iter__(self):
+        # Back-compat for callers that treat a run as its result list.
+        return iter(self.results)
+
+    def __len__(self) -> int:
+        return len(self.results)
+
+
 def run_probes(
     subj: Subjects,
     lane_groups: tuple[str, ...] = ("gen",),
@@ -153,15 +198,45 @@ def run_probes(
     keep: bool = False,
     only: str | None = None,
     scratch: pathlib.Path | None = None,
-) -> list[ProbeResult]:
+) -> ProbeRun:
     scratch = scratch or (scratch_root() / "probes")
     scratch.mkdir(parents=True, exist_ok=True)
-    work = probe_plan(lane_groups, path_modes, only).work
+    probes = [p for p in PROBES if not only or only in p.name]
+    plan = probe_plan(lane_groups, path_modes, only)
 
     results: list[ProbeResult] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        futs = [pool.submit(_run_probe, subj, p, ln, pm, scratch, keep) for p, ln, pm in work]
+        futs = [pool.submit(_run_probe, subj, p, ln, pm, scratch, keep) for p, ln, pm in plan.work]
         for f in concurrent.futures.as_completed(futs):
             results.append(f.result())
     results.sort(key=lambda r: (r.probe, r.lane, r.path_mode))
-    return results
+
+    # -- staleness, over every probe the run considered ----------------------
+    # Previously this was evaluated ONLY on the gen lane in absolute path mode, so
+    # a probe could decay into a no-op -- the exact failure the mechanism exists to
+    # prevent.  Mislabelling one accept->reject was caught by `--lanes gen`, but
+    # `--lanes inspect` made it vanish entirely (the declared-reject skip) and
+    # `--path-modes relative` reported STALE: 0.
+    #
+    # Classification is a property of the probe, so it is determined once per
+    # probe, for every probe the run considered -- including probes no cell ran.
+    # A gen/absolute cell already holds the answer, so reuse it and pay for a
+    # dedicated run only where the plan left a gap.
+    known = {
+        r.probe: r.oracle_class
+        for r in results
+        if r.lane == GENERATION.id and r.path_mode == "absolute"
+    }
+    gaps = classification_gaps(probes, known)
+    if gaps:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = {pool.submit(_classify_probe, subj, p, scratch, keep): p.name for p in gaps}
+            for f in concurrent.futures.as_completed(futs):
+                known[futs[f]] = f.result()
+
+    expect = {p.name: p.expect for p in probes}
+    stale = sorted(n for n, c in known.items() if c != expect[n])
+    for r in results:
+        r.oracle_class = known.get(r.probe, r.oracle_class)
+        r.stale = r.probe in stale
+    return ProbeRun(results, plan, known, stale)

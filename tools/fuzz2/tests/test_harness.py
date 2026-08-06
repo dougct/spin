@@ -317,6 +317,28 @@ class TestProbePlan(unittest.TestCase):
         self.assertEqual(plan.skipped["expect=reject (declared) on a non-gen lane"], want)
         self.assertEqual(plan.total_possible(), len(plan.work) + sum(plan.skipped.values()))
 
+    def test_every_considered_probe_gets_classified(self):
+        """Staleness must not depend on which cells a run happens to contain.
+
+        It used to be evaluated only on the gen lane in absolute path mode.
+        Mislabelling a probe accept->reject was caught by `--lanes gen`, but
+        `--lanes inspect` made it vanish (comparisons: 0, STALE: 0) and
+        `--path-modes relative` reported STALE: 0 -- a probe could decay into a
+        no-op, the exact failure the mechanism exists to prevent.
+        """
+        from fz.probes import classification_gaps
+
+        probes = list(PROBES)
+        # A run whose lane matrix classified nothing (no gen/absolute cell) must
+        # leave every probe to the dedicated classification pass.
+        self.assertEqual(len(classification_gaps(probes, {})), len(probes))
+        # ...and one that classified some leaves exactly the remainder.
+        known = {p.name: p.expect for p in probes[:5]}
+        self.assertEqual(
+            [p.name for p in classification_gaps(probes, known)],
+            [p.name for p in probes[5:]],
+        )
+
     def test_the_gen_lane_alone_skips_nothing(self):
         from fz.probes import probe_plan
 

@@ -71,7 +71,7 @@ def cmd_probes(args) -> int:
     plan = probe_plan(groups, modes, args.only)
 
     t0 = time.monotonic()
-    results = run_probes(
+    run = run_probes(
         subj,
         lane_groups=groups,
         path_modes=modes,
@@ -81,7 +81,8 @@ def cmd_probes(args) -> int:
     )
     dt = time.monotonic() - t0
 
-    stale = [r for r in results if r.stale]
+    results = run.results
+    stale = run.stale
     diverged = [r for r in results if r.diffs]
     by_sig: dict[str, list] = {}
     for r in diverged:
@@ -103,8 +104,9 @@ def cmd_probes(args) -> int:
 
     if stale:
         print("--- PROBE-STALE (declared expect != oracle behaviour) -----------")
-        for r in stale:
-            print(f"  {r.probe}: expect={r.expect} oracle={r.oracle_class}")
+        declared = {p.name: p.expect for p in PROBES}
+        for name in stale:
+            print(f"  {name}: expect={declared[name]} oracle={run.oracle_class[name]}")
 
     total = len(results)
     matched = total - len(diverged)
@@ -121,7 +123,10 @@ def cmd_probes(args) -> int:
         print(f"    {n:>6}  {reason}")
     print(f"  matched       : {matched}")
     print(f"  DIVERGENT     : {len(diverged)} in {len(by_sig)} distinct signatures")
-    print(f"  PROBE-STALE   : {len(stale)}")
+    print(
+        f"  PROBE-STALE   : {len(stale)}  (classified {len(run.oracle_class)} probes, "
+        "every one the run considered)"
+    )
     if args.report_only:
         return 0
     return 1 if (diverged or stale) else 0

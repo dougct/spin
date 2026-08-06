@@ -14,7 +14,7 @@ MODES = tuple((sys.argv[4] if len(sys.argv) > 4 else "absolute,relative").split(
 OUT = sys.argv[5] if len(sys.argv) > 5 else "/tmp/triage.json"
 
 subj = Subjects(ORACLE, PORT, timeout=30.0)
-res = run_probes(subj, lane_groups=LANES, path_modes=MODES, jobs=8)
+res = list(run_probes(subj, lane_groups=LANES, path_modes=MODES, jobs=8))
 
 by = collections.defaultdict(list)
 for r in res:

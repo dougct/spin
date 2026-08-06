@@ -9,7 +9,7 @@ over the FULL sample rather than accept.py's hard-wired seeds=(1,2), n=40.
 import collections, concurrent.futures, hashlib, json, os, pathlib, shutil
 import subprocess, sys, tempfile
 
-# .parent.parent: `fz` lives in tools/fuzz2/, this script in tools/fuzz2/validation/.
+# .parent.parent: `fz` lives in tools/fuzz/, this script in tools/fuzz/validation/.
 # Inserting our own directory imported nothing and the script died on `import fz`.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from fz.build import generate

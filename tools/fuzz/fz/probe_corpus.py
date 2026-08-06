@@ -150,39 +150,39 @@ active proctype P() { byte t; t = pick(g); printf("%d\\n", t) }
 """)
 
 _p("u14_ccode_toplevel", "3.1", "accept", "top-level c_code {} plus a c_code statement", """
-c_code { int fuzz2_top = 1; };
+c_code { int fuzz_top = 1; };
 byte g;
-active proctype P() { g = 1; c_code { fuzz2_top = 2; } }
+active proctype P() { g = 1; c_code { fuzz_top = 2; } }
 """)
 
 _p("u15_cdecl", "3.1", "accept", "c_decl {}", """
-c_decl { extern int fuzz2_ext; };
+c_decl { extern int fuzz_ext; };
 byte g;
 active proctype P() { g = 1 }
 """)
 
 _p("u16_cstate2", "3.1", "accept", "c_state STRING STRING", """
-c_state "int fuzz2_s" "Global";
+c_state "int fuzz_s" "Global";
 byte g;
 active proctype P() { g = 1 }
 """)
 
 _p("u17_cstate3", "3.1", "accept", "c_state STRING STRING STRING (with initialiser)", """
-c_state "int fuzz2_s" "Global" "0";
+c_state "int fuzz_s" "Global" "0";
 byte g;
 active proctype P() { g = 1 }
 """)
 
 _p("u18_ctrack2", "3.1", "accept", "c_track STRING STRING", """
-c_code { int fuzz2_v; };
-c_track "&fuzz2_v" "sizeof(int)";
+c_code { int fuzz_v; };
+c_track "&fuzz_v" "sizeof(int)";
 byte g;
 active proctype P() { g = 1 }
 """)
 
 _p("u19_ctrack3", "3.1", "accept", "c_track STRING STRING STRING (UnMatched)", """
-c_code { int fuzz2_v; };
-c_track "&fuzz2_v" "sizeof(int)" "UnMatched";
+c_code { int fuzz_v; };
+c_track "&fuzz_v" "sizeof(int)" "UnMatched";
 byte g;
 active proctype P() { g = 1 }
 """)
@@ -960,9 +960,9 @@ active proctype P() { g = MAX(3, 5) }
 """)
 
 _p("c03_include", "3.6", "accept", "#include of a sibling file", """
-#include "fuzz2_inc.pml"
+#include "fuzz_inc.pml"
 active proctype P() { g = 1 }
-""", aux=[("fuzz2_inc.pml", "byte g;\n")])
+""", aux=[("fuzz_inc.pml", "byte g;\n")])
 
 _p("c04_ifdef", "3.6", "accept", "#ifdef / #else / #endif", """
 #define ON 1

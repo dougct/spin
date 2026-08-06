@@ -4,7 +4,7 @@
 set -u
 W="$(cd "$(dirname "$0")/../../.." && pwd)"
 O="$W/tools/oracle/spin-oracle"
-P="${FUZZ2_PORT:-$W/target/release/spin}"
+P="${FUZZ_PORT:-$W/target/release/spin}"
 TAG="$1"; shift
 MODEL="$1"; shift
 MODEL=$(cd "$(dirname "$MODEL")" && pwd)/$(basename "$MODEL")

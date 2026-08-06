@@ -189,7 +189,7 @@ class Builder:
         # Files the model `#include`s; the runner places them next to the model, so
         # they follow the model under every path_mode.
         self.aux: dict[str, str] = {}
-        self.incname = "fuzz2_inc.pml"
+        self.incname = "fuzz_inc.pml"
         # Inlines containing `return e`; they may only be called as rvalues.
         self.rvalue_only: set[str] = set()
 
@@ -248,7 +248,7 @@ class Builder:
             m.cpp.append(ir.Cpp(("#define TMPK 1", "#undef TMPK", "#define TMPK 2"), "undef"))
             self.mark("cpp.undef")
         if self.on("cpp.line") and self.chance(0.2):
-            m.cpp.append(ir.Cpp(('#line 500 "fuzz2_synth.pml"',), "line"))
+            m.cpp.append(ir.Cpp(('#line 500 "fuzz_synth.pml"',), "line"))
             self.mark("cpp.line")
         if self.on("cpp.include") and self.chance(0.3):
             inc = self.fresh("gi")
@@ -259,8 +259,8 @@ class Builder:
         # A conditional block around a *declaration* keeps the guarded text
         # syntactically self-contained, so the model parses under either branch.
         for tag, head in (
-            ("ifdef", "#ifdef FUZZ2_ON"),
-            ("ifndef", "#ifndef FUZZ2_OFF"),
+            ("ifdef", "#ifdef FUZZ_ON"),
+            ("ifndef", "#ifndef FUZZ_OFF"),
             ("if_arith", "#if 2 + 1 > 2"),
         ):
             if self.on(f"cpp.{tag}") and self.chance(0.25):
@@ -314,7 +314,7 @@ class Builder:
                 )
                 self.mark("unit.c_track")
         if self.on("unit.c_decl") and self.chance(0.3):
-            m.cunits.append(ir.CUnit("c_decl { extern int fuzz2_ext; };", "c_decl"))
+            m.cunits.append(ir.CUnit("c_decl { extern int fuzz_ext; };", "c_decl"))
             self.mark("unit.c_decl")
         if self.on("unit.c_state") and self.chance(0.3):
             m.cunits.append(ir.CUnit('c_state "int %s_s" "Global";' % v, "c_state"))
@@ -756,7 +756,7 @@ class Builder:
         if self.on("stmt.set_priority"):
             add((0.6, lambda: ir.SetPriority(ir.Bare("_pid"), ir.Const(self.rng.randint(1, 3)))))
         if self.on("stmt.c_code") and not self.sc.in_never:
-            add((0.6, lambda: ir.CCode("/* fuzz2 */;")))
+            add((0.6, lambda: ir.CCode("/* fuzz */;")))
         if self.on("stmt.inline_call") and self.sc.inlines:
             add((2.0, self._inline_call))
         if budget >= 3:

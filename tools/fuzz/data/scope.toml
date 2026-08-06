@@ -1,4 +1,4 @@
-# fuzz2 scope-out registry (FUZZ-V2-PLAN Sec 9).
+# fuzz scope-out registry (FUZZ-V2-PLAN Sec 9).
 #
 # THE RULE: anything the framework declines to compare must be NAMED, COUNTED and
 # PRINTED on every run.  A silent cap reads as "we covered everything" when we

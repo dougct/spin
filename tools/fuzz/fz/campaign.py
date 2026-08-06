@@ -227,7 +227,7 @@ def _check_lane_selectors(cfg: Config) -> None:
     bad = [t for t in cfg.lanes if not any(t in i for i in known)]
     if bad:
         raise SystemExit(
-            f"fuzz2: --lanes matches no lane: {', '.join(bad)}\n"
+            f"fuzz: --lanes matches no lane: {', '.join(bad)}\n"
             f"       known lane ids: {', '.join(sorted(known))}"
         )
 
@@ -693,7 +693,7 @@ def _write_bundles(
             )
         (d / "repro.sh").write_text(
             "#!/bin/sh\n"
-            "# fuzz2 finding %s\n"
+            "# fuzz finding %s\n"
             "#   lane=%s  path_mode=%s  occurrences=%d\n"
             "#   %s\n"
             "# Each side runs in its OWN scratch dir: SPIN writes pan.* / pan.pre /\n"
@@ -802,7 +802,7 @@ def _report(
     dedup_ratio = len(st.shapes) / max(1, st.models)
     out.append("-----------------------------------------------------------------")
     out.append(
-        f"FUZZ2 {cfg.profile}  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={cfg.jobs}"
+        f"FUZZ {cfg.profile}  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={cfg.jobs}"
         + (f"  budget={cfg.budget_s:.0f}s" if cfg.budget_s else "")
         + ("  GATE (reproducible)" if cfg.gate else "  hunting (coverage-biased)")
     )

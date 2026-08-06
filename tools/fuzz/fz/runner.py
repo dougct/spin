@@ -192,7 +192,7 @@ def run_one(
     # Resource limits via a shell wrapper, NOT preexec_fn (fuzz_v2 F9).  RLIMIT_FSIZE
     # is left alone: a legitimate large pan.c must not be turned into a fake crash.
     if cpu_limit:
-        argv = ["/bin/sh", "-c", f'ulimit -t {cpu_limit}; exec "$@"', "fuzz2"] + argv
+        argv = ["/bin/sh", "-c", f'ulimit -t {cpu_limit}; exec "$@"', "fuzz"] + argv
 
     stdin_data = inv.model_text.encode() if inv.stdin_model else b""
     t0 = time.monotonic()

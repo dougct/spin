@@ -50,12 +50,12 @@ Codex findings still open: **#4** (ltl formula parsed 8×, translate failure sil
 
 # Stage F — enable the new fuzzer · **COMPLETE (F0-F10, 2026-08-06)**
 
-`tools/fuzz2/` (22 files, ~7 000 lines, Python 3.11 stdlib only) has been independently validated
+`tools/fuzz/` (22 files, ~7 000 lines, Python 3.11 stdlib only) has been independently validated
 (`FUZZ-V2-VALIDATION.md`): the numbers reproduce, it genuinely diffs the whole CWD (9 of 9
 sabotaged ports caught), and **not one of its reported divergences was a false positive**.
 
 It is now `run-tests.sh` **step 5d** (~10 s, ~1.5 % of the gate), plus three wider
-lanes behind `FUZZ2_NIGHTLY=1` (~52 s). It makes three whole classes of defect visible that the
+lanes behind `FUZZ_NIGHTLY=1` (~52 s). It makes three whole classes of defect visible that the
 rest of the gate structurally cannot see: whole-CWD filesets, exit codes, and stderr-vs-stdout
 separation.
 
@@ -70,12 +70,12 @@ separation.
 | F6 PROBE-STALE covers every cell | `610a5d7` | |
 | F7 bundle hygiene, honest docs | `f2c1d57` | |
 | **F8** the swap-in | `5061987` | step 5d, four lanes |
-| **F9** nightly lanes | `5061987` | `FUZZ2_NIGHTLY=1` |
+| **F9** nightly lanes | `5061987` | `FUZZ_NIGHTLY=1` |
 | **F10** do NOT retire the old fuzzers | `5061987` | note written above step 6, not only here |
 
 **Found while doing F8** — three ways a lane could go quiet, all in `run.sh`'s own preflight and
 all now fixed in `5061987`: `run.sh tests` ran 0 of its 33 unit tests when the oracle was absent
-(and said SKIP); an explicitly named `FUZZ2_PORT`/`FUZZ2_ORACLE` that did not exist was silently
+(and said SKIP); an explicitly named `FUZZ_PORT`/`FUZZ_ORACLE` that did not exist was silently
 replaced by `target/release/spin`; and a failed `cargo build` of the port reported `SKIP`.
 
 ## The adversarial review of Stage F
@@ -96,7 +96,7 @@ artifact passed the self-test; `--only <typo>` compared nothing and exited 0.
 
 The prerequisites for making `probes` a **hard** gate rather than report-only. Not urgent —
 there are no `known` entries today, so nothing is currently unguarded — but the first `known`
-entry must not land before F11a exists. Recorded in `tools/fuzz2/data/scope.toml` at the point
+entry must not land before F11a exists. Recorded in `tools/fuzz/data/scope.toml` at the point
 where someone would add one.
 
 | id | Change | Effort |
@@ -119,7 +119,7 @@ where someone would add one.
 Phase 0 first: **every confirmed finding sits in one of its four holes.** Stage F has landed and
 already covers two of them from a different direction — step 5d compares the whole-CWD fileset
 and separates stdout from stderr on every probe — so Phase 0 is smaller than it reads. Check what
-5d already sees before building a lane for it: **0b is arguably done** (fuzz2 has separated the
+5d already sees before building a lane for it: **0b is arguably done** (fuzz has separated the
 streams since F0 and reports 10 probes' worth of N1/PD-Q divergence), and 0f's "beyond the corpus"
 motive is partly served by the probe corpus.
 

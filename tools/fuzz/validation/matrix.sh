@@ -3,7 +3,7 @@
 set -u
 W="$(cd "$(dirname "$0")/../../.." && pwd)"
 O="$W/tools/oracle/spin-oracle"
-P="${FUZZ2_PORT:-$W/target/release/spin}"
+P="${FUZZ_PORT:-$W/target/release/spin}"
 D=/tmp/mx
 rm -rf "$D"; mkdir -p "$D"
 i=0

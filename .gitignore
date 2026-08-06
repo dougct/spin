@@ -27,7 +27,7 @@ tests/thirdparty/report/
 # as the root. No pan.pre is ever a tracked golden, so an unanchored rule is safe.
 pan.pre
 
-# Python bytecode from the harness scripts (tools/oracle, tools/fuzz2).
+# Python bytecode from the harness scripts (tools/oracle, tools/fuzz).
 __pycache__/
 
 # Claude Code session workspace (agent worktrees etc.) — never part of the port.

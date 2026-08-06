@@ -1,4 +1,4 @@
-# fuzz2 feature catalog (FUZZ-V2-PLAN Sec 5.3).
+# fuzz feature catalog (FUZZ-V2-PLAN Sec 5.3).
 #
 # The one file most contributions touch.  Every id here maps to exactly one row of
 # the plan's Sec 3 coverage map; `catalog.py` cross-checks in both directions:

@@ -1,7 +1,7 @@
 # FUZZ-V2 implementation status
 
-Implementing `plans/FUZZ-V2-PLAN.md`.  All work is isolated under `tools/fuzz2/`
-(new tree, nothing existing is modified).  Entry point: `tools/fuzz2/run.sh`.
+Implementing `plans/FUZZ-V2-PLAN.md`.  All work is isolated under `tools/fuzz/`
+(new tree, nothing existing is modified).  Entry point: `tools/fuzz/run.sh`.
 
 Base commit: `02531cf`.  Binaries diffed: `tools/oracle/spin-oracle` (frozen C 6.5.2)
 vs `target/release/spin` (the shipped Rust CLI -- *not* a test helper; that was
@@ -51,7 +51,7 @@ fuzz_v2's F1).
 - **[done] Campaign driver** (`fz/campaign.py`): profiles, dedup-before-shrink,
   finding bundles with standalone `repro.sh`, coverage ratchet, the mandatory
   footer.
-- **[done] `tools/fuzz2/run.sh`** + `README.md` (including the exact swap-in steps
+- **[done] `tools/fuzz/run.sh`** + `README.md` (including the exact swap-in steps
   for `run-tests.sh`, which are documented but NOT applied).
 
 ## Measured
@@ -73,7 +73,7 @@ lanes, the whole-CWD capture and shrinking, all of which are the point.
 Coverage delta vs the current gate: today's `gen_fuzz` runs **45 Promela models per
 commit** emitting none of goto / inline / xr-xs / polls / timeout / `_pid` /
 `enabled` / D_proctype / named mtype / preprocessor / embedded C / `++` / ternary,
-and no printf conversion but `%d`.  fuzz2 reaches **145-155 of 160 catalogued
+and no printf conversion but `%d`.  fuzz reaches **145-155 of 160 catalogued
 features** in a 120-180 model smoke run, and the 166-probe corpus covers every
 `NONE`/`THIN` row of the plan's Sec 3 as a permanent floor.
 
@@ -81,7 +81,7 @@ features** in a 120-180 model smoke run, and the 166-probe corpus covers every
 
 All are REPORTS, not fixes.  Nothing is absorbed into `data/scope.toml`; triage is a
 port-owner decision.  Repro for a probe finding:
-`python3 tools/fuzz2/run.py probes --only <name> --keep --jobs 1`.
+`python3 tools/fuzz/run.py probes --only <name> --keep --jobs 1`.
 Repro for a campaign finding: `sh <findings>/<sig8>/repro.sh` (standalone).
 
 Headline (see the final report for the full list):
@@ -144,7 +144,7 @@ my own: `hash(lane)` is randomised per process by `PYTHONHASHSEED`.
 - The coverage ratchet is opt-in (`--update-baseline`) and `coverage.baseline.json`
   is not checked in.
 - Nothing in `run-tests.sh` is changed; the swap-in steps are documented in
-  `tools/fuzz2/README.md` only.
+  `tools/fuzz/README.md` only.
 
 ## Unrelated machine note
 

@@ -1,47 +1,47 @@
-# fuzz2 — differential fuzzing for the SPIN 6.5.2 → Rust port
+# fuzz — differential fuzzing for the SPIN 6.5.2 → Rust port
 
 Implementation of `plans/FUZZ-V2-PLAN.md`.
 
-**This tree owns its own entry point.** Nothing under `tools/fuzz2/` depends on
+**This tree owns its own entry point.** Nothing under `tools/fuzz/` depends on
 `run-tests.sh`, on anything under `tools/oracle/`, or on any crate — the dependency
 runs one way only. `run-tests.sh` step 5d calls four of these lanes; everything else
-is run manually via `tools/fuzz2/run.sh` (see [Swap-in](#swap-in-into-run-testssh)).
+is run manually via `tools/fuzz/run.sh` (see [Swap-in](#swap-in-into-run-testssh)).
 
 ---
 
 ## Quick start
 
 ```bash
-tools/fuzz2/run.sh            # tests + selftest + probes + generator self-test + campaign
-tools/fuzz2/run.sh tests      # 33 harness unit tests; needs NEITHER binary, ~1 s
-tools/fuzz2/run.sh probes     # Phase 0 only, ~3 s
-tools/fuzz2/run.sh selftest   # is the harness wired correctly?  ~3 s
-tools/fuzz2/run.sh accept     # generator self-test (oracle acceptance + determinism)
-tools/fuzz2/run.sh campaign   # the differential campaign
+tools/fuzz/run.sh            # tests + selftest + probes + generator self-test + campaign
+tools/fuzz/run.sh tests      # 33 harness unit tests; needs NEITHER binary, ~1 s
+tools/fuzz/run.sh probes     # Phase 0 only, ~3 s
+tools/fuzz/run.sh selftest   # is the harness wired correctly?  ~3 s
+tools/fuzz/run.sh accept     # generator self-test (oracle acceptance + determinism)
+tools/fuzz/run.sh campaign   # the differential campaign
 ```
 
 Knobs (all environment variables, all optional):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FUZZ2_JOBS` | `8` | parallel jobs. **The box is shared; raising this is a deliberate act.** |
-| `FUZZ2_PROFILE` | `smoke` | `smoke` \| `nightly` \| `soak` \| `focus` |
-| `FUZZ2_SEEDS` | `1,2,3` | comma-separated seeds |
-| `FUZZ2_MODELS` | profile | models per seed |
-| `FUZZ2_BUDGET_S` | `0` | wall-clock cap for the campaign (0 = none) |
-| `FUZZ2_ORACLE` / `FUZZ2_PORT` | auto | binaries to diff |
-| `FUZZ2_OUT` | `/dev/shm/fuzz2-$UID/findings` | finding bundles |
-| `FUZZ2_SCRATCH` | `/dev/shm/fuzz2-$UID` | scratch root |
-| `FUZZ2_STRICT` | `0` | `1` ⇒ propagate a stage's non-zero exit |
+| `FUZZ_JOBS` | `8` | parallel jobs. **The box is shared; raising this is a deliberate act.** |
+| `FUZZ_PROFILE` | `smoke` | `smoke` \| `nightly` \| `soak` \| `focus` |
+| `FUZZ_SEEDS` | `1,2,3` | comma-separated seeds |
+| `FUZZ_MODELS` | profile | models per seed |
+| `FUZZ_BUDGET_S` | `0` | wall-clock cap for the campaign (0 = none) |
+| `FUZZ_ORACLE` / `FUZZ_PORT` | auto | binaries to diff |
+| `FUZZ_OUT` | `/dev/shm/fuzz-$UID/findings` | finding bundles |
+| `FUZZ_SCRATCH` | `/dev/shm/fuzz-$UID` | scratch root |
+| `FUZZ_STRICT` | `0` | `1` ⇒ propagate a stage's non-zero exit |
 
 `run.py` is the real CLI if you want finer control:
 
 ```bash
-python3 tools/fuzz2/run.py probes --lanes gen,inspect,pp,sim --path-modes absolute,relative
-python3 tools/fuzz2/run.py campaign --profile nightly --budget 300 --jobs 8
-python3 tools/fuzz2/run.py accept --models 500 --seeds 1,2,3,4
-python3 tools/fuzz2/run.py materialize /tmp/probes   # probes as .pml + MANIFEST.txt
-python3 tools/fuzz2/run.py gen /tmp/models --seed 1 --models 20   # generator only
+python3 tools/fuzz/run.py probes --lanes gen,inspect,pp,sim --path-modes absolute,relative
+python3 tools/fuzz/run.py campaign --profile nightly --budget 300 --jobs 8
+python3 tools/fuzz/run.py accept --models 500 --seeds 1,2,3,4
+python3 tools/fuzz/run.py materialize /tmp/probes   # probes as .pml + MANIFEST.txt
+python3 tools/fuzz/run.py gen /tmp/models --seed 1 --models 20   # generator only
 ```
 
 ---
@@ -215,7 +215,7 @@ profiles therefore do nothing; the footer says so rather than implying a missing
 ### Report footer
 
 ```
-FUZZ2 smoke  gen=fuzz2.1  48.8s  jobs=8
+FUZZ smoke  gen=fuzz.1  48.8s  jobs=8
   models        :    180 | compared: 349 cases / 698 invocations | matched: 186
   MISMATCH      :    163 in 82 distinct signatures / 46 families
   errored       :      0  (comparisons the harness could not perform)
@@ -253,7 +253,7 @@ each. **Without `--gate`, a green re-run does not prove a fix.**
 relies on, so a `case_id` from a gate run replays exactly:
 
 ```bash
-python3 tools/fuzz2/run.py gen /tmp/repro --seed 1 --models 2   # case general:1:1
+python3 tools/fuzz/run.py gen /tmp/repro --seed 1 --models 2   # case general:1:1
 diff /tmp/repro/m00001.pml <findings>/<sig8>/original.pml       # identical
 ```
 
@@ -320,7 +320,7 @@ because which findings are *fatal* is `run-tests.sh`'s policy decision, not this
 harness's. Every one of those greps fails **closed**: change a footer's shape and
 the lane reports `[FAIL]`, never a silent pass.
 
-### And under `FUZZ2_NIGHTLY=1` (~52 s, ROADMAP F9)
+### And under `FUZZ_NIGHTLY=1` (~52 s, ROADMAP F9)
 
 The wider probe matrix, `accept` at 1 000 × 4 seeds, and a 30 s campaign — same
 rule as above, port findings are reports and harness defects are hard. The campaign
@@ -349,24 +349,24 @@ relying on it.
 
    ```bash
    # near the top, before step 1
-   FUZZ2_BUDGET_S="${FUZZ2_BUDGET_S:-90}"
-   if [ "$FUZZ2_BUDGET_S" != "0" ]; then
-     ( FUZZ2_JOBS=8 FUZZ2_BUDGET_S="$FUZZ2_BUDGET_S" \
-       bash tools/fuzz2/run.sh campaign > /tmp/fuzz2-gate.txt 2>&1 ) &
-     FUZZ2_PID=$!
+   FUZZ_BUDGET_S="${FUZZ_BUDGET_S:-90}"
+   if [ "$FUZZ_BUDGET_S" != "0" ]; then
+     ( FUZZ_JOBS=8 FUZZ_BUDGET_S="$FUZZ_BUDGET_S" \
+       bash tools/fuzz/run.sh campaign > /tmp/fuzz-gate.txt 2>&1 ) &
+     FUZZ_PID=$!
    fi
    ```
 
    ```bash
    # as the last step
-   if [ -n "${FUZZ2_PID:-}" ]; then
-     wait "$FUZZ2_PID"; FUZZ2_RC=$?
-     cat /tmp/fuzz2-gate.txt
-     [ "$FUZZ2_RC" -ne 0 ] && bad "fuzz2 campaign reported mismatches"
+   if [ -n "${FUZZ_PID:-}" ]; then
+     wait "$FUZZ_PID"; FUZZ_RC=$?
+     cat /tmp/fuzz-gate.txt
+     [ "$FUZZ_RC" -ne 0 ] && bad "fuzz campaign reported mismatches"
    fi
    ```
 
-   `FUZZ2_BUDGET_S` bounds the campaign by **wall time**, not by count, so it can
+   `FUZZ_BUDGET_S` bounds the campaign by **wall time**, not by count, so it can
    never make the gate slower than intended; the footer reports how many cases it
    managed, so a slow machine is visible rather than silently under-testing.
 
@@ -383,21 +383,21 @@ relying on it.
    of their absence.
 
 2. **Retiring the old fuzz lanes** — `gen_fuzz.sh`, `sim_fuzz.sh` and
-   `inline_fuzz.sh` stay until parity is **measured**, not assumed. fuzz2's
+   `inline_fuzz.sh` stay until parity is **measured**, not assumed. fuzz's
    generator is stronger on grammar breadth, but it is the old lanes that are
    seed-deterministic, and breadth does not replace reproducibility. See
    `plans/ROADMAP.md` F10.
 
 3. **The LTL lanes**: the plan's Phase 1c recommendation — point `ltl_fuzz.sh` at
    the shipped CLI instead of `target/debug/examples/ltl` — landed separately in
-   `e0668b0`. fuzz2's L12 lane already used the shipped CLI on both sides.
+   `e0668b0`. fuzz's L12 lane already used the shipped CLI on both sides.
 
 ---
 
 ## Layout
 
 ```
-tools/fuzz2/
+tools/fuzz/
   run.sh              standalone entry point (jobs/profile/seeds/budget flags)
   run.py              the CLI: probes | selftest | accept | campaign | gen | materialize
   data/features.toml  the feature catalog — the one file most contributions touch

@@ -1,6 +1,6 @@
 """Unit tests for the harness itself (no oracle, no port, no subprocesses).
 
-    python3 -m unittest discover -s tools/fuzz2/tests
+    python3 -m unittest discover -s tools/fuzz/tests
 
 These guard the properties that, if they silently broke, would make every campaign
 result meaningless -- which is precisely how fuzz_v2 failed.
@@ -282,7 +282,7 @@ class TestErrorAccounting(unittest.TestCase):
 
     campaign.py used to `continue` past a failed `run_pair` with the case/invocation
     counters incremented below the handler, so a dropped comparison left no trace on
-    the report at all.  Fault injection during the fuzz2 audit made 21 of 64 cases
+    the report at all.  Fault injection during the fuzz audit made 21 of 64 cases
     vanish while the run still exited 0.  These tests are that fault injection,
     frozen.
     """
@@ -328,10 +328,10 @@ class TestErrorAccounting(unittest.TestCase):
         from fz.campaign import Config, Stats, _report
 
         lines = _report(
-            Config(out=pathlib.Path("/tmp/nonexistent-fuzz2-report-test")),
+            Config(out=pathlib.Path("/tmp/nonexistent-fuzz-report-test")),
             {"seeds": (1,), "models": 1},
             Stats(), Registry(), {}, {}, 0.0,
-            pathlib.Path("/tmp/nonexistent-fuzz2-baseline.json"), 0,
+            pathlib.Path("/tmp/nonexistent-fuzz-baseline.json"), 0,
         )
         self.assertTrue(any("errored       :      0" in ln for ln in lines), lines)
         self.assertFalse(any("NOT TRUSTWORTHY" in ln for ln in lines))

@@ -73,7 +73,7 @@ def _undeclared_var(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.insert(0, ir.Assign(ir.Var("fuzz2_missing"), ir.Const(1)))
+    s.stmts.insert(0, ir.Assign(ir.Var("fuzz_missing"), ir.Const(1)))
     return c
 
 
@@ -82,7 +82,7 @@ def _undeclared_chan(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.insert(0, ir.Send(ir.Var("fuzz2_noq"), (ir.Const(1),)))
+    s.stmts.insert(0, ir.Send(ir.Var("fuzz_noq"), (ir.Const(1),)))
     return c
 
 
@@ -91,7 +91,7 @@ def _undeclared_proc(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.insert(0, ir.ExprStmt(ir.Run("Fuzz2NoProc", ())))
+    s.stmts.insert(0, ir.ExprStmt(ir.Run("FuzzNoProc", ())))
     return c
 
 
@@ -131,7 +131,7 @@ def _undefined_goto(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.append(ir.Goto("fuzz2_nowhere"))
+    s.stmts.append(ir.Goto("fuzz_nowhere"))
     return c
 
 
@@ -142,7 +142,7 @@ def _label_misplaced(m, rng):
             for q in c.procs:
                 if q.name == p.name:
                     q.body.stmts.insert(
-                        0, ir.Labelled("fuzz2_lbl", ir.Decl(ir.Type("byte"), "fuzz2_ld"))
+                        0, ir.Labelled("fuzz_lbl", ir.Decl(ir.Type("byte"), "fuzz_ld"))
                     )
             return c
     return None
@@ -196,7 +196,7 @@ def _proc_array_param(m, rng):
         return None
     c = _clone(m)
     p = c.procs[0]
-    p.params = p.params + (ir.Param(ir.Type("byte"), "fuzz2_ap[2]"),)
+    p.params = p.params + (ir.Param(ir.Type("byte"), "fuzz_ap[2]"),)
     p.active = None
     return c
 
@@ -214,7 +214,7 @@ def _active_nonconst(m, rng):
     if not m.procs:
         return None
     c = _clone(m)
-    c.procs[0].active = "fuzz2_nonconst"
+    c.procs[0].active = "fuzz_nonconst"
     c.procs[0].params = ()
     return c
 
@@ -226,7 +226,7 @@ def _dstep_remote(m, rng):
     target = c.procs[0]
     if not target.body.stmts:
         return None
-    lab = "fuzz2_rl"
+    lab = "fuzz_rl"
     target.body.stmts.insert(0, ir.Labelled(lab, ir.Word("skip")))
     s = _first_seq(c)
     if s is None:
@@ -245,8 +245,8 @@ def _dstep_goto_out(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.append(ir.Labelled("fuzz2_out", ir.Word("skip")))
-    s.stmts.insert(0, ir.Wrapper("d_step", ir.Seq([ir.Goto("fuzz2_out")])))
+    s.stmts.append(ir.Labelled("fuzz_out", ir.Word("skip")))
+    s.stmts.insert(0, ir.Wrapper("d_step", ir.Seq([ir.Goto("fuzz_out")])))
     return c
 
 
@@ -285,7 +285,7 @@ def _inline_undefined(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.insert(0, ir.InlineCall("fuzz2_noinline", ()))
+    s.stmts.insert(0, ir.InlineCall("fuzz_noinline", ()))
     return c
 
 
@@ -296,7 +296,7 @@ def _remote_bad_label(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.append(ir.ExprStmt(ir.Remote(c.procs[0].name, ir.Const(0), "fuzz2_nolabel", True)))
+    s.stmts.append(ir.ExprStmt(ir.Remote(c.procs[0].name, ir.Const(0), "fuzz_nolabel", True)))
     return c
 
 
@@ -305,7 +305,7 @@ def _mtype_unknown(m, rng):
     s = _first_seq(c)
     if s is None:
         return None
-    s.stmts.insert(0, ir.Printm(ir.MtypeConst("fuzz2_nomtype")))
+    s.stmts.insert(0, ir.Printm(ir.MtypeConst("fuzz_nomtype")))
     return c
 
 
@@ -314,8 +314,8 @@ def _array_list_late(m, rng):
         return None
     c = _clone(m)
     p = c.procs[0]
-    p.body.stmts.append(ir.Decl(ir.Type("byte"), "fuzz2_la", 3, (1, 2, 3)))
-    p.body.stmts.append(ir.Assign(ir.Var("fuzz2_la", ir.Const(0)), ir.Const(1)))
+    p.body.stmts.append(ir.Decl(ir.Type("byte"), "fuzz_la", 3, (1, 2, 3)))
+    p.body.stmts.append(ir.Assign(ir.Var("fuzz_la", ir.Const(0)), ir.Const(1)))
     return c
 
 
@@ -332,7 +332,7 @@ def _typedef_in_proctype(m, rng):
     if not m.procs:
         return None
     c = _clone(m)
-    c.procs[0].body.stmts.insert(0, ir.CCode("__FUZZ2_TYPEDEF__"))
+    c.procs[0].body.stmts.insert(0, ir.CCode("__FUZZ_TYPEDEF__"))
     return c
 
 
@@ -397,7 +397,7 @@ TEXT_INJECTORS: dict[str, tuple[str, str, Callable[[str, random.Random], str | N
     "preproc.missing_include": (
         "cpp",
         "",
-        lambda t, r: '#include "fuzz2_absent_file.pml"\n' + t,
+        lambda t, r: '#include "fuzz_absent_file.pml"\n' + t,
     ),
     "preproc.bad_macro": ("cpp", "", lambda t, r: "#define\n" + t),
     "depth.deep_nesting": (
@@ -484,7 +484,7 @@ def mutate(base_model: ir.Model, base_text: str, rng: random.Random) -> Mutant |
         except Exception:  # pragma: no cover
             return None
         if inj.id == "typedef.in_proctype":
-            text = text.replace("c_code { __FUZZ2_TYPEDEF__ }", "typedef FT { byte a }")
+            text = text.replace("c_code { __FUZZ_TYPEDEF__ }", "typedef FT { byte a }")
         return Mutant(inj.id, inj.site, inj.expect_substr, text, out, inj.outcome)
 
     tid = rng.choice(sorted(TEXT_INJECTORS))

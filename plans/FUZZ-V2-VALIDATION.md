@@ -1,10 +1,10 @@
-# fuzz2 validation — independent audit
+# fuzz validation — independent audit
 
 Validator worktree `/home/dougct/Spin/.claude/worktrees/agent-aa4db53029120dd1b`,
 port `target/release/spin` built at **9512133**, oracle `tools/oracle/spin-oracle`
 (banner identical: `Spin Version 6.5.2 -- 18 September 2025`). 72 cores, /dev/shm
-112 G free, Python 3.12.13. fuzz2 copied verbatim from `agent-a1a1cb250d8439c5f`;
-no fuzz2 source file was modified (verified by `diff -r`).
+112 G free, Python 3.12.13. fuzz copied verbatim from `agent-a1a1cb250d8439c5f`;
+no fuzz source file was modified (verified by `diff -r`).
 
 ## A. Claim-by-claim, my own measurements
 
@@ -147,7 +147,7 @@ Mitigation: bundles keep `original.pml`, so the artefact survives.
 `--budget 5` on the smoke profile took **60.3 s**. With `--no-shrink` the same
 command takes **5.7 s**. The deadline gates only entry into `one_case`; the shrink
 phase (up to 24 findings × 300 attempts × 8 s) and bundle writing are outside it.
-The README's swap-in text — *"`FUZZ2_BUDGET_S` bounds the campaign by wall time … so
+The README's swap-in text — *"`FUZZ_BUDGET_S` bounds the campaign by wall time … so
 it can never make the gate slower than intended"* — is **false as implemented**.
 Also, budget-skipped models are not counted anywhere (`local` returns empty), only
 inferable by comparing `models: 174` against `seeds × models = 360`.
@@ -162,7 +162,7 @@ on 300 models, so I report it as theoretical only.)
   while the minimal is `proctype Pr14() { cg1-- }` (an undeclared variable). Both
   reproduce the same *signature*, but the printed evidence describes a different
   root cause. Misleading during triage.
-* The findings dir is never cleaned; the default `/dev/shm/fuzz2-$UID/findings`
+* The findings dir is never cleaned; the default `/dev/shm/fuzz-$UID/findings`
   accumulated 240 bundles across my runs, mixing two different port builds.
 * `shrunk: 22 of 118 (95 skipped)` — 22 + 95 = 117 ≠ 118. A shrink that runs but
   fails to verify is counted in neither bucket.
@@ -289,7 +289,7 @@ All of Tier 2 (PD-B … PD-M) is **NEW** — none of it appears in
 **Tier 3 — artifact/CWD-state divergence on VALID input (invisible to the current gate)**
 
 *Both are already catalogued as **gap G10** ("blocks-drop-in (artifact)"), and G34
-explicitly notes that the corpus diff's 6-file comparison hides them. fuzz2 is the
+explicitly notes that the corpus diff's 6-file comparison hides them. fuzz is the
 first harness in the tree that actually observes them.*
 
 * **PD-1 `_spin_nvr.tmp` is not left in the CWD.** `spin -a` / `spin -d` on any model
@@ -359,7 +359,7 @@ divergence should be scoped, not fixed.
 ### BY DESIGN / SCOPED — but not registered
 
 `-c` / `-M` (E2) and `-l` / `-v` / `-w` (E3) are deliberately unimplemented
-(`crates/spin-cli/src/main.rs:105,112`) and the port says so on stderr. fuzz2 drives
+(`crates/spin-cli/src/main.rs:105,112`) and the port says so on stderr. fuzz drives
 both through `SIM_DISPLAY_COMBOS` and reports them as MISMATCH: 12 sigs / 15 occ in
 my smoke run. Add `cli.c`, `cli.M`, `cli.l`, `cli.v`, `cli.w` (and ideally the other
 8 `unsupported()` arms) to `data/scope.toml` — the `lane_blocked` machinery already
@@ -395,7 +395,7 @@ Measured, at 8 jobs, on this box:
    the run. Without this a green campaign is not evidence of anything.
 2. **B.9 (blocking for the README's own recipe).** Put the shrink phase inside the
    deadline, or document that `--budget` bounds only the comparison phase. As shipped,
-   `FUZZ2_BUDGET_S=90` in `run-tests.sh` can cost several minutes.
+   `FUZZ_BUDGET_S=90` in `run-tests.sh` can cost several minutes.
 3. **B.7 (blocking for greenability).** Register the `-c`/`-M`/`-l`/`-v`/`-w`
    scope-outs, and add the reverse cross-check so a new `unsupported()` arm that
    nobody registered shows up as a selftest failure rather than as 12 mismatches.
@@ -422,9 +422,9 @@ on a 72-core box — but only after fixes 1, 2 and 4, and it should start
 `--report-only`. Budget `--no-shrink --budget 30` ≈ 30 s of 8-way load alongside the
 existing suite.
 
-**Do not retire `gen_fuzz.sh` / `sim_fuzz.sh` / `inline_fuzz.sh` yet.** fuzz2's
+**Do not retire `gen_fuzz.sh` / `sim_fuzz.sh` / `inline_fuzz.sh` yet.** fuzz's
 generator is stronger on grammar breadth, but parity has not been measured, and
-fuzz2's campaign is currently non-reproducible while those are seed-deterministic.
+fuzz's campaign is currently non-reproducible while those are seed-deterministic.
 
 ## Machine note
 
@@ -436,8 +436,8 @@ runaway noted in `FUZZ-V2-STATUS.md` (PID 1093714) is gone.
 ## What I added (and did not change)
 
 No file under `crates/`, `Src/`, `tools/oracle/` or the main working tree was
-touched. No fuzz2 source file was modified (`diff -r` against the fuzz2 worktree is
+touched. No fuzz source file was modified (`diff -r` against the fuzz worktree is
 clean apart from `__pycache__`). I added four **validation-only** scripts inside my
-worktree: `tools/fuzz2/dif.sh`, `tools/fuzz2/matrix.sh`, `tools/fuzz2/strict_accept.py`,
-`tools/fuzz2/triage.py`. `tools/fuzz2/fz/probe_corpus.py` was tampered with
+worktree: `tools/fuzz/dif.sh`, `tools/fuzz/matrix.sh`, `tools/fuzz/strict_accept.py`,
+`tools/fuzz/triage.py`. `tools/fuzz/fz/probe_corpus.py` was tampered with
 temporarily for the B.4 experiment and restored byte-identical.

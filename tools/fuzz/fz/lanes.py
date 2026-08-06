@@ -45,8 +45,8 @@ OPTION_LANES = [
     _l("L2.o6", "-a", "-o6", "@MODEL@"),
     _l("L2.o7", "-a", "-o7", "@MODEL@"),
     _l("L2.m", "-a", "-m", "@MODEL@"),
-    _l("L2.DEF", "-a", "-DFUZZ2K=1", "@MODEL@"),
-    _l("L2.UNDEF", "-a", "-UFUZZ2K", "@MODEL@"),
+    _l("L2.DEF", "-a", "-DFUZZK=1", "@MODEL@"),
+    _l("L2.UNDEF", "-a", "-UFUZZK", "@MODEL@"),
 ]
 
 SEPARATE_LANES = [

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fuzz2 -- standalone entry point.  See tools/fuzz2/README.md.
+"""fuzz -- standalone entry point.  See tools/fuzz/README.md.
 
 Deliberately independent of `run-tests.sh` and of everything under `tools/oracle/`:
 this framework is evaluated end to end on its own before any swap-in.
@@ -46,9 +46,9 @@ def _binaries(args, need: tuple[str, ...] = ("oracle", "port")) -> tuple[str, st
         path = os.path.abspath(given)
         if label in need:
             if not os.path.isfile(path):
-                sys.exit(f"fuzz2: {label} binary not found: {given}" + _hint(given, path))
+                sys.exit(f"fuzz: {label} binary not found: {given}" + _hint(given, path))
             if not os.access(path, os.X_OK):
-                sys.exit(f"fuzz2: {label} binary not executable: {path}")
+                sys.exit(f"fuzz: {label} binary not executable: {path}")
         resolved[label] = path
     return resolved["oracle"], resolved["port"]
 
@@ -125,7 +125,7 @@ def cmd_probes(args) -> int:
     total = len(results)
     matched = total - len(diverged) - len(absorbed)
     print("-----------------------------------------------------------------")
-    print(f"FUZZ2 PROBES  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
+    print(f"FUZZ PROBES  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
     print(f"  models        : {len(PROBES)}  sections={dict(sorted(sections().items()))}")
     print(f"  comparisons   : {total}  (lanes={groups} path_modes={modes})")
     n_skipped = sum(plan.skipped.values())
@@ -282,7 +282,7 @@ def cmd_accept(args) -> int:
             print(f"  e.g. {case_id}: {reason}")
     bad = [] if args.no_determinism else check_determinism()
     print("-----------------------------------------------------------------")
-    print(f"FUZZ2 GENERATOR SELF-TEST  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
+    print(f"FUZZ GENERATOR SELF-TEST  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
     print(f"  models        : {res.total}")
     # Two numbers, because one of them was being read as the other.  `accepted` is
     # the pass criterion and means "the oracle wrote a full artifact set"; `clean`
@@ -313,7 +313,7 @@ def cmd_gen(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="fuzz2", description=__doc__)
+    ap = argparse.ArgumentParser(prog="fuzz", description=__doc__)
     ap.add_argument("--oracle", help="path to the frozen C oracle (default tools/oracle/spin-oracle)")
     ap.add_argument("--port", help="path to the shipped Rust CLI (default target/release/spin)")
     ap.add_argument("--jobs", type=int, default=8, help="parallel jobs (default 8; the box is shared)")

@@ -1280,7 +1280,12 @@ def generate(
     bias: float = 0.0,
     style: str = "canonical",
 ) -> Generated:
-    """The model text is a pure function of (GENERATOR_VERSION, lane, seed, index)."""
+    """The model text is a pure function of (GENERATOR_VERSION, lane, seed, index)
+    -- but ONLY when `bias` is 0.  A non-zero bias reweights the feature draw by
+    `coverage`, and the campaign's coverage counter is mutated as results land, so a
+    biased draw depends on thread scheduling.  That is deliberate for nightly
+    hunting and disqualifying for a gate; see COVERAGE_BIAS in campaign.py.
+    """
     rng = random.Random(f"{GENERATOR_VERSION}|{lane}|{seed}|{index}")
     cfg = draw_swarm(rng, catalog(), steer or ScopeSteer(), coverage, bias)
     b = Builder(seed, index, cfg, lane)

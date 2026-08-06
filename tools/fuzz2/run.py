@@ -193,6 +193,7 @@ def cmd_campaign(args) -> int:
         max_shrink=args.max_shrink,
         verbose=args.verbose,
         update_baseline=args.update_baseline,
+        gate=args.gate,
     )
     return run_campaign(Subjects(oracle, port, timeout=args.timeout), cfg)
 
@@ -287,6 +288,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--invalid-frac", type=float, default=0.15)
     p.add_argument("--relative-frac", type=float, default=0.20)
     p.add_argument("--stage-j", type=float, default=0.0, help="fraction of models to Stage-J verify")
+    p.add_argument(
+        "--gate",
+        action="store_true",
+        help="reproducible mode: disable coverage-biased generation so the same "
+        "invocation draws the same models and a green re-run proves a fix",
+    )
     p.set_defaults(func=cmd_campaign)
 
     p = sub.add_parser("accept", help="generator self-test: oracle acceptance + determinism")

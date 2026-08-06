@@ -294,6 +294,45 @@ class TestBudget(unittest.TestCase):
         self.assertGreater(SHRINK_MIN_S, 0.0)
 
 
+class TestGateDeterminism(unittest.TestCase):
+    """Under --gate, generation must not read the shared coverage counter.
+
+    The counter is mutated by the result loop as futures land, so a biased draw
+    depends on thread scheduling: two identical invocations gave 39 and 40
+    signatures with findings unique to each.  A green re-run therefore did not
+    prove a fix.  Measured after the fix: --gate twice -> identical 14-signature
+    sets; without it, two runs of the same command differed by 3 signatures.
+    """
+
+    def test_bias_zero_ignores_coverage_entirely(self):
+        # The property --gate relies on, asserted at the source: with bias 0 the
+        # coverage argument cannot influence the draw, so gate generation is a pure
+        # function of (GENERATOR_VERSION, lane, seed, index).
+        from fz.build import generate
+
+        plain = generate(3, 5)
+        skewed = generate(3, 5, "general", None, {fid: 10_000 for fid in plain.features}, 0.0)
+        self.assertEqual(plain.text, skewed.text)
+
+    def test_a_nonzero_bias_does_move_the_draw(self):
+        # Non-vacuity: if coverage could never move the draw, the test above would
+        # pass for the wrong reason and --gate would be solving nothing.
+        from fz.build import generate
+
+        base = generate(3, 5)
+        heavy = {fid: 10_000 for fid in base.features}
+        moved = any(
+            generate(3, i, "general", None, heavy, 1.0).text != generate(3, i).text
+            for i in range(12)
+        )
+        self.assertTrue(moved, "coverage bias never changed any draw")
+
+    def test_gate_config_defaults_off(self):
+        from fz.campaign import Config
+
+        self.assertFalse(Config().gate)
+
+
 class TestSubjectResolution(unittest.TestCase):
     """A relative --oracle/--port must not survive to the first chdir.
 

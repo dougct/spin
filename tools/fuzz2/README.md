@@ -197,6 +197,28 @@ declared valid does **not** implicate the port and does not fail the run unless 
 `run_pair`, not a port verdict. It is neither a match nor a mismatch but an
 *unknown*, so it is counted apart from both and printed even when it is 0.
 
+### `--gate` vs hunting
+
+Coverage-biased generation (§4.3c) steers the feature draw toward the
+least-covered features by reading the campaign's coverage counter — which the
+result loop mutates as futures land, so the draw depends on thread scheduling.
+Two identical invocations produced 39 and 40 signatures with findings unique to
+each. **Without `--gate`, a green re-run does not prove a fix.**
+
+`--gate` turns the bias off. Generation becomes a pure function of
+(`GENERATOR_VERSION`, seed, index), which is the same property `run.py gen`
+relies on, so a `case_id` from a gate run replays exactly:
+
+```bash
+python3 tools/fuzz2/run.py gen /tmp/repro --seed 1 --models 2   # case general:1:1
+diff /tmp/repro/m00001.pml <findings>/<sig8>/original.pml       # identical
+```
+
+Measured: `--gate` twice → identical 14-signature sets; the same command without
+it → 3 signatures differed. Nightly hunting keeps the live bias, where the
+non-determinism is the point — it is what makes run N+1 explore what run N did
+not. The footer always says which mode ran.
+
 **Campaign exit codes.** `3` outranks the others: if any comparison went missing we
 cannot claim the run found everything there was to find, so a clean-looking `0` is
 not a result the harness is entitled to report.

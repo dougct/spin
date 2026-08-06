@@ -67,6 +67,19 @@ from .scope import Registry
 SHRINK_MAX_S = 8.0
 SHRINK_MIN_S = 0.5
 
+# Coverage-biased generation (Sec 4.3c) softmaxes the feature draw toward the
+# least-covered features, so a bigger run reaches parts the last one missed.  It
+# reads `st.coverage`, which the result loop mutates as futures land -- so the draw
+# depends on THREAD SCHEDULING.  Two identical invocations produced 39 and 40
+# signatures with two findings unique to each; a green re-run therefore did not
+# prove a fix, which is disqualifying for a gate.
+#
+# Under --gate the bias is off, and generation becomes a pure function of
+# (GENERATOR_VERSION, seed, index) -- the same property `run.py gen` relies on, so
+# a gate case_id replays exactly.  Nightly hunting keeps the live bias, where the
+# non-determinism is the point: it is what makes run N+1 explore what run N did not.
+COVERAGE_BIAS = 1.0
+
 PROFILES = {
     #             models/seed  seeds              sim  optmode  stagej
     "smoke": dict(models=120, seeds=(1, 2, 3), sim_frac=0.20, opt_frac=0.25, stage_j=0.0),
@@ -102,6 +115,10 @@ class Config:
     verbose: bool = False
     update_baseline: bool = False
     genbug_threshold: float = 0.01
+    # Gate mode: generation must not depend on anything but (GENERATOR_VERSION,
+    # seed, index), so the same invocation produces the same models and a green
+    # re-run is evidence that a fix worked.  See COVERAGE_BIAS below.
+    gate: bool = False
 
     def resolved(self) -> dict:
         p = dict(PROFILES[self.profile])
@@ -209,7 +226,8 @@ def run_campaign(subj: Subjects, cfg: Config) -> int:
             local.budget_skipped = 1
             return local, found
         rng = random.Random(f"{GENERATOR_VERSION}|plan|{seed}|{index}")
-        g = generate(seed, index, "general", steer, dict(st.coverage), bias=1.0)
+        cov = None if cfg.gate else dict(st.coverage)
+        g = generate(seed, index, "general", steer, cov, 0.0 if cfg.gate else COVERAGE_BIAS)
         local.models = 1
         local.shapes.add(g.shape)
         # Only CATALOGUED ids count as coverage.  `ir.features()` also yields
@@ -641,7 +659,21 @@ def _report(
     out.append(
         f"FUZZ2 {cfg.profile}  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={cfg.jobs}"
         + (f"  budget={cfg.budget_s:.0f}s" if cfg.budget_s else "")
+        + ("  GATE (reproducible)" if cfg.gate else "  hunting (coverage-biased)")
     )
+    if not cfg.gate:
+        out.append(
+            "  NOTE: coverage-biased generation reads a counter the result loop "
+            "mutates, so this run does NOT replay -- use --gate to prove a fix."
+        )
+    elif cfg.budget_s:
+        # --gate fixes the generator; the deadline still decides WHICH cases get
+        # to run, and that depends on machine speed.  Say so rather than let
+        # `GATE (reproducible)` overstate it.
+        out.append(
+            "  NOTE: --gate with --budget replays the MODELS but not necessarily "
+            "the SUBSET; a slower machine attempts fewer."
+        )
     out.append(f"  models        : {st.models:>6}  (seeds={list(res['seeds'])} x {res['models']})")
     if st.budget_skipped:
         # The overshoot is bounded by whatever was already in flight when the

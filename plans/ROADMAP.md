@@ -81,7 +81,7 @@ replaced by `target/release/spin`; and a failed `cargo build` of the port report
 ## The adversarial review of Stage F
 
 Two independent reviews (Opus 5 in a worktree, codex; same brief) found **21 findings**, 6 of
-them BLOCKING, all fixed in `9c0b4a1`. They barely overlapped — only 1 of 21 was reported by
+them BLOCKING, all fixed in `8b1ce44`. They barely overlapped — only 1 of 21 was reported by
 both — and every one was established by fault injection rather than by reading. Four were
 defects in the F8/F9 commit itself, the worst being that `run.sh`'s `campaign` arm was the one
 branch of five that still dropped its arguments, so the new nightly lane's `--no-shrink` was

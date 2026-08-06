@@ -4,13 +4,20 @@ For each probe, for each selected lane and path_mode, run oracle and port in the
 own scratch dirs and compare exit + stdout + stderr + the CWD file set + every file
 in the union (`runner.compare`).
 
-Two independent verdicts per probe:
+Three independent verdicts per probe:
 
   * STALE   -- the oracle's actual classification (accept / nonfatal / reject) does
                not match the probe's declared `expect`.  The probe has decayed and
                is no longer testing what it claims; that is a harness defect and it
                fails the run.
-  * DIVERGE -- oracle and port disagree.  A FINDING, not a bug to fix here.
+  * ABSORBED-- oracle and port disagree, and a `known` scope-out already accounts
+               for it by name.  Counted and printed, never silent.
+  * DIVERGE -- oracle and port disagree, and nothing accounts for it.  A FINDING.
+
+Plus one verdict per `known` scope-out, in the opposite direction: the probe it
+cites must STILL diverge (`cross_check_known`).  Without that, absorbing is a
+one-way valve -- entries accumulate, gaps get fixed, and the entry goes on hiding
+whatever regresses into its signature next.
 """
 
 from __future__ import annotations
@@ -34,6 +41,19 @@ PROBE_LANES: dict[str, list[Lane]] = {
 }
 
 
+def finding_key(lane: Lane, diffs: list[Diff]) -> str:
+    """The signature a probe divergence is filed under.
+
+    IDENTICAL to the campaign's key (`runner.signature(lane.id, diffs)`), so one
+    `known` scope-out covers the same divergence whichever lane found it.  This lane
+    used to prefix the key with `probe/`, which gave the same divergence two
+    different signatures and made a scope-out written from one of them structurally
+    unable to absorb the other.  A signature names a divergence CLASS; which lane
+    ran into it belongs in the report.
+    """
+    return signature(lane.id, diffs) if diffs else ""
+
+
 def classify(run: Run) -> str:
     """SPIN's three outcomes (Sec 8.1)."""
     wrote_panc = bool(run.files.get("pan.c"))
@@ -54,6 +74,9 @@ class ProbeResult:
     diffs: list[Diff]
     sig: str
     sig8: str
+    # The `known` scope-out that reclassified this divergence, or "".  Filled in by
+    # `absorb_known`, single-threaded, after the pool has joined.
+    absorbed: str = ""
 
 
 def _run_probe(
@@ -83,7 +106,7 @@ def _run_probe(
         # staleness is a property of the PROBE, not of whichever cell happens to be
         # in this run.
         ocls = classify(o) if lane is GENERATION else probe.expect
-        sig = signature(f"probe/{lane.id}", diffs) if diffs else ""
+        sig = finding_key(lane, diffs)
         return ProbeResult(
             probe.name,
             probe.section,
@@ -173,6 +196,69 @@ def _classify_probe(subj: Subjects, probe: Probe, scratch: pathlib.Path, keep: b
             shutil.rmtree(case_dir, ignore_errors=True)
 
 
+def absorb_known(reg, results: list[ProbeResult]) -> None:
+    """Reclassify divergences that a `known` scope-out already accounts for.
+
+    `match_known` was consulted by campaign.py ONLY, so a `known` entry could be
+    added, load clean, and leave the probe matrix's DIVERGENT count exactly where it
+    was -- the registry's one mechanism, absent from the lane that owns the probes
+    the entries are required to cite.
+
+    Run single-threaded after the pool has joined: `match_known` increments a shared
+    Counter, and `results` is already sorted, so the per-entry tallies are
+    deterministic rather than a function of which worker finished first.
+    """
+    for r in results:
+        if not r.diffs:
+            continue
+        detail = " ".join(d.detail for d in r.diffs)[:4000]
+        r.absorbed = reg.match_known(r.sig, detail) or ""
+
+
+@dataclasses.dataclass
+class KnownCheck:
+    """The reverse direction of `absorb_known` (ROADMAP F11a).
+
+    A `known` entry claims a divergence still exists.  When the gap is fixed the
+    entry stops absorbing anything and silently becomes a hole the next regression
+    can hide in -- so the entry whose probe stopped diverging FAILS the run, exactly
+    as a `kind = "cli"` scope-out does when the port stops refusing its flag, and as
+    TOLERATED_SELFTEST_DIVERGENCE does when a listed pair stops differing.
+
+    `unchecked` is the honest remainder: `--only` / `--lanes` can exclude an entry's
+    cited cell, and then this run has no opinion about it.  Named and counted, never
+    silently folded into "checked".
+    """
+
+    stale: list[str]
+    unchecked: list[str]
+
+
+def cross_check_known(reg, results: list[ProbeResult]) -> KnownCheck:
+    by_probe: dict[str, list[ProbeResult]] = {}
+    for r in results:
+        by_probe.setdefault(r.probe, []).append(r)
+    stale: list[str] = []
+    unchecked: list[str] = []
+    for e in reg.known_entries():
+        lane = reg.known_lane(e)
+        cells = [r for r in by_probe.get(e.probe, []) if lane is None or r.lane == lane]
+        if not cells:
+            unchecked.append(
+                f"{e.id}: probe {e.probe} on lane {lane or '*'} was not in this selection"
+            )
+        elif not any(r.absorbed == e.id for r in cells):
+            # Deliberately "did THIS entry absorb THIS probe's cell", not "did the
+            # entry absorb anything": an entry can go on absorbing some other probe's
+            # divergence long after the repro it cites has been fixed, and a citation
+            # that no longer reproduces is the whole failure mode.
+            stale.append(
+                f"{e.id}: probe {e.probe} on {lane or 'any lane'} no longer produces "
+                f"the divergence this entry absorbs -- DELETE the entry"
+            )
+    return KnownCheck(stale, unchecked)
+
+
 @dataclasses.dataclass
 class ProbeRun:
     results: list[ProbeResult]
@@ -181,6 +267,7 @@ class ProbeRun:
     # considered, including ones no cell ran.
     oracle_class: dict[str, str]
     stale: list[str]
+    known: KnownCheck = dataclasses.field(default_factory=lambda: KnownCheck([], []))
 
     def __iter__(self):
         # Back-compat for callers that treat a run as its result list.
@@ -198,6 +285,7 @@ def run_probes(
     keep: bool = False,
     only: str | None = None,
     scratch: pathlib.Path | None = None,
+    reg=None,
 ) -> ProbeRun:
     scratch = scratch or (scratch_root() / "probes")
     scratch.mkdir(parents=True, exist_ok=True)
@@ -239,4 +327,9 @@ def run_probes(
     for r in results:
         r.oracle_class = known.get(r.probe, r.oracle_class)
         r.stale = r.probe in stale
-    return ProbeRun(results, plan, known, stale)
+
+    check = KnownCheck([], [])
+    if reg is not None:
+        absorb_known(reg, results)
+        check = cross_check_known(reg, results)
+    return ProbeRun(results, plan, known, stale, check)

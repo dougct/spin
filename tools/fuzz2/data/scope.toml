@@ -25,18 +25,22 @@
 #              fz/probe_corpus.py -- the loader used to accept any string, so the
 #              citation requirement enforced a spelling rather than a repro.
 #
-#              !! TWO GUARDS THIS KIND NEEDS STILL DO NOT EXIST.  Read before adding
-#              the first entry (there are none today, so nothing is unguarded now):
-#                a) NOTHING asserts a `known` entry's probe still DIVERGES.  When the
-#                   underlying gap gets fixed the entry goes stale and starts hiding
-#                   a real regression -- silently.  Two models for it already exist:
-#                   selftest.py Sec 3 for `kind = "cli"`, and its
-#                   TOLERATED_SELFTEST_DIVERGENCE registry.  ROADMAP F11a.
-#                b) `match_known` is consulted by campaign.py ONLY.  The `probes`
-#                   lane never calls it, so an entry added today would not move the
-#                   probe matrix's DIVERGENT count at all.  ROADMAP F11b.
-#              Both are prerequisites for making `probes` a hard gate (F11c).
-#              What IS now enforced: the probe name must resolve (above).
+#              CROSS-CHECKED IN BOTH DIRECTIONS by `run.py probes`, exactly like
+#              `cli` above (F11a/F11b, previously the two missing guards):
+#                forward   a divergence an entry describes is absorbed and counted
+#                          by id, in the probe lane as well as the campaign.
+#                reverse   the probe the entry CITES must still produce the
+#                          divergence the entry absorbs, on the lane its signature
+#                          names.  When the gap gets fixed the entry is reported
+#                          KNOWN-STALE and the run FAILS -- including under
+#                          --report-only, because a hole in the registry is a
+#                          harness defect, not a finding about the port.
+#              "This entry absorbed something" is deliberately NOT enough: an entry
+#              goes on absorbing whatever else lands in its signature long after its
+#              own repro was fixed, so the check asks whether THIS entry absorbed
+#              THAT probe's cell.  An entry whose cell the current --only/--lanes
+#              selection excludes is printed as `not cross-checked`, never counted
+#              as checked.
 #
 # `expires` is a review date, not an auto-delete: past it the run prints
 # `SCOPE-OUT REVIEW DUE: <id>` as a warning.  An expiry that fails the build only

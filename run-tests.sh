@@ -254,11 +254,12 @@ FUZZ2="${FUZZ2:-1}"
 # One verdict reader for BOTH probe lanes (the gate's gen lane and the nightly full
 # matrix). Findings are reports; a missing footer or a STALE probe is not.
 fuzz2_probes_verdict() {
-    local log="$1" label="$2" div stale cmp
+    local log="$1" label="$2" div stale cmp kstale
     div=$(sed -n 's/^  DIVERGENT *: *//p' "$log" | head -1)
     stale=$(sed -n 's/^  PROBE-STALE *: *\([0-9]*\).*/\1/p' "$log" | head -1)
     cmp=$(sed -n 's/^  comparisons *: *\([0-9]*\).*/\1/p' "$log" | head -1)
-    if [ -z "$stale" ] || [ -z "$div" ] || [ -z "$cmp" ]; then
+    kstale=$(sed -n 's/^  KNOWN-STALE *: *\([0-9]*\).*/\1/p' "$log" | head -1)
+    if [ -z "$stale" ] || [ -z "$div" ] || [ -z "$cmp" ] || [ -z "$kstale" ]; then
         # A footer is only a footer if EVERY counter this verdict rests on is in it.
         # Requiring just one let a log truncated mid-footer read as a pass.
         bad "fuzz2 $label produced no complete footer -> $log"
@@ -275,6 +276,13 @@ fuzz2_probes_verdict() {
         # probe decays into a no-op.
         bad "fuzz2 $label: $stale probe(s) STALE -> $log"
         grep -A5 "PROBE-STALE (declared" "$log" | head -6
+    elif [ "$kstale" != 0 ]; then
+        # Same class as PROBE-STALE, in the registry rather than the corpus: a
+        # `known` scope-out whose cited probe stopped diverging has become a hole
+        # the next regression hides in. Hard, and hard even under --report-only,
+        # because it is a defect in the HARNESS, not a finding about the port.
+        bad "fuzz2 $label: $kstale known scope-out(s) STALE -> $log"
+        grep -A5 "KNOWN-STALE (a scope-out" "$log" | head -6
     else
         printf '  [INFO] fuzz2 %s: %s DIVERGENT (findings report-only; triaged in plans/ROADMAP.md Stage P)\n' \
             "$label" "${div:-?}"

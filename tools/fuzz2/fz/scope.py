@@ -147,6 +147,21 @@ class Registry:
         return None
 
     # -- absorbing --------------------------------------------------------
+    def known_entries(self) -> list[ScopeOut]:
+        return [e for e in self.entries if e.kind == "known"]
+
+    @staticmethod
+    def known_lane(entry: ScopeOut) -> str | None:
+        """The lane id an entry's signature pins it to, if any.
+
+        A signature is `lane|kinds|first|line_kind` (runner.signature), so its lane
+        is recoverable -- which is what lets a cross-check know WHICH cell has to
+        still diverge.  An entry keyed only on `detail_regex` pins no lane and is
+        cross-checked against every cell of its probe.
+        """
+        sig = entry.match.get("signature")
+        return sig.split("|")[0] if sig else None
+
     def match_known(self, sig: str, detail: str) -> str | None:
         for e in self.entries:
             if e.kind != "known":
@@ -178,13 +193,20 @@ class Registry:
                 out.append(e.id)
         return out
 
-    def summary_lines(self) -> list[str]:
-        def fmt(name: str, c: Counter) -> str:
+    def summary_lines(self, names: tuple[str, ...] = ("steered", "absorbed")) -> list[str]:
+        """The mandatory accounting, for the mechanisms the CALLER can actually use.
+
+        `names` is not a filter for brevity: the `probes` lane does no steering at
+        all, so printing `steered: 0` there would be a counter that cannot move --
+        the same shape as the checks the Stage F review found.  A lane prints the
+        counters whose mechanism it runs, and all of them.
+        """
+        counters = {"steered": self.steered, "absorbed": self.absorbed}
+
+        def fmt(name: str) -> str:
+            c = counters[name]
             total = sum(c.values())
             detail = ", ".join(f"{k} {v}" for k, v in sorted(c.items(), key=lambda kv: -kv[1]))
             return f"  {name:<14}: {total:>6}" + (f"  ({detail})" if detail else "")
 
-        return [
-            fmt("steered", self.steered),
-            fmt("absorbed", self.absorbed),
-        ]
+        return [fmt(n) for n in names]

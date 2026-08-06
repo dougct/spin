@@ -20,6 +20,8 @@ from fz import ir  # noqa: E402
 from fz.build import generate  # noqa: E402
 from fz.catalog import Catalog, ScopeSteer, draw_swarm  # noqa: E402
 from fz.lanes import (  # noqa: E402
+    GENERATION,
+    PRETTY,
     SIM_DISPLAY_COMBOS,
     sim_display_by_tag,
     sim_lane,
@@ -426,6 +428,118 @@ class TestProbePlan(unittest.TestCase):
         plan = probe_plan(("gen",), ("absolute",))
         self.assertEqual(sum(plan.skipped.values()), 0)
         self.assertEqual(len(plan.work), len([p for p in PROBES if not p.lanes]))
+
+
+class TestKnownAbsorbing(unittest.TestCase):
+    """The `known` mechanism, in BOTH directions (ROADMAP F11a/F11b).
+
+    Forward: a divergence a scope-out accounts for moves out of DIVERGENT and into a
+    counted bucket.  Reverse: the entry's cited probe must STILL diverge, or the
+    entry is a hole the next regression hides in -- the same rule that governs
+    `kind = "cli"` and TOLERATED_SELFTEST_DIVERGENCE.
+    """
+
+    PROBE = "u01_active_name_count"
+
+    def _write(self, body: str) -> pathlib.Path:
+        p = pathlib.Path(tempfile.mkdtemp()) / "scope.toml"
+        p.write_text(body)
+        return p
+
+    def _reg(self, extra: str = "") -> Registry:
+        return Registry(
+            self._write(
+                '[[scope_out]]\nid="known.x"\nkind="known"\nreason="r"\n'
+                f'probe="{self.PROBE}"\nmatch={{signature="{self.SIG}"}}\n' + extra
+            )
+        )
+
+    def _result(self, probe: str, lane: str, diffs):
+        from fz.probes import ProbeResult, finding_key
+
+        return ProbeResult(
+            probe, "sec", lane, "absolute", "accept", "accept", False,
+            diffs, finding_key(GENERATION if lane == GENERATION.id else PRETTY, diffs), "xx",
+        )
+
+    @property
+    def SIG(self) -> str:
+        return signature(GENERATION.id, [Diff("stdout", "-a\n+b")])
+
+    def test_a_probe_key_is_the_key_the_campaign_would_use(self):
+        """One entry must cover the divergence whichever lane found it.
+
+        The probe lane prefixed its signatures with `probe/`, so the same divergence
+        carried two different keys and a scope-out written from either was
+        structurally unable to absorb the other.
+        """
+        from fz.probes import finding_key
+
+        diffs = [Diff("stdout", "-a\n+b")]
+        self.assertEqual(finding_key(GENERATION, diffs), signature(GENERATION.id, diffs))
+        self.assertFalse(finding_key(GENERATION, diffs).startswith("probe/"))
+        self.assertEqual(finding_key(GENERATION, []), "")
+
+    def test_absorbing_moves_it_out_of_divergent_and_counts_it(self):
+        from fz.probes import absorb_known
+
+        reg = self._reg()
+        results = [self._result(self.PROBE, GENERATION.id, [Diff("stdout", "-a\n+b")])]
+        absorb_known(reg, results)
+        self.assertEqual(results[0].absorbed, "known.x")
+        self.assertEqual(reg.absorbed["known.x"], 1)
+        self.assertIn("absorbed      :      1", "\n".join(reg.summary_lines(("absorbed",))))
+
+    def test_an_entry_whose_probe_stopped_diverging_is_stale(self):
+        from fz.probes import absorb_known, cross_check_known
+
+        reg = self._reg()
+        results = [self._result(self.PROBE, GENERATION.id, [])]  # the gap got fixed
+        absorb_known(reg, results)
+        chk = cross_check_known(reg, results)
+        self.assertEqual(len(chk.stale), 1)
+        self.assertIn("known.x", chk.stale[0])
+        self.assertEqual(chk.unchecked, [])
+
+    def test_absorbing_another_probes_divergence_does_not_vouch_for_the_citation(self):
+        """`absorbed > 0` is not evidence that the CITED repro still reproduces.
+
+        An entry keyed on a signature goes on absorbing whatever else lands in that
+        signature long after its own probe was fixed -- so the cross-check asks
+        whether THIS entry absorbed THIS probe's cell, not whether it absorbed.
+        """
+        from fz.probes import absorb_known, cross_check_known
+
+        reg = self._reg()
+        results = [
+            self._result(self.PROBE, GENERATION.id, []),
+            self._result("u02_dproctype", GENERATION.id, [Diff("stdout", "-a\n+b")]),
+        ]
+        absorb_known(reg, results)
+        self.assertEqual(reg.absorbed["known.x"], 1)  # it did absorb something
+        self.assertEqual(len(cross_check_known(reg, results).stale), 1)  # still stale
+
+    def test_a_cell_outside_the_selection_is_unchecked_not_stale(self):
+        """`--only` / `--lanes` can exclude the cited cell; then the run has no
+        opinion.  Named and counted -- never folded into "checked"."""
+        from fz.probes import absorb_known, cross_check_known
+
+        reg = self._reg()
+        results = [self._result("u02_dproctype", GENERATION.id, [Diff("stdout", "-a\n+b")])]
+        absorb_known(reg, results)
+        chk = cross_check_known(reg, results)
+        self.assertEqual(chk.stale, [])
+        self.assertEqual(len(chk.unchecked), 1)
+        self.assertIn(self.PROBE, chk.unchecked[0])
+
+    def test_the_lane_a_signature_pins_is_recovered_from_it(self):
+        reg = self._reg()
+        self.assertEqual(reg.known_lane(reg.known_entries()[0]), GENERATION.id)
+
+    def test_the_shipped_registry_absorbs_only_what_it_names(self):
+        """Nothing in scope.toml may absorb a divergence it did not describe."""
+        reg = Registry()
+        self.assertIsNone(reg.match_known("L1.generation|nope|nope|nope", "unrelated detail"))
 
 
 class TestGateDeterminism(unittest.TestCase):

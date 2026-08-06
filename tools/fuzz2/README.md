@@ -167,6 +167,18 @@ that appears in the footer (`steered` / `absorbed`). Entries are keyed on **inpu
 * `kind = "known"` **requires** a `probe` reference **that resolves** to a probe in
   `fz/probe_corpus.py`. The name-resolution half was missing, so the citation
   requirement enforced a string rather than a reproduction.
+* `kind = "known"` entries are **cross-checked in both directions** by
+  `run.py probes`, the lane that owns the probes they are required to cite.
+  *Forward:* the divergence is absorbed and counted by id — previously only the
+  campaign called `match_known`, so an entry left the probe matrix's `DIVERGENT`
+  count exactly where it was. *Reverse:* the cited probe must **still** produce the
+  divergence, on the lane its signature names, or the run reports `KNOWN-STALE` and
+  **fails** — including under `--report-only`, because a registry hole is a harness
+  defect rather than a port finding. "The entry absorbed something" is deliberately
+  not enough: an entry keeps absorbing whatever else lands in its signature long
+  after its own repro was fixed, so the check asks whether *this* entry absorbed
+  *that* probe's cell. An entry the current `--only`/`--lanes` selection excludes is
+  printed as `not cross-checked`, never counted as checked.
 * `kind = "cli"` entries are **cross-checked against the port at startup**: the port
   must actually print "unsupported feature". If the feature has since landed, the
   self-test **fails loudly** — the opposite of fuzz_v2, where a stale entry would
@@ -177,8 +189,7 @@ that appears in the footer (`steered` / `absorbed`). Entries are keyed on **inpu
 Shipped scope-outs: **five** — `cli.o5`, `cli.o6`, `cli.o7`, and (since F3
 `d3fc4e9`) `cli.msc` (`-c`) and `cli.verbose_lvw` (`-l`). **No divergence found so
 far has been absorbed** — every one is reported as a finding with a minimal repro.
-Triaging them into `known` entries is a port-owner decision, not the harness's, and
-needs the F11a staleness guard first (see `plans/ROADMAP.md`).
+Triaging them into `known` entries is a port-owner decision, not the harness's.
 
 The self-test carries a second, separate registry: `TOLERATED_SELFTEST_DIVERGENCE`
 in `fz/selftest.py`, the eleven `(lane, model)` pairs allowed to differ on its
@@ -295,13 +306,14 @@ a fresh one during triage.
 | `probes --lanes gen` | **report-only findings, hard everything else** | 35 divergences / 14 signatures today, all real; 13 are `plans/ROADMAP.md` Stage P entries, the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7 |
 
 "Report-only" applies to `probes`' **findings** and nothing else. The lane still
-fails the gate if it does not produce a footer (it did not run) or if any probe is
+fails the gate if it does not produce a footer (it did not run), if any probe is
 **PROBE-STALE** — a probe whose declared `expect` no longer matches the oracle has
-stopped testing what it claims, which is a harness defect, not a port finding.
+stopped testing what it claims — or if any `known` scope-out is **KNOWN-STALE**.
+Both are harness defects, not port findings.
 
 It will become fully hard once the 14 signatures are triaged into `data/scope.toml`
-`known` entries — each citing the probe that reproduces it, so the self-test fails
-loudly when one gets fixed and the entry goes stale.
+`known` entries — each citing the probe that reproduces it, so the run fails loudly
+when one gets fixed and the entry goes stale.
 
 The gate reads each verdict out of the lane's log rather than out of an exit code,
 because which findings are *fatal* is `run-tests.sh`'s policy decision, not this

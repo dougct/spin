@@ -65,6 +65,7 @@ def _hint(given: str, path: str) -> str:
 def cmd_probes(args) -> int:
     from fz.probes import probe_plan, run_probes
     from fz.probe_corpus import PROBES, sections
+    from fz.scope import Registry
 
     oracle, port = _binaries(args)
     subj = Subjects(oracle, port, timeout=args.timeout)
@@ -74,6 +75,7 @@ def cmd_probes(args) -> int:
     # arguments; `comparisons == len(plan.work)` is asserted by the harness tests so
     # the reported skips cannot drift from the ones actually taken.
     plan = probe_plan(groups, modes, args.only)
+    reg = Registry()
 
     t0 = time.monotonic()
     run = run_probes(
@@ -83,12 +85,14 @@ def cmd_probes(args) -> int:
         jobs=args.jobs,
         keep=args.keep,
         only=args.only,
+        reg=reg,
     )
     dt = time.monotonic() - t0
 
     results = run.results
     stale = run.stale
-    diverged = [r for r in results if r.diffs]
+    absorbed = [r for r in results if r.absorbed]
+    diverged = [r for r in results if r.diffs and not r.absorbed]
     by_sig: dict[str, list] = {}
     for r in diverged:
         by_sig.setdefault(r.sig8, []).append(r)
@@ -113,8 +117,13 @@ def cmd_probes(args) -> int:
         for name in stale:
             print(f"  {name}: expect={declared[name]} oracle={run.oracle_class[name]}")
 
+    if run.known.stale:
+        print("--- KNOWN-STALE (a scope-out whose repro stopped reproducing) ----")
+        for line in run.known.stale:
+            print(f"  {line}")
+
     total = len(results)
-    matched = total - len(diverged)
+    matched = total - len(diverged) - len(absorbed)
     print("-----------------------------------------------------------------")
     print(f"FUZZ2 PROBES  gen={GENERATOR_VERSION}  {dt:.1f}s  jobs={args.jobs}")
     print(f"  models        : {len(PROBES)}  sections={dict(sorted(sections().items()))}")
@@ -132,6 +141,21 @@ def cmd_probes(args) -> int:
         f"  PROBE-STALE   : {len(stale)}  (classified {len(run.oracle_class)} probes, "
         "every one the run considered)"
     )
+    for line in reg.summary_lines(("absorbed",)):
+        print(line)
+    # The reverse direction, printed unconditionally including both zeroes: an
+    # `absorbed` total with no statement about how much of the registry it was
+    # allowed to speak for is the same silent cap the registry exists to forbid.
+    print(
+        f"  KNOWN-STALE   : {len(run.known.stale)}  "
+        f"({len(reg.known_entries()) - len(run.known.unchecked)} of "
+        f"{len(reg.known_entries())} entries cross-checked)"
+    )
+    for line in run.known.unchecked:
+        print(f"    not cross-checked: {line}")
+    due = reg.due_for_review()
+    if due:
+        print(f"  SCOPE-OUT REVIEW DUE: {', '.join(due)}")
     # A run that compared NOTHING is a harness defect, not an absence of findings.
     # `--only <typo>` and an unknown `--lanes` value both produced this clean footer
     # and exit 0 -- the F5/F6 failure mode (a check decaying into a no-op) applied to
@@ -141,7 +165,10 @@ def cmd_probes(args) -> int:
     if total == 0:
         print("  FATAL         : 0 comparisons -- the lane/probe selection matched no work")
         return 1
-    if stale:
+    # Both staleness verdicts outrank --report-only for the same reason: they are
+    # defects in the HARNESS (a probe that stopped testing what it claims, a
+    # scope-out that stopped reproducing), not findings about the port.
+    if stale or run.known.stale:
         return 1
     return 0 if args.report_only else (1 if diverged else 0)
 

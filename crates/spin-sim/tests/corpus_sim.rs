@@ -28,12 +28,15 @@ fn root() -> String {
 fn simulation_matches_oracle_ratchet() {
     let root = root();
     let gdir = format!("{root}/tests/golden");
-    if !Path::new(&gdir).exists() {
-        eprintln!("skipping: no tests/golden");
-        return;
-    }
+    // Both are tracked in git, so their absence is a broken checkout, not a
+    // lane to skip: skipping made this whole gate pass silently (ROADMAP 0e).
+    assert!(
+        Path::new(&gdir).exists(),
+        "no tests/golden — the oracle goldens are tracked; this lane cannot run without them"
+    );
+    let manifest_path = format!("{root}/tests/corpus/MANIFEST.txt");
     let manifest =
-        fs::read_to_string(format!("{root}/tests/corpus/MANIFEST.txt")).unwrap_or_default();
+        fs::read_to_string(&manifest_path).unwrap_or_else(|e| panic!("read {manifest_path}: {e}"));
     let mut total = 0;
     let mut ok = 0;
     let mut matched = Vec::new();

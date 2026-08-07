@@ -26,10 +26,11 @@ fn root() -> String {
 #[test]
 fn pretty_print_matches_oracle_ratchet() {
     let gdir = format!("{}/tests/golden_pp", root());
-    let Ok(index) = fs::read_to_string(format!("{gdir}/index.tsv")) else {
-        eprintln!("skipping: no golden_pp/index.tsv");
-        return;
-    };
+    // Tracked in git: an unreadable index is a broken checkout, not a lane to
+    // skip — skipping made this gate pass while comparing nothing (ROADMAP 0e).
+    let index_path = format!("{gdir}/index.tsv");
+    let index =
+        fs::read_to_string(&index_path).unwrap_or_else(|e| panic!("read {index_path}: {e}"));
     let mut total = 0;
     let mut ok = 0;
     for line in index.lines() {

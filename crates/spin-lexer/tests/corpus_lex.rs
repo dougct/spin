@@ -3,22 +3,35 @@
 //! then lex it — all must tokenize without error. (End-to-end byte-identity is
 //! asserted later by the Phase-6 pretty-print differential.)
 //!
-//! These tests need `gcc` on PATH; they skip (pass) gracefully if it is absent.
+//! These tests need `gcc` on PATH and FAIL without it — see `require_gcc`.
 
 use std::path::{Path, PathBuf};
 
 use spin_lexer::{lex, preprocess};
 
+/// Floor on the number of models this lane must find under `Examples/`. Adding
+/// a model is legitimate (hence `>=`); losing one is a shrunk corpus, which
+/// before ROADMAP 0e would have gone unnoticed — the only count assertion was
+/// `!files.is_empty()`.
+const CORPUS_FLOOR: usize = 78;
+
 fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Examples")
 }
 
-fn gcc_available() -> bool {
-    std::process::Command::new("gcc")
+/// The port preprocesses every model with `gcc -E`, exactly as Spin does, so a
+/// missing gcc does not mean "skip this lane" — it means the lane cannot answer
+/// the question it exists to answer. Fail loudly rather than pass vacuously.
+fn require_gcc() {
+    let ok = std::process::Command::new("gcc")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    assert!(
+        ok,
+        "gcc is not on PATH; the corpus lanes preprocess with `gcc -E` and cannot run without it"
+    );
 }
 
 /// Recursively collect `*.pml` files under `dir`.
@@ -38,14 +51,15 @@ fn collect_pml(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn corpus_lexes_after_preprocessing() {
-    if !gcc_available() {
-        eprintln!("skipping corpus_lexes_after_preprocessing: gcc not on PATH");
-        return;
-    }
+    require_gcc();
     let mut files = Vec::new();
     collect_pml(&examples_dir(), &mut files);
     files.sort();
-    assert!(!files.is_empty(), "no corpus models found under Examples/");
+    assert!(
+        files.len() >= CORPUS_FLOOR,
+        "corpus shrank: {} models under Examples/, floor {CORPUS_FLOOR}",
+        files.len()
+    );
 
     let mut ok = 0usize;
     let mut fails: Vec<String> = Vec::new();
@@ -65,10 +79,7 @@ fn corpus_lexes_after_preprocessing() {
 
 #[test]
 fn preprocess_expands_defines() {
-    if !gcc_available() {
-        eprintln!("skipping preprocess_expands_defines: gcc not on PATH");
-        return;
-    }
+    require_gcc();
     let tmp = std::env::temp_dir().join("spin_lexer_pp_test.pml");
     std::fs::write(&tmp, "#define N 3\nbyte x = N;\n").unwrap();
     let out = preprocess(&tmp, &[]).expect("preprocess");
@@ -81,10 +92,7 @@ fn preprocess_expands_defines() {
 /// `-D` overrides flow through to cpp (Spin's `PreArg`).
 #[test]
 fn preprocess_accepts_extra_defines() {
-    if !gcc_available() {
-        eprintln!("skipping preprocess_accepts_extra_defines: gcc not on PATH");
-        return;
-    }
+    require_gcc();
     let tmp = std::env::temp_dir().join("spin_lexer_pp_def.pml");
     std::fs::write(&tmp, "byte x = N;\n").unwrap();
     let out = preprocess(&tmp, &["-DN=7".to_string()]).expect("preprocess");

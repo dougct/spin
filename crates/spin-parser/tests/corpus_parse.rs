@@ -5,7 +5,7 @@
 //! classification — are implemented). Byte-identity is asserted later by the
 //! Phase-6 pretty-print differential.
 //!
-//! Needs `gcc` on PATH; skips (passes) gracefully if it is absent.
+//! Needs `gcc` on PATH and FAILS without it — see `require_gcc`.
 
 use std::path::{Path, PathBuf};
 
@@ -17,12 +17,21 @@ fn examples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Examples")
 }
 
-fn gcc_available() -> bool {
-    std::process::Command::new("gcc")
+/// The port preprocesses every model with `gcc -E`, exactly as Spin does, so a
+/// missing gcc does not mean "skip this lane" — it means the lane cannot answer
+/// the question it exists to answer. Fail loudly rather than pass vacuously.
+/// (The `continue` below needs no such guard: a model that fails to preprocess
+/// or parse lowers `ok` and trips `FLOOR`.)
+fn require_gcc() {
+    let ok = std::process::Command::new("gcc")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    assert!(
+        ok,
+        "gcc is not on PATH; the corpus lanes preprocess with `gcc -E` and cannot run without it"
+    );
 }
 
 fn collect_pml(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -41,10 +50,7 @@ fn collect_pml(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn corpus_parse_coverage_ratchet() {
-    if !gcc_available() {
-        eprintln!("skipping corpus_parse_coverage_ratchet: gcc not on PATH");
-        return;
-    }
+    require_gcc();
     let mut files = Vec::new();
     collect_pml(&examples_dir(), &mut files);
     files.sort();

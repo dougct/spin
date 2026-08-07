@@ -541,6 +541,64 @@ class TestKnownAbsorbing(unittest.TestCase):
         reg = Registry()
         self.assertIsNone(reg.match_known("L1.generation|nope|nope|nope", "unrelated detail"))
 
+    # -- match.probes: bounding a COARSE signature to the triaged cases ---------
+
+    def _reg_probes(self, covers: str, probe: str = "u01_active_name_count") -> Registry:
+        return Registry(
+            self._write(
+                '[[scope_out]]\nid="known.x"\nkind="known"\nreason="r"\n'
+                f'probe="{probe}"\nmatch={{signature="{self.SIG}", probes=[{covers}]}}\n'
+            )
+        )
+
+    def test_a_probe_outside_the_cover_set_is_not_absorbed(self):
+        """The whole point of match.probes.  A signature is a CLASS -- absorbing on
+        it alone would swallow the next unrelated regression that landed in the same
+        class, which is intolerable once the lane is hard."""
+        from fz.probes import absorb_known
+
+        reg = self._reg_probes('"u01_active_name_count"')
+        inside = self._result(self.PROBE, GENERATION.id, [Diff("stdout", "-a\n+b")])
+        outside = self._result("u02_dproctype", GENERATION.id, [Diff("stdout", "-a\n+b")])
+        absorb_known(reg, [inside, outside])
+        self.assertEqual(inside.absorbed, "known.x")
+        self.assertEqual(outside.absorbed, "")  # same signature, NOT absorbed
+
+    def test_every_covered_probe_is_cross_checked_not_just_the_citation(self):
+        """A gap that closes for 9 of 10 covered probes leaves the entry wrong about
+        9 of them; checking only the cited representative would miss all nine."""
+        from fz.probes import absorb_known, cross_check_known
+
+        reg = self._reg_probes('"u01_active_name_count", "u02_dproctype"')
+        results = [
+            self._result(self.PROBE, GENERATION.id, [Diff("stdout", "-a\n+b")]),
+            self._result("u02_dproctype", GENERATION.id, []),  # this one got fixed
+        ]
+        absorb_known(reg, results)
+        chk = cross_check_known(reg, results)
+        self.assertEqual(len(chk.stale), 1)
+        self.assertIn("u02_dproctype", chk.stale[0])
+
+    def test_the_citation_must_be_inside_the_cover_set(self):
+        with self.assertRaises(ValueError) as cm:
+            self._reg_probes('"u02_dproctype"', probe="u01_active_name_count")
+        self.assertIn("not in match.probes", str(cm.exception))
+
+    def test_a_covered_probe_name_must_resolve(self):
+        with self.assertRaises(ValueError) as cm:
+            self._reg_probes('"u01_active_name_count", "no_such_probe"')
+        self.assertIn("does not exist", str(cm.exception))
+
+    def test_the_shipped_known_entries_all_bound_themselves_to_probes(self):
+        """Every shipped `known` entry is probe-bounded, so none of them can absorb
+        an untriaged regression that merely shares its signature."""
+        reg = Registry()
+        known = reg.known_entries()
+        self.assertTrue(known)
+        for e in known:
+            self.assertTrue(e.match.get("probes"), f"{e.id} absorbs on signature alone")
+            self.assertTrue(e.owner, f"{e.id} names no owner")
+
 
 class TestSurfaceLane(unittest.TestCase):
     """L17 + L12 are SCHEDULED now, not merely defined (ROADMAP F11e)."""

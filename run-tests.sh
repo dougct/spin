@@ -238,16 +238,21 @@ step "5d fuzz differential harness (tools/fuzz, ~10s)"
 #             scope registry cross-checks BOTH directions
 #   accept    a GENERATOR test (oracle only), so it is        HARD
 #             independent of the port and hard from day one
-#   probes    166 feature probes, gen lane                    REPORT-ONLY
+#   probes    166 feature probes, gen lane                    HARD
 #   surface   20 fixed CLI-error and -f formula cases         REPORT-ONLY
 #
-# probes reports 35 divergences / 14 signatures today, all of them real: 13 are
-# plans/ROADMAP.md Stage P entries and the 14th is the oracle SIGABRT under that
-# file's "Explicitly DO NOT DO" #7. Making it hard now would only wedge the gate on
-# known bugs; the path to hard is to triage them into scope.toml `known` entries,
-# which needs two guards that do not exist yet (see the `known` comment in
-# tools/fuzz/data/scope.toml). "Report-only" covers its FINDINGS and nothing else
-# -- a lane that fails to run, or a STALE probe, is still hard.
+# probes is HARD as of F11c. All 35 of its divergences / 14 signatures are triaged
+# into tools/fuzz/data/scope.toml `known` entries -- 13 naming the plans/ROADMAP.md
+# Stage P step that closes them, the 14th the oracle SIGABRT under that file's
+# "Explicitly DO NOT DO" #7 -- so a divergence reaching this gate is one nobody has
+# looked at, and it fails.
+#
+# Absorbing is bounded by NAMED PROBES, not by the signature alone: a signature is a
+# coarse class (`L1.generation|stdout|stdout|spin:` covers four unrelated probes), so
+# signature-only absorbing would have swallowed the next regression that landed in
+# the same class. All 35 citations are cross-checked in the other direction on every
+# run -- when a Stage P step lands, its entry stops absorbing and the gate FAILS
+# until the fixed probe is removed from scope.toml. That is the intended lifecycle.
 #
 # surface reports 3 divergences over 20 cases today: two are ROADMAP 6.7 (PD-S, the
 # cpp failure surface -- the oracle's `spin: preprocessing failed gcc ...` on stdout
@@ -265,7 +270,12 @@ FUZZ="${FUZZ:-1}"
 # One verdict reader for BOTH probe lanes (the gate's gen lane and the nightly full
 # matrix). Findings are reports; a missing footer or a STALE probe is not.
 fuzz_probes_verdict() {
-    local log="$1" label="$2" div stale cmp kstale
+    # $3 = 1 when DIVERGENT is fatal. The gate's gen lane is hard (F11c: all 35 of
+    # its divergences are absorbed by named scope-outs); the nightly 4-lane matrix is
+    # NOT, because the inspect/pp/sim lanes have never been triaged and the `known`
+    # entries all pin `signature = "L1.generation|..."`. Passing hardness in beats
+    # two near-identical readers drifting apart.
+    local log="$1" label="$2" hard="${3:-0}" div stale cmp kstale
     div=$(sed -n 's/^  DIVERGENT *: *//p' "$log" | head -1)
     stale=$(sed -n 's/^  PROBE-STALE *: *\([0-9]*\).*/\1/p' "$log" | head -1)
     cmp=$(sed -n 's/^  comparisons *: *\([0-9]*\).*/\1/p' "$log" | head -1)
@@ -292,10 +302,21 @@ fuzz_probes_verdict() {
         # `known` scope-out whose cited probe stopped diverging has become a hole
         # the next regression hides in. Hard, and hard even under --report-only,
         # because it is a defect in the HARNESS, not a finding about the port.
+        #
+        # This is ALSO how a Stage P fix announces itself: land 1.0 and
+        # known.array_name_bound_false_reject stops absorbing, so the gate fails and
+        # names the probe. Delete it from match.probes in tools/fuzz/data/scope.toml.
         bad "fuzz $label: $kstale known scope-out(s) STALE -> $log"
         grep -A5 "KNOWN-STALE (a scope-out" "$log" | head -6
+    elif [ "$hard" = 1 ] && [ "${div%% *}" != 0 ]; then
+        # HARD as of F11c: every divergence that exists today is absorbed by a named,
+        # cross-checked scope-out, so anything reaching here is untriaged.
+        bad "fuzz $label: $div -- UNTRIAGED (add a scope.toml \`known\` entry or fix it) -> $log"
+        grep -A4 "^\[" "$log" | head -12
+    elif [ "$hard" = 1 ]; then
+        pass "fuzz $label: 0 divergent, $(sed -n 's/^  absorbed *: *\([0-9]*\).*/\1/p' "$log" | head -1) absorbed by named scope-outs"
     else
-        printf '  [INFO] fuzz %s: %s DIVERGENT (findings report-only; triaged in plans/ROADMAP.md Stage P)\n' \
+        printf '  [INFO] fuzz %s: %s DIVERGENT (report-only; these lanes are not triaged)\n' \
             "$label" "${div:-?}"
     fi
 }
@@ -367,7 +388,7 @@ else
     for f2 in tests selftest accept probes surface; do
         case "$f2" in
             accept)  f2argv=(accept --models 250 --seeds 1,2) ;;
-            probes)  f2argv=(probes --lanes gen --report-only) ;;
+            probes)  f2argv=(probes --lanes gen) ;;
             surface) f2argv=(surface --report-only) ;;
             *)       f2argv=("$f2") ;;
         esac
@@ -400,7 +421,7 @@ else
                     bad "fuzz accept: the generator emits models the oracle rejects -> $LOG/fuzz-$f2.log"
                     grep -E "oracle-accepted|RESULT" "$LOG/fuzz-$f2.log" | head
                 fi ;;
-            probes) fuzz_probes_verdict "$LOG/fuzz-$f2.log" "probes (gen)" ;;
+            probes) fuzz_probes_verdict "$LOG/fuzz-$f2.log" "probes (gen)" 1 ;;
             surface)
                 # Same policy as probes: findings are reports, a lane that did not
                 # run is not. Both counters must be present or the footer changed
@@ -445,7 +466,7 @@ else
     if [ "$f2_fatal" = 0 ] && [ "${FUZZ_NIGHTLY:-0}" != 0 ]; then
         if fuzz_run "$LOG/fuzz-nightly-probes.log" "probes (nightly)" \
                probes --lanes gen,inspect,pp,sim --path-modes absolute --report-only; then
-            fuzz_probes_verdict "$LOG/fuzz-nightly-probes.log" "probes (nightly, 4 lanes)"
+            fuzz_probes_verdict "$LOG/fuzz-nightly-probes.log" "probes (nightly, 4 lanes)" 0
         fi
 
         if fuzz_run "$LOG/fuzz-nightly-accept.log" "accept (nightly)" \

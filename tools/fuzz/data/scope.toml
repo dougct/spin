@@ -92,11 +92,169 @@ owner = "E3"
 expires = "2027-01-01"
 
 # ---------------------------------------------------------------------------
-# `known` entries.  Deliberately EMPTY on first landing.
+# `known` entries -- the gen-lane probe divergences, triaged (ROADMAP F11c).
 #
-# Every divergence this framework has found so far is reported as a FINDING with a
-# minimal repro, not absorbed here.  Populating this table is a triage decision for
-# the port owner (bug-to-fix vs documented deferral), and each entry must cite the
-# Phase-0 probe that reproduces it.  The candidate list is the `[sig8] ...` block
-# `run.py probes` prints: each one names the probes that produce it.
+# Every one is a REAL port divergence with an owner in plans/ROADMAP.md Stage P.
+# Absorbing them is what lets `probes` be a HARD gate: with these 14 named, any
+# divergence the gate reports is one nobody has triaged, and the run fails.
+#
+# `owner` is the Stage P step that closes it.  WHEN THAT STEP LANDS, the cross-check
+# fails and names the probe -- delete it from `match.probes`, and delete the entry
+# when its last probe goes.  That is the intended lifecycle, not an accident: an
+# entry outliving its bug is exactly the hole this registry must not have.
+#
+# `match.probes` is not optional decoration.  A signature is COARSE -- for instance
+# `L1.generation|stdout|stdout|spin:` is a whole class of divergence -- so absorbing
+# on the signature alone would also swallow the next unrelated regression that
+# landed in the same class.  Naming the probes bounds each entry to the cases
+# actually triaged, and every one of them is cross-checked.
+#
+# These entries therefore do NOT absorb in the campaign, whose generated models have
+# no probe name; campaign findings in these classes keep being reported. That lane
+# is report-only, so the cost is noise, never a blind spot.
 # ---------------------------------------------------------------------------
+
+[[scope_out]]
+id = "known.parse_error_stream_and_shape"
+kind = "known"
+probe = "c18_leading_semi_in_body"
+match = { signature = "L1.generation|stderr,stdout|stdout|spin:", probes = [
+  "c18_leading_semi_in_body", "d13_labelled_xu", "d14_labelled_decl",
+  "d24_unsigned_wide", "r05_empty_block", "r07_mtype_in_proctype",
+  "r09_unterminated_string", "r10_syntax_garbage", "r16_inline_arity",
+  "x01_printf_string_arg",
+] }
+reason = "N1/PD-Q: parse errors go to stderr in the port and stdout in the oracle, and lose the `<file>:<line>, Error:` shape with them"
+evidence = "oracle `spin: m.pml:4, Error: syntax error statement separator` + `aborting (ana_stmnt)` on stdout; port `spin: expected an expression, found Semi` on stderr"
+owner = "ROADMAP 1.3 (stream) + 8.4 (shape)"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.printm_default_arm"
+kind = "known"
+probe = "d03_mtype_named"
+match = { signature = "L1.generation|file:pan.c|file:pan.c|if (", probes = ["d03_mtype_named"] }
+reason = "PD-F: pan.c loses printm()'s `_unnamed_` default arm when only NAMED mtype lists exist"
+owner = "ROADMAP 2.10"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.array_name_bound_false_reject"
+kind = "known"
+probe = "d06_array_name_bound"
+match = { signature = "L1.generation|exit,fileset,stderr|exit|<none>", probes = ["d06_array_name_bound"] }
+reason = "PD-A: `byte a[k]` is a FALSE REJECT -- an entirely unported grammar production (Src/spin.y:520-535)"
+evidence = "oracle exit 0 + six pan.* + `warning: 'k' in array bound evaluated as 4`; port exit 1, no artifacts"
+owner = "ROADMAP 1.0"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.spin_nvr_tmp_left_behind"
+kind = "known"
+probe = "x03_ltl_nvr_tmp"
+match = { signature = "L1.generation|fileset|fileset|<none>", probes = [
+  "l01_weak_until", "l02_ltl_remote", "l04_ltl_len", "l05_ltl_all_operators",
+  "l06_two_named_ltl", "u08_ltl_unnamed", "x03_ltl_nvr_tmp",
+] }
+reason = "N2/PD-1: the oracle LEAVES _spin_nvr.tmp in the CWD after -a on any model with an inline `ltl {}`; the port never writes it"
+evidence = "fileset: oracle-only=['_spin_nvr.tmp']"
+owner = "ROADMAP 6.5"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.ltl_chan_poll_accepted"
+kind = "known"
+probe = "l07_ltl_chan_probe"
+match = { signature = "L1.generation|exit,file:pan.b,file:pan.c,file:pan.h,file:pan.m,file:pan.t,stdout|file:pan.b|/*", probes = ["l07_ltl_chan_probe"] }
+reason = "PD-P: the port ACCEPTS an LTL formula the oracle rejects (`empty(q)` inside ltl) and emits a full claim"
+owner = "ROADMAP 3.9"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.silent_accept_cluster"
+kind = "known"
+probe = "r02_undeclared_var"
+match = { signature = "L1.generation|exit,fileset,stdout|exit|<none>", probes = [
+  "r01_redeclare_global", "r02_undeclared_var", "r04_arith_on_chan", "x02_stdin_recv",
+] }
+reason = "B21c/PD-N: the port exits 0 and writes six pan.* where the oracle rejects with nothing -- undeclared variable, redeclaration, arithmetic on chan, STDIN?v"
+owner = "ROADMAP 3.7"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.active_too_many"
+kind = "known"
+probe = "r08_active_too_many"
+match = { signature = "L1.generation|exit,stdout|exit|<none>", probes = ["r08_active_too_many"] }
+reason = "PD-O: `active [300]` -- the oracle's non_fatal `max nr of processes is 255` is not ported, so the port exits 0"
+owner = "ROADMAP 3.8"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.oracle_sigabrt_typedef"
+kind = "known"
+probe = "r11_typedef_in_proctype"
+match = { signature = "L1.generation|exit,fileset,signal,stderr|exit|<none>", probes = ["r11_typedef_in_proctype"] }
+reason = "the ORACLE aborts (spinlex.c:1714, `scope_level > 0`, signal 6, core dumped); the port's clean exit 1 is CORRECT"
+evidence = "`active proctype P(){ typedef T { byte a }; skip }` -> oracle signal 6 + pan.pre left behind"
+owner = "ROADMAP 'Explicitly DO NOT DO' #7 -- never to be fixed"
+expires = "2030-01-01"
+
+[[scope_out]]
+id = "known.diagnostic_saw_suffix"
+kind = "known"
+probe = "r12_else_with_io"
+match = { signature = "L1.generation|stdout|stdout|spin:", probes = [
+  "r12_else_with_io", "r14_remote_bad_label", "r15_hidden_chan",
+  "r20_proctype_array_param",
+] }
+reason = "PD-Q shape: the port's diagnostic drops C's trailing `saw '<token>'` detail and prints `, statement separator` instead"
+evidence = "oracle `..., Error: dubious use of 'else' combined with i/o,\\tsaw ''}' = 125'`; port `..., statement separator`"
+owner = "ROADMAP 8.4"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.array_list_init_late"
+kind = "known"
+probe = "r13_array_list_late"
+match = { signature = "L1.generation|exit|exit|<none>", probes = ["r13_array_list_late"] }
+reason = "PD-O: a late array-list initialiser is a non_fatal in the oracle (exit 1, artifacts) and accepted by the port (exit 0)"
+owner = "ROADMAP 3.8"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.dstep_remote_illegal_operator"
+kind = "known"
+probe = "r18_dstep_remote"
+match = { signature = "L1.generation|stdout|stdout|illegal", probes = ["r18_dstep_remote"] }
+reason = "PD-T (NEW, F11c): the port omits C's `illegal operator in 'd_step:' '<expr>'` line entirely, and its `Error: 'remote reference in d_step'` carries no <file>:<line> prefix"
+evidence = "oracle prints two lines, port one: `spin: Error: 'remote reference in d_step'`"
+owner = "ROADMAP 2.12"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.verifier_loses_uerror"
+kind = "known"
+probe = "u02_dproctype"
+match = { signature = "L1.generation|file:pan.m|file:pan.m|if (", probes = ["u02_dproctype"] }
+reason = "PD-B: every D_proctype transition loses `if (trpt->o_pm&1) uerror(\"non-determinism in D_proctype\")` -- verifier SEMANTICS, not cosmetics"
+owner = "ROADMAP 4.3"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.verifier_loses_xr_uerror"
+kind = "known"
+probe = "s11_xr_poll_sorted"
+match = { signature = "L1.generation|file:pan.m|file:pan.m|uerror", probes = ["s11_xr_poll_sorted"] }
+reason = "PD-C: pan.m loses `uerror(\"rand receive on xr channel violates po reduction\")` -- verifier SEMANTICS, not cosmetics"
+owner = "ROADMAP 4.3"
+expires = "2027-01-01"
+
+[[scope_out]]
+id = "known.src_line_map"
+kind = "known"
+probe = "s23_unless_do"
+match = { signature = "L1.generation|file:pan.c|file:pan.c|6,", probes = ["s23_unless_do"] }
+reason = "PD-D: the `src_ln0` line map is wrong for a multi-line `{...} unless {...}`"
+owner = "ROADMAP 4.4"
+expires = "2027-01-01"

@@ -49,14 +49,18 @@ class ScopeOut:
 
 
 def _unresolvable_probes(entries: list[ScopeOut]) -> list[str]:
-    """Every `probe` reference must name a probe that exists.
+    """Every probe reference -- `probe` and `match.probes` -- must name a real probe.
 
     The loader demanded that a `known` entry CITE a probe but never checked the name
     resolved, so `probe = "typo_here"` satisfied the rule while reproducing nothing --
     the citation requirement enforced a string, not a repro.  Imported lazily: the
     probe corpus is ~1200 lines of data and nothing needs it when no entry cites one.
     """
-    cited = {e.id: e.probe for e in entries if e.probe}
+    cited: list[tuple[str, str]] = []
+    for e in entries:
+        if e.probe:
+            cited.append((e.id, e.probe))
+        cited += [(e.id, p) for p in e.match.get("probes", [])]
     if not cited:
         return []
     from .probe_corpus import PROBES
@@ -64,7 +68,7 @@ def _unresolvable_probes(entries: list[ScopeOut]) -> list[str]:
     names = {p.name for p in PROBES}
     return [
         f"{sid}: probe {probe!r} does not exist in the probe corpus"
-        for sid, probe in sorted(cited.items())
+        for sid, probe in sorted(set(cited))
         if probe not in names
     ]
 
@@ -103,6 +107,15 @@ class Registry:
             # A `known` entry without a probe is a silent cap; the loader rejects it.
             if so.kind == "known" and not so.probe:
                 errors.append(f"{so.id}: kind={so.kind} requires a `probe` reference")
+            # `probe` is the ONE repro a human should run; `match.probes` is the set
+            # the entry is allowed to absorb.  Keeping the citation inside the set
+            # stops an entry from citing a repro it does not actually cover.
+            covers = so.match.get("probes", [])
+            if covers and so.probe and so.probe not in covers:
+                errors.append(
+                    f"{so.id}: probe {so.probe!r} is not in match.probes -- the cited "
+                    "repro must be one of the cases the entry absorbs"
+                )
             self.entries.append(so)
         errors += _unresolvable_probes(self.entries)
         if errors:
@@ -151,6 +164,16 @@ class Registry:
         return [e for e in self.entries if e.kind == "known"]
 
     @staticmethod
+    def known_probes(entry: ScopeOut) -> list[str]:
+        """Every probe the entry claims still diverges -- all of them get checked.
+
+        Not just the cited representative: if a gap closes for 9 of the 10 probes an
+        entry covers, the entry is now wrong about 9 of them, and saying so is the
+        information a reader wants.  Removing the fixed rows is the fix.
+        """
+        return list(entry.match.get("probes") or ([entry.probe] if entry.probe else []))
+
+    @staticmethod
     def known_lane(entry: ScopeOut) -> str | None:
         """The lane id an entry's signature pins it to, if any.
 
@@ -162,7 +185,21 @@ class Registry:
         sig = entry.match.get("signature")
         return sig.split("|")[0] if sig else None
 
-    def match_known(self, sig: str, detail: str) -> str | None:
+    def match_known(self, sig: str, detail: str, probe: str | None = None) -> str | None:
+        """Which `known` entry accounts for this divergence, if any.
+
+        `probe` narrows an entry that declares `match.probes`.  A signature is COARSE
+        by design -- `L1.generation|stdout|stdout|spin:` is a whole class -- so
+        without the narrowing, absorbing 4 probes' worth of a known gap would also
+        swallow the next unrelated regression that happened to land in the same
+        class.  That is tolerable while the lane is report-only and NOT tolerable
+        once it is hard, which is why the narrowing landed with the flip.
+
+        A probe-restricted entry therefore does not absorb where the probe is
+        unknown -- i.e. in the campaign, whose models have no probe name.  Those
+        findings keep being reported, which is the safe direction: the campaign is
+        report-only, so the cost is noise rather than a blind spot.
+        """
         for e in self.entries:
             if e.kind != "known":
                 continue
@@ -171,6 +208,9 @@ class Registry:
                 continue
             rx = e.match.get("detail_regex")
             if rx and not re.search(rx, detail):
+                continue
+            covers = e.match.get("probes")
+            if covers and probe not in covers:
                 continue
             if not want_sig and not rx:  # pragma: no cover - loader-guarded
                 continue

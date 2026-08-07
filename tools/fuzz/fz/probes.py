@@ -212,7 +212,7 @@ def absorb_known(reg, results: list[ProbeResult]) -> None:
         if not r.diffs:
             continue
         detail = " ".join(d.detail for d in r.diffs)[:4000]
-        r.absorbed = reg.match_known(r.sig, detail) or ""
+        r.absorbed = reg.match_known(r.sig, detail, r.probe) or ""
 
 
 @dataclasses.dataclass
@@ -242,20 +242,22 @@ def cross_check_known(reg, results: list[ProbeResult]) -> KnownCheck:
     unchecked: list[str] = []
     for e in reg.known_entries():
         lane = reg.known_lane(e)
-        cells = [r for r in by_probe.get(e.probe, []) if lane is None or r.lane == lane]
-        if not cells:
-            unchecked.append(
-                f"{e.id}: probe {e.probe} on lane {lane or '*'} was not in this selection"
-            )
-        elif not any(r.absorbed == e.id for r in cells):
-            # Deliberately "did THIS entry absorb THIS probe's cell", not "did the
-            # entry absorb anything": an entry can go on absorbing some other probe's
-            # divergence long after the repro it cites has been fixed, and a citation
-            # that no longer reproduces is the whole failure mode.
-            stale.append(
-                f"{e.id}: probe {e.probe} on {lane or 'any lane'} no longer produces "
-                f"the divergence this entry absorbs -- DELETE the entry"
-            )
+        # EVERY probe the entry claims, not just the cited representative.
+        for probe in reg.known_probes(e):
+            cells = [r for r in by_probe.get(probe, []) if lane is None or r.lane == lane]
+            if not cells:
+                unchecked.append(
+                    f"{e.id}: probe {probe} on lane {lane or '*'} was not in this selection"
+                )
+            elif not any(r.absorbed == e.id for r in cells):
+                # Deliberately "did THIS entry absorb THIS probe's cell", not "did
+                # the entry absorb anything": an entry goes on absorbing some other
+                # probe's divergence long after this repro was fixed, and a citation
+                # that no longer reproduces is the whole failure mode.
+                stale.append(
+                    f"{e.id}: probe {probe} on {lane or 'any lane'} no longer produces "
+                    f"the divergence this entry absorbs -- drop it from match.probes"
+                )
     return KnownCheck(stale, unchecked)
 
 

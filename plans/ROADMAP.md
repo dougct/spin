@@ -2,8 +2,10 @@
 
 One document for everything still open, in the order it should be done:
 
-* ~~**Stage F — enable the new fuzzer**~~ — **COMPLETE 2026-08-06** (F0-F10). It went first
-  because it is what makes the rest verifiable. Five items it spawned (F11a-e) are still open.
+* ~~**Stage F — enable the new fuzzer**~~ — **COMPLETE 2026-08-06** (F0-F10), and the five
+  items it spawned (F11a-e) **closed 2026-08-07**. It went first because it is what makes
+  the rest verifiable, and `probes` is now a hard gate — see the F11 note below before
+  landing any Stage P step, because a fix will fail step 5d until its scope-out is retired.
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
   landed since, and merged with the 13 new defects the fuzz-v2 validation found. **← start here**
 
@@ -92,20 +94,23 @@ collapse stayed green because every count was derived from `PROBES` itself; the 
 coverage assertion passed a literal `True`; a "port" that ran the real binary and deleted every
 artifact passed the self-test; `--only <typo>` compared nothing and exited 0.
 
-## Still open, inherited from Stage F
+## F11a-e — CLOSED (2026-08-07)
 
-The prerequisites for making `probes` a **hard** gate rather than report-only. Not urgent —
-there are no `known` entries today, so nothing is currently unguarded — but the first `known`
-entry must not land before F11a exists. Recorded in `tools/fuzz/data/scope.toml` at the point
-where someone would add one.
+Stage F's five inherited items, all landed. **`probes` is now a HARD gate.**
 
-| id | Change | Effort |
+| id | Change | Commit |
 |---|---|---|
-| **F11a** | **`known` entries have no staleness cross-check.** Assert the named probe still *diverges*, so an entry whose gap got fixed fails loudly instead of hiding the regression. Two working models to copy: `selftest.py` §3 for `kind = "cli"`, and the `TOLERATED_SELFTEST_DIVERGENCE` registry the review added. *(The weaker half — the cited probe name must exist — is now enforced by the loader.)* | **S** |
-| **F11b** | **`probes` never calls `match_known`** — only `campaign.py` does. An entry added today would not move the probe matrix's `DIVERGENT` count at all. | **S** |
-| **F11c** | **Triage the 14 gen-lane signatures into `known`, then flip `probes` to hard.** 13 map to Stage P entries below; the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7, which that entry already says to register as a scope-out. | **M** |
-| **F11d** | **Give the other 25 fault injectors a declared message.** Only 15 of 40 name what they must provoke; the rest auto-pass the BROKEN check. The footer prints both numbers, so this is honest, not hidden — just incomplete. | **M** |
-| **F11e** | **Wire or delete the unscheduled lanes.** `stage_j` (compile-and-compare verdict), `ltl_lane` and `CLI_SURFACE` are defined and never called, so `--stage-j` and the nightly/soak profiles' `stage_j` values do nothing. The footer says so. *(`shape`/`normalizer` scope kinds were the same class of thing and were deleted rather than wired.)* | **M** |
+| **F11a** | `known` entries are cross-checked in the **reverse** direction: the cited probe must still diverge, or the run fails — including under `--report-only`, because a registry hole is a harness defect. Every *covered* probe is checked, not just the citation. | `3ad8248` |
+| **F11b** | `probes` consults `match_known`, absorbs by name and counts it. Exposed a second defect underneath: the lane keyed findings `probe/<lane>\|…` where the campaign keyed the identical divergence `<lane>\|…`, so a scope-out written from one could never absorb the other. Both go through `probes.finding_key` now. | `3ad8248` |
+| **F11c** | 14 signatures / 35 divergences triaged into `known`, each naming the Stage P step that closes it; `probes` flipped to hard. Absorbing is bounded by **named probes**, not by the coarse signature. Turned up one divergence with no roadmap row — now **2.12 (PD-T)**. | `<this>` |
+| **F11d** | All 39 injectors declare an expectation, on **two** axes (message-or-signal, and outcome), both checked. `outcome` had been declared since the first commit and read by nothing; wiring it found 3 injectors claiming `fatal` while the oracle wrote a full artifact set. Deleted `chan.arity_under`, which injected no fault. Found a **second oracle crash** — "Explicitly DO NOT DO" #9. | `47d146a` |
+| **F11e** | `CLI_SURFACE` + `ltl_lane` wired as the new `surface` lane (step 5d's fifth); `stage_j` **deleted** — byte-identical `pan.c` implies an identical verdict, so it could not reach a conclusion the existing comparison had not. | `9f86cd7` |
+
+> **The one thing to know before touching Stage P:** landing a Phase 1-6 step will now
+> **fail step 5d**. That is the mechanism working — the fixed probe stops diverging, its
+> `known` entry goes stale, and the gate names it. Drop that probe from `match.probes` in
+> `tools/fuzz/data/scope.toml` (and the whole entry once its last probe goes) in the same
+> commit as the fix.
 
 > The F0-F10 sections that used to stand here were step-by-step instructions for work that
 > is now done. Each item's evidence — the fault-injection numbers, the measured before/after
@@ -168,6 +173,7 @@ Each is 1-40 lines with a one-line C citation and no corpus surface. Land as one
 | **2.9** | **PD-G — `Escape taken <file>:<line>` never printed (NEW; = 5.4/B48)** | `run.c:276-282`. | `{g=1;g=2} unless {g>0->g=3}` under `-p -g` | **XS** |
 | **2.10** | **PD-F — `printm()` default arm dropped (NEW)** | pan.c loses `if (strcmp(s,"_unnamed_")==0) switch(x){default: Printf("%d",x); return;}` when only NAMED mtype lists exist. | fuzz-v2 probe `d03_mtype_named` | **S** |
 | **2.11** | **PD-E — `-d` prints the wrong proctype count (NEW)** | `byte n = 3; active [n] proctype P(){skip}` → oracle `proctype P 3`, port `proctype P 0`. Same for `D_proctype`. | probes `u01_active_name_count`, `u02_dproctype` | **S** |
+| **2.12** | **PD-T — `d_step` remote ref loses a whole diagnostic line (NEW, F11c)** | The oracle prints **two** lines: `illegal operator in 'd_step:' '((Q[1]._p==L))'` and then `spin: <file>:<line>, Error: 'remote reference in d_step'`. The port prints one, `spin: Error: 'remote reference in d_step'` — no first line and **no `<file>:<line>` prefix**. The missing prefix is 1.3's; the missing line is its own. | probe `r18_dstep_remote`; scope-out `known.dstep_remote_illegal_operator` | **S** |
 
 ## Phase 3 — accept/reject parity (the silent-accept cluster) · **M-XL** · [ORACLE]
 

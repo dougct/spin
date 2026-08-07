@@ -146,10 +146,13 @@ def cmd_probes(args) -> int:
     # The reverse direction, printed unconditionally including both zeroes: an
     # `absorbed` total with no statement about how much of the registry it was
     # allowed to speak for is the same silent cap the registry exists to forbid.
+    # Counted in PROBE CITATIONS, not entries: one entry can claim ten probes still
+    # diverge, and "1 of 1 entries cross-checked" would hide nine unexamined claims.
+    citations = sum(len(reg.known_probes(e)) for e in reg.known_entries())
     print(
         f"  KNOWN-STALE   : {len(run.known.stale)}  "
-        f"({len(reg.known_entries()) - len(run.known.unchecked)} of "
-        f"{len(reg.known_entries())} entries cross-checked)"
+        f"({citations - len(run.known.unchecked)} of {citations} probe citations "
+        f"cross-checked across {len(reg.known_entries())} entries)"
     )
     for line in run.known.unchecked:
         print(f"    not cross-checked: {line}")

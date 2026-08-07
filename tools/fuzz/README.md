@@ -342,18 +342,29 @@ a fresh one during triage.
 | `tests` | **HARD** | pure Python; compares nothing, so it needs neither binary and never skips |
 | `selftest` | **HARD** | the two binaries agree on a trivial tuple; the scope registry is cross-checked in *both* directions |
 | `accept` (250 models × 2 seeds) | **HARD** | a *generator* test — it runs the oracle only, so it is independent of the port and could be hard from day one |
-| `probes --lanes gen` | **report-only findings, hard everything else** | 35 divergences / 14 signatures today, all real; 13 are `plans/ROADMAP.md` Stage P entries, the 14th (`r11_typedef_in_proctype`) is the oracle SIGABRT under "Explicitly DO NOT DO" #7 |
+| `probes --lanes gen` | **HARD** (since F11c) | all 35 divergences / 14 signatures are triaged into `data/scope.toml` `known` entries — 13 naming the Stage P step that closes them, the 14th (`r11_typedef_in_proctype`) the oracle SIGABRT under "Explicitly DO NOT DO" #7. A divergence reaching the gate is one nobody has looked at |
 | `surface` | **report-only findings, hard everything else** | 20 fixed CLI-error and `-f` cases; 3 divergences today — two are ROADMAP 6.7 (PD-S, the cpp failure surface) and one is 1.3 (N1/PD-Q). All 8 `-f` cases match |
 
-"Report-only" applies to `probes`' **findings** and nothing else. The lane still
-fails the gate if it does not produce a footer (it did not run), if any probe is
-**PROBE-STALE** — a probe whose declared `expect` no longer matches the oracle has
-stopped testing what it claims — or if any `known` scope-out is **KNOWN-STALE**.
-Both are harness defects, not port findings.
+`probes` fails the gate on **any** of: no footer (it did not run), 0 comparisons
+(the selection matched nothing), a **PROBE-STALE** probe whose declared `expect` no
+longer matches the oracle, a **KNOWN-STALE** scope-out whose cited probe stopped
+diverging, or an **untriaged divergence**.
 
-It will become fully hard once the 14 signatures are triaged into `data/scope.toml`
-`known` entries — each citing the probe that reproduces it, so the run fails loudly
-when one gets fixed and the entry goes stale.
+Absorbing is bounded by named probes, not by the signature alone — a signature is a
+coarse class (`L1.generation|stdout|stdout|spin:` covers four unrelated probes), so
+signature-only absorbing would have swallowed the next regression that landed in the
+same class. That narrowing is what made the flip to hard safe, and it is why these
+entries do **not** absorb in the campaign, whose generated models carry no probe
+name.
+
+**When a Stage P step lands, this gate fails.** Its entry stops absorbing, the
+KNOWN-STALE line names the probe, and the fix is to drop that probe from
+`match.probes` (and the entry, when its last probe goes). That is the intended
+lifecycle: an entry outliving its bug is precisely the hole the registry must not
+have.
+
+The nightly 4-lane matrix stays **report-only**: the inspect/pp/sim lanes have never
+been triaged, and every `known` entry pins `signature = "L1.generation|…"`.
 
 The gate reads each verdict out of the lane's log rather than out of an exit code,
 because which findings are *fatal* is `run-tests.sh`'s policy decision, not this

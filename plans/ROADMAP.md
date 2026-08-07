@@ -139,7 +139,7 @@ regress.
 | **0b** | **stdout/stderr separation** in the CLI differential. | must FAIL on N1/PD-Q today | **S** |
 | **0c** | **Relative-path corpus lane** — run one existing corpus lane as `cd $(dirname m) && spin -a $(basename m)`. *(Partly done: `exitcode.rs::relative_model_path_is_kept_verbatim` covers one model; the corpus-wide lane is still missing.)* | now PASSES (2.4 landed) — it is a regression lock, not a bug finder | **S** |
 | **0d** | **Cold-cache switch** — honour `SPIN_LTL_NO_CACHE=1` in `claims.rs`'s `/tmp` Büchi cache; set it in `run-tests.sh`. (B25.) | gate; `SPIN_LTL_NO_CACHE=1 cargo test -p spin-pangen`. LTL lanes get slower (~55 s/claim cold) — measure first | **S** |
-| **0e** | **Un-vacuum the five weak corpus lanes** (T1-T5): give each a processed-count floor like `corpus_gen.rs:316`. Also `corpus_sym.rs:44`, whose assertion is structurally incapable of failing. | gate — a lane that was silently skipping will now fail, which is the point | **S** |
+| ~~0e~~ | ~~Un-vacuum the five weak corpus lanes~~ | **DONE `cee7807`** — and `corpus_gen`/`corpus_pp` with them: `tests/golden` missing silenced the two lanes the byte-identity claim rests on. Holes proved by fault injection, then re-proved closed. gcc is now a hard requirement (as `corpus_gen` always treated it), the tracked manifest/goldens must exist, `sym`/`flow` no longer `continue` past an unparseable model, and each lane asserts a processed count. | |
 | **0f** | **Extend `compile_verifier` beyond the corpus** — compile the probe/fuzz models' `pan.c` too. | `VERIFY_PAN=1`; must FAIL on N4 today | **M** |
 
 ## Phase 1 — the drop-in killers · **M-L** · [ORACLE]

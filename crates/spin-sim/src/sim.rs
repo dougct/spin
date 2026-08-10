@@ -2150,6 +2150,42 @@ impl<'a> Sim<'a> {
         for es in self.flow.els[e].esc.clone() {
             if let Some(f) = self.flow.seqs[es].frst {
                 if let Some(g) = self.eval_sub(pid, f) {
+                    // run.c:276-282, inside the `for (x = e->esc; …)` loop, the moment an
+                    // escape's guard proves executable:
+                    //     if (verbose&4)
+                    //     {   printf("\tEscape taken ");
+                    //         if (g->n && g->n->fn)
+                    //             printf("%s:%d", g->n->fn->name, g->n->ln);
+                    //         printf("\n");
+                    //     }
+                    // Note the location is `g`'s — the element `eval_sub` RETURNED, i.e.
+                    // the continuation AFTER the guard, not the guard itself (measured: a
+                    // guard on line 9 whose body starts on line 10 reports `m.pml:10`).
+                    // The trailing space after `taken` is printed unconditionally, and a
+                    // node with no file contributes nothing after it. C's `like_java`
+                    // (`-J`) arm prints `Escape taken (-J) ` instead; `-J` is rejected by
+                    // `Cli::unsupported`, so only this arm is reachable. (PD-G / B48)
+                    //
+                    // `!self.s_trail` is not an extra condition — C's WHOLE escape loop,
+                    // printf included, lives inside `if (!s_trail)` (run.c:259), because
+                    // the trail already encodes which branch was taken. The port does not
+                    // yet gate the loop itself (that is ROADMAP 5.5/B45, which must change
+                    // BEHAVIOUR under `-t` and so belongs in its own commit), but porting
+                    // the printf without its enclosing condition would emit an `Escape
+                    // taken` line during a `-t -p` replay where C emits none. So the guard
+                    // travels with the statement it guards.
+                    if self.verbose & 4 != 0 && !self.s_trail {
+                        // The element's own `file`, falling back to the model path
+                        // exactly as `stmt_loc` (and hence every per-step trace line)
+                        // does: C's `g->n->fn` is the cpp-mapped `Fname`, which the port
+                        // carries on `Element::file` only when the source went through
+                        // cpp. Same fallback, so the escape line and the step line that
+                        // follows it can never disagree about the file.
+                        let (file, line) = (&self.flow.els[g].file, self.flow.els[g].line);
+                        let f = file.as_deref().unwrap_or(&self.fname);
+                        self.out
+                            .extend_from_slice(format!("\tEscape taken {f}:{line}\n").as_bytes());
+                    }
                     return Some(g);
                 }
             }

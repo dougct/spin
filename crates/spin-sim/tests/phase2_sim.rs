@@ -350,3 +350,222 @@ fn creates_proc_line_keeps_its_own_gate() {
         "{three}"
     );
 }
+
+// ===========================================================================
+// 2.9 — PD-G: `Escape taken <file>:<line>` was never printed (run.c:276-282).
+// ===========================================================================
+
+/// Oracle: `spin -n1 -p -g -u30 m.pml` on
+/// `byte g; active proctype P(){ {g=1;g=2} unless {g>0->g=3} }`.
+#[test]
+fn escape_taken_is_printed() {
+    let out = run_v(
+        "m.pml",
+        30,
+        4 | 1,
+        "byte g;\nactive proctype P(){ {g=1;g=2} unless {g>0->g=3} }\n",
+    );
+    assert_eq!(
+        out,
+        "\x20 0:\tproc  - (:root:) creates proc  0 (P)\n\
+         \x20 1:\tproc  0 (P:1) m.pml:2 (state 1)\t[g = 1]\n\
+         \t\tg = 1\n\
+         \tEscape taken m.pml:2\n\
+         \x20 2:\tproc  0 (P:1) m.pml:2 (state 3)\t[((g>0))]\n\
+         \x20 3:\tproc  0 (P:1) m.pml:2 (state 4)\t[g = 3]\n\
+         \t\tg = 3\n\
+         \x20 4:\tproc  0 (P:1) m.pml:2 (state 6)\t[.(goto)]\n\
+         \x20 4:\tproc  0 (P:1)       terminates\n\
+         1 process created\n"
+    );
+}
+
+/// The location is `g`'s — the element `eval_sub` RETURNED, i.e. the continuation after
+/// the guard, not the guard itself. Oracle: a guard on line 9 whose body starts on
+/// line 10 reports `m.pml:10`.
+#[test]
+fn escape_taken_reports_the_continuation_line() {
+    let out = run_v(
+        "m.pml",
+        30,
+        4 | 1,
+        "byte g;\nactive proctype P(){\n  {\n    g=1;\n    g=2\n  }\n  unless\n  {\n    g>0 ->\n      g=3\n  }\n}\n",
+    );
+    assert!(out.contains("\tEscape taken m.pml:10\n"), "{out}");
+}
+
+/// Two negative controls: an escape whose guard is never executable prints nothing, and
+/// the line is gated on `verbose&4` (`-p`), so a default run stays silent.
+#[test]
+fn escape_taken_is_silent_when_c_is_silent() {
+    let untaken = run_v(
+        "m.pml",
+        30,
+        4 | 1,
+        "byte g;\nactive proctype P(){ {g=1;g=2} unless {g>5 -> g=3} }\n",
+    );
+    assert!(!untaken.contains("Escape taken"), "{untaken}");
+    let no_p = run(
+        "m.pml",
+        30,
+        "byte g;\nactive proctype P(){ {g=1;g=2} unless {g>0->g=3} }\n",
+    );
+    assert!(!no_p.contains("Escape taken"), "{no_p}");
+}
+
+// ===========================================================================
+// 2.9's `!s_trail` guard — the one condition in this patch that is a judgement
+// call, so it gets a test that can fail.
+//
+// C's WHOLE escape loop, printf included, is inside `if (!s_trail)` (run.c:259): during
+// a guided replay the trail already records which branch was taken, so the escape must
+// not preempt it. The port does not yet gate the loop itself (ROADMAP 5.5/B45 — that
+// changes BEHAVIOUR under `-t`), but the printf must not escape its enclosing
+// condition. Deleting `&& !self.s_trail` was invisible to every other test in the tree
+// (review MAJOR 4b).
+//
+// Making it observable takes care. A trail that pan generates on its own never
+// re-enters an escape-carrying element with the escape ENABLED — SPIN's `unless`
+// preempts, so the verifier only ever records the escape being taken (measured: two
+// model shapes where the normal branch would violate an assertion both report
+// `errors: 0`, no trail). So the probe takes pan's real trail and rewrites ONE record
+// to name the guarded element instead, then asks the ORACLE what C does with it. C
+// replays `g = 2` and prints no `Escape taken`; without the guard the port prints one.
+//
+// `#[ignore]` like `trail_replay.rs`: it needs `Src/spin` and a C compiler. Opt in with
+// `VERIFY_TRAIL=1 ./run-tests.sh` (gate step 5c) or
+// `cargo test -p spin-sim --test phase2_sim -- --ignored`.
+// ===========================================================================
+
+/// Repo root, normalized (the model path must be the SAME string both sides see, since
+/// cpp echoes it into `#line` and every `file:line` follows from it).
+fn root() -> String {
+    let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    std::fs::canonicalize(&raw)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(raw)
+}
+
+/// `spin -a` → `cc pan.c` → `./pan` (writes the trail). `None` when the oracle or a C
+/// compiler is absent, or the verifier found no error.
+fn build_trail(dir: &std::path::Path, src: &str) -> Option<String> {
+    use std::process::Command;
+    let oracle = format!("{}/Src/spin", root());
+    if !std::path::Path::new(&oracle).exists() {
+        return None;
+    }
+    std::fs::write(dir.join("m.pml"), src).ok()?;
+    Command::new(&oracle)
+        .current_dir(dir)
+        .args(["-a", "m.pml"])
+        .output()
+        .ok()?;
+    if !dir.join("pan.c").exists() {
+        return None;
+    }
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let ok = Command::new("timeout")
+        .current_dir(dir)
+        .args(["60", &cc, "-O1", "-DMEMLIM=1024", "-o", "pan", "pan.c"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        return None;
+    }
+    Command::new("timeout")
+        .current_dir(dir)
+        .args(["40", "./pan"])
+        .output()
+        .ok()?;
+    dir.join("m.pml.trail").exists().then_some(oracle)
+}
+
+#[test]
+#[ignore = "needs Src/spin + a C compiler; VERIFY_TRAIL=1"]
+fn escape_taken_is_suppressed_during_a_guided_replay() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("spinrs-p2-trail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let src = "byte g;\nactive proctype P(){ {g=1;g=2} unless {g>0->g=3}; assert(g != 3) }\n";
+    // The oracle binary is a build artifact, not a checked-in file, so its ABSENCE is an
+    // environment fact and skips — the same contract `trail_replay.rs` has, and this
+    // whole test is opt-in behind `VERIFY_TRAIL=1` anyway. Every OTHER way the probe can
+    // fail to build (no C compiler, no trail) panics: those would mean the probe stopped
+    // exercising the guard, which is the failure mode this test exists to prevent.
+    if !std::path::Path::new(&format!("{}/Src/spin", root())).exists() {
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("SKIP escape_taken_is_suppressed_during_a_guided_replay: no Src/spin");
+        return;
+    }
+    let Some(oracle) = build_trail(&dir, src) else {
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!(
+            "the probe could not be built: `Src/spin` is present but there is no C \
+             compiler, or the verifier found no error and wrote no trail. This test \
+             exists because the `!s_trail` guard is otherwise unobservable — a silent \
+             skip would defeat it."
+        );
+    };
+
+    // pan's own trail steps 1,0,0 / 2,0,2 / … — record 2 selects the ESCAPE guard
+    // (`(g>0)`), so the guarded element is never re-entered. Point record 2 at the
+    // normal branch's `g = 2` instead: `g` is already 1, so the escape is enabled and
+    // this is exactly the state `if (!s_trail)` protects. The assertions below prove the
+    // rewrite still means that, so the hard-coded id cannot rot into a vacuous test.
+    let tpath = dir.join("m.pml.trail");
+    let orig = std::fs::read_to_string(&tpath).expect("read trail");
+    let hacked: Vec<String> = orig
+        .lines()
+        .map(|l| {
+            if l.starts_with("2:0:") {
+                "2:0:1".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    std::fs::write(&tpath, hacked.join("\n")).expect("write trail");
+
+    let o = Command::new(&oracle)
+        .current_dir(&dir)
+        .args(["-t", "-p", "m.pml"])
+        .output()
+        .expect("oracle -t -p");
+    let oracle_out = String::from_utf8_lossy(&o.stdout).into_owned();
+
+    let abs = dir.join("m.pml").to_string_lossy().into_owned();
+    let pre = spin_lexer::preprocess(std::path::Path::new(&abs), &[]).expect("preprocess");
+    let prog = spin_parser::parse_program(&pre).expect("parse");
+    let opts = SimOpts {
+        s_trail: true,
+        verbose: 4,
+        ..SimOpts::default()
+    };
+    let port = String::from_utf8_lossy(&simulate_with_opts(&prog, 1, 0, &abs, &opts)).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The rewrite really did land on the escape-carrying element with the escape live:
+    // the oracle replays `g = 1` and then `g = 2`, not the escape's `(g>0)`.
+    assert!(
+        oracle_out.contains("[g = 1]") && oracle_out.contains("[g = 2]"),
+        "the trail rewrite no longer reaches the guarded element, so this probe proves \
+         nothing — re-derive the record id from the oracle's replay:\n{oracle_out}"
+    );
+    // C prints nothing there. That IS `if (!s_trail)`.
+    assert!(
+        !oracle_out.contains("Escape taken"),
+        "the ORACLE printed `Escape taken` during a replay — re-derive the guard \
+         against run.c:259 before trusting this test:\n{oracle_out}"
+    );
+    assert!(
+        !port.contains("Escape taken"),
+        "`Escape taken` leaked into a `-t` replay; C's whole escape loop is inside \
+         `if (!s_trail)` (run.c:259):\n{port}"
+    );
+    // NOT a full `-t -p` comparison: the port does not yet emit the per-step trace on the
+    // replay path (`talk_step` unwired in `replay_stmt`/`replay_dstep`, guided.c:358-377)
+    // — ROADMAP 5.7/B46, measured here as the oracle printing `(state N)` lines the port
+    // omits. Asserting equality would make this a proxy for someone else's milestone.
+}

@@ -41,7 +41,7 @@ pub struct Program(
     /// marks the referenced label globally (CHECK2) and interns `_p` in the CALLER's
     /// context (VAR_RANGES/`c_splurge`) even when the body ignores the actual. The context
     /// tag lets those per-caller effects fire without the call site being in a body.
-    /// `facts`/`count_remote_refs` do the counting; `collect_check2` the label marking;
+    /// `facts::scan_inline_actuals` does the counting; `collect_check2` the label marking;
     /// `body_refs_remote`/`proc_makes_remote_label_ref` the per-caller VAR_RANGES/splurge.
     /// UN-decomposed (holds `RemoteLabel`, like a source body). Unlike `.1/.2` this is
     /// PRESERVED through lowering (the codegen passes above run on the lowered program).

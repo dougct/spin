@@ -395,7 +395,7 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
     for u in &program.0 {
         // A remote ref can appear in ANY body-bearing unit — C's `rem_lab`/`fix_dest`
         // fire wherever the expression parses (proctype, init, trace, or the lowered
-        // never claim). Scan them all (matches `count_remote_refs`).
+        // never claim). Scan them all (the same unit set `ModelFacts` counts over).
         match u {
             spin_ast::Unit::Proc(p) => collect(&p.body),
             spin_ast::Unit::Init(i) => collect(&i.body),

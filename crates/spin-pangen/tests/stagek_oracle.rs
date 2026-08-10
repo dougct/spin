@@ -1132,8 +1132,8 @@ fn w19_body_local_scope_matches_oracle() {
 /// the call site (once) plus per body use: additive `1 + N`. Verified oracle: unused
 /// `enabled`→`HAS_ENABLED 1`+`NOREDUCE 1`; remote unused/once/twice→`REM_REFS 1/2/3`.
 /// The parser retains each call's actuals (`Program.3`); `facts::scan_inline_actuals`
-/// adds the once-per-call feature count and `count_remote_refs` the once-per-call remote
-/// count, additive with the per-use count the expanded body already contributes.
+/// adds the once-per-call feature AND remote count, additive with the per-use count the
+/// expanded body already contributes.
 #[test]
 fn w20_actual_accounting_matches_oracle() {
     assert_all(

@@ -339,8 +339,7 @@ impl ModelFacts {
         // counts each parse-time-accounted feature in an actual ONCE per call regardless of
         // whether the body uses the parameter (additive with the per-use count the expanded
         // body already contributed above). Runs before the merger/dataflow finalization so
-        // a `RemoteVar` actual's `has_remvar` takes effect. (Remote-ref COUNTS go through
-        // `count_remote_refs`, which overrides `has_remote`.)
+        // a `RemoteVar` actual's `has_remvar` takes effect.
         f.scan_inline_actuals(&program.3);
 
         // merger/dataflow: the post-CLI base from `opts` (default both on), ANDed with
@@ -371,10 +370,11 @@ impl ModelFacts {
     /// `has_enabled++` (spin.y:841), `has_priority++` (`get_priority` spin.y:842 /
     /// `_priority` spinlex.c:1849), `has_last++` (`_last` spinlex.c:1846), remote refs
     /// (main.c:1423/1447) — whether or not the body uses the parameter. The per-use count
-    /// comes from the expanded body (`scan_body` / `count_remote_refs`); this adds the
-    /// once-per-call term. Remote COUNTS are handled by `count_remote_refs` (it overrides
-    /// `has_remote`); here a `RemoteVar` actual only sets `has_remvar` (which forces
-    /// merger/dataflow off, main.c:1447-1450).
+    /// comes from the expanded body ([`ModelFacts::scan_body`]); this adds the once-per-call
+    /// term, additive with it (1 + N).
+    ///
+    /// `Program.3` holds the ORIGINAL parsed actuals, so a remote ref here is still an
+    /// un-decomposed `RemoteLabel`/`RemoteVar` — disjoint from anything the body walk sees.
     fn scan_inline_actuals(&mut self, calls: &[(String, Vec<Expr>)]) {
         for (_ctx, actuals) in calls {
             for a in actuals {
@@ -392,73 +392,18 @@ impl ModelFacts {
                     } => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_priority" => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_last" => self.has_last += 1,
-                    Expr::RemoteVar { .. } => self.has_remvar = true,
+                    // `rem_lab`/`rem_var` bump `has_remote` from inside the actual's own
+                    // parse (main.c:1423/1447); `rem_var` also sets `has_remvar`, which
+                    // forces merger/dataflow off (main.c:1449-1450).
+                    Expr::RemoteLabel { .. } => self.has_remote += 1,
+                    Expr::RemoteVar { .. } => {
+                        self.has_remote += 1;
+                        self.has_remvar = true;
+                    }
                     _ => {}
                 });
             }
         }
-    }
-
-    /// `has_remote` / REM_REFS (main.c:1423/1447, emitted pangen2.c:366): C increments
-    /// this once per `proc@label` / `proc[i]:var` remote reference *at parse time* —
-    /// both while parsing the `ltl` formula AND while parsing the never claim it lowers
-    /// to. [`ModelFacts::analyze`] runs on the ORIGINAL program (the formula is raw text
-    /// and the generated claims do not exist yet), so it cannot see either; this
-    /// recomputes the true count once lowering + decomposition have run:
-    /// - **formula refs** — the `RemoteLabel`/`RemoteVar` leaves of each `ltl` formula's
-    ///   *parsed* tree (C's `rem_lab` fires per remote ref during the formula parse). A
-    ///   formula that fails to parse contributes 0 — it would also fail to lower, and no
-    ///   corpus formula fails. (A remote *variable* `:` in a formula is a `spin_parser`
-    ///   parse gap, so it is not counted — no corpus case.)
-    /// - **body refs** — the decomposed `RemoteLabelNum`/`RemoteVar` nodes in every
-    ///   proctype / init / trace / never body of the *lowered* program (user claims,
-    ///   generated claims, and any proctype-level remote ref, counted once each).
-    ///
-    /// The two sources never overlap (parsed formula vs. unit bodies), matching C's
-    /// two-parse accounting. Overrides the `analyze`-time `has_remote` in `lib.rs`.
-    pub(crate) fn count_remote_refs(program: &Program, lowered: &Program) -> i32 {
-        let mut n = 0;
-        let count_expr = |e: &Expr, n: &mut i32| {
-            crate::walk::expr_visit(e, &mut |x| {
-                if matches!(x, Expr::RemoteLabel { .. } | Expr::RemoteVar { .. }) {
-                    *n += 1;
-                }
-            });
-        };
-        let proctypes = crate::gentxt::proctype_names(program);
-        for u in &program.0 {
-            if let Unit::Ltl(p) = u {
-                if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
-                    count_ltl_refs(&tree, &mut n, &count_expr);
-                }
-            }
-        }
-        for u in &lowered.0 {
-            let body = match u {
-                Unit::Proc(p) => Some(&p.body),
-                Unit::Init(i) => Some(&i.body),
-                Unit::Trace(t) => Some(&t.body),
-                Unit::Never(nv) => Some(&nv.body),
-                _ => None,
-            };
-            if let Some(b) = body {
-                seq_visit(b, &mut |e| {
-                    if matches!(e, Expr::RemoteLabelNum { .. } | Expr::RemoteVar { .. }) {
-                        n += 1;
-                    }
-                });
-            }
-        }
-        // Call-site inline actuals (W20, M6): C counts a remote ref in an actual once per
-        // call at parse time, on top of the per-use count the expanded body contributed
-        // above (additive 1+N). `program.3` holds the ORIGINAL parsed actuals (un-decomposed
-        // → `RemoteLabel`/`RemoteVar`), disjoint from the body walk's decomposed nodes.
-        for (_ctx, actuals) in &program.3 {
-            for a in actuals {
-                count_expr(a, &mut n);
-            }
-        }
-        n
     }
 
     /// `ch_init` (spin.y:495-505): for each `[len] of {types}` initialiser, count
@@ -1007,19 +952,6 @@ fn const_eval(e: &Expr) -> Option<i64> {
             })
         }
         _ => None,
-    }
-}
-
-/// Count `RemoteLabel`/`RemoteVar` refs in a parsed ltl formula tree, applying
-/// `count_expr` to every propositional `Leaf`. Mirrors C walking the parsed formula.
-fn count_ltl_refs(t: &spin_ast::Ltl, n: &mut i32, count_expr: &impl Fn(&Expr, &mut i32)) {
-    match t {
-        spin_ast::Ltl::Leaf(e) => count_expr(e, n),
-        spin_ast::Ltl::Un(_, a) => count_ltl_refs(a, n, count_expr),
-        spin_ast::Ltl::Bin(_, a, b) => {
-            count_ltl_refs(a, n, count_expr);
-            count_ltl_refs(b, n, count_expr);
-        }
     }
 }
 

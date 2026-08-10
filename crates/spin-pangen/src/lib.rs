@@ -566,10 +566,6 @@ fn generate_inner(
     // renderers need. gen.txt echoes the ORIGINAL `program` (kept `@`); this only
     // touches the `lowered` copy that feeds sym/flow/codegen (8.E13b).
     let lowered = remote::decompose(lowered);
-    // REM_REFS (has_remote): C counts remote refs across BOTH the ltl formula parse and
-    // the generated never-claim parse; `analyze` ran on the original program (formula =
-    // raw text, claims not yet generated), so recompute from the lowered program now.
-    facts.has_remote = facts::ModelFacts::count_remote_refs(program, &lowered);
 
     // The static symbol table (typed/scoped names + mtype numbering); the Stage E
     // walker uses it to classify each variable reference (global `now.x` vs local

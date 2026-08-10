@@ -60,7 +60,7 @@ pub(crate) fn decompose(mut prog: Program) -> Program {
             Unit::Init(i) => decompose_seq(&mut i.body),
             Unit::Never(n) => decompose_seq(&mut n.body),
             // A trace is a ready process too (spin.y:244), so a `proc@label` in a trace
-            // must decompose like any other body — keeps `collect_check2`/`count_remote_refs`
+            // must decompose like any other body — keeps `collect_check2`/`ModelFacts`
             // (which already scan trace bodies) consistent. No corpus trace uses a remote
             // ref, so this is faithfulness-only. (codex review #2/B.)
             Unit::Trace(t) => decompose_seq(&mut t.body),

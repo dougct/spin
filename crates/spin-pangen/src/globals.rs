@@ -597,7 +597,7 @@ pub(crate) fn hidden_globals(
             // auto-hidden, EVEN when the Büchi translation strips it from the generated
             // never claim (a nested-temporal sub-formula: `A | (g == v V B)`). Walking
             // the lowered never body alone (above) can miss it, so account the formula's
-            // reads directly, mirroring facts.rs::count_ltl_refs (fuzz finding, M7.5a).
+            // reads directly, mirroring facts.rs::scan_formula (fuzz finding, M7.5a).
             // A formula that fails to re-parse is skipped (no reads accounted) — the
             // SAME lenience as claims.rs `lower_ltl`, which then injects no `Unit::Never`
             // for it either, so there is no claim reading the globals to account for.
@@ -664,7 +664,7 @@ fn reads_varref_indices(
 /// itself carry an `Expr::Ltl` LEAK — a temporal operator that landed in expression
 /// position because a logical `|`/`&` parsed as a bitwise expr op (e.g.
 /// `A | (g==v V B)`) — so `reads_expr` recurses back here for it. Mirrors
-/// `facts.rs::count_ltl_refs`, which likewise sees refs inside the leak.
+/// `walk::ltl_visit`, which likewise sees refs inside the leak.
 fn reads_ltl(
     syms: &SymbolTable,
     ctx: Option<&str>,

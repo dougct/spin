@@ -674,10 +674,22 @@ else
     # and finishes in 0.12s. At `timeout 60` that is a 4% margin, so any concurrent load
     # flipped the `-d` lane to `1/78 DIFFER`; 300s keeps a real watchdog with 5x headroom.
     ORACLE_TIMEOUT="${ORACLE_TIMEOUT:-300}"
-    # `<dir> <cmd...>` — run a live-oracle/port invocation isolated in its own directory.
-    run_isolated() {
-        local d="$1"; shift
-        ( cd "$d" && timeout "$ORACLE_TIMEOUT" "$@" 2>&1 )
+    # ROADMAP 0b: run BOTH sides on the same arguments and compare stdout and stderr
+    # SEPARATELY. Folding them with `2>&1` -- which every one of these lanes used to do,
+    # via a `run_isolated` helper now deleted -- leaves the comparison blind to a
+    # diagnostic MOVING between streams — the same bytes land in the same place either
+    # way, so the comparison still matches. Which stream a diagnostic goes to is itself a
+    # tracked finding (N1/PD-Q, ROADMAP 1.3), and these lanes are the only ones that see
+    # `-d`/`-C`/`-I`/`-f` at all. Returns 0 iff both streams agree.
+    #   diff_streams <tag> <args...>
+    diff_streams() {
+        local tag="$1"; shift
+        ( cd "$ORACLE_CWD" && timeout "$ORACLE_TIMEOUT" "$ORACLE_ABS" "$@" \
+            >"$LOG/ds-$tag.o.out" 2>"$LOG/ds-$tag.o.err" ) || true
+        ( cd "$PORT_CWD"   && timeout "$ORACLE_TIMEOUT" "$SPIN_ABS"   "$@" \
+            >"$LOG/ds-$tag.p.out" 2>"$LOG/ds-$tag.p.err" ) || true
+        cmp -s "$LOG/ds-$tag.o.out" "$LOG/ds-$tag.p.out" &&
+        cmp -s "$LOG/ds-$tag.o.err" "$LOG/ds-$tag.p.err"
     }
     # `pp` (E5: `spin -pp` token-level pretty-printer) is byte-exact over the whole
     # corpus, including the degenerate `//`-comment / stray-`$` models where the
@@ -709,8 +721,7 @@ else
             case "$f" in ''|\#*) continue;; esac
             [ "$(basename "$f")" = for_example.pml ] && continue
             gtot=$((gtot+1)); m="$(pwd)/$f"
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -p -g -n1 -u200 "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -p -g -n1 -u200 "$m") >/dev/null 2>&1 || gfail=$((gfail+1))
+            diff_streams pg -p -g -n1 -u200 "$m" || gfail=$((gfail+1))
         done < tests/corpus/MANIFEST.txt
         if [ "$gfail" = 0 ]; then
             pass "CLI sim -p -g (live oracle): $gtot/$gtot match (for_example skipped)"
@@ -729,8 +740,7 @@ else
             case "$f" in ''|\#*) continue;; esac
             [ "$(basename "$f")" = for_example.pml ] && continue
             stot=$((stot+1)); m="$(pwd)/$f"
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -s -r -n1 -u200 "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -s -r -n1 -u200 "$m") >/dev/null 2>&1 || sfail=$((sfail+1))
+            diff_streams sr -s -r -n1 -u200 "$m" || sfail=$((sfail+1))
         done < tests/corpus/MANIFEST.txt
         if [ "$sfail" = 0 ]; then
             pass "CLI sim -s -r (live oracle): $stot/$stot match (for_example skipped)"
@@ -746,8 +756,7 @@ else
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             dtot=$((dtot+1)); m="$(pwd)/$f"
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -d "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -d "$m") >/dev/null 2>&1 \
+            diff_streams d -d "$m" \
                  || { dfail=$((dfail+1)); printf '    DIFF -d %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
         if [ "$dfail" = 0 ]; then
@@ -765,11 +774,9 @@ else
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             ctot=$((ctot+1)); m="$(pwd)/$f"
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -C "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -C "$m") >/dev/null 2>&1 \
+            diff_streams C -C "$m" \
                  || { cfail=$((cfail+1)); printf '    DIFF -C %s\n' "$f"; }
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -C -g "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -C -g "$m") >/dev/null 2>&1 \
+            diff_streams Cg -C -g "$m" \
                  || { cgfail=$((cgfail+1)); printf '    DIFF -C -g %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
         if [ "$cfail" = 0 ] && [ "$cgfail" = 0 ]; then
@@ -787,8 +794,7 @@ else
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             rtot=$((rtot+1)); m="$(pwd)/$f"
-            diff <(run_isolated "$ORACLE_CWD" "$ORACLE_ABS" -I "$m") \
-                 <(run_isolated "$PORT_CWD" "$SPIN_ABS" -I "$m") >/dev/null 2>&1 \
+            diff_streams I -I "$m" \
                  || { rfail=$((rfail+1)); printf '    DIFF -I %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
         if [ "$rfail" = 0 ]; then
@@ -805,9 +811,10 @@ else
         while IFS= read -r form; do
             case "$form" in \#*) continue;; esac
             ftot=$((ftot+1))
-            oa="$(tools/oracle/spin-oracle -f "$form" 2>&1)"; oe=$?
-            pa="$("$SPIN_BIN" -f "$form" 2>&1)"; pe=$?
-            if [ "$oa" != "$pa" ] || [ "$oe" != "$pe" ]; then
+            oa="$(tools/oracle/spin-oracle -f "$form" 2>"$LOG/f.o.err")"; oe=$?
+            pa="$("$SPIN_BIN" -f "$form" 2>"$LOG/f.p.err")"; pe=$?
+            if [ "$oa" != "$pa" ] || [ "$oe" != "$pe" ] \
+               || ! cmp -s "$LOG/f.o.err" "$LOG/f.p.err"; then
                 ffail=$((ffail+1))
                 printf '  -f MISMATCH [%s]\n' "$form" >>"$LOG/cli_f.log"
             fi
@@ -864,9 +871,10 @@ FORMULAS
         # exactly as the oracle rejects it (E5-a review regression).
         crlf="$LOG/crlf.ltl"; printf '[]p\r\n' >"$crlf"
         ftot=$((ftot+1))
-        oa="$(tools/oracle/spin-oracle -F "$crlf" 2>&1)"; oe=$?
-        pa="$("$SPIN_BIN" -F "$crlf" 2>&1)"; pe=$?
-        [ "$oa" = "$pa" ] && [ "$oe" = "$pe" ] || { ffail=$((ffail+1)); printf '  -F CRLF MISMATCH\n' >>"$LOG/cli_f.log"; }
+        oa="$(tools/oracle/spin-oracle -F "$crlf" 2>"$LOG/F.o.err")"; oe=$?
+        pa="$("$SPIN_BIN" -F "$crlf" 2>"$LOG/F.p.err")"; pe=$?
+        [ "$oa" = "$pa" ] && [ "$oe" = "$pe" ] && cmp -s "$LOG/F.o.err" "$LOG/F.p.err" \
+            || { ffail=$((ffail+1)); printf '  -F CRLF MISMATCH\n' >>"$LOG/cli_f.log"; }
         if [ "$ffail" = 0 ]; then
             pass "CLI -f standalone (live oracle): $ftot/$ftot match"
         else
@@ -892,12 +900,13 @@ FORMULAS
             for form in '[]<>(1)' '!(<>(1))'; do
                 itot=$((itot+1)); iok=1
                 ( cd "$iwork" && rm -f pan.c pan.h pan.t pan.m pan.b pan.p "$b.nvr" \
-                  && "$IORACLE" -a -f "$form" "$mm" >io.out 2>&1
+                  && "$IORACLE" -a -f "$form" "$mm" >io.out 2>io.err
                   for e in c h t m b p; do cp pan.$e io_$e 2>/dev/null || rm -f io_$e; done )
                 ( cd "$iwork" && rm -f pan.c pan.h pan.t pan.m pan.b pan.p "$b.nvr" \
-                  && "$IPORT" -a -f "$form" "$mm" >ip.out 2>&1
+                  && "$IPORT" -a -f "$form" "$mm" >ip.out 2>ip.err
                   for e in c h t m b p; do cp pan.$e ip_$e 2>/dev/null || rm -f ip_$e; done )
                 diff "$iwork/io.out" "$iwork/ip.out" >/dev/null 2>&1 || iok=0
+                diff "$iwork/io.err" "$iwork/ip.err" >/dev/null 2>&1 || iok=0
                 for e in c h t m b p; do diff "$iwork/io_$e" "$iwork/ip_$e" >/dev/null 2>&1 || iok=0; done
                 [ "$iok" = 0 ] && { ifail=$((ifail+1)); printf '  -a -f MISMATCH %s [%s]\n' "$b" "$form" >>"$LOG/cli_inject.log"; }
             done

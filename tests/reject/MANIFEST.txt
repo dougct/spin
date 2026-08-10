@@ -1,0 +1,157 @@
+# Reject-parity manifest (ROADMAP Stage P, step 0a).
+#
+# Driven by crates/spin-cli/tests/reject_parity.rs, which for each row runs the
+# oracle and the port EACH IN ITS OWN FRESH SCRATCH DIRECTORY and compares a
+# 4-tuple: (exit status, the set of files written into the CWD, the first stdout
+# line, the first stderr line).  stdout and stderr are captured separately and
+# never merged -- routing a diagnostic to the wrong stream is itself one of the
+# tracked findings (N1/PD-Q).
+#
+# FORMAT -- seven `|`-separated columns:
+#
+#   id | model | args | expect | fields | owner | reason
+#
+#   id       unique, `<finding>.<mechanism>`
+#   model    a file under tests/reject/models/ .  EVERY model there must be cited
+#            by at least one row; an uncited fixture is coverage nobody measures.
+#   args     the CLI arguments before the model path (the model is always passed
+#            as the relative name `m.pml` inside the scratch dir)
+#   expect   MATCH           the 4-tuple must be IDENTICAL -- a regression lock
+#            EXPECT_DIVERGE  it must differ on EXACTLY the fields named next door
+#   fields   `-` for MATCH; otherwise a comma-separated subset of
+#            exit,fileset,stdout,stderr
+#   owner    the ROADMAP step that closes the row, or PERMANENT / UNFILED
+#   reason   why -- recorded next to the row, in the style of
+#            tools/fuzz/data/scope.toml
+#
+# THE RULE, same as scope.toml's: an expectation that cannot go stale is not an
+# expectation.  `fields` is compared for EQUALITY, so an EXPECT_DIVERGE row whose
+# gap has been fixed FAILS the lane and names itself; retire the field (and the
+# row, once its last field goes) in the same commit as the fix.  A row is never
+# marked EXPECT_DIVERGE without naming the step that retires it.
+#
+# The tuple is FIRST-LINE-only by specification, so a divergence buried further
+# down (PD-O's wrong `-d` line number for the second `L`, say) is deliberately
+# not a comparison field.  The failure report prints the full streams so it stays
+# visible to whoever reads it.
+
+# ---------------------------------------------------------------------------
+# PD-N -- the silent-accept cluster: the port writes six pan.* and exits 0
+#         where the oracle rejects with nothing on disk.  ROADMAP 3.7 (XL).
+# ---------------------------------------------------------------------------
+pdn.undeclared_var       | pdn_undeclared_var.pml       | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | worst of fuzz-v2's Tier 4: the port ships a working verifier for a model with an undeclared variable
+pdn.redeclare_global     | pdn_redeclare_global.pml     | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `byte x; byte x;` -- oracle `redeclaration of 'x'`, port silent
+pdn.arith_on_chan        | pdn_arith_on_chan.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `q++` -- oracle `arithmetic on chan`
+pdn.stdin_recv           | pdn_stdin_recv.pml           | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `STDIN?v` -- STDIN is not a declared channel
+pdn.send_arity           | pdn_send_arity.pml           | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | send arity: oracle `3 msg parameters sent, 1 expected` then `too many pars in send`
+pdn.run_undefined        | pdn_run_undefined.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `run NoSuch()` -- oracle `proctype NoSuch not found`
+pdn.undeclared_in_ltl    | pdn_undeclared_in_ltl.pml    | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | the same undeclared-name hole reached through an `ltl {}` body
+pdn.assign_pid           | pdn_assign_pid.pml           | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | oracle `invalid assignment to _pid`; the port writes a verifier
+pdn.assign_nr_pr         | pdn_assign_nr_pr.pml         | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | oracle `invalid assignment to _nr_pr`
+pdn.send_on_nonchan      | pdn_send_on_nonchan.pml      | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `g!1` on a byte -- oracle prints `channel name: g` + a fatal
+pdn.chan_unsized         | pdn_chan_unsized.pml         | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | `chan q;` then `q!1` -- the channel has no message-type list
+pdn.unknown_mtype        | pdn_unknown_mtype.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | assignment of an mtype constant that was never declared
+pdn.select_undeclared    | pdn_select_undeclared.pml    | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.7 | the undeclared-name hole reached through a `select` bound
+pdn.xr_on_nonchan        | pdn_xr_on_nonchan.pml        | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.7 | `xr g` on a byte -- a non_fatal, so BOTH sides still write pan.*; only the exit status and the message differ
+pdn.negative_array_size  | pdn_negative_array_size.pml  | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.7 | `byte a[0]` -- oracle `bad array size for 'a'`
+pdn.never_with_io        | pdn_never_with_io.pml        | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.7 | oracle `never claim contains i/o stmnts`
+pdn.dup_proctype         | pdn_dup_proctype.pml         | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.7 | the same proctype name declared twice
+pdn.run_param_arity      | pdn_run_param_arity.pml      | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.7 | oracle `saw 1 parameters, expected 2` on a `run`
+
+# ---------------------------------------------------------------------------
+# PD-O -- exit 0 where the oracle exits 1, artifacts on BOTH sides.
+#         ROADMAP 3.8.
+# ---------------------------------------------------------------------------
+pdo.active_too_many      | pdo_active_too_many.pml      | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.8 | `active [300]` -- spin.y:174-175's non_fatal `max nr of processes is 255` is unported
+pdo.array_list_late      | pdo_array_list_late.pml      | -a | EXPECT_DIVERGE | exit                | ROADMAP 3.8 | a late array-list initialiser is a non_fatal in C (exit 1, artifacts) and accepted by the port
+pdo.label_redeclared_d   | pdo_label_redeclared.pml     | -d | EXPECT_DIVERGE | exit                | ROADMAP 3.8 | under -d the oracle exits 1 and the port 0.  The SECOND defect here -- the port prints `label L 2` where C prints `label L 1` on stdout line 5 -- is below the first-line tuple and is NOT locked by this row
+ok.label_redeclared_a    | pdo_label_redeclared.pml     | -a | MATCH          | -                   | regression lock | the same model under -a already agrees on all four fields, including the `saw ''}' = 125'` suffix; it locks that in while 3.8 is open
+
+# ---------------------------------------------------------------------------
+# PD-P -- the port ACCEPTS an LTL formula the oracle syntax-errors on.
+#         ROADMAP 3.9.
+# ---------------------------------------------------------------------------
+pdp.ltl_chan_probe       | pdp_ltl_chan_probe.pml       | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.9 | `empty(q)` inside `ltl` -- oracle `syntax error saw 'function-name: empty'`, port emits a full claim
+
+# ---------------------------------------------------------------------------
+# PD-Q / N1 -- the parse-error surface: STDERR in the port, STDOUT in C, and
+#              without C's `<file>:<line>, Error:` shape.  ROADMAP 1.3 owns the
+#              stream half (XS); 8.4 owns the shape half.
+# ---------------------------------------------------------------------------
+pdq.leading_semi         | pdq_leading_semi.pml         | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | a leading `;` in a body: oracle `spin: m.pml:4, Error: syntax error statement separator` on stdout, port `expected an expression, found Semi` on stderr
+pdq.labelled_xu          | pdq_labelled_xu.pml          | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | `Lx: xr q` -- oracle `label preceding xr/xs claim`
+pdq.labelled_decl        | pdq_labelled_decl.pml        | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | `Ld: byte v` -- oracle `label preceding declaration`
+pdq.unsigned_wide        | pdq_unsigned_wide.pml        | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | oracle `width-field w too large near '99'`
+pdq.empty_block          | pdq_empty_block.pml          | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 | the text after the prefix already agrees (`syntax error	saw ''}' = 125'`), so the stream + `m.pml:1, Error:` prefix are all that is missing.  C's second line `aborting (ana_stmnt)` is below the first-line tuple
+pdq.mtype_in_proctype    | pdq_mtype_in_proctype.pml    | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | oracle `mtype declaration must be global`
+pdq.syntax_garbage       | pdq_syntax_garbage.pml       | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | `g = = 2` -- oracle `syntax error saw 'operator: ='`
+pdq.inline_arity         | pdq_inline_arity.pml         | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3        | text agrees, stream does not (= fuzz-v2 campaign 15561724)
+pdq.cyclic_inline        | pdq_cyclic_inline.pml        | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3        | text agrees, stream does not
+pdq.printf_string_arg    | pdq_printf_string_arg.pml    | -a | EXPECT_DIVERGE | stdout,stderr       | ROADMAP 1.3 + 8.4 | a string actual to printf -- oracle `syntax error saw 'a string'`
+pdq.unterminated_string  | pdq_unterminated_string.pml  | -a | EXPECT_DIVERGE | stdout              | ROADMAP 1.3 + 8.4 | a LEXER error: oracle `string not terminated near '"oops'` on stdout, port `expected a format string, found Eof` on stderr.  `stderr` is not one of this row's fields only because gcc's own `missing terminating " character` warning is the first stderr line on BOTH sides
+pdq.no_runable_process   | pdq_no_runable_process.pml   | -a | EXPECT_DIVERGE | stdout              | UNFILED | an EMPTY model: the oracle reports `syntax error` FIRST and `no runable process` second; the port reports only the latter.  The missing prefix is 1.3's, but the missing syntax-error LINE has no ROADMAP step, so 1.3+8.4 would not close this row
+pdq.never_only           | pdq_never_only.pml           | -a | EXPECT_DIVERGE | stdout              | ROADMAP 1.3        | a model that is nothing but a never claim: same text, but the port's `no runable process` loses the `m.pml:1,` prefix
+
+# ---------------------------------------------------------------------------
+# PD-R -- the diagnostic exists but differs (text, prefix, or line count).
+# ---------------------------------------------------------------------------
+pdr.else_with_io         | pdr_else_with_io.pml         | -a | EXPECT_DIVERGE | stdout              | ROADMAP 8.4 | `dubious use of 'else' combined with i/o,` -- the port prints `, statement separator` where C prints `\tsaw ''}' = 125'`
+pdr.xr_else_io           | pdr_xr_else_io.pml           | -a | EXPECT_DIVERGE | stdout              | ROADMAP 8.4 | B21a itself landed in cab57e2 -- exit, fileset and the message all agree now; what is left is only the trailing `saw` detail
+pdr.remote_bad_label     | pdr_remote_bad_label.pml     | -a | EXPECT_DIVERGE | stdout              | UNFILED (PD-R) | the oracle prints THREE lines (`spin: label 'NOSUCH' (proctype Q)`, `unknown label 'NOSUCH' near 'NOSUCH'`, `unknown labelname: NOSUCH`), the port one.  The file:line half is 1.3's, but the two missing lines are the same shape as 2.12 and have no ROADMAP step of their own
+pdr.hidden_chan          | pdr_hidden_chan.pml          | -a | EXPECT_DIVERGE | stdout              | ROADMAP 1.3 | `cannot hide channels (q)` -- identical text, but the port omits the `m.pml:2,` prefix
+pdr.proctype_array_param | pdr_proctype_array_param.pml | -a | EXPECT_DIVERGE | stdout              | ROADMAP 1.3 | `array in parameter list, a` -- same, missing the `m.pml:1,` prefix
+pdr.dstep_remote         | pdr_dstep_remote.pml         | -a | EXPECT_DIVERGE | stdout              | ROADMAP 2.12 | PD-T: the port omits C's `illegal operator in 'd_step:' '((Q[1]._p==L))'` line entirely
+pdr.dstep_for_remote     | pdr_dstep_for_remote.pml     | -a | EXPECT_DIVERGE | stdout              | ROADMAP 2.12 | the `for (… : …)` shape of the same check: oracle `remote ref to label 'L' inside d_step`, port `Error: 'remote reference in d_step'`
+
+# ---------------------------------------------------------------------------
+# AUDIT-RUST-QUALITY-2 Sec 1.1
+# ---------------------------------------------------------------------------
+b05.priority_zero        | b05_priority_zero.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 2.2 | mk_rdy's `bad process priority, valid range: 1..255` (sched.c:70-72) is unported
+b05.priority_256         | b05_priority_256.pml         | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 2.2 | the upper end of the same range check
+b18.field_on_scalar      | b18_field_on_scalar.pml      | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.6 | `g.f = 1` on a byte -- putstmnt.rs's `unwrap_or_default()` swallows structs.c:376-388 validref
+b18.field_on_chan        | b18_field_on_chan.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.6 | the same fallback reached through a chan-typed base
+b18.unknown_struct_field | b18_unknown_struct_field.pml | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.6 | a REAL struct with an unknown field -- oracle `no field 'nope' defined in structure 's'`.  Unlike the two rows above, C reaches this one as a non_fatal, so BOTH sides write pan.* and the fileset agrees
+b21b.duplicate_else      | b21b_duplicate_else.pml      | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.1 | the `position(…Else…)` scan finds the first `else` only; C's z/prev_z/move_else walk is fatal on the second (flow.c:403-405)
+
+# ---------------------------------------------------------------------------
+# FALSE REJECTS -- reject parity in the other direction.  These are the only
+# failure mode with no user workaround, which is why they are Phase 1.
+# ---------------------------------------------------------------------------
+b22.inline_name_newline  | b22_inline_name_newline.pml  | -a | EXPECT_DIVERGE | exit,fileset,stderr | ROADMAP 1.1 | a newline after an INLINE name: C's specials[] lists NAME only, so no semicolon is implied -- oracle exit 0 + six pan.*, port exit 1 with nothing
+pda.array_name_bound     | pda_array_name_bound.pml     | -a | EXPECT_DIVERGE | exit,fileset,stderr | ROADMAP 1.0 | `byte a[k]` with `k` an initialised scalar (spin.y:520-535) is an entirely unported production
+
+# ---------------------------------------------------------------------------
+# ORACLE CRASHES -- the PORT is right.  Permanent; see ROADMAP "Explicitly DO
+# NOT DO" #7 and #9.  They are rows, not omissions, so that the day C stops
+# crashing the lane says so instead of quietly agreeing.
+# ---------------------------------------------------------------------------
+oracle.sigabrt_typedef   | oracle_sigabrt_typedef.pml   | -a | EXPECT_DIVERGE | exit,fileset,stderr | PERMANENT (DO NOT DO #7) | `typedef` inside a proctype aborts C at spinlex.c:1714 (`scope_level > 0`), signal 6, core dumped, and leaves pan.pre behind
+oracle.sigabrt_proctype  | oracle_sigabrt_proctype.pml  | -a | EXPECT_DIVERGE | exit,fileset,stderr | PERMANENT (DO NOT DO #7) | a second production reaching the same assertion -- a nested `proctype`.  Two shapes, so the scope-out is about the MECHANISM and not one model
+oracle.sigsegv_return    | oracle_sigsegv_return.pml    | -a | EXPECT_DIVERGE | exit,fileset,stderr | PERMANENT (DO NOT DO #9) | `return` outside an inline SEGFAULTS C with no diagnostic at all (signal 11, empty stdout AND stderr) and leaves pan.pre.  The port's `spin: return statement outside inline` is the correct behaviour, which is why the stderr field diverges here permanently
+
+# ---------------------------------------------------------------------------
+# PD-S -- the preprocessor-failure surface.  ROADMAP 6.7.
+# ---------------------------------------------------------------------------
+pds.cpp_unterminated_if  | pds_cpp_unterminated_if.pml  | -a | EXPECT_DIVERGE | stdout              | ROADMAP 6.7 | `#if 1` with no `#endif`: oracle prints the whole failing gcc command line on stdout, the port a Rust-shaped message on stderr
+
+# ---------------------------------------------------------------------------
+# NEW -- found while building this lane; no ROADMAP row yet.  UNFILED is a
+# deliberate marker: it must be triaged into a Phase, not left here.
+# ---------------------------------------------------------------------------
+new.typedef_self_ref     | new_typedef_self_reference.pml | -a | EXPECT_DIVERGE | exit,fileset,stdout | UNFILED (port CRASH) | `typedef T { T a };` -- the PORT overflows its stack and aborts (SIGABRT, `fatal runtime error: stack overflow`).  The oracle rejects it cleanly with `syntax error saw 'an identifier'`.  A port crash on invalid input; the first stderr lines match only because Rust's overflow message begins with a blank line
+new.mtype_name_twice     | new_mtype_name_twice.pml       | -a | EXPECT_DIVERGE | fileset             | UNFILED | exit status AND diagnostic agree exactly, yet the oracle still writes six pan.* (C's non_fatal continues) and the port writes none.  A FILESET-ONLY divergence -- structurally invisible to every other lane in the tree
+new.unsigned_zero_width  | new_unsigned_zero_width.pml    | -a | EXPECT_DIVERGE | fileset,stdout,stderr | UNFILED | `unsigned w : 0` -- same shape: exit agrees, but the oracle emits `unsigned without width-field` on stdout AND writes the artifacts, where the port prints a different message on stderr and writes nothing
+new.dstep_unless_head    | new_dstep_unless_head.pml      | -a | EXPECT_DIVERGE | exit,stdout         | UNFILED | `d_step { {…} unless {…} }` -- the oracle emits TWO lines (`unless in d_step (ignored)` + `'unless' inside d_step - ignored`) and exits 1; the port is silent and exits 0.  Distinct from the closed W9-tail work, which covered `unless` NOT at the head
+
+# ---------------------------------------------------------------------------
+# MATCH -- regression locks.  Rejection mechanisms the port already reproduces
+# exactly, on all four fields.  They are why this lane is not merely a museum
+# of known defects: Phases 1-6 move shared code, and these must not move with it.
+# ---------------------------------------------------------------------------
+ok.break_outside_loop    | ok_break_outside_loop.pml    | -a | MATCH | - | regression lock | `misplaced break statement near 'break'`, exit 1, nothing written
+ok.undefined_goto        | ok_undefined_goto.pml        | -a | MATCH | - | regression lock | `undefined label nowhere`, exit 1, nothing written
+ok.label_in_dstep        | ok_label_in_dstep.pml        | -a | MATCH | - | regression lock | the 3-line `label … placed incorrectly` d_step advice, byte-identical
+ok.label_in_atomic       | ok_label_in_atomic.pml       | -a | MATCH | - | regression lock | the atomic wording of the same advice
+ok.label_on_option       | ok_label_on_option.pml       | -a | MATCH | - | regression lock | the 10-line option-label advice, and exit 0 WITH artifacts on both sides
+ok.enabled_outside_never | ok_enabled_outside_never.pml | -a | MATCH | - | regression lock | `Warning, using enabled() outside never claim` -- a warning on stdout, exit 0, six pan.*
+ok.two_never_claims      | ok_two_never_claims.pml      | -a | MATCH | - | regression lock | the 4-line multiple-never-claim advice

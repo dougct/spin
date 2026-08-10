@@ -2150,6 +2150,7 @@ pub(crate) fn check_fatals(
     // a bare `spin: Error: <msg>` rather than a corpus-fit line (no hacks).
     remote_in_dstep_fatal(prog)?;
     recv_dup_fatal(prog, syms, model_path)?;
+    run_priority_fatal(prog, model_path)?;
     hidden_fatal(syms)?;
     param_fatal(prog, syms)?;
     no_runable_fatal(prog)?;
@@ -2384,6 +2385,138 @@ fn recv_dup_fatal(
             _ => continue,
         };
         walk_seq(&body.0, Some(ctx), syms, model_path)?;
+    }
+    Ok(())
+}
+
+/// C's SECOND priority-range check — the one on a `run`, which is a different site, a
+/// different message and a different range from `runnable`'s (see [`priority_fatal`]).
+/// `putstmnt`'s RUN arm writes the `addproc(...)` call and then, at pangen2.c:2468-2470:
+///
+/// ```text
+///     if (now->val < 0 || now->val > 255)   /* 0 itself is allowed */
+///     {   fatal("bad process in run %s, valid range: 1..255", now->sym->name);
+///     }
+/// ```
+///
+/// `now->val` is `($7) ? $7->val : 0` (spin.y:837), so an absent clause and `priority 0`
+/// are both 0 and both allowed — the comment says so outright — and a negative literal
+/// cannot be written (`priority -1` is a syntax error in C, measured). Only `> 255` is
+/// reachable. Note the message still SAYS `1..255`.
+///
+/// This is a codegen-time fatal like the rest of [`check_fatals`], so `-a` only, matching
+/// C. C reports `now->ln`, the RUN node's own line (`lineno = now->ln` at the head of
+/// `putstmnt`, pangen2.c:2394); the port reports the line of the STEP the `run` sits in,
+/// which `putstmnt`'s per-element walk makes the same thing for every statement whose
+/// `run` starts on the statement's own first line. **Residual:** an assignment split as
+/// `g =` / `run Q() priority 300` puts the RUN node one line below its step, and the port
+/// then reports the step's line (measured: oracle 5, port 4). Closing that needs a line
+/// on `Expr::Run`, which is the same AST widening 2.12/2.13's missing `<file>:<line>`
+/// prefixes need — one item, not three.
+///
+/// NOT in ROADMAP Stage P: step 2.2/B5 cites only `runnable`'s check.
+fn run_priority_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Error> {
+    use spin_ast::{Expr, StepKind, Stmt};
+    /// The `run`s belonging to THIS statement — not to any nested sequence, which has
+    /// its own steps and therefore its own lines. This is deliberately not
+    /// `walk::stmt_visit`: that one descends into `if`/`do` options, `atomic`/`d_step`/
+    /// block bodies and `for` bodies, so every nested `run` would be attributed to the
+    /// enclosing compound's step.
+    fn own_runs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
+        let mut e = |x: &Expr| crate::walk::expr_visit(x, f);
+        match s {
+            Stmt::Assign(_, x) | Stmt::Assert(x) | Stmt::Printm(x) | Stmt::Expr(x) => e(x),
+            Stmt::Send { args, .. } | Stmt::Print { args, .. } => args.iter().for_each(&mut e),
+            Stmt::SetPriority(a, b) => {
+                e(a);
+                e(b);
+            }
+            Stmt::Select { from, to, .. } => {
+                e(from);
+                e(to);
+            }
+            // Only the BOUND is this step's; the body has its own steps.
+            Stmt::For {
+                range: spin_ast::ForRange::Range(lo, hi),
+                ..
+            } => {
+                e(lo);
+                e(hi);
+            }
+            // These wrap a STATEMENT rather than a sequence, so they share this step's
+            // line — exactly as C's single element does.
+            Stmt::Label { body: Some(b), .. } => own_runs(b, f),
+            Stmt::Unless { body, escape } => {
+                own_runs(body, f);
+                own_runs(escape, f);
+            }
+            _ => {}
+        }
+    }
+    fn scan(steps: &[spin_ast::Step], out: &mut Option<(String, u32)>) {
+        for st in steps {
+            let StepKind::Stmt(s) = &st.kind else {
+                continue;
+            };
+            own_runs(s, &mut |e| {
+                if let Expr::Run {
+                    name,
+                    priority: Some(v),
+                    ..
+                } = e
+                {
+                    if !(0..=255).contains(v) && out.is_none() {
+                        *out = Some((name.clone(), st.line));
+                    }
+                }
+            });
+            if out.is_some() {
+                return;
+            }
+            // Descend ONCE, into the sub-SEQUENCES, so each nested step supplies its own
+            // line. (`Label`/`Unless` are handled inside `own_runs` — they hold a
+            // statement, not a sequence.)
+            match s {
+                Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                    opts.iter().for_each(|o| scan(&o.0, out));
+                }
+                Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                    scan(&seq.0, out);
+                }
+                Stmt::For { body, .. } => scan(&body.0, out),
+                Stmt::Label { body: Some(b), .. } => {
+                    if let Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) =
+                        b.as_ref()
+                    {
+                        scan(&seq.0, out);
+                    } else if let Stmt::If(opts, ..) | Stmt::Do(opts, ..) = b.as_ref() {
+                        opts.iter().for_each(|o| scan(&o.0, out));
+                    }
+                }
+                _ => {}
+            }
+            if out.is_some() {
+                return;
+            }
+        }
+    }
+    for u in &prog.0 {
+        let body = match u {
+            Unit::Proc(p) => &p.body,
+            Unit::Init(i) => &i.body,
+            Unit::Never(n) => &n.body,
+            Unit::Trace(t) => &t.body,
+            _ => continue,
+        };
+        let mut bad = None;
+        scan(&body.0, &mut bad);
+        if let Some((name, line)) = bad {
+            return Err(crate::Error::fatal_at(
+                format!("bad process in run {name}, valid range: 1..255"),
+                model_path,
+                line,
+            ));
+        }
     }
     Ok(())
 }

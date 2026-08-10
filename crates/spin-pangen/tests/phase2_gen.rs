@@ -139,6 +139,77 @@ fn priority_range_check_exempts_what_c_exempts() {
 }
 
 // ===========================================================================
+// 2.2b (NOT in the ROADMAP) — the SECOND range check, on a `run`
+// (pangen2.c:2468-2470). Different site, different message, different range.
+// ===========================================================================
+
+/// Oracle: `spin -a m.pml` on a `run Q() priority 300` at line 5 →
+///   exit 1, no files, `spin: m.pml:5, Error: bad process in run Q, valid range: 1..255`
+#[test]
+fn run_priority_above_255_is_fatal() {
+    let src =
+        "proctype Q(){skip}\nbyte g;\ninit {\n  g = 1;\n  run Q() priority 300;\n  g = 2\n}\n";
+    assert_eq!(
+        fatal(src),
+        "spin: m.pml:5, Error: bad process in run Q, valid range: 1..255"
+    );
+    let src256 =
+        "proctype Q(){skip}\nbyte g;\ninit {\n  g = 1;\n  run Q() priority 256;\n  g = 2\n}\n";
+    assert_eq!(
+        fatal(src256),
+        "spin: m.pml:5, Error: bad process in run Q, valid range: 1..255"
+    );
+}
+
+/// C's comment says so outright — `/* 0 itself is allowed */` — and the range test is
+/// `< 0 || > 255`, not `< 1`, despite what the message says. Measured: exit 0.
+#[test]
+fn run_priority_zero_is_allowed() {
+    gen("proctype Q(){skip}\ninit { run Q() priority 0 }\n").expect("run priority 0");
+}
+
+/// The line is the RUN's own step, not the enclosing compound's. `walk::stmt_visit`
+/// descends into `if`/`do` options and `atomic`/`d_step`/block bodies, so using it per
+/// step attributed every nested `run` to the `if` that contained it (review MAJOR 1);
+/// the walker now visits each statement's OWN expressions and descends into
+/// sub-sequences separately, so each nested step supplies its own line.
+/// Ground truth: `spin -a` reports `m.pml:5` for both shapes.
+#[test]
+fn run_priority_fatal_reports_the_nested_run_line() {
+    for (tag, src) in [
+        (
+            "if",
+            "proctype Q() { skip }\ninit {\n  if\n  :: 1 ->\n     run Q() priority 300\n  fi\n}\n",
+        ),
+        (
+            "atomic",
+            "proctype Q() { skip }\ninit {\n  atomic {\n    skip;\n    run Q() priority 300\n  }\n}\n",
+        ),
+    ] {
+        assert_eq!(
+            fatal(src),
+            "spin: m.pml:5, Error: bad process in run Q, valid range: 1..255",
+            "case {tag}"
+        );
+    }
+}
+
+/// KNOWN RESIDUAL, pinned so it cannot be mistaken for agreement: an assignment split
+/// as `g =` / `run Q() priority 300` puts the RUN node one line BELOW its step, and C
+/// reports the node (`lineno = now->ln`, pangen2.c:2394) where the port reports the step.
+/// Oracle says `m.pml:5`; the port says `m.pml:4`. Closing it needs a line on
+/// `Expr::Run` — the same AST widening 2.12's and 2.13's missing `<file>:<line>`
+/// prefixes need, so it is one follow-up, not three.
+#[test]
+fn run_priority_fatal_split_assignment_line_is_a_known_residual() {
+    let f = fatal("proctype Q() { skip }\nbyte g;\ninit {\n  g =\n     run Q() priority 300\n}\n");
+    assert_eq!(
+        f,
+        "spin: m.pml:4, Error: bad process in run Q, valid range: 1..255"
+    );
+}
+
+// ===========================================================================
 // 2.3 — B4: `priority 0` was indistinguishable from no clause (spin.y:875-876).
 // ===========================================================================
 

@@ -1577,6 +1577,8 @@ impl<'a> Sim<'a> {
     ) {
         let nflds = self.chan_field_layout(q).len();
         let nargs = self.recv_arg_field_count(pidx, args);
+        // The warning reads the executability loop's `j` (mesg.c:412-419); the display
+        // below reads the set loop's. They differ only for a struct `eval`.
         if nargs < nflds {
             self.emit(&format!(
                 "{:3}: warning: missing params in next recv\n",
@@ -1593,7 +1595,10 @@ impl<'a> Sim<'a> {
             let disp = self.chan_disp(pidx, chan);
             let tr = if poll { "[Recv] " } else { "Recv " };
             // Only the fields the recv NAMES are shown from the message; the rest pad to 0.
-            let show = nargs.min(nflds).min(msg.len());
+            let show = self
+                .recv_set_field_count(pidx, args)
+                .min(nflds)
+                .min(msg.len());
             self.sr_talk_fields(pidx, &file, line, &msg[..show], nflds, tr, "<-", q, &disp);
         }
     }
@@ -1627,8 +1632,52 @@ impl<'a> Sim<'a> {
 
     /// The number of EXPANDED message fields a receive's args name (a whole-struct arg
     /// counts its leaves), for the `-r` param-count warning (`j`/`m` in `a_rcv`).
+    ///
+    /// This is the **executability** loop's `j` (mesg.c:365-410), which is NOT the same
+    /// cursor as [`Self::recv_layout`]'s: a struct `eval` advances it once per leaf
+    /// (`usertype7`, mesg.c:385-405) while the "set the fields" loop counts it as one
+    /// argument. The two coincide for every non-struct-`eval` receive, which is why one
+    /// function served both before.
     fn recv_arg_field_count(&self, pid: usize, args: &[RecvArg]) -> usize {
+        args.iter()
+            .map(|a| match a {
+                RecvArg::Eval(_) => self.eval_leaf_refs(pid, a).map_or(1, |l| l.len()),
+                RecvArg::EvalList(es) => es.len(),
+                RecvArg::Var(vr) => self
+                    .struct_type_for_var(pid, vr)
+                    .map_or(1, |u| self.struct_leaf_count(&u)),
+                RecvArg::Const(_) => 1,
+            })
+            .sum()
+    }
+
+    /// The number of message fields the **"set the fields"** loop visits (mesg.c:427-451):
+    /// one per receive ARGUMENT, with a whole-struct store var counting its leaves because
+    /// C's parser had already split it into one rarg per leaf. It decides how many real
+    /// message values the `-r` `Recv` line shows before the trailing 0-padding
+    /// (`for (i = j; i < q->nflds; i++)`, mesg.c:453-457).
+    fn recv_set_field_count(&self, pid: usize, args: &[RecvArg]) -> usize {
         self.recv_layout(pid, args).iter().map(|(_, w)| w).sum()
+    }
+
+    /// The scalar leaf fields an `eval(<operand>)` argument matches against, when C's
+    /// parse-time `mk_explicit` (structs.c:596, driven by `varref: cmpnd { mk_explicit($1,
+    /// Expand_Ok, NAME) }` at spin.y:538) would have rewritten that operand into a
+    /// `,`-chain — i.e. whenever the operand is a whole-struct varref. `None` for the plain
+    /// scalar `eval`, which C leaves alone.
+    ///
+    /// The chain is re-derived HERE rather than carried in the AST because the simulator's
+    /// flow is deliberately not struct-expanded: it already does exactly this at run time
+    /// for a whole-struct STORE arg (`struct_leaf_refs` in [`Self::recv_layout`] and
+    /// [`Self::do_recv`]). This is the same list, for the argument kind that was missing —
+    /// the `,`-chain `a_rcv` walks at `usertype7` (mesg.c:385-405).
+    fn eval_leaf_refs(&self, pid: usize, a: &RecvArg) -> Option<Vec<VarRef>> {
+        let RecvArg::Eval(e) = a else { return None };
+        let Expr::Var(vr) = e.as_ref() else {
+            return None;
+        };
+        let user = self.struct_type_for_var(pid, vr)?;
+        Some(self.struct_leaf_refs(&user, vr))
     }
 
     /// The receiver-side display values for a rendezvous `Recv` (C's `eval(m->lft)` per
@@ -1647,11 +1696,21 @@ impl<'a> Sim<'a> {
                         vals.push(self.getval(pidx, vr));
                     }
                 }
-                RecvArg::Const(e) | RecvArg::Eval(e) => vals.push(self.eval(pidx, e) as i32),
                 // C's `eval()` of an `EVAL` over a `,`-chain is the AND of the elements
-                // (`usertype6`, run.c:422-431) — ONE value for the whole struct, not one
-                // per leaf. (Defensive: the simulator's flow is not `structexp`-expanded,
-                // so this shape is produced only on the generator's side today.)
+                // (`usertype6`, run.c:422-431), so a struct eval contributes ONE display
+                // value like any other argument — `s_snd`'s receiver-side loop is
+                // `for (j = 0; m && j < q->nflds; m = m->rgt, j++) i = eval(m->lft)`
+                // (mesg.c:517-528), one `eval` per ARGUMENT, not per field.
+                RecvArg::Eval(e) => {
+                    let v = match self.eval_leaf_refs(pidx, a) {
+                        Some(leaves) => leaves.iter().all(|l| self.getval(pidx, l) != 0) as i32,
+                        None => self.eval(pidx, e) as i32,
+                    };
+                    vals.push(v);
+                }
+                RecvArg::Const(e) => vals.push(self.eval(pidx, e) as i32),
+                // The already-expanded shape (`spin_pangen`'s `structexp` output); the
+                // simulator's own flow never carries it. Same `usertype6` AND.
                 RecvArg::EvalList(es) => {
                     let all = es.iter().all(|e| self.eval(pidx, e) != 0);
                     vals.push(all as i32);
@@ -1665,24 +1724,37 @@ impl<'a> Sim<'a> {
     fn msg_matches(&mut self, pid: usize, msg: &[i32], args: &[RecvArg]) -> bool {
         let mut off = 0usize;
         for a in args {
-            let width = match a {
-                RecvArg::Var(vr) => self
+            // A struct `eval` spans one message field PER LEAF and must match all of them:
+            // `a_rcv`'s `usertype7` branch (mesg.c:385-405) walks the `,`-chain comparing
+            // `q->contents[i*nflds+j]` to `eval(fix->lft)`, bumping `j` per element. Without
+            // this the whole struct is compared against a single field, which never matches
+            // and silently turns `if :: q??eval(t) :: else` into the `else` branch.
+            let eval_leaves = self.eval_leaf_refs(pid, a);
+            let width = match (a, &eval_leaves) {
+                (_, Some(l)) => l.len(),
+                (RecvArg::Var(vr), _) => self
                     .struct_type_for_var(pid, vr)
                     .map(|u| self.struct_leaf_refs(&u, vr).len())
                     .unwrap_or(1),
-                RecvArg::EvalList(es) => es.len(),
+                (RecvArg::EvalList(es), _) => es.len(),
                 _ => 1,
             };
             let field = msg.get(off).copied().unwrap_or(0);
             match a {
+                RecvArg::Eval(_) if eval_leaves.is_some() => {
+                    for (k, leaf) in eval_leaves.unwrap().iter().enumerate() {
+                        let want = self.getval(pid, leaf);
+                        if msg.get(off + k).copied().unwrap_or(0) != want {
+                            return false;
+                        }
+                    }
+                }
                 RecvArg::Const(e) | RecvArg::Eval(e) => {
                     if field != self.eval(pid, e) as i32 {
                         return false;
                     }
                 }
-                // A struct eval matches one CONSECUTIVE field per leaf (`usertype7`,
-                // mesg.c:385-405 walks the `,`-chain bumping `j`). Defensive — see
-                // `recv_arg_display_vals`.
+                // The already-expanded shape; same per-leaf walk.
                 RecvArg::EvalList(es) => {
                     for (k, e) in es.iter().enumerate() {
                         let want = self.eval(pid, e) as i32;
@@ -1711,10 +1783,16 @@ impl<'a> Sim<'a> {
                     .struct_type_for_var(pid, vr)
                     .map(|u| self.struct_leaf_count(&u))
                     .unwrap_or(1),
-                // NB: `EvalList` deliberately falls into `_ => 1`. `a_rcv` runs two loops
-                // with independent `j` cursors: the executability test walks the `,`-chain
-                // (`usertype7`, mesg.c:385-405), but the "set the fields" loop this models
-                // (mesg.c:427-451) has no chain case — one field per ARGUMENT.
+                // An `eval` arg — struct-typed or not — falls into `_ => 1`, and that is
+                // load-bearing. `a_rcv` runs TWO loops with independent `j` cursors: the
+                // executability test walks the `,`-chain (`usertype7`, mesg.c:385-405), but
+                // the "set the fields" loop this function models (mesg.c:427-451) is a
+                // plain `for (m = n->rgt, j = 0; m && j < q->nflds; m = m->rgt, j++)` with
+                // no chain case at all — one field per ARGUMENT. Measured: on
+                // `chan q = [2] of {T, byte}` with `q!t,9; q??eval(t),got`, the oracle binds
+                // `got == 2` (field 1), not 9 (field 2), and its `-r` line reads
+                // `Recv 1,2,0`. A struct STORE var is different: C's parser split it into
+                // one rarg per leaf, so its leaves really are separate arguments here.
                 _ => 1,
             };
             out.push((off, width));

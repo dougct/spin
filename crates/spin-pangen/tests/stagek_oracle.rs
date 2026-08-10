@@ -1200,6 +1200,102 @@ fn m6_feature_actual_corners_matches_oracle() {
     );
 }
 
+/// 4.2 — `p W q` is the ONE production in the grammar that puts a subtree in two places.
+/// `spin.y:885-887` builds `OR(ALWAYS($1), UNTIL($1, $3))`, ALIASING the same `Lextok *`;
+/// every parse-time counter has already fired (lexer per token, grammar per reduction,
+/// `nn()` per node CREATION), so C's counts stay per SOURCE occurrence. The port's `Ltl`
+/// is owned, so the alias is a `clone` and a walk over the finished tree would see the
+/// left operand twice — `spin_parser::LtlParse::weak_aliases` hands the copies back and
+/// `facts::ParseCounts::discount_alias` removes them.
+///
+/// The oracle differential covers the whole `pan.*` set; the hard numbers below pin it
+/// even without an oracle, and fail if the count drifts in EITHER direction.
+#[test]
+fn weak_until_alias_is_not_a_second_occurrence() {
+    // `_last` appears ONCE in the source formula and ten times in the claim the Büchi
+    // translation emits: oracle `#define HAS_LAST 11`. Counting the alias made it 12.
+    let one = "byte x;\ninit { x = 1 }\nltl weak { (_last == 0) W (x == 1) }\n";
+    // Nested `W`: the outer alias is recorded AFTER the inner rewrite, so it carries the
+    // inner duplication with it and the discount is 3, not 2. Oracle `HAS_LAST 101`
+    // (was 104).
+    let nested = "byte x;\ninit { x = 1 }\nltl w8 { ((_last == 0) W (x == 1)) W (x == 2) }\n";
+    for (name, src, want) in [
+        ("weak_once", one, "#define HAS_LAST\t11\n"),
+        ("weak_nested", nested, "#define HAS_LAST\t101\n"),
+    ] {
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = spin_pangen::generate(&prog, "m.pml").expect("generate");
+        let h = String::from_utf8_lossy(&pan.pan_h).into_owned();
+        assert!(
+            h.contains(want),
+            "{name}: pan.h should carry {want:?}; it has {:?}",
+            h.lines().find(|l| l.starts_with("#define HAS_LAST"))
+        );
+    }
+    // …and the whole artifact set agrees with the oracle, for every counter the alias
+    // could have touched plus the operators that must NOT be discounted.
+    assert_all(
+        "weak_until_alias",
+        &[
+            ("weak_last", one),
+            ("weak_nested", nested),
+            // one probe per per-occurrence counter reachable from a formula
+            ("weak_np", "byte x;\ninit { x = 1 }\nltl a { (np_) W (x == 1) }\n"),
+            (
+                "weak_pcvalue",
+                "byte x;\ninit { x = 1 }\nltl a { (pc_value(0) == 0) W (x == 1) }\n",
+            ),
+            (
+                "weak_timeout",
+                "byte x;\ninit { x = 1 }\nltl a { (timeout) W (x == 1) }\n",
+            ),
+            (
+                "weak_priority",
+                "byte x;\ninit { x = 1 }\nltl a { (_priority == 0) W (x == 1) }\n",
+            ),
+            (
+                "weak_remote",
+                "byte x;\nproctype Q() { L: x = 1 }\ninit { run Q() }\nltl a { (Q@L) W (x == 1) }\n",
+            ),
+            // a `W` buried in an `Expr::Ltl` leak: the alias is recorded before the leak
+            // wraps it, so it is discounted there too
+            (
+                "weak_in_expr_leak",
+                "byte x;\ninit { x = 1 }\nltl a { ((_last == 0) W (x == 1)) & (x == 2) }\n",
+            ),
+            // the RIGHT operand is not aliased (spin.y:885-887 repeats `$1`, not `$3`)
+            (
+                "weak_rhs_not_aliased",
+                "byte x;\ninit { x = 1 }\nltl a { (x == 0) W (_last == 1) }\n",
+            ),
+            // the operators that must keep counting BOTH operands once: `->`/`<->` reuse
+            // each side once (spin.y:888-891), `U`/`V` build a plain binary node
+            (
+                "implies_not_discounted",
+                "byte x;\ninit { x = 1 }\nltl a { (_last == 0) -> (x == 1) }\n",
+            ),
+            (
+                "equiv_not_discounted",
+                "byte x;\ninit { x = 1 }\nltl a { (_last == 0) <-> (x == 1) }\n",
+            ),
+            (
+                "until_not_discounted",
+                "byte x;\ninit { x = 1 }\nltl a { (_last == 0) U (x == 1) }\n",
+            ),
+            (
+                "release_not_discounted",
+                "byte x;\ninit { x = 1 }\nltl a { (_last == 0) V (x == 1) }\n",
+            ),
+            // a LATCHED flag must survive the discount: `has_enabled` is set to 1 by C on
+            // the single occurrence, so subtracting it would wrongly clear it
+            (
+                "weak_enabled_flag_survives",
+                "byte x;\ninit { x = 1 }\nltl a { (enabled(0)) W (x == 1) }\n",
+            ),
+        ],
+    );
+}
+
 /// W21 declaration-order VIEW (M8, part a — CLOSED) — C re-lexes an inline body at the
 /// CALL site, so it sees exactly the symbols declared up to that point (not the whole
 /// program). The parse-time in-scope expansion parses the body against the LIVE symbol

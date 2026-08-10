@@ -725,12 +725,25 @@ impl ModelFacts {
     /// A formula that does not parse contributes nothing. That is not a silent loss:
     /// `claims::lower_ltl` renders from the same parse, so a formula the port cannot
     /// parse produces no claim either, and the model already diverges structurally.
+    ///
+    /// The one place the finished tree is not a faithful record of what C counted is
+    /// `p W q`: `spin.y:885-887` attaches `$1` in two places, and the port has to `clone`
+    /// it. Every counter that fires per source occurrence would see the left operand
+    /// twice, so each copy the rewrite made ([`spin_parser::LtlParse::weak_aliases`]) is
+    /// discounted here. Only the per-occurrence counters are discounted — a flag C sets
+    /// to 1 (`has_enabled`, `has_io`, `has_sorted`, `has_random`) stays set, since C sets
+    /// it on the single occurrence just the same.
     fn scan_formula(&mut self, formula: &str, proctypes: &[String]) {
-        let Ok(tree) = spin_parser::parse_ltl_seeded(formula, proctypes) else {
+        let Ok(parsed) = spin_parser::parse_ltl_seeded_full(formula, proctypes) else {
             return;
         };
         let mut c = ParseCounts::default();
-        crate::walk::ltl_visit(&tree, &mut |e| c.expr(e));
+        crate::walk::ltl_visit(&parsed.tree, &mut |e| c.expr(e));
+        for alias in &parsed.weak_aliases {
+            let mut dup = ParseCounts::default();
+            crate::walk::ltl_visit(alias, &mut |e| dup.expr(e));
+            c.discount_alias(&dup);
+        }
         self.commit(c, true);
     }
 
@@ -907,6 +920,29 @@ impl ParseCounts {
             Stmt::If(opts, ..) | Stmt::Do(opts, ..) if opts_are_bad_else(opts) => self.badelse += 1,
             _ => {}
         }
+    }
+
+    /// Remove the contribution of a subtree the `W` rewrite COPIED
+    /// ([`spin_parser::LtlParse::weak_aliases`]): C aliases one `Lextok *` into two
+    /// places (`spin.y:885-887`) with every counter already fired, so the copy is not a
+    /// second source occurrence.
+    ///
+    /// Only the PER-OCCURRENCE counters are discounted. The flags C latches to 1 on any
+    /// occurrence (`has_enabled`, `has_io`, `has_sorted`, `has_random`, `runstmnts`,
+    /// `has_remvar`) are deliberately untouched — the single real occurrence sets them
+    /// just the same, so subtracting would clear a flag C leaves on. `unless`/`badelse`
+    /// are statement counters and cannot occur in a formula, but they are discounted for
+    /// completeness so the operation stays "undo one alias", not "undo the flags I
+    /// happened to think of".
+    fn discount_alias(&mut self, dup: &ParseCounts) {
+        self.etim -= dup.etim;
+        self.remote -= dup.remote;
+        self.prio -= dup.prio;
+        self.last -= dup.last;
+        self.pcval -= dup.pcval;
+        self.np -= dup.np;
+        self.unless -= dup.unless;
+        self.badelse -= dup.badelse;
     }
 }
 

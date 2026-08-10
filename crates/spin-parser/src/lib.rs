@@ -87,6 +87,42 @@ pub fn parse_ltl(src: &str) -> Result<spin_ast::Ltl, String> {
 /// generator threads the model's proctype names in here for the same effect (an
 /// unseeded `P:v` would parse the `:` as a ternary else-branch and fail).
 pub fn parse_ltl_seeded(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl, String> {
+    Ok(parse_ltl_seeded_full(src, proctypes)?.tree)
+}
+
+/// A parsed `ltl { }` body, plus the bookkeeping a *feature-counting* pass needs that
+/// the finished tree cannot supply.
+#[derive(Clone, Debug)]
+pub struct LtlParse {
+    /// The formula tree, `->`/`W` expanded exactly as `spin.y:885-890` expands them.
+    pub tree: spin_ast::Ltl,
+    /// Every subtree the `W` rewrite COPIED, one entry per `W` reduced.
+    ///
+    /// `spin.y:885-887` is the only production in the grammar that puts one subtree in
+    /// two places: `$$ = nn(ZN, ALWAYS, $1, ZN); $$ = nn(ZN, OR, $$, nn(ZN, UNTIL, $1,
+    /// $3));` — the same `Lextok *` is attached twice. C's parse-time counters have all
+    /// fired before that reduction runs (the lexer bumps `has_last`/`_priority` per
+    /// TOKEN, spinlex.c:1846/1849; the grammar bumps `has_np`/`has_pcvalue`/`has_enabled`
+    /// per REDUCTION, spin.y:861/864/841; `nn()` bumps `Etimeouts` per node CREATION,
+    /// main.c:1362; `rem_lab`/`rem_var` fire per reduction, main.c:1423/1447), so the
+    /// alias re-fires nothing and C's counts stay per *source occurrence*.
+    ///
+    /// The port's [`spin_ast::Ltl`] is owned, so the alias has to be a `clone`, and a
+    /// walk over the finished tree sees the left operand of every `W` twice. Subtracting
+    /// these subtrees' counts restores the source-occurrence count exactly — including
+    /// for nested `W`s, because an outer alias is recorded AFTER the inner rewrite and so
+    /// carries the inner duplication with it.
+    ///
+    /// Only `W` needs this. Verified against the oracle: `->`, `<->`, `U` and `V` reuse
+    /// each operand once (`spin.y:883-891`), and a `W` in the RIGHT operand is not
+    /// duplicated either.
+    pub weak_aliases: Vec<spin_ast::Ltl>,
+}
+
+/// [`parse_ltl_seeded`] plus the `W`-rewrite bookkeeping — see [`LtlParse`]. Shares the
+/// one memoized parse, so asking for the aliases costs no extra lexical scan (which
+/// would duplicate the scan's stderr side effects; see the note below).
+pub fn parse_ltl_seeded_full(src: &str, proctypes: &[String]) -> Result<LtlParse, String> {
     // MEMOIZED, and that is load-bearing rather than an optimization. C scans an `ltl {…}`
     // body ONCE, from `lex()`, so every side effect of scanning it happens once — including
     // the `strtol` out-of-range warning (`spinlex.c:1578-1585`), which goes straight to
@@ -101,7 +137,7 @@ pub fn parse_ltl_seeded(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl
     // legitimately parse differently in two models — which matters in a test process that
     // runs many.
     /// `(formula text, seeded proctype names)` -> the parse result.
-    type LtlMemo = HashMap<(String, Vec<String>), Result<spin_ast::Ltl, String>>;
+    type LtlMemo = HashMap<(String, Vec<String>), Result<LtlParse, String>>;
     thread_local! {
         static MEMO: std::cell::RefCell<LtlMemo> = std::cell::RefCell::new(HashMap::new());
     }
@@ -114,7 +150,7 @@ pub fn parse_ltl_seeded(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl
     out
 }
 
-fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<spin_ast::Ltl, String> {
+fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<LtlParse, String> {
     let mut p = Parser::new(src);
     p.lx.ltl_mode = true;
     for name in proctypes {
@@ -122,7 +158,10 @@ fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<spin_ast
     }
     let f = p.ltl_bp(0)?;
     p.finish()?;
-    Ok(f)
+    Ok(LtlParse {
+        tree: f,
+        weak_aliases: p.weak_aliases,
+    })
 }
 
 /// A pull-based token cursor over the lexer, with a small lookahead buffer.
@@ -307,6 +346,8 @@ struct Parser {
     /// the parser as `CONST` (`spinlex.c:1837-1842`), so they can never reach the
     /// `NAME '[' NAME ']'` production. Keyed and resolved by [`Parser::sym_ini_lookup`].
     sym_ini: HashMap<SymKey, Option<i64>>,
+    /// Every subtree the `W` rewrite had to COPY — see [`LtlParse::weak_aliases`].
+    weak_aliases: Vec<spin_ast::Ltl>,
 }
 
 /// A `sym_ini` key: C's three symbol-identity fields, in the order `lookup` tests them
@@ -455,6 +496,7 @@ impl Parser {
             claim_reparse: false,
             pending_dump: Vec::new(),
             sym_ini: HashMap::new(),
+            weak_aliases: Vec::new(),
         }
     }
 

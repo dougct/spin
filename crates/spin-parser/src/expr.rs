@@ -62,6 +62,17 @@ impl Parser {
             }
             self.bump();
             let rhs = self.ltl_bp(rbp)?;
+            // `p W q` is the ONE production in the whole grammar that puts the same
+            // subtree in two places: `spin.y:885-887` builds `OR(ALWAYS($1), UNTIL($1,
+            // $3))`, ALIASING the `Lextok *` rather than copying it. C's parse-time
+            // counters have already fired by then (the lexer per token, the grammar per
+            // reduction, `nn()` per node CREATION), so the alias costs nothing. The port's
+            // `Ltl` is owned, so `combine` must `clone`, and any later walk over the
+            // finished tree sees the left operand twice. Hand the copy back so a counting
+            // pass can discount exactly what the rewrite added (`LtlParse::weak_aliases`).
+            if matches!(op, LtlInfix::Logical(LtlBin::WeakUntil)) {
+                self.weak_aliases.push(lhs.clone());
+            }
             lhs = combine(op, lhs, rhs);
         }
         Ok(lhs)
@@ -575,7 +586,9 @@ fn combine(op: LtlInfix, lhs: Ltl, rhs: Ltl) -> Ltl {
             Box::new(Ltl::Un(LtlUn::Not, Box::new(lhs))),
             Box::new(rhs),
         ),
-        // `a W b`  ==>  `([]a) || (a U b)`   (spin.y:885-886)
+        // `a W b`  ==>  `([]a) || (a U b)`   (spin.y:885-886). The `clone` is C's
+        // ALIAS of `$1`, not a second source occurrence — `Parser::ltl_bp` records it
+        // in `weak_aliases` so feature counting can discount it.
         LtlInfix::Logical(LtlBin::WeakUntil) => Ltl::Bin(
             LtlBin::Or,
             Box::new(Ltl::Un(LtlUn::Always, Box::new(lhs.clone()))),

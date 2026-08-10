@@ -146,6 +146,36 @@ pub(crate) fn symdump(
     let mut seen_temp: std::collections::HashSet<(Option<String>, String)> =
         std::collections::HashSet::new();
 
+    // `eval(sym->ini)` for a PROCTYPE name. C's `proc` action puts TWO different nodes
+    // there, and `symvar` prints whichever survives:
+    //   * `context->ini = $2;` (spin.y:134) — the `proctype:` node, whose `val` is 0 for
+    //     `proctype` and 1 for `D_proctype` (spin.y:166-167);
+    //   * `if (dumptab) $3->sym->ini = $1;` (spin.y:152) overwrites it with the `inst`
+    //     node — the ACTIVE INSTANCE COUNT — but only inside the
+    //     `if ($1 != ZN && $1->val > 0)` branch (spin.y:145).
+    // So a positive active count wins, and everything else — passive, or `active [0]`,
+    // or `active [n]` with `n == 0` — falls back to the D_proctype flag. The count comes
+    // from the same `spin_ast::active_count` the `-a` path uses (spin.y:171-188), so
+    // `active [NAME]` resolves through NAME's global const initializer instead of being
+    // dropped to 0 by a plain `fold_const`. (PD-E)
+    let proc_ini: std::collections::HashMap<&str, i32> = program
+        .0
+        .iter()
+        .filter_map(|u| {
+            let spin_ast::Unit::Proc(p) = u else {
+                return None;
+            };
+            let n = p
+                .active
+                .as_deref()
+                .map_or(0, |e| spin_ast::active_count(e, program));
+            Some((
+                p.name.as_str(),
+                if n > 0 { n } else { i32::from(p.deterministic) },
+            ))
+        })
+        .collect();
+
     for s in &program.5 {
         if s.for_temp_chan.is_some() {
             let key = (s.context.clone(), s.name.clone());
@@ -163,6 +193,14 @@ pub(crate) fn symdump(
                     symvar(&mut out, &s, &mtypes);
                     continue;
                 }
+            }
+        }
+        if s.type_code == PROCTYPE {
+            if let Some(&v) = proc_ini.get(s.name.as_str()) {
+                let mut s = s.clone();
+                s.val = v;
+                symvar(&mut out, &s, &mtypes);
+                continue;
             }
         }
         symvar(&mut out, s, &mtypes);

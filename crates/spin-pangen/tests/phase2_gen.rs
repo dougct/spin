@@ -15,7 +15,7 @@
 //! None of these models is in the 78-model corpus; each step was separately measured to
 //! move zero corpus bytes (all 6 artifacts x 78 models, plus `-d`/`-pp`/3 sim modes).
 
-use spin_pangen::generate;
+use spin_pangen::{dumptab, generate};
 
 /// Parse `src` and generate, returning the six artifacts' owner or the rendered fatal.
 fn gen(src: &str) -> Result<spin_pangen::GeneratedPan, String> {
@@ -29,6 +29,11 @@ fn fatal(src: &str) -> String {
         Ok(_) => panic!("expected a fatal, got artifacts"),
         Err(e) => e,
     }
+}
+
+fn dump(src: &str) -> String {
+    let prog = spin_parser::parse_program(src).expect("parse");
+    dumptab(&prog, "m.pml").expect("dumptab")
 }
 
 fn pan_h(src: &str) -> String {
@@ -378,6 +383,54 @@ fn a_declared_unnamed_list_keeps_its_position() {
         .expect("no _unnamed_ arm");
     assert!(colour < unnamed, "the declared list was hoisted:\n{printm}");
     assert!(printm.contains("case 1: Printf(\"two\"); return;"));
+}
+
+// ===========================================================================
+// 2.11 — PD-E: `-d` printed the wrong proctype count (spin.y:134 / :152).
+// ===========================================================================
+
+/// `symvar` prints `eval(sym->ini)`, which is the ACTIVE INSTANCE COUNT only when the
+/// count is positive (`if (dumptab) $3->sym->ini = $1;` inside the `$1->val > 0`
+/// branch) — including `active [NAME]`, resolved through NAME's const initializer.
+///
+/// Oracle: `spin -d m.pml` on `byte n = 3; active [n] proctype P() { skip }` prints
+/// `proctype\tP\t3\t<:global:>\t<variable>\t{scope _}`.
+#[test]
+fn dumptab_active_name_count() {
+    let d = dump("byte n = 3;\nactive [n] proctype P() { skip }\n");
+    assert!(d.contains("proctype\tP\t3\t"), "-d:\n{d}");
+}
+
+/// Otherwise `ini` is still the `proctype:` node, whose `val` is the D_proctype flag —
+/// 1 for `D_proctype`, 0 for `proctype`. Oracle: `proctype\tW\t1` and `proctype\tP\t0`.
+#[test]
+fn dumptab_dproctype_flag() {
+    assert!(dump("D_proctype W() { skip }\ninit { run W() }\n").contains("proctype\tW\t1\t"));
+    assert!(dump("proctype P() { skip }\ninit { run P() }\n").contains("proctype\tP\t0\t"));
+}
+
+/// The remaining measured shapes, including the two that already agreed (so the change
+/// is pinned as a no-op there) and the `n == 0` corner where the count loses to the flag.
+#[test]
+fn dumptab_proctype_value_covers_every_shape() {
+    for (src, want) in [
+        ("active [3] proctype P() { skip }\n", "proctype\tP\t3\t"),
+        ("active proctype P() { skip }\n", "proctype\tP\t1\t"),
+        ("active D_proctype W() { skip }\n", "proctype\tW\t1\t"),
+        ("active [2] D_proctype W() { skip }\n", "proctype\tW\t2\t"),
+        (
+            "byte n = 3;\nactive [n] D_proctype W() { skip }\n",
+            "proctype\tW\t3\t",
+        ),
+        // `active [n]` with n == 0: the `$1->val > 0` guard fails, so the flag (0) wins.
+        (
+            "byte n = 0;\nactive [n] proctype P() { skip }\ninit{skip}\n",
+            "proctype\tP\t0\t",
+        ),
+    ] {
+        let d = dump(src);
+        assert!(d.contains(want), "want {want:?} for {src:?}, got:\n{d}");
+    }
 }
 
 // ===========================================================================

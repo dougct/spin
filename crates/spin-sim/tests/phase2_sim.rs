@@ -14,12 +14,22 @@
 //! under `-n1 -u200`, `-p -n1 -u200` and `-p -g -r -s -n1 -u200` moves not one byte.
 //! (For 2.9 that is structural, not luck — no corpus model contains an `unless`.)
 
-use spin_sim::simulate;
+use spin_sim::{simulate, simulate_with_opts, SimOpts};
 
 /// Default `spin -n1 -u<cutoff>`.
 fn run(fname: &str, cutoff: i32, src: &str) -> String {
     let prog = spin_parser::parse_program(src).expect("parse");
     simulate(&prog, 1, cutoff, fname)
+}
+
+/// `spin -n1 -u<cutoff>` plus a `verbose` bitset (`4`=-p, `8`=-r, `16`=-s, `1`=-g).
+fn run_v(fname: &str, cutoff: i32, verbose: u32, src: &str) -> String {
+    let prog = spin_parser::parse_program(src).expect("parse");
+    let opts = SimOpts {
+        verbose,
+        ..SimOpts::default()
+    };
+    String::from_utf8(simulate_with_opts(&prog, 1, cutoff, fname, &opts)).expect("utf8")
 }
 
 // ===========================================================================
@@ -141,4 +151,97 @@ fn initialized_chan_draws_no_message() {
         "chan c = [1] of { byte };\nactive proctype P(){ c!1; c?_ }\n",
     );
     assert!(!out.contains("uninitialized chan"), "{out}");
+}
+
+// ===========================================================================
+// 2.7 — N8: a poll never printed `[Recv]` (mesg.c:435-438 / :453-459).
+// ===========================================================================
+
+/// `a_rcv` runs its display on a MATCH whatever `full` is; `full` only picks the LABEL
+/// (`(full && n->val < 2) ? "Recv " : "[Recv] "`). A bracketed poll is `qrecv(n, 0)`,
+/// so it takes `[Recv] ` — and the port emitted nothing at all.
+///
+/// Oracle: `spin -n1 -p -r -s -u20 m.pml`.
+#[test]
+fn poll_prints_the_recv_event() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4 | 8 | 16,
+        "chan q = [2] of { byte, byte };\nbyte b;\nactive proctype P(){ q!1,2; q?[1,b] -> skip }\n",
+    );
+    assert_eq!(
+        out,
+        "\x20 0:\tproc  - (:root:) creates proc  0 (P)\n\
+         \x20 1:\tproc  0 (P:1) m.pml:3 Send 1,2\t-> queue 1 (q)\n\
+         \x20 1:\tproc  0 (P:1) m.pml:3 (state 1)\t[q!1,2]\n\
+         \x20 2:\tproc  0 (P:1) m.pml:3 [Recv] 1,2\t<- queue 1 (q)\n\
+         \x20 2:\tproc  0 (P:1) m.pml:3 (state 2)\t[(q?[1,b])]\n\
+         \x20 3:\tproc  0 (P:1) m.pml:3 (state 3)\t[(1)]\n\
+         \x20 3:\tproc  0 (P:1)       terminates\n\
+         1 process created\n"
+    );
+}
+
+/// The random poll `q??[...]` takes the same path and the same label.
+#[test]
+fn random_poll_prints_the_recv_event() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4 | 8 | 16,
+        "chan q = [2] of { byte, byte };\nbyte b;\nactive proctype P(){ q!1,2; q??[1,b] -> skip }\n",
+    );
+    assert!(
+        out.contains("m.pml:3 [Recv] 1,2\t<- queue 1 (q)\n"),
+        "{out}"
+    );
+    assert!(out.contains("[(q??[1,b])]"), "{out}");
+}
+
+/// A poll naming fewer fields than the channel has draws C's missing-params warning
+/// (ungated by `jumpsteps`) and 0-pads the display — measured on the oracle.
+#[test]
+fn poll_missing_params_warns_and_pads() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4 | 8 | 16,
+        "chan q = [2] of { byte, byte };\nbyte b;\nactive proctype P(){ q!1,2; q?[1] -> skip }\n",
+    );
+    assert!(
+        out.contains("  2: warning: missing params in next recv\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("m.pml:3 [Recv] 1,0\t<- queue 1 (q)\n"),
+        "{out}"
+    );
+}
+
+/// A real (non-poll) receive keeps the `Recv ` label — the negative control that stops
+/// the fix from relabelling every receive.
+#[test]
+fn a_real_receive_keeps_the_plain_recv_label() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4 | 8 | 16,
+        "chan q = [2] of { byte };\nbyte b;\nactive proctype P(){ q!1; q?b }\n",
+    );
+    assert!(out.contains(" Recv 1\t<- queue 1 (q)\n"), "{out}");
+    assert!(!out.contains("[Recv]"), "{out}");
+}
+
+/// Without `-r` (`verbose & 8`) there is no receive display at all — the gate is C's,
+/// not the port's.
+#[test]
+fn poll_prints_nothing_without_r() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4,
+        "chan q = [2] of { byte, byte };\nbyte b;\nactive proctype P(){ q!1,2; q?[1,b] -> skip }\n",
+    );
+    assert!(!out.contains("[Recv]"), "{out}");
 }

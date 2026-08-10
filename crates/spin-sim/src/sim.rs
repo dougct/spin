@@ -1415,15 +1415,33 @@ impl<'a> Sim<'a> {
             _ => return Exec::Blocked,
         };
         let limit = if random { contents.len() } else { 1 };
-        if contents
-            .iter()
-            .take(limit)
-            .any(|m| self.msg_matches(pid, m, args))
-        {
-            Exec::Done
-        } else {
-            Exec::Blocked
+        let mut slot = None;
+        for (i, m) in contents.iter().enumerate().take(limit) {
+            if self.msg_matches(pid, m, args) {
+                slot = Some(i);
+                break;
+            }
         }
+        let Some(slot) = slot else {
+            return Exec::Blocked;
+        };
+        // `a_rcv` runs its `-r` display on a MATCH whatever `full` is: the gate is
+        // `(verbose&8) && !Rvous && depth >= jumpsteps` (mesg.c:435) and the trailing
+        // 0-padding loop's is the same (mesg.c:454-459). `full` decides only the LABEL —
+        // `(full && n->val < 2) ? "Recv " : "[Recv] "` (mesg.c:437/458) — and, further
+        // down, whether the fields are stored and the slot dequeued (`if (!full)
+        // continue;`, mesg.c:439). A bracketed poll `c?[…]`/`c??[…]` is `qrecv(n, 0)`, so
+        // it takes the `[Recv] ` label and no store; the port had no display here at all,
+        // which is why the poll printed nothing. (N8)
+        //
+        // `sr_recv_display`'s `poll` argument selects exactly that label, so the poll
+        // form passes `true`. The rendezvous suppression and `verbose&8` are the same two
+        // conditions `do_recv` applies.
+        if !self.rvous && self.verbose & 8 != 0 {
+            let msg = contents[slot].clone();
+            self.sr_recv_display(pid, &msg, q, chan, args, true);
+        }
+        Exec::Done
     }
 
     // ---- `-s`/`-r` message-event display (`sr_talk`, mesg.c) -----------------

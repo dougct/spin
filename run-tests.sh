@@ -142,6 +142,11 @@ cargo test -p spin-pangen --test panc_section -- --nocapture 2>&1 \
 # probes as a checked-in golden gate (oracle-free; runs in step 3 above).
 cargo test -p spin-pangen --test synthetic_corpus -- --nocapture 2>&1 \
     | grep -oE "synthetic corpus: [0-9]+/[0-9]+ match" | sed 's/^/    /'
+# ROADMAP 0a: accept/reject parity on INVALID input. Asserts internally (so step 3 already
+# fails on a regression); surfaced here because the diverging count is the Stage P burndown
+# number, and a lane whose scope-outs nobody sees reads as full coverage.
+cargo test -p spin-cli --test reject_parity -- --nocapture 2>&1 \
+    | grep -oE "reject-parity: [0-9]+ rows, [0-9]+ diverging today" | sed 's/^/    /'
 
 step "4/4 LTL fuzzer (random formulas, oracle differential)"
 if [ "$FUZZ_N" = 0 ]; then

@@ -210,15 +210,16 @@ impl ModelFacts {
                         f.has_provided = true;
                     }
                     // `Opt_priority: PRIORITY CONST { has_priority++ }` on a proctype
-                    // header (spin.y:876; via lines 142/192).
-                    if p.priority != 0 {
+                    // header (spin.y:876; via lines 142/192). The bump is on the
+                    // clause's PRESENCE, so `priority 0` counts too. (B4)
+                    if p.priority.is_some() {
                         f.has_priority += 1;
                     }
                     f.scan_body(&p.body, true, p.provided.as_deref());
                 }
                 Unit::Init(i) => {
                     f.nr_rdy += 1;
-                    if i.priority != 0 {
+                    if i.priority.is_some() {
                         f.has_priority += 1;
                     }
                     f.scan_body(&i.body, true, None);
@@ -387,7 +388,7 @@ impl ModelFacts {
     /// The call-site feature accounting for inline actuals (W20, `Program.3`): C counts
     /// each parse-time-accounted feature in an actual ONCE per call at parse time —
     /// `has_enabled++` (spin.y:841), `has_priority++` (`get_priority` spin.y:842 /
-    /// `_priority` spinlex.c:1848), `has_last++` (`_last` spinlex.c:1846), remote refs
+    /// `_priority` spinlex.c:1849), `has_last++` (`_last` spinlex.c:1846), remote refs
     /// (main.c:1423/1447) — whether or not the body uses the parameter. The per-use count
     /// comes from the expanded body (`scan_body` / `count_remote_refs`); this adds the
     /// once-per-call term. Remote COUNTS are handled by `count_remote_refs` (it overrides
@@ -400,6 +401,14 @@ impl ModelFacts {
                     Expr::Enabled(_) => self.has_enabled = true,
                     Expr::PcValue(_) => self.has_pcvalue += 1,
                     Expr::GetPriority(_) => self.has_priority += 1,
+                    // `run X() priority N` as an ACTUAL: `Opt_priority` reduces while the
+                    // actual is being parsed (spin.y:875-876), so `has_priority` is
+                    // already bumped by the time the inline body decides whether to use
+                    // the parameter — an ignored actual still counts. Keyed on the
+                    // CLAUSE like every other `Opt_priority` site (B4).
+                    Expr::Run {
+                        priority: Some(_), ..
+                    } => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_priority" => self.has_priority += 1,
                     Expr::Var(v) if v.name == "_last" => self.has_last += 1,
                     Expr::RemoteVar { .. } => self.has_remvar = true,
@@ -777,14 +786,12 @@ impl ModelFacts {
         let mut badelse = 0i32;
         let mut count = |e: &Expr| match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
-            // AST stores 0 for "no clause", so an explicit `priority 0` (a degenerate
-            // value C also counts, "0 itself is allowed") is indistinguishable and not
-            // counted — a bounded gap: real priorities are 1..255 and no corpus model
-            // writes `priority 0`, so it has zero gate impact. A faithful fix would
-            // make the AST priority `Option<i64>`.
+            // bump is on the CLAUSE, not on its value: C reduces `Opt_priority` (and
+            // counts) before the RUN action collapses absence and 0 into the same
+            // `$$->val` (spin.y:837). So `run X() priority 0` counts. (B4)
             Expr::Run { priority, .. } => {
                 run = true;
-                if *priority != 0 {
+                if priority.is_some() {
                     prio += 1;
                 }
             }
@@ -797,7 +804,7 @@ impl ModelFacts {
             Expr::Nonprogress => np += 1,
             // `get_priority(x)` -> `has_priority++` (spin.y:842).
             Expr::GetPriority(_) => prio += 1,
-            // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1848). The
+            // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1849). The
             // *lvalue* `_priority` and the SET_P statement are counted separately by the
             // statement-level pass below (they are not `Expr::Var` rvalues here).
             Expr::Var(v) if v.name == "_priority" => prio += 1,
@@ -828,7 +835,7 @@ impl ModelFacts {
         }
         // Statement-level `has_priority` tokens the expression visitor cannot see
         // (C counts these at parse time): the SET_P statement (spin.y:680 `has_priority++`)
-        // and an *lvalue* `_priority` (`_priority = e`, spinlex.c:1848 counts the token —
+        // and an *lvalue* `_priority` (`_priority = e`, spinlex.c:1849 counts the token —
         // the rvalue refs are already counted above via `Expr::Var`).
         seq_visit_stmts(body, &mut |s| match s {
             Stmt::SetPriority(..) => prio += 1,

@@ -261,7 +261,17 @@ impl<'a> Sim<'a> {
                 name,
                 args,
                 priority,
-            } => self.enable(pid, name, args, *priority),
+                // `enable()` reads `m->val`, which the RUN production already collapsed
+                // to `($7) ? $7->val : 0` (spin.y:837) — so an absent clause and
+                // `priority 0` hand the same 0 down, and only the has_priority COUNT
+                // tells them apart. What `Sim::enable` then DOES with a 0 is not yet C's:
+                // C clamps it to 1 (`if (m->val < 1) m->val = 1;`, sched.c:235-237) and
+                // never consults the proctype header, while the port falls back to the
+                // header-derived flow weight. They agree today only because a passive
+                // proctype's flow weight is the codegen default 1 — ROADMAP 5.1/B42's to
+                // fix, not this step's. Passing `unwrap_or(0)` is exactly what C passes.
+                // (B4)
+            } => self.enable(pid, name, args, priority.unwrap_or(0)),
             Expr::Recv { chan, args, random } => {
                 (self.recv_ready(pid, chan, args, *random) == Exec::Done) as i64
             }

@@ -1222,7 +1222,7 @@ mod tests {
         let run_guard = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
             name: "fact".into(),
             args: vec![Expr::Const(7), Expr::Var(VarRef::scalar("c"))],
-            priority: 0,
+            priority: None,
         })));
         assert!(has_global_node(
             &syms,
@@ -1234,7 +1234,7 @@ mod tests {
         let run_safe = ElNode::Stmt(Stmt::Expr(Box::new(Expr::Run {
             name: "nope".into(),
             args: vec![],
-            priority: 0,
+            priority: None,
         })));
         assert!(!has_global_node(
             &syms,

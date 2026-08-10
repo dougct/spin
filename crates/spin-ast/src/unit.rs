@@ -323,8 +323,13 @@ pub struct Proctype {
     pub name: String,
     /// Formal-parameter declarations (`( decl )`).
     pub params: Vec<Decl>,
-    /// `priority N` (`Opt_priority`), 0 if unspecified.
-    pub priority: i64,
+    /// `priority N` (`Opt_priority`, spin.y:875-876). `None` = no clause.
+    ///
+    /// The distinction matters twice over: `has_priority++` fires on the clause's
+    /// PRESENCE, and the auto-start weight is `$9 ? $9->val : 1` (spin.y:149), so a
+    /// written `priority 0` is weight 0 (which `runnable` then rejects, sched.c:70)
+    /// while an absent clause is weight 1. (B4)
+    pub priority: Option<i64>,
     /// `provided ( expr )` enabler (`Opt_enabler`).
     pub provided: Option<Box<Expr>>,
     pub body: Sequence,
@@ -336,7 +341,9 @@ pub struct Proctype {
 /// The `init { ... }` process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitProc {
-    pub priority: i64,
+    /// `priority N` (`Opt_priority`, spin.y:875-876). `None` = no clause; the start
+    /// weight is `$3 ? $3->val : 1` (spin.y:195). See [`Proctype::priority`]. (B4)
+    pub priority: Option<i64>,
     pub body: Sequence,
     pub end_line: u32,
     pub end_file: Option<String>,

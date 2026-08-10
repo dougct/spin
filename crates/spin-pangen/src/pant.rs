@@ -2581,7 +2581,7 @@ mod tests {
         let run = Stmt::Expr(Box::new(Expr::Run {
             name: "A".into(),
             args: vec![Expr::Const(1), Expr::Const(3)],
-            priority: 0,
+            priority: None,
         }));
         assert_eq!(comment(&ElNode::Stmt(run)), "(run A(1,3))");
     }
@@ -3329,7 +3329,7 @@ mod tests {
             args: vec![Expr::Run {
                 name: "P".into(),
                 args: vec![],
-                priority: 0,
+                priority: None,
             }],
         };
         assert!(any_undo(&ElNode::Stmt(with_run)));

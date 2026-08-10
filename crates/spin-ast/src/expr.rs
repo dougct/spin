@@ -92,11 +92,18 @@ pub enum Expr {
     GetPriority(Box<Expr>),
     /// A channel-status probe `full/nfull/empty/nempty(ch)`.
     Probe(ProbeKind, VarRef),
-    /// `run name(args)` with an optional `priority` (0 if unspecified).
+    /// `run name(args)` with an optional `priority` clause.
+    ///
+    /// `None` = no clause, `Some(v)` = `priority v` — and the two are NOT the same
+    /// even when `v == 0`. C's `Opt_priority` bumps `has_priority` on the clause's
+    /// PRESENCE (`spin.y:875-876`, `| PRIORITY CONST { $$ = $2; has_priority++; }`),
+    /// while the RUN production folds absence and `0` together for the *value*
+    /// (`spin.y:837`, `$$->val = ($7) ? $7->val : 0;`). Storing a bare `0` therefore
+    /// loses the counter bump for `run X() priority 0`. (B4)
     Run {
         name: String,
         args: Vec<Expr>,
-        priority: i64,
+        priority: Option<i64>,
     },
     /// A receive *poll* expression `ch?[args]` / `ch??[args]` (`random` set for
     /// `??`). The non-bracketed receive *statement* form lives with statements.

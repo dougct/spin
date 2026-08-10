@@ -598,7 +598,11 @@ fn expr_has_priority(e: &Expr) -> bool {
     match e {
         Expr::Var(v) => v.name == "_priority",
         Expr::GetPriority(_) => true,
-        Expr::Run { args, priority, .. } => *priority > 0 || args.iter().any(expr_has_priority),
+        // `Opt_priority` bumps `has_priority` on the clause's PRESENCE (spin.y:876), so
+        // `run X() priority 0` counts exactly like `run X() priority 3`. (B4)
+        Expr::Run { args, priority, .. } => {
+            priority.is_some() || args.iter().any(expr_has_priority)
+        }
         Expr::Bin(_, l, r) => expr_has_priority(l) || expr_has_priority(r),
         Expr::Un(_, x) | Expr::Enabled(x) | Expr::PcValue(x) => expr_has_priority(x),
         Expr::Cond(c, t, f) => expr_has_priority(c) || expr_has_priority(t) || expr_has_priority(f),

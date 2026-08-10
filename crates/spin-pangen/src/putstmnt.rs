@@ -522,7 +522,12 @@ impl<'a> PutCtx<'a> {
                 args,
                 priority,
             } => {
-                let prio = if *priority > 0 { *priority as i32 } else { 1 };
+                // `(now->val > 0 && !old_priority_rules) ? now->val : 1` (pangen2.c:2447),
+                // over `now->val = ($7) ? $7->val : 0` (spin.y:837) — so an absent clause
+                // and `priority 0` both emit 1 here. Only the has_priority COUNT tells
+                // them apart. (B4)
+                let prio = priority.unwrap_or(0);
+                let prio = if prio > 0 { prio as i32 } else { 1 };
                 write!(b, "addproc(II, {prio}, {}", self.meta.fproc(name)).unwrap();
                 for a in args {
                     b.extend_from_slice(b", ");

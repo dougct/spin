@@ -187,7 +187,7 @@ fn run_expression() {
         Expr::Run {
             name: "worker".into(),
             args: vec![],
-            priority: 0,
+            priority: None,
         }
     );
     assert_eq!(
@@ -195,7 +195,7 @@ fn run_expression() {
         Expr::Run {
             name: "worker".into(),
             args: vec![c(1), v("x")],
-            priority: 0,
+            priority: None,
         }
     );
     assert_eq!(
@@ -203,7 +203,7 @@ fn run_expression() {
         Expr::Run {
             name: "worker".into(),
             args: vec![c(1)],
-            priority: 5,
+            priority: Some(5),
         }
     );
 }
@@ -734,7 +734,7 @@ fn passive_proctype() {
     assert_eq!(pt.active, None);
     assert!(!pt.deterministic);
     assert!(pt.params.is_empty());
-    assert_eq!(pt.priority, 0);
+    assert_eq!(pt.priority, None);
     assert_eq!(pt.provided, None);
     assert_eq!(pt.body.0.len(), 1);
 }
@@ -749,7 +749,7 @@ fn active_and_dproctype_with_params() {
     };
     assert_eq!(pt.active, Some(Box::new(c(2))));
     assert_eq!(pt.params.len(), 2);
-    assert_eq!(pt.priority, 3);
+    assert_eq!(pt.priority, Some(3));
     assert!(pt.provided.is_some());
     // bare `active` defaults to 1
     let u = parse_unit("active proctype q() { skip }").unwrap();
@@ -764,10 +764,10 @@ fn active_and_dproctype_with_params() {
 #[test]
 fn init_unit_parses() {
     let u = parse_unit("init { run p() }").unwrap();
-    assert!(matches!(u, Unit::Init(InitProc { priority: 0, .. })));
+    assert!(matches!(u, Unit::Init(InitProc { priority: None, .. })));
     let u = parse_unit("init priority 2 { skip }").unwrap();
     let Unit::Init(i) = u else { panic!() };
-    assert_eq!(i.priority, 2);
+    assert_eq!(i.priority, Some(2));
 }
 
 #[test]

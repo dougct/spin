@@ -664,16 +664,19 @@ impl Parser {
         });
     }
 
-    /// `Opt_priority : /* none */ | PRIORITY CONST`.
-    fn opt_priority(&mut self) -> Result<i64, String> {
+    /// `Opt_priority : /* none */ { $$ = ZN; } | PRIORITY CONST { $$ = $2; ... }`
+    /// (spin.y:875-876). C returns a NULL Lextok for the empty production, which every
+    /// consumer tests (`$9?$9->val:1`, `($7)?$7->val:0`) — so absence is modelled as
+    /// `None`, not as the value 0. (B4)
+    fn opt_priority(&mut self) -> Result<Option<i64>, String> {
         if *self.peek() == Tok::Priority {
             self.bump();
             match self.bump() {
-                Tok::Const(v) => Ok(v),
+                Tok::Const(v) => Ok(Some(v)),
                 other => Err(format!("expected a priority constant, found {other:?}")),
             }
         } else {
-            Ok(0)
+            Ok(None)
         }
     }
 

@@ -69,8 +69,12 @@ pub fn build(prog: &Program) -> FlowGraph {
                     // pangen1.c:1148; run-weight `m->val` clamp at sched.c:233).
                     // The header `priority N` on a non-active proctype is dead for
                     // codegen — its `run` statement's weight (default 1) governs.
-                    priority: if active > 0 && p.priority != 0 {
-                        p.priority
+                    // `$9?$9->val:1` is `unwrap_or(1)` on the CLAUSE, so a written
+                    // `priority 0` is weight 0 and an absent clause is weight 1 (B4);
+                    // both codegen use sites clamp `<1` back to 1, so this is byte-
+                    // neutral, and sched.c:70's range fatal is what actually sees the 0.
+                    priority: if active > 0 {
+                        p.priority.unwrap_or(1)
                     } else {
                         1
                     },
@@ -90,7 +94,9 @@ pub fn build(prog: &Program) -> FlowGraph {
                     body,
                     active_start,
                     active: 1,
-                    priority: if i.priority == 0 { 1 } else { i.priority },
+                    // `runnable(rl, $3?$3->val:1, 1)` (spin.y:195) — same clause-vs-value
+                    // distinction as the proctype header above. (B4)
+                    priority: i.priority.unwrap_or(1),
                     provided: None,
                     synth_locals: synth_local_names(t0, b.for_temp),
                     labels: b.labels.clone(),

@@ -265,15 +265,18 @@ impl Parser {
         self.expect_char('(')?;
         let args = self.arg_list()?;
         self.expect_char(')')?;
-        // Opt_priority : /* none */ | PRIORITY CONST
+        // Opt_priority : /* none */ { $$ = ZN; } | PRIORITY CONST (spin.y:875-876).
+        // `None` for the empty production, so the clause's PRESENCE stays observable:
+        // C bumps `has_priority` there, and only afterwards collapses the value with
+        // `$$->val = ($7) ? $7->val : 0;` (spin.y:837). (B4)
         let priority = if *self.peek() == Tok::Priority {
             self.bump();
             match self.bump() {
-                Tok::Const(v) => v,
+                Tok::Const(v) => Some(v),
                 other => return Err(format!("expected a constant priority, found {other:?}")),
             }
         } else {
-            0
+            None
         };
         // nn($2, RUN, $5, ZN) -> s = the proctype name -> its line (the HEAD), not the
         // args parsed above.

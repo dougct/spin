@@ -208,7 +208,13 @@ else
         # 166->11 collapse stayed green here once before.
         if grep -q "processed     : 167 " "$LOG/verify_probes.log"; then
             nb=$(grep -oE "built +: [0-9]+" "$LOG/verify_probes.log" | grep -oE '[0-9]+' | tail -1)
-            pass "probe pan.c compiles: $nb built of 167, 4 scoped (1.0/1.2/3.7)"
+            # DERIVED, not spelled out: this line used to carry a hand-written
+            # "4 scoped (1.0/1.2/3.7)", and landing 1.0 retired one of those scope-outs
+            # without updating it, so the gate cheerfully reported a count that was wrong.
+            # The population literal (167) above is the assertion; this is a report, and a
+            # report must not carry a second copy of a number the lane already prints.
+            ns=$(grep -oE "scoped out +: [0-9]+" "$LOG/verify_probes.log" | grep -oE '[0-9]+' | tail -1)
+            pass "probe pan.c compiles: $nb built of 167, ${ns:-?} scoped"
         else
             bad "probe pan.c compile lane: population is not 167 -> $LOG/verify_probes.log"
         fi

@@ -30,6 +30,16 @@ while read -r f; do
     fail=$((fail+1))
   fi
 done < "$ROOT/tests/corpus/MANIFEST.txt"
+# The corpus is 78 models. `ALL MATCH` on a `$total` derived from the manifest is the
+# check-that-cannot-fail this tree keeps rediscovering: an empty or truncated manifest
+# prints a perfect "ALL MATCH (0 models, ...)" and exits 0. ROADMAP 0e closed exactly this
+# for the Rust corpus lanes; 0c pins a literal for the same reason. Overridable for a
+# deliberately reduced run.
+EXPECT_TOTAL="${DIFF_ALL_EXPECT:-78}"
+if [ $((total + skipped)) -ne "$EXPECT_TOTAL" ]; then
+  echo "MANIFEST SHORT: compared $total + skipped $skipped, expected $EXPECT_TOTAL models (mode=$MODE)"
+  exit 1
+fi
 if [ "$fail" -eq 0 ]; then
   echo "ALL MATCH ($total models, mode=$MODE, $skipped skipped)"
 else

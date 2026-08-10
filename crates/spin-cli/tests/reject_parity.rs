@@ -37,7 +37,7 @@
 //! that stayed green because every count was derived from the corpus itself. Every
 //! guard below is therefore anchored to something outside the manifest:
 //!
-//! * `MANIFEST_MIN_ROWS` is a **literal**, not `rows.len()`.
+//! * `MANIFEST_ROWS` is a **literal**, not `rows.len()`.
 //! * every `.pml` under `tests/reject/models/` must be cited by at least one row, so
 //!   deleting a row does not shrink the expectation with it;
 //! * every row's model must exist, so deleting a model does not either;
@@ -54,9 +54,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// Floor on the manifest size, as a LITERAL. `total == manifest length` alone is
-/// vacuous — it holds just as well for a manifest somebody truncated to one row.
-const MANIFEST_MIN_ROWS: usize = 30;
+/// The manifest size, as a LITERAL. `total == manifest length` alone is vacuous — it
+/// holds just as well for a manifest somebody truncated to one row.
+///
+/// This was a FLOOR of 30 against a 66-row manifest, which the adversarial review shot
+/// down: 35 rows and their 35 fixtures could be deleted together and the lane still
+/// passed, because deleting both sides also satisfies the orphan check. An exact count is
+/// what the two sibling lanes already use (`CORPUS_MODELS = 78`, `EXPECT_PROBES = 166`),
+/// and it costs one line to update when a row is legitimately added or retired.
+const MANIFEST_ROWS: usize = 66;
 
 /// The four comparison fields, in tuple order. A row's `fields` column is a subset of
 /// these; the spelling is shared by the manifest, the failure report and the summary.
@@ -338,10 +344,13 @@ fn manifest_is_complete_and_consistent() {
     let root = repo_root();
     let (path, rows) = load_rows(&root);
 
-    assert!(
-        rows.len() >= MANIFEST_MIN_ROWS,
-        "{} has {} rows, floor is {MANIFEST_MIN_ROWS}. ROADMAP 0a specifies ~30 \
-         invalid models; shrinking the manifest must not shrink the expectation with it.",
+    assert_eq!(
+        rows.len(),
+        MANIFEST_ROWS,
+        "{} has {} rows, expected exactly {MANIFEST_ROWS}. Shrinking the manifest must \
+         not shrink the expectation with it — deleting a row AND its fixture together \
+         satisfies the orphan check, so only an exact count catches it. If a row was \
+         legitimately added or retired, update MANIFEST_ROWS in the same commit.",
         path.display(),
         rows.len()
     );

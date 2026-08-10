@@ -77,10 +77,27 @@ fn corpus_lexes_after_preprocessing() {
     );
 }
 
+/// A temp path unique to THIS process and call.
+///
+/// These two were the only fixed, unqualified `temp_dir()` paths in the tree — every
+/// other of the 27 sites already carries a pid. That made them the counter-example to
+/// `746160e`'s claim that `SPINRS_LOG` is the one knob a concurrent gate run must set:
+/// a second run's `remove_file` is an `rm -f` on the first run's fixture, and on a shared
+/// box another user owning the name makes the `write` fail `EACCES` outright.
+fn unique_tmp(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "spin_lexer_{tag}_{}_{}.pml",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 #[test]
 fn preprocess_expands_defines() {
     require_gcc();
-    let tmp = std::env::temp_dir().join("spin_lexer_pp_test.pml");
+    let tmp = unique_tmp("pp_test");
     std::fs::write(&tmp, "#define N 3\nbyte x = N;\n").unwrap();
     let out = preprocess(&tmp, &[]).expect("preprocess");
     let _ = std::fs::remove_file(&tmp);
@@ -93,7 +110,7 @@ fn preprocess_expands_defines() {
 #[test]
 fn preprocess_accepts_extra_defines() {
     require_gcc();
-    let tmp = std::env::temp_dir().join("spin_lexer_pp_def.pml");
+    let tmp = unique_tmp("pp_def");
     std::fs::write(&tmp, "byte x = N;\n").unwrap();
     let out = preprocess(&tmp, &["-DN=7".to_string()]).expect("preprocess");
     let _ = std::fs::remove_file(&tmp);

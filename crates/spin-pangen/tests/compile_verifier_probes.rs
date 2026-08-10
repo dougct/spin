@@ -227,6 +227,11 @@ const SCOPE_OUTS: &[ScopeOut] = &[
 /// deliberately when the probe corpus or `tests/pancompile/models` changes.
 const EXPECT_PROBES: usize = 166;
 const EXPECT_EXTRAS: usize = 1;
+/// `reject` probes the port also refuses at generation time. Pinned like the population:
+/// only `processed` was asserted before, so this boundary could drift in EITHER direction
+/// unseen — the port starting to ACCEPT more invalid models (PD-N growth) raises `built`
+/// and lowers this, which is precisely the regression direction.
+const EXPECT_DECLINED: usize = 17;
 
 // ===========================================================================
 // Generation + compilation of one model
@@ -680,6 +685,14 @@ fn probe_corpus_pan_c_compiles() {
          the defect this assertion exists for"
     );
     assert!(built > 0, "0 models built — the lane measured nothing");
+    assert_eq!(
+        declined, EXPECT_DECLINED,
+        "the generation-declined population moved ({declined}, expected \
+         {EXPECT_DECLINED}). A DROP means the port now accepts invalid input it used to \
+         refuse (PD-N growth); a RISE means it refuses something it used to generate. \
+         Either way it is a behaviour change, so bump EXPECT_DECLINED in the same commit \
+         as the fix that caused it."
+    );
     // Full accounting: every model landed in exactly one bucket, so none can be
     // dropped on the floor between the four counters and still read as a pass.
     assert_eq!(

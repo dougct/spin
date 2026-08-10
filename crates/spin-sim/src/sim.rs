@@ -1090,6 +1090,21 @@ impl<'a> Sim<'a> {
 
     fn do_send(&mut self, pid: usize, chan: &VarRef, args: &[Expr], sorted: bool) -> Exec {
         let q = self.getval(pid, chan);
+        // `qsend`'s first act (mesg.c:139-145): `whichq = eval(n->lft)-1`, and
+        //     if (whichq == -1)
+        //     {   printf("Error: sending to an uninitialized chan\n");
+        //         return 0;
+        //     }
+        // i.e. a chan variable still holding its default 0 — declared `chan c;` with no
+        // `= [n] of {…}`. C PRINTS AND CONTINUES (returns 0 = not executable), so the
+        // surrounding trace is unchanged and the line simply repeats on every attempt.
+        // Note the message names no channel, unlike the receive one. A `whichq` that is
+        // merely out of range falls past this to the silent `return 0` (mesg.c:153). (N7)
+        if q == 0 {
+            self.out
+                .extend_from_slice(b"Error: sending to an uninitialized chan\n");
+            return Exec::Blocked;
+        }
         let (full, rendez) = match self.rt.channel(q) {
             Some(c) => (c.is_full(), c.is_rendezvous()),
             None => return Exec::Blocked,
@@ -1302,6 +1317,19 @@ impl<'a> Sim<'a> {
             self.stdin_blocked = true;
             return Exec::Blocked;
         }
+        // `qrecv`'s `whichq == -1` arm (mesg.c:222-224), reached only after the STDIN
+        // branch just above — the same order as C. This is the RECEIVE-STATEMENT entry to
+        // `qrecv`; `recv_ready` is the poll-expression one and carries the twin. (N7)
+        if q == 0 {
+            self.out.extend_from_slice(
+                format!(
+                    "Error: receiving from an uninitialized chan {}\n",
+                    chan.name
+                )
+                .as_bytes(),
+            );
+            return Exec::Blocked;
+        }
         let contents = match self.rt.channel(q) {
             // During a rendezvous handshake only a rendezvous channel matches
             // (`eval_sync`).
@@ -1361,6 +1389,27 @@ impl<'a> Sim<'a> {
 
     fn recv_ready(&mut self, pid: usize, chan: &VarRef, args: &[RecvArg], random: bool) -> Exec {
         let q = self.getval(pid, chan);
+        // `qrecv`'s `whichq == -1` arm (mesg.c:190-225) — the receive twin of the send
+        // message in `do_send`. Two details of C's shape are load-bearing:
+        //  * the STDIN special case is tested FIRST (mesg.c:191) and returns without ever
+        //    reaching the printf, so a `STDIN?v` never produces this line;
+        //  * the message DOES name the channel, as `n->sym->name` — the base symbol, so
+        //    an array element `c[1]?v` still reports plain `c` (measured).
+        // Like the send, C prints and returns 0, so it repeats per attempt and leaves the
+        // trace otherwise untouched. Shared with the POLL form `c?[…]`, which reaches
+        // `qrecv` through the same `'R'` case. (N7)
+        if q == 0 {
+            if chan.name != "STDIN" {
+                self.out.extend_from_slice(
+                    format!(
+                        "Error: receiving from an uninitialized chan {}\n",
+                        chan.name
+                    )
+                    .as_bytes(),
+                );
+            }
+            return Exec::Blocked;
+        }
         let contents = match self.rt.channel(q) {
             Some(c) if !c.is_empty() && (!self.rvous || c.is_rendezvous()) => c.contents.clone(),
             _ => return Exec::Blocked,

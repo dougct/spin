@@ -38,8 +38,27 @@ cd "$(dirname "$0")"
 
 FUZZ_N="${FUZZ_N:-500}"
 fail=0
-LOG=/tmp/spinrs-tests
+# Per-run log + scratch root. Overridable so two gate runs can proceed at once:
+# step 7b's live-oracle lanes run each side in "$LOG/scratch-oracle" / "$LOG/scratch-port",
+# and the oracle WRITES `pan.*`/`pan.pre`/`_spin_nvr.tmp` into its CWD and READS
+# `_spin_nvr.tmp` back. Two runs sharing this root therefore clobber each other's claim
+# file and silently produce wrong output -- measured at 0/78 -> 62/78 DIFFER with just one
+# extra concurrent oracle process. The default is unchanged, so a lone run behaves exactly
+# as before; a second, concurrent run must pass its own (e.g. SPINRS_LOG=/tmp/spinrs-p6).
+LOG="${SPINRS_LOG:-/tmp/spinrs-tests}"
 mkdir -p "$LOG"
+# The sub-harnesses with their own fixed scratch roots are re-homed under $LOG for the
+# same reason, so SPINRS_LOG stays the ONE knob a concurrent run has to set. Each already
+# had an override; only the default moves. (sim_fuzz.sh and diff_run.sh use `mktemp -d`
+# and were already collision-free.)
+export GEN_FUZZ_OUT="${GEN_FUZZ_OUT:-$LOG/gen-fuzz}"
+export INLINE_FUZZ_OUT="${INLINE_FUZZ_OUT:-$LOG/inline-fuzz}"
+export FUZZ_OUT="${FUZZ_OUT:-$LOG/fuzz-findings}"
+# tools/fuzz's WORKING scratch is the one that actually collides: it defaults to
+# /dev/shm/fuzz-$UID, which is per-user but NOT per-run, and step 5d unpacks every probe's
+# whole CWD there. Keep it on tmpfs -- moving it to $LOG would put the hottest I/O in the
+# suite on disk -- but give each run its own subdirectory, tagged from $LOG.
+export FUZZ_SCRATCH="${FUZZ_SCRATCH:-/dev/shm/fuzz-$(id -u)-$(basename "$LOG")}"
 
 step() { printf '\n=== %s ===\n' "$1"; }
 pass() { printf '  [PASS] %s\n' "$1"; }
@@ -517,7 +536,7 @@ else
         if [ -n "$gm" ] && [ "${gm%/*}" = "${gm#*/}" ]; then
             pass "$gres"
         else
-            bad "gen fuzzer mismatch: ${gres:-no output} (see /tmp/spinrs-gen-fuzz + plans/HARNESS-FINDINGS.md)"
+            bad "gen fuzzer mismatch: ${gres:-no output} (see $GEN_FUZZ_OUT + plans/HARNESS-FINDINGS.md)"
         fi
     fi
 fi
@@ -562,7 +581,7 @@ else
         if [ -n "$im" ] && [ "${im%/*}" = "${im#*/}" ]; then
             pass "$ires"
         else
-            bad "inline fuzzer mismatch: ${ires:-no output} (see /tmp/spinrs-inline-fuzz)"
+            bad "inline fuzzer mismatch: ${ires:-no output} (see $INLINE_FUZZ_OUT)"
         fi
     fi
 fi

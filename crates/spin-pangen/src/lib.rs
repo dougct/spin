@@ -494,6 +494,18 @@ fn generate_inner(
         Err(e) => return Err(claim_reject_error(program, model_path, &e)),
     };
 
+    // C parses the spec TWICE. `yyparse()` reads the model, then — once `ltl_list` has
+    // written every generated never claim to `_spin_nvr.tmp` — main re-opens that file
+    // and calls `yyparse()` AGAIN on it (`main.c:1164-1177`), through the same lexer and
+    // the same grammar. The parse-time counters are globals, so the second pass keeps
+    // adding to them: C's `Etimeouts`/`has_priority`/`has_np`/`has_pcvalue`/
+    // `has_enabled`/`has_last`/`has_remote` all see the claim body. `analyze` above
+    // modelled only the first parse; replay the second here, over exactly the units
+    // `lower_ltl` appended (they follow all the source units, so `program.0.len()` is the
+    // boundary). Runs BEFORE the `-S1` template below joins them: that claim is C's own
+    // synthesis inside `gensrc`, never text any `yyparse()` reads.
+    facts.rescan_claims(&lowered.0[program.0.len()..]);
+
     // `-S1` on a model with NO claim: C injects a synthetic `_:never_template:_` never
     // (empty body, `s->minel = -1`, pangen2.c:318-324) so the model side compiles
     // standalone against the separately compiled claim side's `ini_claim`/`step_claim`.

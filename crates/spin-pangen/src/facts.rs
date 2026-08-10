@@ -39,9 +39,10 @@ pub struct ModelFacts {
     pub separate: u8,
     /// Any `ltl { }` property → `HAS_LTL 1` (`pangen2.c:383`).
     pub has_ltl: bool,
-    /// `timeout` exprs in non-claim bodies → `ETIM` (`pangen2.c:361`). A timeout in a
-    /// claim body is charged to `n_timeouts`/`NTIM` instead (`main.c:1382-1385`); the
-    /// corpus has none in claims, so `ETIM` alone is what its 4 timeouts produce.
+    /// `timeout` exprs parsed outside a claim body → `ETIM` (`pangen2.c:361`). A timeout
+    /// in a claim body is charged to `n_timeouts`/`NTIM` instead (`main.c:1382-1385`); one
+    /// in an `ltl` FORMULA stays here, because `nn()` returns at `if (!context)`
+    /// (main.c:1364) before it can reach that arm.
     pub e_timeouts: i32,
     /// Any `enabled()` (in a parsed process body) → `HAS_ENABLED 1`
     /// (`pangen2.c:393`; also set by `has_priority`).
@@ -199,6 +200,9 @@ impl ModelFacts {
             structs,
             ..Default::default()
         };
+        // Proctype names, so an `ltl` formula's `P@L` / `P[i]:v` parses as a remote ref
+        // rather than an unknown name (the re-parse below has no symbol table of its own).
+        let proctypes = crate::gentxt::proctype_names(program);
         // `tn` is the process index assigned in definition order; each process
         // unit (proctype/init/never/ltl/trace) consumes one.
         for u in &program.0 {
@@ -229,11 +233,14 @@ impl ModelFacts {
                     f.note_claim(tn);
                     f.scan_body(&n.body, false, None); // claim body: timeouts -> Ntimeouts
                 }
-                Unit::Ltl(_) => {
+                Unit::Ltl(p) => {
                     f.nr_rdy += 1;
                     f.has_ltl = true;
                     f.note_claim(tn);
-                    // ltl formula is raw text (not parsed) -> nothing to scan.
+                    // The formula is NOT opaque to C's parser: `ltl_body: '{' full_expr
+                    // OS '}'` (spin.y:207) runs it through the very grammar a process
+                    // body goes through, so every parse-time counter fires over it once.
+                    f.scan_formula(&p.formula, &proctypes);
                 }
                 Unit::Trace(t) => {
                     f.eventmapnr = Some(tn);
@@ -327,32 +334,6 @@ impl ModelFacts {
         // SYNC/ASYNC/Mpars for chan fields declared in `typedef` bodies (counted once
         // at parse, instantiation-independent).
         f.count_typedef_chans();
-
-        // A remote *variable* `P[i]:v` in an `ltl {}` formula also sets has_remvar
-        // (rem_var, main.c:1447) — the body scans above miss it (the formula is raw
-        // text, parsed here with the proctype names seeded). This is why has_remvar
-        // is a cross-cutting flag, not just a render (§3.3).
-        {
-            let proctypes = crate::gentxt::proctype_names(program);
-            let count_rv = |e: &Expr, n: &mut i32| {
-                crate::walk::expr_visit(e, &mut |x| {
-                    if matches!(x, Expr::RemoteVar { .. }) {
-                        *n += 1;
-                    }
-                });
-            };
-            let mut rv = 0;
-            for u in &program.0 {
-                if let Unit::Ltl(p) = u {
-                    if let Ok(tree) = spin_parser::parse_ltl_seeded(&p.formula, &proctypes) {
-                        count_ltl_refs(&tree, &mut rv, &count_rv);
-                    }
-                }
-            }
-            if rv > 0 {
-                f.has_remvar = true;
-            }
-        }
 
         // W20 (M6): the call-site feature accounting for inline actuals (`Program.3`). C
         // counts each parse-time-accounted feature in an actual ONCE per call regardless of
@@ -772,133 +753,214 @@ impl ModelFacts {
 
     /// Visit a process body, accumulating run/timeout/enabled flags. `countable`
     /// is false for claim bodies, whose timeouts are charged to `Ntimeouts` (NTIM)
-    /// rather than `Etimeouts` (ETIM) -- see the split at the end of this function.
+    /// rather than `Etimeouts` (ETIM) -- see [`ModelFacts::commit`].
     /// `provided` is the proctype's `provided(expr)` clause, whose expression C also
     /// feature-scans at parse time (a remote ref / `enabled` there counts identically).
     fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
-        let (mut run, mut etim, mut en, mut remote, mut prio) = (false, 0i32, false, 0i32, 0i32);
-        let mut last = 0i32;
-        let (mut pcval, mut np) = (0i32, 0i32);
-        let mut remvar = false;
-        let mut io = false;
-        let (mut sorted, mut random) = (false, false);
-        let mut unless = 0i32;
-        let mut badelse = 0i32;
-        let mut count = |e: &Expr| match e {
+        let mut c = ParseCounts::default();
+        seq_visit(body, &mut |e| c.expr(e));
+        if let Some(pe) = provided {
+            crate::walk::expr_visit(pe, &mut |e| c.expr(e));
+        }
+        seq_visit_stmts(body, &mut |s| c.stmt(s));
+        self.commit(c, countable);
+    }
+
+    /// Feature-scan one `ltl name { f }` FORMULA — C's third entry into the same
+    /// grammar. `ltl_body: '{' full_expr OS '}'` (spin.y:207) parses `f` with the
+    /// production a guard uses, so `nn()` and the grammar actions fire over it exactly
+    /// as they do over a process body, once per occurrence.
+    ///
+    /// `countable` is true: the formula is parsed at file scope, where `context` is 0,
+    /// and `nn()` returns at `if (!context) return n;` (main.c:1364) BEFORE the
+    /// `context->name == claimproc` arm — so a formula `timeout` stays charged to
+    /// `Etimeouts`, a formula `np_` does not hit `nn()`'s "using np_ outside never
+    /// claim" fatal, and `enabled()`/`pc_value()` raise no warning (main.c:1406-1412).
+    ///
+    /// A formula that does not parse contributes nothing. That is not a silent loss:
+    /// `claims::lower_ltl` renders from the same parse, so a formula the port cannot
+    /// parse produces no claim either, and the model already diverges structurally.
+    fn scan_formula(&mut self, formula: &str, proctypes: &[String]) {
+        let Ok(tree) = spin_parser::parse_ltl_seeded(formula, proctypes) else {
+            return;
+        };
+        let mut c = ParseCounts::default();
+        crate::walk::ltl_visit(&tree, &mut |e| c.expr(e));
+        self.commit(c, true);
+    }
+
+    /// Replay C's SECOND `yyparse()` — the one over `_spin_nvr.tmp` (`main.c:1164-1177`)
+    /// — across the never claims `claims::lower_ltl` generated from the `ltl` units.
+    ///
+    /// C re-reads the generated claim text through the same lexer and parser as the
+    /// model, so every parse-time counter fires again over the claim BODY: `Etimeouts`
+    /// in `nn()` (main.c:1362, moved to `Ntimeouts` by the `claimproc` arm at :1382),
+    /// `has_enabled`/`has_priority`/`has_np`/`has_pcvalue` in the grammar (spin.y:680,
+    /// :841, :842, :861, :864, :876), `has_last`/`_priority` in the lexer
+    /// (spinlex.c:1846/1849), and `has_remote`/`has_remvar` in `rem_lab`/`rem_var`
+    /// (main.c:1423/1447). [`ModelFacts::analyze`] models the first parse only.
+    ///
+    /// `generated` must hold ONLY those claims — the units `lower_ltl` appended. A
+    /// user's own `never { }` was in the model file, so `analyze` already counted it;
+    /// re-scanning the whole lowered program would count every source body twice.
+    ///
+    /// NOT re-applied here: `rem_var`'s `dataflow = 0; merger = 0` (main.c:1449-1450),
+    /// which `analyze` folds in at the end of the first parse. The second parse cannot
+    /// contribute a `has_remvar` the first did not — `lower_ltl` only emits a claim for
+    /// a formula that PARSED, and a formula holding `P[i]:v` sets the flag in
+    /// [`ModelFacts::scan_formula`] first.
+    pub(crate) fn rescan_claims(&mut self, generated: &[Unit]) {
+        for u in generated {
+            if let Unit::Never(n) = u {
+                self.scan_body(&n.body, false, None);
+            }
+        }
+    }
+
+    /// Fold one grammar pass's [`ParseCounts`] into the model totals. `countable` is
+    /// false only for a claim body: a `timeout` MOVES from `Etimeouts` to `Ntimeouts`
+    /// there. `nn()` bumps `Etimeouts` for every timeout it builds (main.c:1362); the
+    /// `context->name == claimproc` arm then undoes that and charges the claim counter
+    /// instead -- `case TIMEOUT: ... Ntimeouts++; Etimeouts--;` (main.c:1382-1385). The
+    /// port never charges `e_timeouts` for a claim body, so the move is exactly the
+    /// `n_timeouts` bump; NTIM/ETIM are emitted from the two counters (pangen2.c:359-362).
+    fn commit(&mut self, c: ParseCounts, countable: bool) {
+        if c.run {
+            self.runstmnts = true;
+        }
+        if c.en {
+            self.has_enabled = true;
+        }
+        if c.remvar {
+            self.has_remvar = true;
+        }
+        if c.io {
+            self.has_io = true;
+        }
+        // C sets these to 1 on first occurrence (`has_sorted`/`has_random`, spin.y).
+        if c.sorted {
+            self.has_sorted = 1;
+        }
+        if c.random {
+            self.has_random = 1;
+        }
+        self.has_priority += c.prio;
+        self.has_last += c.last;
+        self.has_pcvalue += c.pcval;
+        self.has_np += c.np;
+        self.has_remote += c.remote;
+        self.has_unless += c.unless;
+        self.has_badelse += c.badelse;
+        if countable {
+            self.e_timeouts += c.etim;
+        } else {
+            self.n_timeouts += c.etim;
+        }
+    }
+}
+
+/// What ONE pass of C's grammar over one body / `provided` clause / `ltl` formula
+/// accumulates, before [`ModelFacts::commit`] folds it into the model totals. C keeps
+/// these in globals that every `yyparse()` shares; the port splits them out per pass so
+/// the claim-body `timeout` move (`countable`) has one place to happen, and so the three
+/// entries into the grammar cannot drift apart.
+#[derive(Default)]
+struct ParseCounts {
+    run: bool,
+    etim: i32,
+    en: bool,
+    remote: i32,
+    prio: i32,
+    last: i32,
+    pcval: i32,
+    np: i32,
+    remvar: bool,
+    io: bool,
+    sorted: bool,
+    random: bool,
+    unless: i32,
+    badelse: i32,
+}
+
+impl ParseCounts {
+    /// The expression-level counters (grammar actions on an `expr` production, plus the
+    /// lexer's `_last`/`_priority` tokens).
+    fn expr(&mut self, e: &Expr) {
+        match e {
             // `run X() priority N` -> Opt_priority `has_priority++` (spin.y:876). The
             // bump is on the CLAUSE, not on its value: C reduces `Opt_priority` (and
             // counts) before the RUN action collapses absence and 0 into the same
             // `$$->val` (spin.y:837). So `run X() priority 0` counts. (B4)
             Expr::Run { priority, .. } => {
-                run = true;
+                self.run = true;
                 if priority.is_some() {
-                    prio += 1;
+                    self.prio += 1;
                 }
             }
-            Expr::Timeout => etim += 1,
-            Expr::Enabled(_) => en = true,
+            Expr::Timeout => self.etim += 1,
+            Expr::Enabled(_) => self.en = true,
             // `pc_value(e)` -> `has_pcvalue++` (spin.y:864), drives HAS_PCVALUE +
             // NOREDUCE (pangen2.c:399/405). `np_` -> `has_np++` (spin.y:861), drives
             // HAS_NP (pangen2.c:432). Counted per occurrence like C.
-            Expr::PcValue(_) => pcval += 1,
-            Expr::Nonprogress => np += 1,
+            Expr::PcValue(_) => self.pcval += 1,
+            Expr::Nonprogress => self.np += 1,
             // `get_priority(x)` -> `has_priority++` (spin.y:842).
-            Expr::GetPriority(_) => prio += 1,
+            Expr::GetPriority(_) => self.prio += 1,
             // an rvalue `_priority` reference -> `has_priority++` (spinlex.c:1849). The
             // *lvalue* `_priority` and the SET_P statement are counted separately by the
             // statement-level pass below (they are not `Expr::Var` rvalues here).
-            Expr::Var(v) if v.name == "_priority" => prio += 1,
+            Expr::Var(v) if v.name == "_priority" => self.prio += 1,
             // an rvalue `_last` reference -> `has_last++` (spinlex.c:1846), counted per
             // occurrence (C counts every lex). `_last` is read-only, so there is no lvalue
             // form to count at statement level.
-            Expr::Var(v) if v.name == "_last" => last += 1,
+            Expr::Var(v) if v.name == "_last" => self.last += 1,
             // `proc@label` remote-label ref -> has_remote++ (rem_lab, main.c:1423).
-            Expr::RemoteLabel { .. } => remote += 1,
+            Expr::RemoteLabel { .. } => self.remote += 1,
             // `proc[i]:var` remote-var ref -> has_remote++ AND has_remvar (rem_var,
             // main.c:1447-1448). has_remvar also flips off merger + dead-var dataflow
             // (main.c:1449-1450) — see [`crate::fsm::MergeFacts::analyse`].
             Expr::RemoteVar { .. } => {
-                remote += 1;
-                remvar = true;
+                self.remote += 1;
+                self.remvar = true;
             }
             // a poll expression `ch?[…]` is channel I/O (spin.y:844/848); the random
             // `ch??[…]` form sets `has_random` (spin.y:850).
             Expr::Recv { random: r, .. } => {
-                io = true;
-                random |= *r;
+                self.io = true;
+                self.random |= *r;
             }
             _ => {}
-        };
-        seq_visit(body, &mut count);
-        if let Some(pe) = provided {
-            crate::walk::expr_visit(pe, &mut count);
         }
-        // Statement-level `has_priority` tokens the expression visitor cannot see
-        // (C counts these at parse time): the SET_P statement (spin.y:680 `has_priority++`)
-        // and an *lvalue* `_priority` (`_priority = e`, spinlex.c:1849 counts the token —
-        // the rvalue refs are already counted above via `Expr::Var`).
-        seq_visit_stmts(body, &mut |s| match s {
-            Stmt::SetPriority(..) => prio += 1,
-            Stmt::Assign(lhs, _) if lhs.name == "_priority" => prio += 1,
-            Stmt::Incr(v) | Stmt::Decr(v) if v.name == "_priority" => prio += 1,
+    }
+
+    /// Statement-level parse-time counters the expression visitor cannot see: the SET_P
+    /// statement (spin.y:680 `has_priority++`) and an *lvalue* `_priority` (`_priority =
+    /// e`, spinlex.c:1849 counts the token — the rvalue refs go through [`Self::expr`]).
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::SetPriority(..) => self.prio += 1,
+            Stmt::Assign(lhs, _) if lhs.name == "_priority" => self.prio += 1,
+            Stmt::Incr(v) | Stmt::Decr(v) if v.name == "_priority" => self.prio += 1,
             // a send/recv statement is channel I/O (spin.y:589/594/688/706). A `!!`
             // sorted send sets `has_sorted` (spin.y:708); a `??` random receive (incl.
             // the `??<…>` poll statement) sets `has_random` (spin.y:690/702).
             Stmt::Send { sorted: s, .. } => {
-                io = true;
-                sorted |= *s;
+                self.io = true;
+                self.sorted |= *s;
             }
             Stmt::Recv { random: r, .. } => {
-                io = true;
-                random |= *r;
+                self.io = true;
+                self.random |= *r;
             }
             // Each `unless` statement -> has_unless++ (do_unless, flow.c:235). C uses
             // the total count as the `escp[HAS_UNLESS]` array size (pangen2.c:395), a
             // safe upper bound on the escapes any one element can carry (nested unless).
-            Stmt::Unless { .. } => unless += 1,
+            Stmt::Unless { .. } => self.unless += 1,
             // A "bad else" (`if_seq`, flow.c:424): an if/do with an `else` option AND a
             // non-else option whose GUARD references a channel (send/recv/full/…) →
             // has_badelse++ (drives HAS_BADELSE + NOREDUCE). Counted per if/do.
-            Stmt::If(opts, ..) | Stmt::Do(opts, ..) if opts_are_bad_else(opts) => badelse += 1,
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) if opts_are_bad_else(opts) => self.badelse += 1,
             _ => {}
-        });
-        if run {
-            self.runstmnts = true;
-        }
-        if en {
-            self.has_enabled = true;
-        }
-        if remvar {
-            self.has_remvar = true;
-        }
-        if io {
-            self.has_io = true;
-        }
-        // C sets these to 1 on first occurrence (`has_sorted`/`has_random`, spin.y).
-        if sorted {
-            self.has_sorted = 1;
-        }
-        if random {
-            self.has_random = 1;
-        }
-        self.has_priority += prio;
-        self.has_last += last;
-        self.has_pcvalue += pcval;
-        self.has_np += np;
-        self.has_remote += remote;
-        self.has_unless += unless;
-        self.has_badelse += badelse;
-        // A `timeout` MOVES from Etimeouts to Ntimeouts when it sits in a claim body.
-        // `nn()` bumps Etimeouts for every timeout it builds (main.c:1362); the
-        // `context->name == claimproc` arm then undoes that and charges the claim
-        // counter instead -- `case TIMEOUT: ... Ntimeouts++; Etimeouts--;`
-        // (main.c:1382-1385). The port never charges e_timeouts for a claim body
-        // (`countable` is false there), so the move is exactly the n_timeouts bump;
-        // NTIM/ETIM are then emitted from the two counters (pangen2.c:359-362).
-        if countable {
-            self.e_timeouts += etim;
-        } else {
-            self.n_timeouts += etim;
         }
     }
 }

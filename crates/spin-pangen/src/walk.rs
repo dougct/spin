@@ -2,10 +2,10 @@
 //! analysis flags by visiting every expression in a process body (e.g.
 //! `runstmnts`, `Etimeouts`, `has_enabled`).
 //!
-//! NB: `ltl { }` formulas are kept as raw text in the AST (not parsed into
-//! `Expr`), so expressions appearing *only* inside ltl claims (e.g. a remote ref
-//! in a formula) are not visited here. C counts those too; the affected flags are
-//! handled when the ltl renderer lands (8.I0).
+//! An `ltl { }` formula is held as raw text on its `Unit::Ltl`, so it reaches these
+//! visitors only once [`crate::facts::ModelFacts::scan_formula`] has parsed it back
+//! into a [`spin_ast::Ltl`] — walk it with [`ltl_visit`], the entry C's `ltl_body:
+//! '{' full_expr OS '}'` (spin.y:207) corresponds to.
 
 use spin_ast::{Expr, ForRange, RecvArg, Sequence, StepKind, Stmt, VarRef};
 
@@ -171,7 +171,9 @@ pub fn expr_visit(e: &Expr, visit: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn ltl_visit(l: &spin_ast::Ltl, visit: &mut impl FnMut(&Expr)) {
+/// Call `visit` on every expression reachable from a parsed ltl formula's
+/// propositional leaves (pre-order).
+pub(crate) fn ltl_visit(l: &spin_ast::Ltl, visit: &mut impl FnMut(&Expr)) {
     use spin_ast::Ltl;
     match l {
         Ltl::Leaf(e) => expr_visit(e, visit),

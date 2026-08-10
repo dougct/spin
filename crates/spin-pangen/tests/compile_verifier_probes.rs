@@ -64,96 +64,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+use common::{cc, env_u64, pick_opt, root, write_pan};
+
 // ===========================================================================
 // Duplicated from compile_verifier.rs — see the Phase 7 note above.
 // ===========================================================================
-
-fn root() -> String {
-    let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-    std::fs::canonicalize(&raw)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or(raw)
-}
-
-fn cc() -> String {
-    std::env::var("CC").unwrap_or_else(|_| "cc".into())
-}
-
-fn env_u64(key: &str, default: u64) -> u64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
-
-fn memlim() -> u64 {
-    env_u64("VERIFY_MEMLIM", 512)
-}
-
-/// Compile `<dir>/pan.c` at optimization level `opt` under a per-compile
-/// timeout. `Err("__TIMEOUT__")` if it exceeded the budget, `Err(msg)` on a real
-/// compile error.
-fn compile_at(dir: &Path, opt: &str, cc_timeout: u64) -> Result<(), String> {
-    let (t, cc, memarg) = (
-        cc_timeout.to_string(),
-        cc(),
-        format!("-DMEMLIM={}", memlim()),
-    );
-    let out = Command::new("timeout")
-        .current_dir(dir)
-        .args([&t, &cc, opt, &memarg, "-o", "pan", "pan.c"])
-        .output()
-        .map_err(|e| format!("spawn cc: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(()),
-        Some(124) => Err("__TIMEOUT__".into()),
-        _ => {
-            // Prefer the first line that actually says `error:` — gcc leads with
-            // `pan.m: In function 'foo':` context lines that name no defect.
-            let all = String::from_utf8_lossy(&out.stderr).into_owned();
-            let first = all
-                .lines()
-                .find(|l| l.contains("error:"))
-                .or_else(|| all.lines().next())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            Err(format!("cc {opt}: {first}"))
-        }
-    }
-}
-
-/// Highest optimization level that compiles `dir/pan.c` within the timeout
-/// (`VERIFY_OPT` pins one). A real compile error stops the ladder immediately.
-fn pick_opt(dir: &Path, cc_timeout: u64) -> Result<&'static str, String> {
-    let ladder: &[&'static str] = match std::env::var("VERIFY_OPT").ok().as_deref() {
-        Some("-O0") => &["-O0"],
-        Some("-O1") => &["-O1"],
-        Some("-O2") => &["-O2"],
-        Some("-O3") => &["-O3"],
-        _ => &["-O2", "-O1", "-O0"],
-    };
-    let mut timed_out = String::new();
-    for opt in ladder {
-        match compile_at(dir, opt, cc_timeout) {
-            Ok(()) => return Ok(opt),
-            Err(e) if e == "__TIMEOUT__" => timed_out = format!("cc timed out at {opt}"),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(if timed_out.is_empty() {
-        "compile failed".into()
-    } else {
-        timed_out
-    })
-}
-
-fn write_pan(dir: &Path, files: &[(&str, &[u8])]) {
-    fs::create_dir_all(dir).unwrap();
-    for (n, b) in files {
-        fs::write(dir.join(n), b).unwrap();
-    }
-}
 
 const PAN_FILES: [&str; 6] = ["pan.c", "pan.h", "pan.t", "pan.m", "pan.b", "pan.p"];
 
@@ -324,7 +240,7 @@ fn compile_all(dirs: &[PathBuf], jobs: usize, cc_timeout: u64) -> Vec<Result<(),
                 if i >= dirs.len() {
                     return;
                 }
-                let r = pick_opt(&dirs[i], cc_timeout).map(|_| ());
+                let r = pick_opt(&dirs[i], &[], cc_timeout).map(|_| ());
                 *slots[i].lock().unwrap() = Some(r);
             });
         }
@@ -744,7 +660,7 @@ fn compile_check_is_not_vacuous() {
             .collect::<Vec<_>>(),
     );
     assert!(
-        pick_opt(&good, cc_timeout).is_ok(),
+        pick_opt(&good, &[], cc_timeout).is_ok(),
         "peterson's generated pan.c must build for this tripwire to mean anything"
     );
 
@@ -771,7 +687,7 @@ fn compile_check_is_not_vacuous() {
             .map(|(n, b)| (*n, b.as_slice()))
             .collect::<Vec<_>>(),
     );
-    let verdict = pick_opt(&bad, cc_timeout);
+    let verdict = pick_opt(&bad, &[], cc_timeout);
     let _ = fs::remove_dir_all(&tmp);
 
     let err =

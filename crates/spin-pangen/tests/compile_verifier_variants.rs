@@ -34,34 +34,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-fn root() -> String {
-    {
-        // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
-        // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
-        // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
-        // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
-        // `file:line` the goldens pin.
-        let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-        std::fs::canonicalize(&raw)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or(raw)
-    }
-}
-
-fn cc() -> String {
-    std::env::var("CC").unwrap_or_else(|_| "cc".into())
-}
-
-fn env_u64(key: &str, default: u64) -> u64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
-
-fn memlim() -> u64 {
-    env_u64("VERIFY_MEMLIM", 512)
-}
+mod common;
+use common::{compile_at, env_u64, pick_opt, root, write_pan};
 
 /// Mirror of `tools/oracle/pan_normalize.sh`: drop only non-semantic volatile
 /// lines (kept identical to `compile_verifier.rs::normalize`).
@@ -80,59 +54,6 @@ fn normalize(s: &str) -> String {
         .join("\n")
 }
 
-/// Compile `<dir>/pan.c` at `opt` with `-DMEMLIM` plus the mode `defs` (e.g.
-/// `-DSAFETY`), under a per-compile timeout. `Err("__TIMEOUT__")` on timeout.
-fn compile_at(dir: &Path, opt: &str, defs: &[&str], cc_timeout: u64) -> Result<(), String> {
-    let (t, cc, memarg) = (
-        cc_timeout.to_string(),
-        cc(),
-        format!("-DMEMLIM={}", memlim()),
-    );
-    let mut args: Vec<String> = vec![t, cc, opt.to_string(), memarg];
-    args.extend(defs.iter().map(|d| d.to_string()));
-    args.extend(["-o".into(), "pan".into(), "pan.c".into()]);
-    let out = Command::new("timeout")
-        .current_dir(dir)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("spawn cc: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(()),
-        Some(124) => Err("__TIMEOUT__".into()),
-        _ => Err(format!(
-            "cc {opt}: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .next()
-                .unwrap_or("")
-        )),
-    }
-}
-
-/// Pick the highest opt level that compiles `dir/pan.c` (with `defs`) in time.
-fn pick_opt(dir: &Path, defs: &[&str], cc_timeout: u64) -> Result<&'static str, String> {
-    let ladder: &[&'static str] = match std::env::var("VERIFY_OPT").ok().as_deref() {
-        Some("-O0") => &["-O0"],
-        Some("-O1") => &["-O1"],
-        Some("-O2") => &["-O2"],
-        Some("-O3") => &["-O3"],
-        _ => &["-O2", "-O1", "-O0"],
-    };
-    let mut timed_out = String::new();
-    for opt in ladder {
-        match compile_at(dir, opt, defs, cc_timeout) {
-            Ok(()) => return Ok(opt),
-            Err(e) if e == "__TIMEOUT__" => timed_out = format!("cc timed out at {opt}"),
-            Err(e) => return Err(e),
-        }
-    }
-    Err(if timed_out.is_empty() {
-        "compile failed".into()
-    } else {
-        timed_out
-    })
-}
-
 fn run_pan(dir: &Path, timeout_s: u64) -> Result<String, String> {
     let out = Command::new("timeout")
         .current_dir(dir)
@@ -147,13 +68,6 @@ fn run_pan(dir: &Path, timeout_s: u64) -> Result<String, String> {
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(normalize(&s))
-}
-
-fn write_pan(dir: &Path, files: &[(&str, &[u8])]) {
-    fs::create_dir_all(dir).unwrap();
-    for (n, b) in files {
-        fs::write(dir.join(n), b).unwrap();
-    }
 }
 
 fn first_diff(a: &str, b: &str) -> String {

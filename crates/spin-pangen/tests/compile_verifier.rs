@@ -34,36 +34,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-fn root() -> String {
-    {
-        // Normalized, so the path handed to `preprocess` is the SAME one the oracle was
-        // invoked with. cpp echoes it verbatim into its `#` line markers and the port now
-        // keeps it verbatim (as C's `Fname` does), so a `..`-carrying root would put
-        // `crates/spin-pangen/../../Examples/x.pml` into pan.c's `S_F_MAP` and every
-        // `file:line` the goldens pin.
-        let raw = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
-        std::fs::canonicalize(&raw)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or(raw)
-    }
-}
-
-fn cc() -> String {
-    std::env::var("CC").unwrap_or_else(|_| "cc".into())
-}
-
-/// Memory bound (MB) baked into every verifier so intractable models abort at the
-/// SAME deterministic point on both sides instead of OOMing (see module docs).
-fn memlim() -> u64 {
-    env_u64("VERIFY_MEMLIM", 512)
-}
-
-fn env_u64(key: &str, default: u64) -> u64 {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
+mod common;
+use common::{compile_at, env_u64, pick_opt, root, write_pan};
 
 /// Mirror of `tools/oracle/pan_normalize.sh` (single source of truth there):
 /// delete ONLY the non-semantic volatile lines, keep everything else verbatim.
@@ -82,61 +54,6 @@ fn normalize(s: &str) -> String {
         .join("\n")
 }
 
-/// Compile `<dir>/pan.c` at optimization level `opt`, wrapped in a per-compile
-/// timeout. `Ok(())` on success; `Err("__TIMEOUT__")` if it exceeded the budget
-/// (GCC's optimizer is superlinear on SPIN's giant move-switch — patterns.pml's
-/// 500KB+ pan.c never finishes -O1/-O2); `Err(msg)` on a real compile error.
-fn compile_at(dir: &Path, opt: &str, cc_timeout: u64) -> Result<(), String> {
-    let (t, cc, memarg) = (
-        cc_timeout.to_string(),
-        cc(),
-        format!("-DMEMLIM={}", memlim()),
-    );
-    let out = Command::new("timeout")
-        .current_dir(dir)
-        .args([&t, &cc, opt, &memarg, "-o", "pan", "pan.c"])
-        .output()
-        .map_err(|e| format!("spawn cc: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(()),
-        Some(124) => Err("__TIMEOUT__".into()),
-        _ => Err(format!(
-            "cc {opt}: {}",
-            String::from_utf8_lossy(&out.stderr)
-                .lines()
-                .next()
-                .unwrap_or("")
-        )),
-    }
-}
-
-/// Pick the highest optimization level that compiles `dir/pan.c` within the
-/// timeout (VERIFY_OPT pins one level). The verdict is optimization-independent,
-/// so the caller compiles BOTH sides at the returned level for an apples-to-apples
-/// comparison. Returns the level used, or an error if even -O0 fails.
-fn pick_opt(dir: &Path, cc_timeout: u64) -> Result<&'static str, String> {
-    let ladder: &[&'static str] = match std::env::var("VERIFY_OPT").ok().as_deref() {
-        Some("-O0") => &["-O0"],
-        Some("-O1") => &["-O1"],
-        Some("-O2") => &["-O2"],
-        Some("-O3") => &["-O3"],
-        _ => &["-O2", "-O1", "-O0"],
-    };
-    let mut timed_out = String::new();
-    for opt in ladder {
-        match compile_at(dir, opt, cc_timeout) {
-            Ok(()) => return Ok(opt),
-            Err(e) if e == "__TIMEOUT__" => timed_out = format!("cc timed out at {opt}"),
-            Err(e) => return Err(e), // real compile error -> stop
-        }
-    }
-    Err(if timed_out.is_empty() {
-        "compile failed".into()
-    } else {
-        timed_out
-    })
-}
-
 /// Run `<dir>/pan </dev/null` under a timeout and return normalized output. A
 /// non-zero pan exit (it found an error) is fine; only a timeout is fatal.
 fn run_pan(dir: &Path, timeout_s: u64) -> Result<String, String> {
@@ -153,15 +70,6 @@ fn run_pan(dir: &Path, timeout_s: u64) -> Result<String, String> {
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(normalize(&s))
-}
-
-/// Write a full set of pan.* artifacts into `dir` (only pan.c is compiled, but the
-/// rest are written for parity with a real `spin -a` working directory).
-fn write_pan(dir: &Path, files: &[(&str, &[u8])]) {
-    fs::create_dir_all(dir).unwrap();
-    for (n, b) in files {
-        fs::write(dir.join(n), b).unwrap();
-    }
 }
 
 /// First differing line window, for a legible failure message.
@@ -252,8 +160,8 @@ fn verifier_verdict_equivalence() {
 
         // Same optimization level on both sides (verdict is opt-independent).
         let outcome = (|| -> Result<bool, String> {
-            let opt = pick_opt(&odir, cc_timeout).map_err(|e| format!("oracle {e}"))?;
-            compile_at(&rdir, opt, cc_timeout).map_err(|e| format!("spin-rs {e}"))?;
+            let opt = pick_opt(&odir, &[], cc_timeout).map_err(|e| format!("oracle {e}"))?;
+            compile_at(&rdir, opt, &[], cc_timeout).map_err(|e| format!("spin-rs {e}"))?;
             let o = run_pan(&odir, timeout_s).map_err(|e| format!("oracle {e}"))?;
             let r = run_pan(&rdir, timeout_s).map_err(|e| format!("spin-rs {e}"))?;
             if o == r {
@@ -350,9 +258,9 @@ fn verifier_gate_is_not_vacuous() {
             .collect::<Vec<_>>(),
     );
 
-    let opt = pick_opt(&odir, cc_timeout).expect("compile oracle peterson");
-    compile_at(&rdir, opt, cc_timeout).expect("compile rust peterson");
-    compile_at(&pdir, opt, cc_timeout).expect("compile perturbed peterson");
+    let opt = pick_opt(&odir, &[], cc_timeout).expect("compile oracle peterson");
+    compile_at(&rdir, opt, &[], cc_timeout).expect("compile rust peterson");
+    compile_at(&pdir, opt, &[], cc_timeout).expect("compile perturbed peterson");
 
     let o = run_pan(&odir, timeout_s).expect("run oracle peterson");
     let r = run_pan(&rdir, timeout_s).expect("run rust peterson");

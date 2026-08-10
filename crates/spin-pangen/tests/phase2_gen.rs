@@ -434,6 +434,102 @@ fn dumptab_proctype_value_covers_every_shape() {
 }
 
 // ===========================================================================
+// 2.12 — PD-T: the `d_step` `illegal()` fatals lost their first line
+//        (dstep.c:102-107).
+// ===========================================================================
+
+/// Oracle: `spin -a m.pml` on the `r18_dstep_remote` probe prints TWO lines,
+///   illegal operator in 'd_step:' '((Q[1]._p==L))'
+///   spin: m.pml:3, Error: 'remote reference in d_step'
+/// The port now emits the first verbatim; the second's `<file>:<line>` prefix is a
+/// documented residual (C's `lineno` there is the REMOTE REF NODE's, which the AST does
+/// not carry — measured on a guard split across two lines).
+#[test]
+fn dstep_remote_ref_prints_the_illegal_operator_line() {
+    assert_eq!(
+        fatal(
+            "byte g;\nproctype Q() { L: g = 1 }\n\
+             active proctype P() { run Q(); d_step { (Q[1]@L) -> g = 2 } }\n"
+        ),
+        "illegal operator in 'd_step:' '((Q[1]._p==L))'\n\
+         spin: Error: 'remote reference in d_step'\n"
+    );
+}
+
+/// The rendered element is C's, not a guess: an `assert`, a remote VARIABLE, a compound
+/// guard and a `run` all reproduce the oracle's exact text. Each was measured.
+#[test]
+fn dstep_illegal_line_matches_the_oracle_on_every_shape() {
+    for (src, want) in [
+        (
+            "byte g;\nproctype Q() { L: g = 1 }\nactive proctype P() { run Q(); d_step { assert(Q[1]@L) } }\n",
+            "illegal operator in 'd_step:' 'assert((Q[1]._p==L))'\nspin: Error: 'remote reference in d_step'\n",
+        ),
+        (
+            "byte g;\nproctype Q() { byte v; v = 1 }\nactive proctype P() { run Q(); d_step { (Q[1]:v == 1) -> g = 2 } }\n",
+            "illegal operator in 'd_step:' '((Q[1].v==1))'\nspin: Error: 'remote reference in d_step'\n",
+        ),
+        (
+            "byte g;\nproctype Q() { L: g = 1 }\nactive proctype P() {\n  run Q();\n  d_step {\n    g = 8;\n    (1 &&\n       Q[1]@L) -> g = 2\n  }\n}\n",
+            "illegal operator in 'd_step:' '((1&&(Q[1]._p==L)))'\nspin: Error: 'remote reference in d_step'\n",
+        ),
+        (
+            "byte g;\nproctype Q() { g = 1 }\nactive proctype P() { d_step { g = 8; run Q() } }\n",
+            "illegal operator in 'd_step:' '(run Q())'\nspin: Error: 'run operator in d_step'\n",
+        ),
+    ] {
+        assert_eq!(fatal(src), want, "for {src:?}");
+    }
+}
+
+/// The negative control. `'run' in d_step sequence (use atomic)` is a bare `fatal()`
+/// inside `putstmnt` (pangen2.c:2443), NOT an `illegal()`, so C prints nothing before
+/// it — measured, and the port must not invent a line here either.
+#[test]
+fn dstep_codegen_run_fatal_has_no_illegal_line() {
+    assert_eq!(
+        fatal("byte g;\nproctype Q() { g = 1 }\nactive proctype P() {\n  d_step {\n    g = 8;\n    g = run Q()\n  }\n}\n"),
+        "spin: Error: 'run' in d_step sequence (use atomic)"
+    );
+}
+
+/// KNOWN INCOMPLETE, asserted as such. When the remote reference sits in a `for` BOUND,
+/// C's reported element is the loop CONDITION its `for` lowering synthesizes, and the
+/// oracle prints
+///
+/// ```text
+/// illegal operator in 'd_step:' '((i<=(Q[1]._p==L)))'
+/// spin: m.pml:5, Error: 'remote reference in d_step'
+/// ```
+///
+/// The port has no such node when `check_fatals` runs: `forsel::lower` only rewrites the
+/// `for (x in …)` form, and the range form is lowered later, inside `spin_flow::build`.
+/// So the port prints the message alone.
+///
+/// This test pins the ONE property that is actually decided — that the port does not
+/// invent a line from the wrong node (an earlier draft rendered an empty `''` here) —
+/// and records the oracle's real output next to it so the row cannot be mistaken for
+/// agreement. It is NOT a claim that one line is correct output. The residual is tracked
+/// with `pdr.dstep_for_remote`, whose sibling shape reaches a different C fatal entirely.
+#[test]
+fn dstep_for_bound_illegal_line_is_a_known_residual() {
+    let f = fatal(
+        "byte g;\nproctype Q() { L: g = 1 }\n\
+         active proctype P() { run Q(); d_step { byte i; for (i : 1 .. (Q[1]@L)) { g = 2 } } }\n",
+    );
+    // What the port produces today...
+    assert_eq!(f, "spin: Error: 'remote reference in d_step'");
+    // ...which is NOT what the oracle produces. Pinned so the gap stays visible and so
+    // an implementation that starts rendering a WRONG element still fails here.
+    assert!(
+        !f.contains("illegal operator"),
+        "an `illegal operator` line appeared — if it is the oracle's \
+         `illegal operator in 'd_step:' '((i<=(Q[1]._p==L)))'`, delete this test and \
+         assert the full two-line output instead; if it is anything else, it is invented: {f}"
+    );
+}
+
+// ===========================================================================
 // 2.5 — B34: the dropped array `= expr` placement warning (spin.y:474-479).
 //
 // C emits it from the GRAMMAR, to STDERR, in every mode. So does the port now, from

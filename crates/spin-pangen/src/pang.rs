@@ -2172,7 +2172,7 @@ pub(crate) fn check_fatals(
     // remote-in-d_step, "no runable process"), or a proctype-declaration line the AST
     // does not carry (`put_pinit` array param) — documented B1-class residuals, left as
     // a bare `spin: Error: <msg>` rather than a corpus-fit line (no hacks).
-    remote_in_dstep_fatal(prog)?;
+    remote_in_dstep_fatal(prog, syms)?;
     recv_dup_fatal(prog, syms, model_path)?;
     run_priority_fatal(prog, model_path)?;
     hidden_fatal(syms)?;
@@ -2194,7 +2194,7 @@ pub(crate) fn check_fatals(
 ///
 /// Closes the §3.9 residual (a remote label in a `for`/`select` bound in a d_step) and
 /// the whole family. No valid/corpus model has either shape, so this never false-rejects. W7.
-fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
+fn remote_in_dstep_fatal(prog: &Program, syms: &SymbolTable) -> Result<(), crate::Error> {
     use spin_ast::{ForRange, StepKind, Stmt};
     // C `filterbad` (dstep.c:110-140) rejects, in the CONDITION contexts of a d_step
     // (ASSERT/PRINT/'c' — a bare expression, guard, or bound; NOT an assignment rhs /
@@ -2252,11 +2252,89 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
     fn step_deep_run(st: &spin_ast::Step) -> bool {
         matches!(&st.kind, StepKind::Stmt(s) if deep_has_run(s))
     }
-    // The fatal message for a d_step (or a container reachable without entering a
-    // d_step), respecting `filterbad`'s precedence: `run` in a condition beats a
-    // remote VAR in a condition, which (with a remote LABEL in ANY context) is the
-    // "remote reference" fatal. `None` = clean.
-    fn violation(s: &Stmt) -> Option<&'static str> {
+    // The FIRST line C prints before an `illegal()` fatal (dstep.c:102-107):
+    //
+    //     printf("illegal operator in 'd_step:' '");
+    //     comment(stdout, e->n, 0);
+    //     printf("'\n");
+    //     fatal("'%s'", str);
+    //
+    // `e->n` is the offending ELEMENT's node, rendered by the ordinary terse comment
+    // renderer with `in_settr` clear — the same text pan.t's `settr "txt"` field would
+    // carry, i.e. the DECOMPOSED remote form (`(Q[1]._p==L)`), since `check_fatals` runs
+    // on the lowered program. `Violation` therefore carries the statement alongside the
+    // message so the caller can render it. (PD-T)
+    //
+    // Only the two `illegal()` messages get this line: the third arm below
+    // (`'run' in d_step sequence (use atomic)`) is a bare `fatal()` inside `putstmnt`
+    // (pangen2.c:2443) and prints nothing before it — measured, both sides agree today.
+    // C's other three `illegal()` call sites (`process termination`, `nested d_step`,
+    // `nested atomic`) are unreachable from source: the parser flattens a nested
+    // atomic/d_step, and both shapes exit 0 on the oracle too (measured).
+    struct Violation<'a> {
+        msg: &'static str,
+        /// The offending statement, for the `illegal operator` line; `None` for the
+        /// codegen `run` fatal, which C prints on its own.
+        illegal_of: Option<&'a Stmt>,
+    }
+    /// The ELEMENT `filterbad` would report: the first LEAF statement matching `m`
+    /// whose node type is one of `filterbad`'s three (`ASSERT`, `PRINT`, `'c'` — a bare
+    /// condition; dstep.c:114-116). `filterbad` runs per-element over the FLATTENED
+    /// d_step, so it never sees a container; walking to the leaf here reproduces that.
+    ///
+    /// `None` when the reference sits somewhere the port cannot name the same element —
+    /// notably a `for` whose BOUND carries it, where C's element is the loop condition
+    /// `(i<=<bound>)` synthesized by the `for` lowering. Then no `illegal operator` line
+    /// is emitted at all, rather than one built from the wrong node: an empty or
+    /// invented rendering would be worse than the (already tracked) missing line.
+    fn first_illegal_leaf<'a>(
+        seq: &'a spin_ast::Sequence,
+        m: &dyn Fn(&spin_ast::Expr) -> bool,
+    ) -> Option<&'a Stmt> {
+        for st in &seq.0 {
+            let Some(s) = stmt_of(st) else { continue };
+            if let Some(hit) = leaf(s, m) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+    /// The expression-level half of [`spin_ast::has_remote_label`] — C's
+    /// `any_oper(e->n->lft, 'p')` (dstep.c:129) covers a remote LABEL and a remote VAR
+    /// alike (both are `'p'` nodes), so the leaf search must match both.
+    fn expr_has_remote_label(e: &spin_ast::Expr) -> bool {
+        let mut found = false;
+        crate::walk::expr_visit(e, &mut |x| {
+            if matches!(
+                x,
+                spin_ast::Expr::RemoteLabel { .. }
+                    | spin_ast::Expr::RemotePc { .. }
+                    | spin_ast::Expr::RemoteLabelNum { .. }
+            ) {
+                found = true;
+            }
+        });
+        found
+    }
+    fn leaf<'a>(s: &'a Stmt, m: &dyn Fn(&spin_ast::Expr) -> bool) -> Option<&'a Stmt> {
+        match s {
+            // `filterbad`'s three reported node types.
+            Stmt::Assert(e) | Stmt::Expr(e) => m(e).then_some(s),
+            Stmt::Print { args, .. } => args.iter().any(m).then_some(s),
+            // Containers: `filterbad` sees their flattened contents, not them.
+            Stmt::If(opts, ..) | Stmt::Do(opts, ..) => {
+                opts.iter().find_map(|o| first_illegal_leaf(o, m))
+            }
+            Stmt::Atomic(seq, ..) | Stmt::DStep(seq, ..) | Stmt::Block(seq, ..) => {
+                first_illegal_leaf(seq, m)
+            }
+            Stmt::For { body, .. } => first_illegal_leaf(body, m),
+            Stmt::Unless { body, escape } => leaf(body, m).or_else(|| leaf(escape, m)),
+            Stmt::Label { body: Some(b), .. } => leaf(b, m),
+            _ => None,
+        }
+    }
+    fn violation(s: &Stmt) -> Option<Violation<'_>> {
         match s {
             Stmt::DStep(seq, ..) => {
                 if seq
@@ -2264,18 +2342,29 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
                     .iter()
                     .any(|st| step_cond(st, &spin_ast::expr_has_run))
                 {
-                    Some("'run operator in d_step'")
+                    Some(Violation {
+                        msg: "'run operator in d_step'",
+                        illegal_of: first_illegal_leaf(seq, &spin_ast::expr_has_run),
+                    })
                 } else if spin_ast::has_remote_label(s)
                     || seq
                         .0
                         .iter()
                         .any(|st| step_cond(st, &spin_ast::expr_has_remote_var))
                 {
-                    Some("'remote reference in d_step'")
+                    Some(Violation {
+                        msg: "'remote reference in d_step'",
+                        illegal_of: first_illegal_leaf(seq, &|e| {
+                            spin_ast::expr_has_remote_var(e) || expr_has_remote_label(e)
+                        }),
+                    })
                 } else if seq.0.iter().any(step_deep_run) {
                     // A `run` outside a condition context (e.g. an assignment rhs) is
                     // caught at codegen, not by `filterbad` (pangen2.c:2443).
-                    Some("'run' in d_step sequence (use atomic)")
+                    Some(Violation {
+                        msg: "'run' in d_step sequence (use atomic)",
+                        illegal_of: None,
+                    })
                 } else {
                     None
                 }
@@ -2290,22 +2379,57 @@ fn remote_in_dstep_fatal(prog: &Program) -> Result<(), crate::Error> {
             _ => None,
         }
     }
-    fn step_violation(st: &spin_ast::Step) -> Option<&'static str> {
+    fn stmt_of(st: &spin_ast::Step) -> Option<&Stmt> {
         match &st.kind {
-            StepKind::Stmt(s) => violation(s),
+            StepKind::Stmt(s) => Some(s),
             _ => None,
         }
     }
+    fn step_violation(st: &spin_ast::Step) -> Option<Violation<'_>> {
+        stmt_of(st).and_then(violation)
+    }
     for u in &prog.0 {
-        let body = match u {
-            Unit::Proc(p) => &p.body,
-            Unit::Init(i) => &i.body,
-            Unit::Never(n) => &n.body,
-            Unit::Trace(t) => &t.body,
+        let (body, ctx) = match u {
+            Unit::Proc(p) => (&p.body, Some(p.name.as_str())),
+            Unit::Init(i) => (&i.body, Some(":init:")),
+            Unit::Never(n) => (&n.body, Some(n.name.as_str())),
+            Unit::Trace(t) => (
+                &t.body,
+                Some(if t.notrace { ":notrace:" } else { ":trace:" }),
+            ),
             _ => continue,
         };
-        if let Some(msg) = body.0.iter().find_map(step_violation) {
-            return Err(crate::Error::fatal(msg.to_string()));
+        if let Some(v) = body.0.iter().find_map(step_violation) {
+            let e = crate::Error::fatal(v.msg.to_string());
+            let Some(bad) = v.illegal_of else {
+                return Err(e);
+            };
+            // `illegal()`'s two `printf`s around `comment(stdout, e->n, 0)`
+            // (dstep.c:104-106). C has already flushed them when `fatal` runs, so they
+            // go through the same "already printed, now prepend" path the parse-time
+            // diagnostics use.
+            //
+            // RESIDUAL: C's second line carries a `<file>:<line>` prefix — `remotelab`/
+            // `remotevar` set `lineno = n->ln` from the REMOTE REFERENCE node itself
+            // (sched.c:1122/1140), measured on a guard split across lines to be the
+            // ref's line and not the statement's. `Expr::RemoteLabel`/`RemoteVar` carry
+            // no line, so the port keeps the bare `spin: Error: <msg>` form here (the
+            // documented B6 policy). For the `run operator` arm C's `lineno` is not even
+            // the offending statement's — it is whatever the PREVIOUS element's
+            // `putstmnt` left behind (measured), a codegen-walk artifact.
+            let mut first = Vec::from(&b"illegal operator in 'd_step:' '"[..]);
+            crate::pant::comment_node(
+                &mut first,
+                &spin_flow::ElNode::Stmt(bad.clone()),
+                syms,
+                ctx,
+                false,
+            );
+            first.extend_from_slice(b"'\n");
+            return Err(crate::with_parse_prefix(
+                &String::from_utf8_lossy(&first),
+                e,
+            ));
         }
     }
     Ok(())

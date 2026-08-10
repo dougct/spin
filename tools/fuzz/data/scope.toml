@@ -214,13 +214,13 @@ owner = "ROADMAP 3.8"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.dstep_remote_illegal_operator"
+id = "known.dstep_remote_missing_line_prefix"
 kind = "known"
 probe = "r18_dstep_remote"
-match = { signature = "L1.generation|stdout|stdout|illegal", probes = ["r18_dstep_remote"] }
-reason = "PD-T (NEW, F11c): the port omits C's `illegal operator in 'd_step:' '<expr>'` line entirely, and its `Error: 'remote reference in d_step'` carries no <file>:<line> prefix"
-evidence = "oracle prints two lines, port one: `spin: Error: 'remote reference in d_step'`"
-owner = "ROADMAP 2.12"
+match = { signature = "L1.generation|stdout|stdout|spin:", probes = ["r18_dstep_remote"] }
+reason = "the `illegal operator in 'd_step:' '<expr>'` half was PD-T and landed in 2.12; what is LEFT is the second line's missing `<file>:<line>` prefix, because `remotelab`/`remotevar` set `lineno = n->ln` from the remote-reference node (sched.c:1122/1140) and `Expr::RemoteLabel`/`RemoteVar` carry no line"
+evidence = "oracle `spin: m.pml:4, Error: 'remote reference in d_step'`, port `spin: Error: 'remote reference in d_step'`; the first line now matches byte for byte"
+owner = "ROADMAP 1.3"
 expires = "2027-01-01"
 
 [[scope_out]]

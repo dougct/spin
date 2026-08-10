@@ -245,3 +245,108 @@ fn poll_prints_nothing_without_r() {
     );
     assert!(!out.contains("[Recv]"), "{out}");
 }
+
+// ===========================================================================
+// 2.8 — PD-J: `Starting P with pid N` lost ` priority N` (sched.c:52-56).
+// ===========================================================================
+
+/// `has_priority` is a PARSE-TIME counter bumped by the `Opt_priority` CLAUSE, so a
+/// PASSIVE `proctype P() priority 3` counts even though `runnable` never sees the 3 —
+/// the run's own weight (1) is what gets printed.
+///
+/// Oracle: `spin -n1 -p -u20 m.pml` on the `u03_proctype_priority` probe prints
+/// `Starting P with pid 1 priority 1`.
+#[test]
+fn starting_line_carries_priority_for_a_passive_header_clause() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4,
+        "proctype P() priority 3 { skip }\ninit { run P() }\n",
+    );
+    assert!(out.contains("Starting P with pid 1 priority 1\n"), "{out}");
+}
+
+/// `run X() priority 0` counts too (2.3's `Option`), so the same suffix appears.
+#[test]
+fn starting_line_carries_priority_for_run_priority_zero() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4,
+        "proctype Q(){skip}\ninit { run Q() priority 0 }\n",
+    );
+    assert!(out.contains("Starting Q with pid 1 priority 1\n"), "{out}");
+}
+
+/// The negative control: with no priority feature anywhere, C prints the bare line.
+#[test]
+fn starting_line_has_no_priority_without_the_feature() {
+    let out = run_v("m.pml", 20, 4, "proctype Q(){skip}\ninit { run Q() }\n");
+    assert!(out.contains("Starting Q with pid 1\n"), "{out}");
+    assert!(!out.contains("Starting Q with pid 1 priority"), "{out}");
+}
+
+/// The clause counts even when the inline body throws the actual away — C bumps
+/// `has_priority` while PARSING the actual (spin.y:875-876). The simulator's detector
+/// ignored `Program.3` entirely, so the suffix vanished (review BLOCKING 1).
+/// Ground truth: `spin -n1 -p -u20` prints `Starting Q with pid 1 priority 1`.
+#[test]
+fn starting_line_counts_a_discarded_inline_actual() {
+    let out = run_v(
+        "m.pml",
+        20,
+        4,
+        "proctype Q() { skip }\ninline ignore(x) { skip }\n\
+         init { ignore(run Q() priority 0); run Q() }\n",
+    );
+    assert!(out.contains("Starting Q with pid 1 priority 1\n"), "{out}");
+    // Negative control: the same model with no clause anywhere keeps the bare line.
+    let plain = run_v(
+        "m.pml",
+        20,
+        4,
+        "proctype Q() { skip }\ninline ignore(x) { skip }\ninit { ignore(run Q()); run Q() }\n",
+    );
+    assert!(plain.contains("Starting Q with pid 1\n"), "{plain}");
+    assert!(!plain.contains("priority"), "{plain}");
+}
+
+/// 2.2 (B5) reaches the SIMULATOR, not just `spin -a`. `runnable`'s range check is a
+/// grammar-time fatal (sched.c:69-71 via spin.y:149/195), so C rejects the model in
+/// every mode; the port raises it from `spin_flow::build`, which every mode runs, and
+/// `FatalStage::Parse` + `fatal_announced` place it where C places it — before the
+/// offending process's `creates proc` line. Ground truth: `spin -n1 -u10` prints only
+/// the fatal and exits 1 (no `1 process created`).
+#[test]
+fn bad_start_priority_stops_the_simulation() {
+    assert_eq!(
+        run("m.pml", 10, "active proctype Q() priority 0 { skip }\n"),
+        "spin: m.pml:1, Error: bad process priority, valid range: 1..255\n"
+    );
+    assert_eq!(
+        run("m.pml", 10, "init priority 300 { skip }\n"),
+        "spin: m.pml:1, Error: bad process priority, valid range: 1..255\n"
+    );
+    // The exemptions still run: `runnable` is only reached for a process C starts.
+    let passive = run(
+        "m.pml",
+        20,
+        "proctype Q() priority 0 { skip }\ninit { run Q() }\n",
+    );
+    assert!(passive.contains("2 processes created"), "{passive}");
+}
+
+/// `announce`'s `creates proc` line has a DIFFERENT gate — `run_lst->priority > 1`
+/// (sched.c:220), not `has_priority` — so `priority 1` adds nothing there while
+/// `priority 3` does. Both measured; this pins that 2.8 did not conflate the two.
+#[test]
+fn creates_proc_line_keeps_its_own_gate() {
+    let one = run_v("m.pml", 20, 4, "active proctype P() priority 1 { skip }\n");
+    assert!(one.contains("creates proc  0 (P)\n"), "{one}");
+    let three = run_v("m.pml", 20, 4, "active proctype P() priority 3 { skip }\n");
+    assert!(
+        three.contains("creates proc  0 (P) priority 3\n"),
+        "{three}"
+    );
+}

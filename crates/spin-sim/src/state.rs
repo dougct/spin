@@ -548,14 +548,38 @@ fn mtype_list_of(ts: &TypeSpec) -> Option<String> {
     }
 }
 
-fn has_priority(prog: &Program, flow: &FlowGraph) -> bool {
-    flow.procs.iter().any(|p| p.priority != 1)
-        || prog.0.iter().any(|u| match u {
-            Unit::Proc(p) => p.body.0.iter().any(step_has_priority),
-            Unit::Init(i) => i.body.0.iter().any(step_has_priority),
-            Unit::Never(n) => n.body.0.iter().any(step_has_priority),
-            _ => false,
-        })
+/// C's `has_priority` counter, which `runnable` reads to decide whether to append
+/// ` priority %d` to its `Starting %s with pid %d` line (sched.c:52-56) and `pickproc`
+/// reads to switch scheduling policy (sched.c:440).
+///
+/// It is a PARSE-TIME counter, bumped from the grammar and the lexer, never from
+/// `runnable`: `Opt_priority` on a proctype/init header or a `run` (spin.y:876),
+/// `get_priority(x)` (spin.y:842), and a lexed `_priority` (spinlex.c:1849). So the
+/// header case keys on the CLAUSE, not on the resulting weight — a passive `proctype P()
+/// priority 3` counts even though `runnable` is never called for it, and so does
+/// `priority 1`, whose weight is indistinguishable from the default.
+///
+/// Reading the FLOW weight instead (`p.priority != 1`) is what lost both of those: the
+/// weight for a passive proctype is the codegen default 1 (see `spin_flow`'s
+/// `ProcEntry::priority`), so `proctype P() priority 3 { … } init { run P() }` printed
+/// `Starting P with pid 1` where C prints `Starting P with pid 1 priority 1`. (PD-J)
+///
+/// `Program.3` — the inline call sites' ACTUALS — has to be scanned too, and separately
+/// from the bodies: C counts the clause as it parses the actual, so
+/// `inline ignore(x){skip} … ignore(run Q() priority 0)` counts even though the expanded
+/// body discarded the argument and no body walk can ever see it (W20). This mirrors
+/// `spin_pangen`'s `scan_inline_actuals`, which does the same for the generator's
+/// `HAS_PRIORITY`. (B4)
+fn has_priority(prog: &Program, _flow: &FlowGraph) -> bool {
+    prog.0.iter().any(|u| match u {
+        Unit::Proc(p) => p.priority.is_some() || p.body.0.iter().any(step_has_priority),
+        Unit::Init(i) => i.priority.is_some() || i.body.0.iter().any(step_has_priority),
+        Unit::Never(n) => n.body.0.iter().any(step_has_priority),
+        _ => false,
+    }) || prog
+        .3
+        .iter()
+        .any(|(_ctx, actuals)| actuals.iter().any(expr_has_priority))
 }
 
 fn step_has_priority(step: &spin_ast::Step) -> bool {

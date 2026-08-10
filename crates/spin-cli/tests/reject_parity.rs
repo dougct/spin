@@ -66,7 +66,7 @@ const MANIFEST_ROWS: usize = 66;
 
 /// The four comparison fields, in tuple order. A row's `fields` column is a subset of
 /// these; the spelling is shared by the manifest, the failure report and the summary.
-const FIELDS: [&str; 4] = ["exit", "fileset", "stdout", "stderr"];
+const FIELDS: [&str; 5] = ["exit", "fileset", "stdout", "stderr", "bytes"];
 
 /// Repo root, from this crate's manifest dir (`crates/spin-cli`). Canonicalized so the
 /// paths handed to the two binaries are identical strings.
@@ -192,20 +192,30 @@ fn parse_manifest(text: &str, path: &Path) -> Vec<Row> {
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The measured 4-tuple. Field order matches `FIELDS`.
+/// The measured tuple. Field order matches `FIELDS`.
+///
+/// `stdout`/`stderr` are the WHOLE streams. They were first-line-only when this lane
+/// landed, which the adversarial review shot down: a first line that agrees says
+/// nothing about line five, and measuring the difference turned up real divergences
+/// hiding behind agreeing first lines. `stdout1`/`stderr1` survive only as the compact
+/// label in the failure report.
+///
+/// `bytes` is the third thing the review found missing: `fileset` compares file NAMES,
+/// so two runs that write the same six `pan.*` with different CONTENTS compared equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Tuple {
     exit: String,
     fileset: String,
     stdout1: String,
     stderr1: String,
-    /// Not compared — carried so a failure report can show the whole picture. The
-    /// tuple this lane is specified on is first-line-only, so a divergence buried on
-    /// stdout line 5 (e.g. PD-O's wrong `-d` line number for a redeclared label) is
-    /// deliberately NOT a comparison field; printing the full text keeps it visible to
-    /// whoever reads the failure.
     stdout_full: String,
     stderr_full: String,
+    /// `name -> content digest` for every file the run wrote. Compared only over the
+    /// names present on BOTH sides, so `bytes` is ORTHOGONAL to `fileset`: a row where
+    /// one side writes nothing already says that under `fileset`, and repeating it here
+    /// would be noise on twenty rows. What `bytes` is for is the case `fileset` cannot
+    /// see -- both sides write the same six `pan.*` and the CONTENTS differ.
+    digests: BTreeMap<String, u64>,
 }
 
 impl Tuple {
@@ -213,11 +223,25 @@ impl Tuple {
         match name {
             "exit" => &self.exit,
             "fileset" => &self.fileset,
-            "stdout" => &self.stdout1,
-            "stderr" => &self.stderr1,
-            _ => unreachable!("unknown field {name}"),
+            "stdout" => &self.stdout_full,
+            "stderr" => &self.stderr_full,
+            // `bytes` needs BOTH sides to know which names are common; see
+            // `byte_diffs`.
+            _ => unreachable!("field {name} is not a plain string field"),
         }
     }
+}
+
+/// The files both sides wrote whose CONTENTS differ. Empty means the `bytes` axis
+/// agrees. Restricted to the common names on purpose -- a name only one side wrote is
+/// `fileset`'s business, and counting it twice would make `bytes` a shadow of `fileset`
+/// on every silent-accept row instead of an independent measurement.
+fn byte_diffs(o: &Tuple, p: &Tuple) -> Vec<String> {
+    o.digests
+        .iter()
+        .filter(|(n, d)| p.digests.get(*n).is_some_and(|q| q != *d))
+        .map(|(n, _)| n.clone())
+        .collect()
 }
 
 fn exit_repr(status: &std::process::ExitStatus) -> String {
@@ -255,6 +279,18 @@ fn entries(dir: &Path) -> BTreeSet<String> {
 fn first_line(bytes: &[u8]) -> String {
     let s = String::from_utf8_lossy(bytes);
     s.lines().next().unwrap_or("").to_string()
+}
+
+/// FNV-1a, so an artifact's CONTENTS are part of the tuple without carrying megabytes
+/// of `pan.c` around. A digest is enough: the lane only ever asks "same or not", and
+/// the failure report prints the streams, which is where a human looks first.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
 }
 
 /// Run one binary on one model in a **fresh, private** scratch dir, and measure the
@@ -304,6 +340,18 @@ fn measure(bin: &Path, args: &[String], model_src: &Path, tag: &str) -> Tuple {
     fileset.extend(before.difference(&after).map(|n| format!("-{n}")));
     fileset.sort();
 
+    // `fileset` says WHICH files; this says what is in them. Every file written by the
+    // run, in name order, with a digest of its contents -- so `pan.c` differing by one
+    // byte is a `bytes` divergence even though both sides wrote a file called `pan.c`.
+    let mut digests: BTreeMap<String, u64> = BTreeMap::new();
+    for name in after.difference(&before) {
+        if name.ends_with('/') {
+            continue;
+        }
+        let content = std::fs::read(dir.join(name)).unwrap_or_default();
+        digests.insert(name.clone(), fnv1a(&content));
+    }
+
     let t = Tuple {
         exit: exit_repr(&out.status),
         fileset: if fileset.is_empty() {
@@ -315,6 +363,7 @@ fn measure(bin: &Path, args: &[String], model_src: &Path, tag: &str) -> Tuple {
         stderr1: first_line(&out.stderr),
         stdout_full: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr_full: String::from_utf8_lossy(&out.stderr).into_owned(),
+        digests,
     };
     let _ = std::fs::remove_dir_all(&dir);
     t
@@ -459,9 +508,16 @@ fn reject_parity() {
         let o = measure(&oracle, &r.args, &src, &format!("o-{}", r.id));
         let p = measure(&port, &r.args, &src, &format!("p-{}", r.id));
 
+        let differing_bytes = byte_diffs(&o, &p);
         let seen: BTreeSet<String> = FIELDS
             .iter()
-            .filter(|f| o.field(f) != p.field(f))
+            .filter(|f| {
+                if **f == "bytes" {
+                    !differing_bytes.is_empty()
+                } else {
+                    o.field(f) != p.field(f)
+                }
+            })
             .map(|f| (*f).to_string())
             .collect();
         if !seen.is_empty() {
@@ -508,12 +564,29 @@ fn reject_parity() {
                 ));
             }
             for f in FIELDS {
+                if f == "bytes" {
+                    let mark = if differing_bytes.is_empty() {
+                        "  "
+                    } else {
+                        "!!"
+                    };
+                    msg.push_str(&format!(
+                        "  {mark} {f:<8} files written by BOTH whose contents differ: {:?}\n",
+                        differing_bytes
+                    ));
+                    continue;
+                }
                 let mark = if o.field(f) == p.field(f) { "  " } else { "!!" };
+                // The compact label is the FIRST line; the whole stream is printed
+                // below, and is what the comparison actually used.
+                let (ov, pv) = match f {
+                    "stdout" => (o.stdout1.as_str(), p.stdout1.as_str()),
+                    "stderr" => (o.stderr1.as_str(), p.stderr1.as_str()),
+                    _ => (o.field(f), p.field(f)),
+                };
                 msg.push_str(&format!(
-                    "  {mark} {f:<8} oracle {:?}\n     {:<8} port   {:?}\n",
-                    o.field(f),
-                    "",
-                    p.field(f)
+                    "  {mark} {f:<8} oracle {ov:?}\n     {:<8} port   {pv:?}\n",
+                    ""
                 ));
             }
             msg.push_str(&format!(

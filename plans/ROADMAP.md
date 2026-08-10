@@ -32,14 +32,14 @@ Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases)
 
 ## WHAT IS STILL OPEN — the tracking table
 
-**41 steps across 6 phases.** Everything not listed here is done; the per-phase tables below
+**42 steps across 6 phases.** Everything not listed here is done; the per-phase tables below
 carry the detail and the C citations. Last consolidated 2026-08-10, after Phases 0, 1.0/1.4,
 2 and 6 landed (22 commits, gated with `VERIFY_PAN=1`).
 
 | Phase | Open steps | Count | Gist | Blocked by |
 |---|---|---|---|---|
 | **1 — drop-in killers** | 1.1, 1.2, 1.3, 1.5 | 4 | one FALSE REJECT left (`1.1`), one uncompilable `pan.*` (`1.2`), and the parse-error stream (`1.3`) | nothing — **do these next** |
-| **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | 10 | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | **order matters** — C's precedence is pipeline order; `3.7` is XL and wants its own milestone |
+| **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13 | 11 | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | **order matters** — C's precedence is pipeline order; `3.7` is XL and wants its own milestone |
 | **4 — large unported mechanisms** | 4.1, 4.2, 4.3, 4.4 | 4 | `prune_opts` (4.1), `ModelFacts` on the pre-lowering program (4.2), two lost `uerror`s (4.3), the `src_ln0` line map (4.4) | Phase 0 (done). **4.1's blast radius is measured at ZERO** |
 | **5 — simulator default path** | 5.1, 5.2, 5.3, 5.5, 5.6, 5.7, 5.9, 5.10, 5.11 | 9 | divergences reachable with no flags at all. `5.1` shifts the whole random trace, so it and `5.2` are separate commits | `5.5` overlaps 2.9's `!s_trail` guard; `5.11` needs minimisation first |
 | **7 — de-duplication** | 7.1 … 7.9 | 9 | no output change intended | **Phases 1-6** — do not tangle a rename with a correctness bisect |
@@ -266,6 +266,7 @@ C's precedence is pipeline order; land them in C's order and re-check the earlie
 | **3.10** | **`mtype = { a, a }` — reject text agrees, ARTIFACTS do not (NEW, 0a)** | Exit status and the whole diagnostic are **byte-identical** (`spin: m.pml:1, Error: name a appears twice in mtype declaration`, rc 1 both) — and the oracle still writes all six `pan.*` because C's `non_fatal` continues, where the port writes none. Nothing else in the tree can see this class: the corpus diff compares a fixed 6-file list and both fuzz lanes key on text. **This one finding is the concrete justification for 0a's fileset field.** | `tests/reject/models/` row `new.mtype_dup`; oracle `pan.b pan.c pan.h pan.m pan.p pan.t` vs port none | **S** |
 | **3.11** | **`unsigned w : 0` — wrong text, wrong stream, wrong fileset (NEW, 0a)** | rc agrees (1). Oracle: `spin: m.pml:2, Error: unsigned without width-field statement separator near 'active'` on **stdout**, plus all six `pan.*`. Port: `spin: (w) has invalid width-field` on **stderr**, no artifacts. Three of the four tuple fields diverge; the stream half is 1.3's, the text and the artifacts are this row's. | `tests/reject/models/` row `new.unsigned_zero_width` | **S** |
 | **3.12** | **`d_step { {…} unless {…} }` — SILENT ACCEPT (NEW, 0a)** | The `unless` *is* the d_step body. Oracle: `spin: error, m.pml:2, unless in d_step (ignored)` on stdout, **rc 1**, and six `pan.*`. Port: **rc 0**, completely silent, six `pan.*`. So the fileset agrees and only exit+stdout diverge — but the port shipping a verifier with no word said is the silent-accept class at its purest. Distinct from the closed W9-tail work, which covered `unless` **not** at the head. | `tests/reject/models/` row `new.dstep_unless_body` | **S** |
+| **3.13** | **an `inline` name clobbers an earlier GLOBAL of the same name (NEW, found by the 1.1 stream)** | `prep_inline` does `s->type = PREDEF` (`spinlex.c:1204`), so `byte foo; inline foo(){…}` leaves C with no global `foo` at all and it never reaches the state vector. The port keeps both. | `byte foo; inline foo(){skip} active proctype P(){ foo(); }` -> both sides exit 0, but the port emits one extra `/* hidden variable: */ uchar foo;` in `pan.h` and three extra lines in `pan.c` (`foo = 0;` + an empty `VAR_RANGES` block). **Verified: the variable is emitted HIDDEN, so it sits outside the state vector — this is verdict-equivalent, but NOT byte-exact, which is the project's actual bar.** Reproduces with an explicit `;`, so it is independent of ASI and was not introduced by 1.1. | **S** |
 
 ## Phase 4 — the two large unported mechanisms · **L** · [ORACLE, highest regression surface]
 

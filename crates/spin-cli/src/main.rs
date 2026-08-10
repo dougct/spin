@@ -100,6 +100,13 @@ impl Cli {
         }
     }
 
+    /// Does this command line end in the random/trail SIMULATION, rather than in one of
+    /// the four utility dispatches? Mirrors `run`'s dispatch chain, which mirrors C's:
+    /// `-I` (main.c:1183) beats `-C` (:1188) beats `-d` beats `-a` (sched.c:630 vs :650),
+    /// and the simulator is what is left.
+    fn simulates(&self) -> bool {
+        !(self.inlineonly || self.caccess || self.dumptab || self.analyze)
+    }
     /// The first RECOGNIZED-but-not-yet-wired flag, or `None` when the run uses only
     /// implemented features. Mirrors `GenOpts::unsupported`/`SimOpts::unsupported`: the
     /// driver never dispatches a half-supported mode. Each E2-E5 milestone removes its
@@ -110,17 +117,33 @@ impl Cli {
         if self.columns != 0 {
             return Some("-c / -M (message-sequence-chart / column output) [E2]");
         }
-        // E3 — simulator display / interaction flags. `-p` (statement trace, bit 4, part
-        // 2a), `-g` (globals each step, bit 1, part 2b) and the io-event bits (`-r`=8/
-        // `-s`=16, part 2c) are wired; the `-l` (2), `-v` (32) and `-w` (64) bits are not
-        // yet (each un-gates as its part lands).
-        if self.verbose & !(4 | 1 | 8 | 16) != 0 {
-            return Some("-l / -v / -w (verbose sim display) [E3]");
+        // E3 — the unwired verbose bits: `-l` (2), `-v` (32) and `-w` (64). (`-p`=4,
+        // `-g`=1, `-r`=8 and `-s`=16 are wired.) Refuse each ONLY where C reads it, so a
+        // dispatch that cannot observe the bit is not refused for nothing — which 6.2's
+        // `+=` made reachable by accident, since `-g -g` is bit 2.
+        //
+        // `-l` and `-w` are read by nothing outside `sched()`'s random-simulation display
+        // (`sched.c:717`). `dumptab`/`gensrc` return before it (`sched.c:630-653`) and
+        // `-C`/`-I` return from `main()` earlier still, so `spin -a -l m.pml` writes the
+        // same six `pan.*` as `spin -a m.pml` and exits 0. Measured identical for
+        // `-l`/`-w` under all four of `-a`, `-C`, `-d`, `-I`.
+        if self.simulates() && self.verbose & (2 | 64) != 0 {
+            return Some("-l / -w (verbose sim display) [E3]");
         }
-        if self.interactive {
+        // `-v` is NOT display-only, and refusing it outside the simulator would be right
+        // for the wrong reason: `chanaccess()` gates its `'<type> <name>' variable is
+        // never used (other than in print stmnts)` warning on `verbose&32` (`sym.c:682`),
+        // and `main()` calls `chanaccess()` at `main.c:1187` — on the `-a`, `-C` and `-d`
+        // paths. Measured: `spin -a -v`, `spin -C -v` and `spin -d -v` each print that
+        // line and the port does not. `-I` alone escapes, because it returns at
+        // `main.c:1183-1186`, before that call.
+        if !self.inlineonly && self.verbose & 32 != 0 {
+            return Some("-v (verbose: + the 'variable is never used' warnings) [E3]");
+        }
+        if self.simulates() && self.interactive {
             return Some("-i (interactive simulation) [E3]");
         }
-        if self.like_java {
+        if self.simulates() && self.like_java {
             return Some("-J (reverse unless eval order) [E3]");
         }
         // `-j` (jumpsteps) gates the per-step display on the RANDOM path (wired via
@@ -443,7 +466,12 @@ fn run(argv: &[String]) -> ExitCode {
                 cli.add_ltl = argv.get(i).cloned();
                 cli.ltl_requested = true;
             }
-            'g' => cli.verbose |= 1,
+            // C ACCUMULATES the verbose bits with `+=`, never `|=` (main.c:918 `case 'g'`,
+            // :928 `'l'`, :943 `'p'`, :998 `'r'`, :1011 `'s'`, :1021 `'v'`, :1025 `'w'`).
+            // A repeated flag therefore CARRIES into the adjacent bit rather than being
+            // idempotent: `-r -r` is 8+8 = 16 = `-s`, `-p -p` is 4+4 = 8 = `-r`, and
+            // `-s -s` is 16+16 = 32 = `-v` (B52).
+            'g' => cli.verbose += 1,
             'h' => cli.seedy = true,
             'i' => cli.interactive = true,
             'I' => cli.inlineonly = true,
@@ -456,7 +484,7 @@ fn run(argv: &[String]) -> ExitCode {
                 cli.trailfile = argv.get(i).cloned();
             }
             'L' => cli.strict = true,
-            'l' => cli.verbose |= 2,
+            'l' => cli.verbose += 2,
             'M' => cli.columns = 2,
             'm' => cli.m_loss = true,
             'N' => {
@@ -479,9 +507,15 @@ fn run(argv: &[String]) -> ExitCode {
                     // file handling. Mirror that precedence here (like `-V`).
                     return pretty_print_stdin();
                 }
-                cli.verbose |= 4;
+                cli.verbose += 4;
             }
-            'q' => { /* -qN: suppress queue N io in printouts (E3) — accepted, no-op for now */ }
+            // main.c:944-946 — `case 'q': if (isdigit(argv[1][2])) qhide(atoi(&argv[1][2]));`
+            // hides queue N from the simulator's channel-i/o printout. NOT ported in this
+            // series: the check is `qishidden` at the top of `sr_talk` (mesg.c:636-641,
+            // :644-649), i.e. in `spin-sim`. Recognized and ignored here, which IS a
+            // divergence for `-q<N>` together with `-r`/`-s` — the finished port is held
+            // as a separate patch (see the Phase 6 report, step 6.3).
+            'q' => { /* -qN: hide queue N in the io printout — see above */ }
             // C matches these with `strcmp(&argv[1][1], …)` BEFORE falling through to
             // the single-letter meaning (main.c:948/993), so `-run` is not `-r`.
             'r' if a == "-run" => {
@@ -499,7 +533,7 @@ fn run(argv: &[String]) -> ExitCode {
                     Err(code) => return code,
                 }
             }
-            'r' => cli.verbose |= 8,
+            'r' => cli.verbose += 8,
             'S' => {
                 // main.c:1001 — `separate = atoi(&argv[1][2]);`. C's `separate` is an
                 // `int` used to index `Cfile[].nm[separate]` (pangen2.c:197-205), so only
@@ -515,7 +549,7 @@ fn run(argv: &[String]) -> ExitCode {
                 Ok(n) => i = n,
                 Err(code) => return code,
             },
-            's' => cli.verbose |= 16,
+            's' => cli.verbose += 16,
             'T' => cli.notabs = true,
             't' => {
                 // main.c:1013-1016 — `s_trail = 1; if (isdigit(argv[1][2])) ntrail =
@@ -528,12 +562,12 @@ fn run(argv: &[String]) -> ExitCode {
                 }
             }
             'u' => cli.cutoff = c_atoi(tail), // main.c:1020
-            'v' => cli.verbose |= 32,
+            'v' => cli.verbose += 32,
             'V' => {
                 println!("{SPIN_VERSION}");
                 return ExitCode::SUCCESS;
             }
-            'w' => cli.verbose |= 64,
+            'w' => cli.verbose += 64,
             'W' => { /* -W norecompile (swarm/biterate) — accepted, no-op */ }
             'x' | 'X' | 'Y' => {
                 // `-x` after `-run`/`-search`/`-replay` is a fatal — note C's word order

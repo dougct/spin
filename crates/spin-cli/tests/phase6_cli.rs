@@ -1,8 +1,8 @@
 //! ROADMAP Phase 6 — the CLI argument parser (`crates/spin-cli/src/main.rs`).
 //!
-//! Regression locks for 6.1 (`atoi`'s leading-integer-prefix semantics). Each one
-//! FAILED before the step landed; the doc comment on every test names the `Src/*.c`
-//! line the behaviour comes from and the measured oracle output it was written against.
+//! Regression locks for 6.1 (`atoi` semantics) and 6.2 (`verbose +=`). Each one FAILED
+//! before its step landed; the doc comment on every test names the `Src/*.c` line the
+//! behaviour comes from and the measured oracle output it was written against.
 //!
 //! These are self-contained (no oracle binary, no corpus): the oracle numbers are baked
 //! in as literals, captured from `tools/oracle/spin-oracle` (Spin 6.5.2) in a fresh
@@ -219,4 +219,131 @@ fn atoi_prefix_t_ntrail() {
             .assert()
             .stdout(predicate::str::contains("cannot find trail file"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// 6.2 (B52) — `verbose +=`, not `|=`
+// ---------------------------------------------------------------------------
+
+/// C accumulates the display bits with `+=` at every `case` (main.c:918 `'g'`, :927
+/// `'l'`, :942 `'p'`, :997 `'r'`, :1009 `'s'`, :1020 `'v'`, :1023 `'w'`), so a repeated
+/// flag CARRIES into the adjacent bit. Measured against the oracle on the two-process
+/// channel model:
+///
+/// * `-r -r`  = 8+8  = 16 = `-s` → the two `Send` lines, no `Recv` lines
+/// * `-p -p`  = 4+4  = 8  = `-r` → the two `Recv` lines, no statement trace
+/// * `-r -r -r` = 24 = `-s`+`-r` → both
+///
+/// The port's `|=` made all three idempotent (`-r -r` stayed `-r`).
+#[test]
+fn verbose_bits_accumulate() {
+    let dir = tempdir();
+    let m = model(&dir, CHAN);
+    let run = |args: &[&str]| {
+        String::from_utf8(
+            spin()
+                .current_dir(&dir)
+                .args(args)
+                .arg(&m)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone(),
+        )
+        .unwrap()
+    };
+    let sends = |s: &str| s.matches("Send ").count();
+    let recvs = |s: &str| s.matches("Recv ").count();
+    let steps = |s: &str| s.matches("(state ").count();
+
+    let rr = run(&["-n1", "-r", "-r"]);
+    assert_eq!(
+        (sends(&rr), recvs(&rr)),
+        (2, 0),
+        "-r -r must behave as -s:\n{rr}"
+    );
+    assert_eq!(rr, run(&["-n1", "-s"]), "-r -r must equal -s");
+
+    let pp = run(&["-n1", "-p", "-p"]);
+    assert_eq!(
+        (sends(&pp), recvs(&pp), steps(&pp)),
+        (0, 2, 0),
+        "-p -p must behave as -r:\n{pp}"
+    );
+    assert_eq!(pp, run(&["-n1", "-r"]), "-p -p must equal -r");
+
+    let rrr = run(&["-n1", "-r", "-r", "-r"]);
+    assert_eq!(
+        (sends(&rrr), recvs(&rrr)),
+        (2, 2),
+        "-r -r -r must be -s plus -r:\n{rrr}"
+    );
+}
+
+/// The other direction of the same mechanism: `-g -g` is 1+1 = 2 = `-l`, a display bit
+/// this build does NOT implement. For a SIMULATION it must be REFUSED, not silently
+/// downgraded to `-g`.
+#[test]
+fn verbose_carry_into_an_unimplemented_bit_is_refused() {
+    let dir = tempdir();
+    let m = model(&dir, CHAN);
+    spin()
+        .current_dir(&dir)
+        .args(["-n1", "-g", "-g"])
+        .arg(&m)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("-l / -w"));
+}
+
+/// …but ONLY for a simulation. `sched()` returns through `dumptab`/`gensrc` before the
+/// display check at `sched.c:717` (`:630-653`), and `-C`/`-I` return from `main()`
+/// earlier still, so C reads neither bit 2 nor bit 64 on those four dispatches:
+/// measured, `spin -a -g -g`, `-a -l`, `-a -w` and the `-C`/`-d`/`-I` equivalents are all
+/// byte-identical to the same run without the flag. Refusing there was over-refusal.
+#[test]
+fn the_unread_verbose_bits_do_not_block_the_other_dispatches() {
+    let dir = tempdir();
+    let m = model(&dir, FIVE_STEPS);
+    for mode in ["-a", "-C", "-d", "-I"] {
+        for extra in [vec!["-l"], vec!["-w"], vec!["-g", "-g"]] {
+            spin()
+                .current_dir(&dir)
+                .arg(mode)
+                .args(&extra)
+                .arg(&m)
+                .assert()
+                .success();
+        }
+    }
+    assert!(dir.join("pan.c").exists(), "-a really generated");
+}
+
+/// `-v` is the exception, and refusing it outside the simulator is right for a reason,
+/// not by symmetry: `chanaccess()` gates its `'<type> <name>' variable is never used`
+/// warning on `verbose&32` (`sym.c:682`) and `main()` calls `chanaccess()` at
+/// `main.c:1187`. Measured: `spin -a -v`, `spin -C -v` and `spin -d -v` each print that
+/// line and the port does not — so refuse. `-I` returns at `main.c:1183-1186`, before
+/// that call, and really is unaffected.
+#[test]
+fn dash_v_is_refused_wherever_chanaccess_reads_it() {
+    let dir = tempdir();
+    let m = model(&dir, FIVE_STEPS);
+    for mode in ["-a", "-C", "-d"] {
+        spin()
+            .current_dir(&dir)
+            .args([mode, "-v"])
+            .arg(&m)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("-v (verbose:"));
+    }
+    spin()
+        .current_dir(&dir)
+        .args(["-I", "-v"])
+        .arg(&m)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("proctype P()"));
 }

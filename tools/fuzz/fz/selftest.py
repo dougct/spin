@@ -165,10 +165,13 @@ def run_selftest(subj: Subjects, keep: bool = False) -> tuple[bool, list[str]]:
         check("scope.toml loads and validates", False, str(exc))
 
     if reg is not None:
+        probe_args = reg.cli_probe_args()
         for flag, sid in sorted(reg.blocked_flags().items()):
             cd = scratch / f"scope-{sid}"
             cd.mkdir(parents=True, exist_ok=True)
-            inv = Invocation(args=("-a", flag, "@MODEL@"), model_text=SELFTEST_MODELS["trivial"])
+            # Not a fixed `-a`: ROADMAP 6.2 bounded each refusal to the dispatches
+            # that actually read the flag, so an entry may name its own lane.
+            inv = Invocation(args=probe_args[sid], model_text=SELFTEST_MODELS["trivial"])
             r, _ = run_one(inv, "port", subj.port, cd, subj.timeout)
             blob = (r.stdout + r.stderr).decode("utf-8", "replace")
             check(

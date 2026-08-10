@@ -86,8 +86,15 @@ expires = "2027-01-01"
 id = "cli.verbose_lvw"
 kind = "cli"
 match = { flag = "-l" }
-reason = "the -l/-v/-w verbose sim display bits are not wired (-p/-g/-r/-s are)"
-evidence = "port prints 'spin: -l / -v / -w (verbose sim display) [E3] is not yet supported by this build'"
+# NOT the default `-a -l`: 6.2 bounded the refusal to the dispatches that read the
+# bit.  C reads `verbose&2` only in `sched()`'s random-simulation display
+# (sched.c:717), which `-a`/`-C`/`-d`/`-I` all return before, so `spin -a -l` is now
+# correctly ACCEPTED and a probe fixed on `-a` would report this entry stale while
+# `-l` is still refused everywhere it matters -- and `SIM_DISPLAY_COMBOS` still
+# draws ("-p", "-l").
+probe_args = ["-n1", "-l", "@MODEL@"]
+reason = "the -l/-v/-w verbose sim display bits are not wired for the SIMULATOR (-p/-g/-r/-s are); -a/-C/-d/-I accept them because C never reads the bit there"
+evidence = "port prints 'spin: -l / -w (verbose sim display) [E3] is not yet supported by this build'"
 owner = "E3"
 expires = "2027-01-01"
 

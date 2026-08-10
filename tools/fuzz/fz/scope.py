@@ -46,6 +46,13 @@ class ScopeOut:
     expires: str = ""
     probe: str = ""
     action: str = ""
+    #: For `cli`: the invocation whose refusal the cross-check must probe, with
+    #: `@MODEL@` standing in for the model path.  Defaults to `("-a", flag,
+    #: "@MODEL@")`.  A flag is not refused uniformly across dispatches -- C reads
+    #: each verbose bit in only some of them (`-l`/`-w` only in `sched()`,
+    #: sched.c:717) and ROADMAP 6.2 bounded the port's refusals to match -- so a
+    #: probe fixed on `-a` asserts the refusal of a flag `-a` no longer sees.
+    probe_args: tuple = ()
 
 
 def _unresolvable_probes(entries: list[ScopeOut]) -> list[str]:
@@ -90,7 +97,20 @@ class Registry:
                 str(e.get("expires", "")),
                 e.get("probe", ""),
                 e.get("action", ""),
+                tuple(e.get("probe_args", ())),
             )
+            # An override that does not exercise its own flag, or has nowhere to put
+            # the model, probes something other than what the entry claims.
+            if so.probe_args and so.kind == "cli":
+                if so.match.get("flag") not in so.probe_args:
+                    errors.append(
+                        f"{so.id}: probe_args {list(so.probe_args)} does not contain the "
+                        f"flag {so.match.get('flag')!r} it is supposed to probe"
+                    )
+                if "@MODEL@" not in so.probe_args:
+                    errors.append(f"{so.id}: probe_args must contain `@MODEL@`")
+            if so.probe_args and so.kind != "cli":
+                errors.append(f"{so.id}: probe_args is only meaningful for kind=cli")
             if so.kind in UNIMPLEMENTED_KINDS:
                 errors.append(
                     f"{so.id}: kind={so.kind!r} is declared by the plan but NOTHING "
@@ -150,6 +170,14 @@ class Registry:
                 out[e.match["flag"]] = e.id
 
         return out
+
+    def cli_probe_args(self) -> dict[str, tuple]:
+        """Per-`cli`-entry invocation for the still-refused cross-check, by id."""
+        return {
+            e.id: (e.probe_args or ("-a", e.match["flag"], "@MODEL@"))
+            for e in self.entries
+            if e.kind == "cli"
+        }
 
     def lane_blocked(self, flags) -> str | None:
         bf = self.blocked_flags()

@@ -23,6 +23,14 @@ fn gen(src: &str) -> Result<spin_pangen::GeneratedPan, String> {
     generate(&prog, "m.pml").map_err(|e| e.to_string())
 }
 
+/// The rendered fatal text for a model the port must reject, or a panic if it accepted.
+fn fatal(src: &str) -> String {
+    match gen(src) {
+        Ok(_) => panic!("expected a fatal, got artifacts"),
+        Err(e) => e,
+    }
+}
+
 fn pan_h(src: &str) -> String {
     String::from_utf8(gen(src).expect("generate").pan_h).expect("utf8")
 }
@@ -63,6 +71,71 @@ fn etim_still_counts_a_proctype_timeout() {
         !h.contains("#define NTIM"),
         "proctype timeout leaked into NTIM"
     );
+}
+
+// ===========================================================================
+// 2.2 — B5: `runnable`'s start-weight range check (sched.c:70-72).
+// ===========================================================================
+
+const PRIO_RANGE: &str = "spin: m.pml:1, Error: bad process priority, valid range: 1..255";
+
+/// Oracle: `spin -a m.pml` on `active proctype Q() priority 0 { skip }`
+///   exit 1, no files written, stdout `spin: m.pml:1, Error: bad process priority, valid range: 1..255`
+#[test]
+fn active_priority_zero_is_fatal() {
+    assert_eq!(
+        fatal("active proctype Q() priority 0 { skip }\n"),
+        PRIO_RANGE
+    );
+}
+
+/// Same at the top of the range (256 and 300 both measured).
+#[test]
+fn active_priority_above_255_is_fatal() {
+    assert_eq!(
+        fatal("active proctype Q() priority 256 { skip }\n"),
+        PRIO_RANGE
+    );
+    assert_eq!(
+        fatal("active proctype Q() priority 300 { skip }\n"),
+        PRIO_RANGE
+    );
+}
+
+/// `init` reaches the same `runnable` (spin.y:193).
+#[test]
+fn init_priority_out_of_range_is_fatal() {
+    assert_eq!(fatal("init priority 0 { skip }\n"), PRIO_RANGE);
+    assert_eq!(fatal("init priority 300 { skip }\n"), PRIO_RANGE);
+}
+
+/// C's `lineno` at the proctype's closing reduction is the body's `}` line, not the
+/// header's. Oracle: the same model with the header on line 3 and `}` on line 8
+/// reports `m.pml:8`.
+#[test]
+fn priority_fatal_reports_the_body_end_line() {
+    let src = "byte g;\n\nactive proctype Q()\n   priority 0\n{\n   g = 1;\n   g = 2\n}\n";
+    assert_eq!(
+        fatal(src),
+        "spin: m.pml:8, Error: bad process priority, valid range: 1..255"
+    );
+}
+
+/// The exemptions — `runnable` is only called for a process C actually starts, so
+/// these must NOT be rejected. Each measured on the oracle as exit 0 + six pan.*.
+#[test]
+fn priority_range_check_exempts_what_c_exempts() {
+    // A PASSIVE proctype: `mk_rdy` only, never `runnable`.
+    gen("proctype Q() priority 0 { skip }\ninit { run Q() }\n").expect("passive priority 0");
+    gen("proctype Q() priority 300 { skip }\ninit { run Q() }\n").expect("passive priority 300");
+    // `active [0]`: the `$1->val > 0` guard (spin.y:146) skips the whole branch.
+    gen("active [0] proctype Q() priority 0 { skip }\ninit{skip}\n").expect("active [0]");
+    // The valid ends of the range.
+    gen("active proctype Q() priority 1 { skip }\n").expect("priority 1");
+    gen("active proctype Q() priority 255 { skip }\n").expect("priority 255");
+    // No clause at all is weight 1, not weight 0 — the whole reason 2.3 comes first.
+    gen("active proctype Q() { skip }\n").expect("no clause");
+    gen("init { skip }\n").expect("init, no clause");
 }
 
 // ===========================================================================

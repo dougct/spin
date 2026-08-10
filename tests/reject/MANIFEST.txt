@@ -106,8 +106,8 @@ pdr.dstep_for_remote     | pdr_dstep_for_remote.pml     | -a | EXPECT_DIVERGE | 
 # ---------------------------------------------------------------------------
 # AUDIT-RUST-QUALITY-2 Sec 1.1
 # ---------------------------------------------------------------------------
-b05.priority_zero        | b05_priority_zero.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 2.2 | mk_rdy's `bad process priority, valid range: 1..255` (sched.c:70-72) is unported
-b05.priority_256         | b05_priority_256.pml         | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 2.2 | the upper end of the same range check
+b05.priority_zero        | b05_priority_zero.pml        | -a | MATCH          | -                   | regression lock | `runnable`'s `bad process priority, valid range: 1..255` (sched.c:69-71), ported in 2.2; all four fields agree, including the `m.pml:<body-end>` line
+b05.priority_256         | b05_priority_256.pml         | -a | MATCH          | -                   | regression lock | the upper end of the same range check
 b18.field_on_scalar      | b18_field_on_scalar.pml      | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.6 | `g.f = 1` on a byte -- putstmnt.rs's `unwrap_or_default()` swallows structs.c:376-388 validref
 b18.field_on_chan        | b18_field_on_chan.pml        | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.6 | the same fallback reached through a chan-typed base
 b18.unknown_struct_field | b18_unknown_struct_field.pml | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.6 | a REAL struct with an unknown field -- oracle `no field 'nope' defined in structure 's'`.  Unlike the two rows above, C reaches this one as a non_fatal, so BOTH sides write pan.* and the fileset agrees

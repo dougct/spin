@@ -82,6 +82,12 @@ pub fn build(prog: &Program) -> FlowGraph {
                     synth_locals: synth_local_names(t0, b.for_temp),
                     labels: b.labels.clone(),
                 });
+                // `runnable`'s start-weight range check, raised at the same point C
+                // raises it: the `runnable(rl, $9?$9->val:1, 1)` call the line above
+                // models (spin.y:149). See [`Builder::start_weight_fatal`]. (B5)
+                if active > 0 {
+                    b.start_weight_fatal(p.priority.unwrap_or(1), p.end_line);
+                }
             }
             Unit::Init(i) => {
                 let t0 = b.for_temp;
@@ -101,6 +107,7 @@ pub fn build(prog: &Program) -> FlowGraph {
                     synth_locals: synth_local_names(t0, b.for_temp),
                     labels: b.labels.clone(),
                 });
+                b.start_weight_fatal(i.priority.unwrap_or(1), i.end_line);
             }
             Unit::Never(n) => {
                 // C's `-S1` no-claim `_:never_template:_` (pangen2.c:318-324) is injected
@@ -451,6 +458,51 @@ impl Builder {
         self.g.fatal = Some(f);
         self.g.fatal_stage = FatalStage::Parse;
         self.g.fatal_announced = self.announced;
+    }
+
+    /// C's start-weight range check (`runnable`, sched.c:69-71):
+    ///
+    /// ```text
+    ///     if (weight < 1 || weight > 255)
+    ///     {   fatal("bad process priority, valid range: 1..255", (char *) 0);
+    ///     }
+    /// ```
+    ///
+    /// `runnable` is the function the grammar calls to START a process, once per
+    /// instance of an `active [n]` proctype (spin.y:149) and once for `init`
+    /// (spin.y:195); `weight` is what the `Opt_priority` clause yields there,
+    /// `$9?$9->val:1` / `$3?$3->val:1`. Three consequences the check keys on:
+    ///
+    /// * an ABSENT clause is weight 1, so only a written `priority` can fail — which is
+    ///   why [`spin_ast::Proctype::priority`] has to be an `Option` (B4);
+    /// * `runnable` is only reached for a process C actually starts, so a PASSIVE
+    ///   proctype (`mk_rdy` only) and `active [0]` are exempt whatever they write. Their
+    ///   weight is the `run` statement's, checked separately against pangen2.c:2468;
+    /// * `lineno` at that reduction is the body's closing `}` (measured: a header on
+    ///   line 3 with the body ending on line 8 reports `m.pml:8`) — `end_line`.
+    ///
+    /// It lives HERE, beside the `ProcEntry::priority` assignment that models the
+    /// `runnable` call, rather than in the `-a` generator, because C raises it from the
+    /// grammar and therefore in EVERY mode. Routing it through [`Fatal`] is what gets it
+    /// into `-a`, `-d`, `-I` and the simulator at once, with `fatal_announced` giving the
+    /// simulator C's cut point in the `creates proc` block for free. (`-C` cannot report
+    /// any fatal in this port — `chanaccess` returns a `String` — which is a pre-existing
+    /// CLI-shape gap that the `undefined label` fatal already has.)
+    ///
+    /// ORDERING: `set_fatal` keeps the FIRST fatal, so a fault inside the body (misplaced
+    /// label, `break`, `np_`) still wins — that is C's order too, since `runnable` runs
+    /// after `close_seq`. The one inversion is against the START-CHAIN `huntele` fatal,
+    /// which C raises inside `runnable` just BEFORE this check (sched.c:62 vs :69) while
+    /// the port raises it later in the simulator; a model with both faults reports this
+    /// one first. B5.
+    fn start_weight_fatal(&mut self, weight: i64, end_line: u32) {
+        // C spells it `weight < 1 || weight > 255`; the inclusive range is the same test.
+        if !(1..=255).contains(&weight) {
+            self.set_fatal(Fatal::NonFatal {
+                line: end_line,
+                msg: "bad process priority, valid range: 1..255".to_string(),
+            });
+        }
     }
 
     /// C's `set_lab` (flow.c:610): attach label `name` to element `el`. Records it both in

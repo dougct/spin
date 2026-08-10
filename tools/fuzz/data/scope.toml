@@ -147,24 +147,11 @@ owner = "ROADMAP 1.0"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.spin_nvr_tmp_left_behind"
-kind = "known"
-probe = "x03_ltl_nvr_tmp"
-match = { signature = "L1.generation|fileset|fileset|<none>", probes = [
-  "l01_weak_until", "l02_ltl_remote", "l04_ltl_len", "l05_ltl_all_operators",
-  "l06_two_named_ltl", "u08_ltl_unnamed", "x03_ltl_nvr_tmp",
-] }
-reason = "N2/PD-1: the oracle LEAVES _spin_nvr.tmp in the CWD after -a on any model with an inline `ltl {}`; the port never writes it"
-evidence = "fileset: oracle-only=['_spin_nvr.tmp']"
-owner = "ROADMAP 6.5"
-expires = "2027-01-01"
-
-[[scope_out]]
 id = "known.ltl_chan_poll_accepted"
 kind = "known"
 probe = "l07_ltl_chan_probe"
-match = { signature = "L1.generation|exit,file:pan.b,file:pan.c,file:pan.h,file:pan.m,file:pan.t,stdout|file:pan.b|/*", probes = ["l07_ltl_chan_probe"] }
-reason = "PD-P: the port ACCEPTS an LTL formula the oracle rejects (`empty(q)` inside ltl) and emits a full claim"
+match = { signature = "L1.generation|exit,file:pan.b,file:pan.c,file:pan.h,file:pan.m,file:pan.t,fileset,stdout|file:pan.b|/*", probes = ["l07_ltl_chan_probe"] }
+reason = "PD-P: the port ACCEPTS an LTL formula the oracle rejects (`empty(q)` inside ltl) and emits a full claim.  The signature gained a `fileset` axis with 6.5: the port now writes `_spin_nvr.tmp` wherever C does, so accepting a formula C rejects also leaves a claim file C never wrote"
 owner = "ROADMAP 3.9"
 expires = "2027-01-01"
 

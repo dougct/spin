@@ -71,7 +71,7 @@ ok.label_redeclared_a    | pdo_label_redeclared.pml     | -a | MATCH          | 
 # PD-P -- the port ACCEPTS an LTL formula the oracle syntax-errors on.
 #         ROADMAP 3.9.
 # ---------------------------------------------------------------------------
-pdp.ltl_chan_probe       | pdp_ltl_chan_probe.pml       | -a | EXPECT_DIVERGE | exit,stdout         | ROADMAP 3.9 | `empty(q)` inside `ltl` -- oracle `syntax error saw 'function-name: empty'`, port emits a full claim
+pdp.ltl_chan_probe       | pdp_ltl_chan_probe.pml       | -a | EXPECT_DIVERGE | exit,fileset,stdout | ROADMAP 3.9 | `empty(q)` inside `ltl` -- oracle `syntax error saw 'function-name: empty'`, port emits a full claim.  `fileset` joined the list with 6.5: the port now writes `_spin_nvr.tmp` wherever C does, so accepting a formula C rejects also leaves behind a claim file C never wrote.  Same widening as `known.ltl_chan_poll_accepted` in scope.toml
 
 # ---------------------------------------------------------------------------
 # PD-Q / N1 -- the parse-error surface: STDERR in the port, STDOUT in C, and

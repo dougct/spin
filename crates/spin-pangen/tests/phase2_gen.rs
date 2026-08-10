@@ -33,7 +33,8 @@ fn fatal(src: &str) -> String {
 
 fn dump(src: &str) -> String {
     let prog = spin_parser::parse_program(src).expect("parse");
-    dumptab(&prog, "m.pml").expect("dumptab")
+    // `.1` is the `_spin_nvr.tmp` text (ROADMAP 6.5); `-d`'s stdout is `.0`.
+    dumptab(&prog, "m.pml").expect("dumptab").0
 }
 
 fn pan_h(src: &str) -> String {

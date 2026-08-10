@@ -57,12 +57,6 @@ use std::path::{Path, PathBuf};
 /// zero models (ROADMAP 0e, `cee7807`).
 const CORPUS_MODELS: usize = 78;
 
-/// How many corpus models exercise the `_spin_nvr.tmp` allowance below. Pinned
-/// EXACTLY, not as a floor, so the allowance retires itself: when ROADMAP 6.5
-/// lands this drops to 0 and the lane fails until the allowance is deleted. A
-/// scope-out that outlives its defect is a harness defect (Stage F, F11a).
-const NVR_TMP_MODELS: usize = 17;
-
 /// How many failing models keep their scratch tree for inspection. Bounded: a
 /// whole-corpus regression would otherwise leave ~100 MB of `pan.*` behind.
 const KEEP_FAILING_TREES: usize = 5;
@@ -224,11 +218,14 @@ fn invoke(bin: &Path, cwd: &Path, basename: &str, inputs: &[String]) -> Run {
     }
 }
 
-/// Compare one model's two runs.
+/// Compare one model's two runs. `Ok(())` means they agree on every axis --
+/// exit status, both streams, the CWD file set, and every file's bytes. `Err`
+/// describes every way they differ.
 ///
-/// `Ok(true)` means the runs agree but the `_spin_nvr.tmp` allowance was needed;
-/// `Ok(false)` means they agree outright. `Err` describes every way they differ.
-fn compare(o: &Run, p: &Run) -> Result<bool, String> {
+/// There is no allowance. There was one, for the oracle-only `_spin_nvr.tmp`
+/// (N2/PD-1); ROADMAP 6.5 ported the mechanism that writes it, so the file set
+/// is compared strictly. See `nvr_tmp_is_no_longer_allowed_on_either_side`.
+fn compare(o: &Run, p: &Run) -> Result<(), String> {
     let mut why = Vec::new();
 
     if o.code != p.code {
@@ -258,21 +255,11 @@ fn compare(o: &Run, p: &Run) -> Result<bool, String> {
         .filter(|k| !o.files.contains_key(*k))
         .collect();
 
-    // ROADMAP 6.5 (N2 / PD-1): the oracle LEAVES `_spin_nvr.tmp` in the CWD after
-    // `-a` on any model with an inline `ltl {}` — C only unlinks it in `fatal()`
-    // and on the `-run` path (`Src/main.c:471,1271`) — and the port never writes
-    // it. Path-independent, already triaged, and scoped out for the probe corpus
-    // as `known.spin_nvr_tmp_left_behind` in `tools/fuzz/data/scope.toml`. Scoped
-    // out here on exactly the same terms: ONE named file, oracle-only, and
-    // counted by the caller so the allowance cannot outlive the defect.
-    let nvr = oracle_only.len() == 1 && oracle_only[0] == "_spin_nvr.tmp" && port_only.is_empty();
-    if !nvr {
-        if !oracle_only.is_empty() {
-            why.push(format!("oracle-only files: {oracle_only:?}"));
-        }
-        if !port_only.is_empty() {
-            why.push(format!("port-only files: {port_only:?}"));
-        }
+    if !oracle_only.is_empty() {
+        why.push(format!("oracle-only files: {oracle_only:?}"));
+    }
+    if !port_only.is_empty() {
+        why.push(format!("port-only files: {port_only:?}"));
     }
 
     for (name, ob) in &o.files {
@@ -285,7 +272,7 @@ fn compare(o: &Run, p: &Run) -> Result<bool, String> {
     }
 
     if why.is_empty() {
-        Ok(nvr)
+        Ok(())
     } else {
         Err(why.join("; "))
     }
@@ -338,7 +325,6 @@ fn relative_path_corpus_matches_oracle() {
 
     let mut processed = 0usize;
     let mut matched = 0usize;
-    let mut nvr_used = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
     for line in manifest.lines() {
@@ -379,11 +365,8 @@ fn relative_path_corpus_matches_oracle() {
         assert_relative_path_kept(rel, &basename, "port", &pcwd, &prun);
 
         match compare(&orun, &prun) {
-            Ok(used_nvr) => {
+            Ok(()) => {
                 matched += 1;
-                if used_nvr {
-                    nvr_used += 1;
-                }
                 let _ = std::fs::remove_dir_all(base.join(processed.to_string()));
             }
             Err(why) => {
@@ -408,7 +391,6 @@ fn relative_path_corpus_matches_oracle() {
     }
 
     eprintln!("relative-path corpus: {matched}/{processed} match");
-    eprintln!("relative-path corpus nvr-tmp allowance: {nvr_used} models");
     for f in &failures {
         eprintln!("  DIFF {f}");
     }
@@ -422,11 +404,6 @@ fn relative_path_corpus_matches_oracle() {
     assert_eq!(
         processed, CORPUS_MODELS,
         "expected all {CORPUS_MODELS} manifest models, processed {processed}"
-    );
-    assert_eq!(
-        nvr_used, NVR_TMP_MODELS,
-        "the `_spin_nvr.tmp` allowance fired on {nvr_used} models, expected {NVR_TMP_MODELS}: \
-         if ROADMAP 6.5 has landed, DELETE the allowance in `compare` and this constant"
     );
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -455,7 +432,7 @@ fn sample() -> Run {
 #[test]
 fn comparator_detects_every_perturbation() {
     let base = sample();
-    assert_eq!(compare(&base, &base.clone()), Ok(false), "identical runs");
+    assert_eq!(compare(&base, &base.clone()), Ok(()), "identical runs");
 
     let mut perturbations: Vec<(&str, Run)> = Vec::new();
 
@@ -495,7 +472,6 @@ fn comparator_detects_every_perturbation() {
     r.files.insert("pan.pre".into(), b"stray".to_vec());
     perturbations.push(("a stray extra file", r));
 
-    // The allowance is exactly one named file in exactly one direction.
     let mut r = base.clone();
     r.files.insert("_spin_nvr.tmp".into(), b"x".to_vec());
     perturbations.push(("_spin_nvr.tmp on the PORT side", r));
@@ -508,34 +484,43 @@ fn comparator_detects_every_perturbation() {
     }
 }
 
+/// The inverse of the test this replaces. `_spin_nvr.tmp` used to be absorbed
+/// when it appeared on the oracle side alone, counted, and pinned at exactly 17
+/// models so the allowance would retire itself. ROADMAP 6.5 ported `ltl_list`
+/// (`Src/main.c:1203-1228`), so the port writes the file where C does and the
+/// comparison is strict in BOTH directions.
+///
+/// Kept as a test rather than deleted with the allowance: this file name is the
+/// one the lane was once blind to, so it is the one worth a standing assertion.
 #[test]
-fn nvr_tmp_allowance_is_exactly_one_file_in_one_direction() {
+fn nvr_tmp_is_no_longer_allowed_on_either_side() {
     let base = sample();
 
-    // The allowance itself: oracle-only `_spin_nvr.tmp`, everything else equal.
-    let mut oracle = base.clone();
-    oracle
+    let mut oracle_only = base.clone();
+    oracle_only
         .files
         .insert("_spin_nvr.tmp".into(), b"never".to_vec());
-    assert_eq!(
-        compare(&oracle, &base),
-        Ok(true),
-        "ROADMAP 6.5's oracle-only `_spin_nvr.tmp` must be absorbed, and reported as absorbed"
+    assert!(
+        compare(&oracle_only, &base).is_err(),
+        "an oracle-only `_spin_nvr.tmp` is a real divergence now that 6.5 has landed"
     );
 
-    // It must not widen: a second oracle-only file alongside it is a real diff.
-    let mut two = oracle.clone();
-    two.files.insert("pan.pre".into(), b"also".to_vec());
+    let mut port_only = base.clone();
+    port_only
+        .files
+        .insert("_spin_nvr.tmp".into(), b"never".to_vec());
     assert!(
-        compare(&two, &base).is_err(),
-        "the allowance must not cover a second oracle-only file"
+        compare(&base, &port_only).is_err(),
+        "a port-only `_spin_nvr.tmp` is a real divergence"
     );
 
-    // And it must not mask anything else about the same run.
-    let mut also_bad = base.clone();
-    also_bad.code = Some(1);
+    // Present on both sides, differing bytes: the file is compared like any other.
+    let mut differing = oracle_only.clone();
+    differing
+        .files
+        .insert("_spin_nvr.tmp".into(), b"other".to_vec());
     assert!(
-        compare(&oracle, &also_bad).is_err(),
-        "the allowance must not mask an exit-code divergence"
+        compare(&oracle_only, &differing).is_err(),
+        "the claim file's BYTES are compared, not merely its presence"
     );
 }

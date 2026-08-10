@@ -693,13 +693,12 @@ else
     # the port exited 0, because both had written the same bytes so far. 0a already
     # established exit status and the CWD fileset as comparison fields; this helper now
     # uses the same four.
-    # Some fileset gaps are TRACKED roadmap items, not regressions: the oracle leaves
-    # `_spin_nvr.tmp` after `-d` on a model with an inline ltl (6.5/N2/PD-1) and `pan.pre`
-    # after `-C`/`-I` (6.6/PD-2), and the port writes neither. Set DS_ALLOW to that ONE
-    # filename to tolerate it -- oracle-only, nothing else -- and every use is COUNTED, so
-    # the lane pins an exact number and the allowance retires itself the moment the fix
-    # lands. That is 0c's pattern (`NVR_TMP_MODELS = 17`), not a blanket exclusion.
-    DS_ALLOW=""; DS_ALLOWED=0
+    # There is NO fileset allowance. There were two, both counted and pinned to an exact
+    # number so they would retire themselves: `_spin_nvr.tmp` after `-d` on a model with
+    # an inline ltl (17 models, 6.5/N2/PD-1) and `pan.pre` after `-C`/`-I` (156 and 78,
+    # 6.6/PD-2). Both mechanisms are ported, both counts went to zero, and the allowance
+    # machinery went with them -- a tolerated difference that no longer happens is a hole,
+    # not coverage. The file set is now compared strictly on every lane.
     #   diff_streams <tag> <args...>
     diff_streams() {
         local tag="$1"; shift
@@ -717,15 +716,6 @@ else
             >"$LOG/ds-$tag.p.out" 2>"$LOG/ds-$tag.p.err" ); prc=$?
         ( cd "$ORACLE_CWD" && ls -A ) >"$LOG/ds-$tag.o.files" 2>/dev/null
         ( cd "$PORT_CWD"   && ls -A ) >"$LOG/ds-$tag.p.files" 2>/dev/null
-        # Apply the named allowance only when it is the SOLE difference, and count it.
-        if [ -n "$DS_ALLOW" ] && ! cmp -s "$LOG/ds-$tag.o.files" "$LOG/ds-$tag.p.files"; then
-            grep -vxF "$DS_ALLOW" "$LOG/ds-$tag.o.files" >"$LOG/ds-$tag.o.files.f" || true
-            if cmp -s "$LOG/ds-$tag.o.files.f" "$LOG/ds-$tag.p.files" &&
-               grep -qxF "$DS_ALLOW" "$LOG/ds-$tag.o.files"; then
-                DS_ALLOWED=$((DS_ALLOWED+1))
-                cp "$LOG/ds-$tag.o.files.f" "$LOG/ds-$tag.o.files"
-            fi
-        fi
         [ "$orc" = "$prc" ] &&
         cmp -s "$LOG/ds-$tag.o.out"   "$LOG/ds-$tag.p.out" &&
         cmp -s "$LOG/ds-$tag.o.err"   "$LOG/ds-$tag.p.err" &&
@@ -807,19 +797,21 @@ else
         # (78/78, incl. the two legitimately-empty models p95.1.pml / hello.pml, the for-loop
         # temp models, explicit-never + ltl-generated claim labels, and multi-claim scopes).
         dfail=0; dtot=0
-        DS_ALLOW="_spin_nvr.tmp"; DS_ALLOWED=0   # ROADMAP 6.5 / N2 / PD-1
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             dtot=$((dtot+1)); m="$(pwd)/$f"
             diff_streams d -d "$m" \
-                 || { dfail=$((dfail+1)); printf '    DIFF -d {'N': 78}\n' "$f"; }
+                 || { dfail=$((dfail+1)); printf '    DIFF -d %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
-        DS_ALLOW=""
         # The literal corpus size, not $dtot/$dtot: an empty manifest prints "0/0 match".
-        if [ "$dfail" = 0 ] && [ "$dtot" = 78 ] && [ "$DS_ALLOWED" = 17 ]; then
-            pass "CLI -d dumptab (live oracle): $dtot/78 match (_spin_nvr.tmp allowance: 17, retires with 6.5)"
+        # NO _spin_nvr.tmp allowance any more: it was 17 (the corpus models with an inline
+        # `ltl {}`, on which C leaves the claim file behind -- it only unlinks it in
+        # fatal() and on the -run path, main.c:471,1271). 6.5 ported `ltl_list`, so the
+        # port writes it too and the file set is compared strictly.
+        if [ "$dfail" = 0 ] && [ "$dtot" = 78 ]; then
+            pass "CLI -d dumptab (live oracle): $dtot/78 match (full CWD file set, no allowance)"
         else
-            bad "CLI -d dumptab: $dfail/$dtot DIFFER (expected 78 models, 17 nvr allowances; got $dtot, $DS_ALLOWED)"
+            bad "CLI -d dumptab: $dfail/$dtot DIFFER (expected 78 models, got $dtot)"
         fi
 
         # E5-C: `spin -C` (chanaccess: chan_check per non-struct-field channel + ltl echoes).

@@ -230,11 +230,16 @@ fn label_line(out: &mut String, l: &DumpLabel, seqno: i32) {
 pub(crate) fn dumplabels(
     program: &Program,
     model_path: &str,
-) -> Result<(String, Vec<spin_ast::Diagnostic>), Error> {
+) -> Result<(String, Vec<spin_ast::Diagnostic>, Option<String>), Error> {
     // Build the flow graph exactly as `generate` does (so state numbers match pan.t), but
     // stop at the flow — no codegen. `-d` needs the claims flowed (their labels are dumped).
-    let lowered = match crate::claims::lower_ltl(program) {
-        Ok(p) => p,
+    // `dumptab` is inside `ltl_list`'s `s_trail || analyze || dumptab` guard
+    // (main.c:1205-1207), so the claims really are translated on this path.
+    let crate::claims::LoweredClaims {
+        program: lowered,
+        nvr,
+    } = match crate::claims::lower_ltl(program, true) {
+        Ok(l) => l,
         Err(e) => return Err(crate::claim_reject_error(program, model_path, &e)),
     };
     // `.6` (the ltl-generated claim labels) is dropped by the lowering passes below, which
@@ -279,5 +284,5 @@ pub(crate) fn dumplabels(
     // The flow build is where C's `close_seq(6)` label-on-option warnings are decided;
     // hand them back so `dumptab` can print them in the parse-time prefix, ahead of the
     // symbol dump.
-    Ok((out, flow.parse_diags))
+    Ok((out, flow.parse_diags, nvr))
 }

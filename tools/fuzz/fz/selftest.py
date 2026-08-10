@@ -60,14 +60,15 @@ SELFTEST_MODELS = {
 #   a listed one that no longer diverges -> FAIL.  The gap got fixed; delete the row
 #       rather than leaving a hole the next regression can hide in.
 #
-# The nine `-C`/`-I` rows retired with 6.6 (PD-2): the port now leaves `pan.pre`
-# exactly where C does, so those lanes agree on the file set and the rule above
-# deleted the rows.  The two that remain are the OTHER item -- an `ltl {}` model
-# leaves `_spin_nvr.tmp` behind (6.5/N2/PD-1) -- and retire with it.
-TOLERATED_SELFTEST_DIVERGENCE: dict[tuple[str, str], tuple[str, ...]] = {
-    ("L1.generation", "claim"): ("fileset",),
-    ("L4.dump", "claim"): ("fileset",),
-}
+# EMPTY, and that is the point.  All eleven rows were the same two ROADMAP items:
+# nine for -C/-I leaving `pan.pre` behind (6.6/PD-2) and two for an `ltl {}` model
+# leaving `_spin_nvr.tmp` (6.5/N2/PD-1).  Both mechanisms are ported, so every row
+# went stale and the rule above deleted it.
+#
+# Kept as an empty dict rather than removed with its last row: an UNLISTED
+# divergence still FAILs, so `{}` is the strongest state this table can be in, and
+# the next tolerated gap has to be written down and argued for.
+TOLERATED_SELFTEST_DIVERGENCE: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
 def run_selftest(subj: Subjects, keep: bool = False) -> tuple[bool, list[str]]:

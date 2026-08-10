@@ -19,6 +19,10 @@ const SPIN_VERSION: &str = "Spin Version 6.5.2 -- 18 September 2025";
 /// C's `out1` (`main.c:87`, set at `main.c:1076`): the file cpp's output is redirected
 /// to. A bare relative name, so it lands in the CWD.
 const OUT1: &str = "pan.pre";
+/// C's `ltl_claims` (`main.c:80`, set at `main.c:1209`): the scratch file every inline
+/// `ltl {}` claim is written to and then re-read from. Also a bare relative name, so it
+/// too lands in the CWD — and, unlike [`OUT1`], nothing on a clean run removes it.
+const LTL_CLAIMS: &str = "_spin_nvr.tmp";
 /// The verbatim `usage()` banner (`Src/main.c` `usage()`), captured from the 6.5.2
 /// oracle — 86 tab-indented lines, printed to stdout before `alldone(1)`.
 const USAGE: &str = include_str!("usage.txt");
@@ -883,6 +887,10 @@ fn run(argv: &[String]) -> ExitCode {
     // (main.c:1184 and main.c:1199) instead of ending at `alldone(nr_errs)`
     // (main.c:1196) — and `alldone` is the only thing that unlinks `out1`. That is the
     // whole of PD-2: those two, and only those two, leave `pan.pre` in the CWD.
+    //
+    // They are also outside `ltl_list`'s `s_trail || analyze || dumptab` guard
+    // (main.c:1205-1207), so no claim is translated and no `_spin_nvr.tmp` appears —
+    // which is why only the other three dispatches thread one out.
     let exit = if cli.inlineonly {
         Exit::Direct(dispatch_repro(&prog, &file))
     } else if cli.caccess {
@@ -895,6 +903,52 @@ fn run(argv: &[String]) -> ExitCode {
         dispatch_simulate(&cli, &prog, &file)
     };
     exit.finish(&cli)
+}
+
+/// C's `ltl_list` side effect (`main.c:1203-1228`): write the translated claims to
+/// `_spin_nvr.tmp` in the CWD.
+///
+/// C does this DURING THE PARSE — `ltl_list` is called from the grammar (`spin.y:202`) —
+/// and only when `s_trail || analyze || dumptab` (`main.c:1205-1207`), the three modes
+/// that go on to re-read the file (`main.c:1164-1177`). Nothing removes it on a clean
+/// run: `alldone` unlinks `out1` and the two `TMP_FILE`s and no more (`main.c:270-275`).
+/// So `spin -a`/`-d`/`-t` on a model with an inline `ltl {}` LEAVES it behind — which is
+/// what the port's own `pan.m` `// STATE … _spin_nvr.tmp:N` comments have been pointing
+/// at all along (N2/PD-1).
+///
+/// `None` means C never reached `fopen`, so there must be NO file — not an empty one.
+/// The port writes it after the claim lowering rather than during the parse, which is
+/// unobservable: the only thing that can intervene is a `fatal()`, and that deletes the
+/// file anyway ([`fatal_cleanup`]).
+fn write_nvr(nvr: Option<String>) -> Result<(), ExitCode> {
+    let Some(text) = nvr else { return Ok(()) };
+    std::fs::write(LTL_CLAIMS, &text).map_err(|e| {
+        // C's failure here is `fatal("cannot open tmp file %s", ltl_claims)`
+        // (main.c:1211); use this crate's I/O-failure form, as the `pan.*` writes do,
+        // rather than invent a `<file>:<line>` we do not have.
+        eprintln!("spin: cannot write {LTL_CLAIMS}: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+/// C's `tl_main` `Fatal` (`Src/tl_main.c:287-291`) as an exit path of its own:
+///
+/// ```c
+/// void Fatal(char *s1, char *s2) { tl_non_fatal(s1, s2); exit(1); }
+/// ```
+///
+/// `exit(1)`, directly — so unlike every other rejection in this driver it reaches
+/// NEITHER `main.c`'s `fatal()` (which unlinks the six `pan.*`, `pan.pre` and
+/// `_spin_nvr.tmp`, `main.c:1259-1273`) NOR `alldone` (which unlinks `pan.pre`,
+/// `:270-272`). Whatever is on disk stays on disk: `pan.pre`, and the claims `ltl_list`
+/// had already flushed into `_spin_nvr.tmp` before handing the failing one to `tl_main`.
+fn claim_rejected(stdout: &str, nvr: Option<String>) -> Exit {
+    // The partial file first — C wrote it before `tl_main` ever ran.
+    if let Some(text) = nvr {
+        let _ = std::fs::write(LTL_CLAIMS, text);
+    }
+    print!("{stdout}");
+    Exit::Direct(ExitCode::FAILURE)
 }
 
 /// Print a generator/utility-path fatal to STDOUT the way C does. C emits its fatals with
@@ -914,16 +968,20 @@ fn print_fatal(e: &spin_pangen::Error) {
 }
 
 /// The file half of C's `fatal()` (main.c:1259-1273): after `non_fatal()` has printed it
-/// unlinks `pan.b`/`pan.c`/`pan.h`/`pan.m`/`pan.t`/`pan.p` and `pan.pre`, then
-/// `alldone(1)`. The six `pan.*` the port never wrote; `pan.pre` it does.
+/// unlinks `pan.b`/`pan.c`/`pan.h`/`pan.m`/`pan.t`/`pan.p` and `pan.pre`, and — unless
+/// `-v` (`verbose&32`) — `_spin_nvr.tmp`, then `alldone(1)`. The six `pan.*` the port
+/// never wrote, but the other two it does.
 ///
 /// Split from [`print_fatal`] because the `-I` dispatch must print WITHOUT it: the fatals
 /// the port raises there are ones C detects later, in `sched()`, which `-I` returns before
 /// reaching (main.c:1183-1186) — so the oracle never calls `fatal()` on that path and
 /// keeps its `pan.pre`. (That the port raises them at all under `-I` is a separate,
 /// pre-existing divergence; see the Phase 6 report.)
-fn fatal_cleanup() {
+fn fatal_cleanup(cli: &Cli) {
     let _ = std::fs::remove_file(OUT1);
+    if cli.verbose & 32 == 0 {
+        let _ = std::fs::remove_file(LTL_CLAIMS);
+    }
 }
 
 /// `spin -I` (`inlineonly`): reprint every process from its flow graph — the source after
@@ -954,16 +1012,21 @@ fn dispatch_caccess(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode
 
 /// `spin -d` (dumptab): the `ltl` echoes + `symdump` + `dumplabels` to stdout. A fatal
 /// (e.g. an undefined-label `goto`) prints to stdout and exits 1, matching the oracle.
-fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
+fn dispatch_dumptab(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     match spin_pangen::dumptab(prog, file) {
-        Ok(out) => {
+        Ok((out, nvr)) => {
+            if let Err(code) = write_nvr(nvr) {
+                return Exit::Alldone(code);
+            }
             print!("{out}");
             Exit::Alldone(ExitCode::SUCCESS)
         }
+        // `tl_main`'s `Fatal` is `exit(1)`, not `fatal()` — nothing is cleaned up.
+        Err(spin_pangen::Error::ClaimRejected { stdout, nvr }) => claim_rejected(&stdout, nvr),
         Err(e) => {
             // C routes dumptab-path fatals through `printf` (stdout), like `-a`.
             print_fatal(&e);
-            fatal_cleanup();
+            fatal_cleanup(cli);
             Exit::Alldone(ExitCode::FAILURE)
         }
     }
@@ -988,7 +1051,7 @@ fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
 /// NOT ported, and refused rather than approximated: `-replay` (rejected by
 /// `Cli::unsupported`), and the `-swarm`/`-biterate` iterative-refinement loop
 /// (main.c:494-534), rejected by [`add_runtime`].
-fn drive_verifier(cli: &mut Cli, has_accept: bool) -> ExitCode {
+fn drive_verifier(cli: &mut Cli, has_accept: bool, has_ltl: bool) -> ExitCode {
     // The driver lives INSIDE `alldone` (main.c:344), so everything at the top of
     // `alldone` has already happened — in particular `unlink(out1)` at main.c:270-272.
     // The generated verifier can observe that: `spin -run` on a model whose `c_code`
@@ -1004,6 +1067,18 @@ fn drive_verifier(cli: &mut Cli, has_accept: bool) -> ExitCode {
     let c_x = if cli.buzzed == 2 { "-O" } else { "" };
     let compile = format!("{cc} {c_x}{} -o pan pan.c", cli.pan_comptime);
     let runit = format!("./pan{}", cli.pan_runtime);
+
+    // main.c:470-472 — `if (has_ltl) { (void) unlink("_spin_nvr.tmp"); }`. This is the one
+    // place a CLEAN run removes the claim scratch file: the verifier has been generated,
+    // so nothing will re-read it.
+    //
+    // The `has_ltl` guard is NOT redundant. It is a global set by the grammar when this
+    // model declared an `ltl` (`spin.y:203`, declared `pangen2.c:59`), so it says "a file
+    // THIS run wrote" — an unconditional unlink would also delete a stale `_spin_nvr.tmp`
+    // left in the CWD by an earlier `spin -a`, which C keeps.
+    if has_ltl {
+        let _ = std::fs::remove_file(LTL_CLAIMS);
+    }
 
     // main.c:474-481 — make sure a failed compile cannot leave a stale binary that the
     // run step would then execute.
@@ -1049,6 +1124,14 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     match spin_pangen::generate_with_opts(prog, file, &cli.gen_opts()) {
         Ok(pan) => {
             use std::io::Write;
+            // `ltl_list` (main.c:1203-1228) — see `write_nvr`. The text is a by-product
+            // of the claim lowering `generate_with_opts` just did, so it costs nothing.
+            // `has_ltl_written` is C's `has_ltl` global (spin.y:203): the model declared
+            // an `ltl`, so `ltl_list` opened the file and `-run` may unlink it.
+            let has_ltl_written = pan.nvr_text.is_some();
+            if let Err(code) = write_nvr(pan.nvr_text) {
+                return Exit::Alldone(code);
+            }
             // C's `Cfile[].nm[separate]` (pangen2.c:197-205): `pan.{c,h,t,m,b}` for the
             // default (`separate==0`), `pan_s.*` for `-S1` (model side), `pan_t.*` for
             // `-S2` (claim side). `pan.p` (the BFS_PAR template) is invariant.
@@ -1080,18 +1163,25 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
             // wrote (main.c:344-542). Guarded on `!estatus` there, so a non-zero
             // `nr_errs` skips it.
             if cli.buzzed != 0 && pan.nr_errs == 0 {
-                return Exit::Direct(drive_verifier(&mut cli.clone(), pan.has_accept));
+                return Exit::Direct(drive_verifier(
+                    &mut cli.clone(),
+                    pan.has_accept,
+                    has_ltl_written,
+                ));
             }
             // `sched()` returns straight after `gensrc()` (sched.c:653) into
             // `alldone(nr_errs)` (main.c:1196), so `spin -a` exits with the `non_fatal`
             // COUNT — a model can carry a diagnostic and still write all six pan.*.
             Exit::Alldone(ExitCode::from(pan.nr_errs.min(255) as u8))
         }
+        // `tl_main`'s `Fatal` is `exit(1)`, not `fatal()` — nothing is cleaned up, and
+        // the partial `_spin_nvr.tmp` C had already flushed stays on disk.
+        Err(spin_pangen::Error::ClaimRejected { stdout, nvr }) => claim_rejected(&stdout, nvr),
         Err(e) => {
             // C's `fatal`/`non_fatal` print to STDOUT via `printf` (main.c:1235), not
             // stderr — and `unlink` the artifacts (the port simply never wrote them).
             print_fatal(&e);
-            fatal_cleanup();
+            fatal_cleanup(cli);
             Exit::Alldone(ExitCode::FAILURE)
         }
     }
@@ -1102,6 +1192,27 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
 /// `T = time(0)`, main.c:888) when `-n` is absent — so only `-n<seed>` is deterministic.
 fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     use std::io::Write;
+    // `-t`/`-k` is inside `ltl_list`'s guard (`s_trail`, main.c:1205) but is the one mode
+    // there that neither generates nor dumps, so it is the one place the driver has to ask
+    // for the claim text on its own. A plain random simulation is OUTSIDE the guard: C
+    // echoes the formula and never translates it.
+    if cli.s_trail {
+        match spin_pangen::nvr_text(prog, file) {
+            Ok(nvr) => {
+                if let Err(code) = write_nvr(nvr) {
+                    return Exit::Alldone(code);
+                }
+            }
+            Err(spin_pangen::Error::ClaimRejected { stdout, nvr }) => {
+                return claim_rejected(&stdout, nvr)
+            }
+            Err(e) => {
+                print_fatal(&e);
+                fatal_cleanup(cli);
+                return Exit::Alldone(ExitCode::FAILURE);
+            }
+        }
+    }
     let seed = cli.seed.unwrap_or_else(now_seed) as u32;
     let (bytes, status) =
         spin_sim::simulate_with_status(prog, seed, cli.cutoff, file, &cli.sim_opts());

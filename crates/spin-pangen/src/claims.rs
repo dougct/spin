@@ -46,11 +46,48 @@ pub(crate) struct ClaimRejected {
     pub(crate) echoed_before: usize,
     /// C's `tl_spin:` banner, verbatim, newline-terminated.
     pub(crate) banner: String,
+    /// What `_spin_nvr.tmp` holds at the moment the translator gives up — see
+    /// [`LoweredClaims::nvr`]. C opened the file and flushed each earlier claim into it
+    /// (`main.c:1210-1224`) before `tl_main` ran, and the translator's `Fatal` calls
+    /// `exit(1)` DIRECTLY (`tl_main.c:287-291`), reaching neither `main.c`'s `fatal()`
+    /// nor `alldone` — so nothing cleans it up and the partial file survives. `Some("")`
+    /// when the very first claim is the rejected one: C had `fopen`ed, written nothing.
+    pub(crate) nvr: Option<String>,
 }
 
-/// A program with each `ltl` formula's never claim appended as a `Unit::Never`.
-/// Models without `ltl` are returned structurally unchanged (no claims appended).
-pub(crate) fn lower_ltl(program: &Program) -> Result<Program, ClaimRejected> {
+/// [`lower_ltl`]'s result: the program with claims appended, plus the exact bytes C's
+/// `ltl_list` put in `_spin_nvr.tmp` on the way.
+pub(crate) struct LoweredClaims {
+    pub(crate) program: Program,
+    /// C's `_spin_nvr.tmp` content, or `None` when C never created the file.
+    ///
+    /// The two states are distinct and BOTH reachable, which is why this is not a plain
+    /// `String`. C creates the file lazily, inside `ltl_list`, on the first call with a
+    /// non-null formula (`main.c:1208-1213`; the grammar's guard is `if ($4)` at
+    /// `spin.y:202`, so an `ltl` whose body failed to parse never calls it at all). So:
+    ///   * `None` — `ltl_claims` stayed NULL: no `ltl` unit, or none whose formula
+    ///     rendered. `spin -a` on `ltl q { () }` leaves NO file.
+    ///   * `Some("")` — `fopen` happened but nothing was written. Reachable via
+    ///     [`ClaimRejected::nvr`] when the FIRST claim is the rejected one.
+    ///
+    /// Keying on "is the text empty" conflates them and creates a 0-byte file the oracle
+    /// does not create.
+    pub(crate) nvr: Option<String>,
+}
+
+/// A program with each `ltl` formula's never claim appended as a `Unit::Never`, and the
+/// `_spin_nvr.tmp` text that came with it.
+///
+/// `wanted` is C's `ltl_list` guard, `s_trail || analyze || dumptab` (`main.c:1205-1207`):
+/// the modes that will re-read the claim file. When it is false C never calls `tl_main`
+/// at all — a plain simulation, `-C` and `-I` echo the formula and run on — so the program
+/// comes back structurally unchanged and `nvr` is `None`.
+///
+/// This is the ONLY place the port translates an inline `ltl`. It used to be two places:
+/// a `nvr_text` copy in `lib.rs` recomputed the identical concatenation for the CLI to
+/// write, which doubled the Büchi construction whenever the on-disk cache missed and,
+/// being a second implementation, could drift from this one without any gate noticing.
+pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims, ClaimRejected> {
     let mut units = program.0.clone();
     let mut claims: Vec<Unit> = Vec::new();
     let mut claim_labels: Vec<spin_ast::DumpLabel> = Vec::new(); // `-d` dumplabels (`.6`)
@@ -84,9 +121,19 @@ pub(crate) fn lower_ltl(program: &Program) -> Result<Program, ClaimRejected> {
     // declaration order. Build the same concatenation, then parse it ONCE so the line
     // numbers match (fixes the `// STATE … _spin_nvr.tmp:N` comment for multi-claim
     // models). A single-claim model is unchanged (one text = the whole file).
+    //
+    // `opened` tracks C's `ltl_claims != NULL`: set the first time a formula RENDERS,
+    // because that is the first time C reaches `ltl_list`'s `fopen`. It is deliberately
+    // not `!nvr_text.is_empty()` — see [`LoweredClaims::nvr`].
     let mut nvr_text = String::new();
+    let mut opened = false;
     for u in &program.0 {
         let Unit::Ltl(p) = u else { continue };
+        // `ltl_list`'s own guard (main.c:1205-1207). C still ECHOES the formula on the
+        // other paths (spin.y:1114) — that is `gentxt`'s job, not this one.
+        if !wanted {
+            continue;
+        }
         // Claim name = the ltl name, or `ltl_N` for an unnamed `ltl { }` (spin.y optname2).
         let name = match &p.name {
             Some(n) => n.clone(),
@@ -110,12 +157,16 @@ pub(crate) fn lower_ltl(program: &Program) -> Result<Program, ClaimRejected> {
         let Some(fm) = crate::gentxt::render_formula(&p.formula, &mtype_table, &proctypes) else {
             continue;
         };
+        // The formula rendered, so C entered `ltl_list` and the file now exists — even if
+        // the translation that follows never writes to it.
+        opened = true;
         let never_text = match cached_translate_claim(&name, &format!("!({fm})")) {
             Ok(t) => t,
             Err(banner) => {
                 return Err(ClaimRejected {
                     echoed_before: nclaims_before,
                     banner,
+                    nvr: Some(nvr_text),
                 })
             }
         };
@@ -149,18 +200,22 @@ pub(crate) fn lower_ltl(program: &Program) -> Result<Program, ClaimRejected> {
     // call-site actuals) IS preserved: the codegen passes that reproduce a remote actual's
     // per-caller effects (`collect_check2`, `body_refs_remote`, `proc_makes_remote_label_ref`)
     // run on the lowered program (W20, M6).
-    Ok(Program(
-        units,
-        program.1.clone(),
-        Vec::new(),
-        program.3.clone(),
-        program.4.clone(),
-        Vec::new(),
-        // `.6` carries the ltl-claim labels (with their continued `{scope}`) for `spin -d`'s
-        // `dumplabels`; `generate` ignores it. Source labels stay on the original `.6`.
-        claim_labels,
-        0,
-    ))
+    Ok(LoweredClaims {
+        program: Program(
+            units,
+            program.1.clone(),
+            Vec::new(),
+            program.3.clone(),
+            program.4.clone(),
+            Vec::new(),
+            // `.6` carries the ltl-claim labels (with their continued `{scope}`) for
+            // `spin -d`'s `dumplabels`; `generate` ignores it. Source labels stay on the
+            // original `.6`.
+            claim_labels,
+            0,
+        ),
+        nvr: opened.then_some(nvr_text),
+    })
 }
 
 /// C's `_:never_template:_` empty-claim name (`Src/pangen2.c:322`). Emitted verbatim

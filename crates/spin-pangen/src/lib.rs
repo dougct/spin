@@ -102,6 +102,13 @@ pub struct GeneratedPan {
     /// decide between adding `-a` to the verifier's runtime flags and compiling it
     /// `-DSAFETY`.
     pub has_accept: bool,
+    /// What C's `ltl_list` left in `_spin_nvr.tmp` (`main.c:1203-1228`), or `None` when
+    /// it never opened that file. RETURNED rather than recomputed: it is a by-product of
+    /// the claim lowering this call already performed, and translating a second time to
+    /// obtain it would double the Büchi construction (measurably: ~39 s → ~79 s on a hard
+    /// formula with the on-disk cache disabled) and create a second implementation that
+    /// could silently drift. The driver writes it to the CWD.
+    pub nvr_text: Option<String>,
 }
 
 /// Generation failure. Raised for (a) a model feature or Tier-5 CLI flag the
@@ -132,6 +139,17 @@ pub enum Error {
     /// placed incorrectly" (flow.c:162-207, W18). The payload is the exact text C
     /// prints (including its trailing newline).
     FatalVerbatim(String),
+    /// The LTL translator refused an inline `ltl` formula. **A distinct outcome, not a
+    /// `fatal()`**: `tl_main`'s `Fatal` prints `tl_non_fatal`'s banner and calls
+    /// `exit(1)` DIRECTLY (`Src/tl_main.c:287-291`), so it reaches neither `main.c`'s
+    /// `fatal()` (which unlinks `pan.*`, `pan.pre` and `_spin_nvr.tmp`, `main.c:1259-1273`)
+    /// nor `alldone` (which unlinks `pan.pre`, `:270-272`). Everything already on disk
+    /// stays: `pan.pre`, and whatever `ltl_list` had flushed into `_spin_nvr.tmp`.
+    ///
+    /// `stdout` is the block to print verbatim; `nvr` is that partial claim file (see
+    /// `claims::LoweredClaims::nvr` — `Some("")` when the first claim is the rejected
+    /// one, because C had opened the file and written nothing).
+    ClaimRejected { stdout: String, nvr: Option<String> },
 }
 
 /// The `<file>:<line>` source location C prints in its `spin: <file>:<line>, Error: …`
@@ -177,6 +195,7 @@ impl std::fmt::Display for Error {
             // Verbatim: the payload already carries C's exact text + trailing newline.
             // Callers must therefore NOT add one (`spin-cli`'s `print_fatal`).
             Error::FatalVerbatim(text) => write!(f, "{text}"),
+            Error::ClaimRejected { stdout, .. } => write!(f, "{stdout}"),
         }
     }
 }
@@ -203,6 +222,24 @@ impl std::error::Error for Error {}
 pub fn ltl_echo(formula: &str) -> Option<String> {
     // No proctype seeding: the fuzzer's atoms are byte vars, not proctype names.
     gentxt::render_formula(formula, &spin_ast::MtypeTable::default(), &[])
+}
+
+/// C's `ltl_list` (`Src/main.c:1203-1228`) run on its own: translate every inline
+/// `ltl name { f }` and return what that puts in `_spin_nvr.tmp`, without generating
+/// anything. For `-t`, the one mode inside `ltl_list`'s `s_trail || analyze || dumptab`
+/// guard that does not go on to build a verifier or a symbol dump.
+///
+/// `Ok(None)` means C never created the file. `Err` is the translator refusing a claim,
+/// which is [`Error::ClaimRejected`] — a distinct outcome, not a `fatal()`.
+///
+/// `-a` and `-d` must NOT call this: they get the same text back from
+/// [`generate_with_opts`] and [`dumptab`], which is what keeps the translation to one
+/// pass.
+pub fn nvr_text(program: &spin_ast::Program, model_path: &str) -> Result<Option<String>, Error> {
+    match claims::lower_ltl(program, true) {
+        Ok(l) => Ok(l.nvr),
+        Err(e) => Err(claim_reject_error(program, model_path, &e)),
+    }
 }
 
 /// The default `spin -a` path — identical to `generate_with_opts(program,
@@ -241,6 +278,14 @@ pub(crate) fn flow_error(flow: &spin_flow::FlowGraph, model_path: &str) -> Optio
 /// `s_trail || analyze || dumptab`, so under `-C` and `-I` an `ltl {}` is echoed
 /// (spin.y:1114) but never translated, and the flow graph holds only the source
 /// proctypes. Shared by [`chanaccess`] and [`repro_src`](reprosrc::repro_src).
+///
+/// RESIDUAL, pre-existing and deliberately left alone here: this keys on the MODE
+/// (`-C`/`-I` are its only callers) rather than on C's actual guard, which is
+/// `s_trail || analyze || dumptab` evaluated independently of the mode. C's claim
+/// re-read is at `main.c:1164`, *before* the `-I`/`-C` branches, so `spin -a -I`
+/// reprints the claim block and the port omits it. `claims::lower_ltl` now takes that
+/// guard as a parameter, so closing this is threading one `bool` through
+/// [`chanaccess`] and [`repro_src`] — out of Phase 6's scope, and its own commit.
 pub(crate) fn lower_for_flow(
     program: &spin_ast::Program,
 ) -> (spin_sym::SymbolTable, spin_flow::FlowGraph) {
@@ -259,14 +304,19 @@ pub(crate) fn lower_for_flow(
 /// `all_names` entry), then `dumplabels`. Reads the parse-time `all_names` side-table
 /// ([`spin_ast::Program`]'s `.5`) for the symbols and builds the flow graph for the
 /// labels' state numbers. See [`crate::dumptab`].
-pub fn dumptab(program: &spin_ast::Program, model_path: &str) -> Result<String, Error> {
+/// Returns the dump, and — like [`generate_with_opts`] — the `_spin_nvr.tmp` text the
+/// claim lowering produced on the way, so the driver never has to translate twice.
+pub fn dumptab(
+    program: &spin_ast::Program,
+    model_path: &str,
+) -> Result<(String, Option<String>), Error> {
     // `dumplabels` builds the flow first — its invalid-input fatals (undefined-label goto,
     // misplaced label) must surface before any output, matching the oracle. Then the
     // symbol dump (which cannot fatal) is prepended.
-    let (labels, flow_diags) = dumptab::dumplabels(program, model_path)?;
+    let (labels, flow_diags, nvr) = dumptab::dumplabels(program, model_path)?;
     let mut out = dumptab::symdump(program, model_path, &flow_diags);
     out.push_str(&labels);
-    Ok(out)
+    Ok((out, nvr))
 }
 
 /// `spin -C` (chanaccess, sym.c:655): the `ltl` echoes, then a `chan_check` report for
@@ -344,8 +394,12 @@ pub(crate) fn parse_fatal(program: &spin_ast::Program, model_path: &str) -> Opti
 
 /// C's stdout for a claim the translator REFUSED (`claims::ClaimRejected`): the parse-time
 /// diagnostics, then the `ltl <name>: <formula>` echoes for every claim it had already
-/// translated PLUS the failing one, then `tl_non_fatal`'s banner. `alldone(1)` follows, so
-/// no artifact is written and the exit status is 1.
+/// translated PLUS the failing one, then `tl_non_fatal`'s banner.
+///
+/// The exit is `exit(1)` from inside the translator (`tl_main.c:287-291`), NOT `fatal()`
+/// and not `alldone` — so this returns [`Error::ClaimRejected`], which tells the driver to
+/// print, exit 1, and clean up NOTHING. It carries the partial `_spin_nvr.tmp` with it,
+/// because C had already flushed the earlier claims into that file.
 pub(crate) fn claim_reject_error(
     program: &spin_ast::Program,
     model_path: &str,
@@ -364,7 +418,10 @@ pub(crate) fn claim_reject_error(
     );
     s.push_str(&String::from_utf8_lossy(&echoes));
     s.push_str(&e.banner);
-    Error::FatalVerbatim(s)
+    Error::ClaimRejected {
+        stdout: s,
+        nvr: e.nvr.clone(),
+    }
 }
 
 /// Render every PARSE-time diagnostic C had already printed by the time a later fatal
@@ -428,8 +485,12 @@ fn generate_inner(
     // Lower each `ltl name { f }` to its never-claim proctype (as `spin -a` does),
     // appended after the source units. `spin_flow`/`spin_sym` then see the claim
     // proctypes; gen.txt/facts stay on the original (they key off the `ltl` units).
-    let mut lowered = match claims::lower_ltl(program) {
-        Ok(p) => p,
+    // `analyze` is set on this path, so `ltl_list`'s guard (main.c:1205-1207) is true.
+    let claims::LoweredClaims {
+        program: mut lowered,
+        nvr: nvr_text,
+    } = match claims::lower_ltl(program, true) {
+        Ok(l) => l,
         Err(e) => return Err(claim_reject_error(program, model_path, &e)),
     };
 
@@ -775,6 +836,7 @@ fn generate_inner(
         gen_txt,
         nr_errs,
         has_accept: flow.has_accept,
+        nvr_text,
     })
 }
 

@@ -1119,7 +1119,9 @@ mod tests {
         let prog = spin_parser::parse_program(src).expect("parse");
         // ProcMeta must be built from the LOWERED program so the never claim exists.
         let lowered = crate::remote::decompose(
-            crate::claims::lower_ltl(&prog).expect("test model translates"),
+            crate::claims::lower_ltl(&prog, true)
+                .expect("test model translates")
+                .program,
         );
         let syms = spin_sym::build(&lowered);
         let g = spin_flow::build(&lowered);
@@ -1144,7 +1146,9 @@ mod tests {
         let src2 = "chan c = [1] of {byte};\nactive proctype P() { empty(c) }\nltl f { [] (len(c) < 2) }\n";
         let prog2 = spin_parser::parse_program(src2).expect("parse");
         let lowered2 = crate::remote::decompose(
-            crate::claims::lower_ltl(&prog2).expect("test model translates"),
+            crate::claims::lower_ltl(&prog2, true)
+                .expect("test model translates")
+                .program,
         );
         let syms2 = spin_sym::build(&lowered2);
         let g2 = spin_flow::build(&lowered2);

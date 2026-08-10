@@ -987,7 +987,9 @@ FORMULAS
         # prints a perfect "2/2 match", and `${m%/*}` = `${m#*/}` would call that a PASS.
         case "$res" in
             *"78/78 match")
-                pass "$res ($(grep -oE 'nvr-tmp allowance: [0-9]+ models' "$LOG/relpath.log" | tail -1), retires with 6.5)" ;;
+                # No allowance to report any more: 6.5 retired the `_spin_nvr.tmp` one
+                # (17 models) and the lane's `compare` is strict on all four axes.
+                pass "$res (full CWD file set, no allowance)" ;;
             *)  bad "relative-path corpus: ${res:-no output} -> $LOG/relpath.log" ;;
         esac
     else

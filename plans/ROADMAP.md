@@ -7,7 +7,23 @@ One document for everything still open, in the order it should be done:
   the rest verifiable, and `probes` is now a hard gate — see the F11 note below before
   landing any Stage P step, because a fix will fail step 5d until its scope-out is retired.
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
-  landed since, and merged with the 13 new defects the fuzz-v2 validation found. **← start here**
+  landed since, and merged with the 13 new defects the fuzz-v2 validation found.
+  **Phase 0 (harness), Phase 1.0/1.4, Phase 2 and Phase 6 are DONE** as of 2026-08-10.
+  **← start here: the next open work is Phase 1.1/1.2/1.3, then Phase 3.**
+
+> **What the three parallel streams changed about this document.** Landing them corrected
+> the plan in five places, each measured before being written down:
+>
+> * **4.1's blast radius is ZERO**, not "the one step where a corpus regression is plausible" —
+>   and its "changes state numbering across the board" is wrong too.
+> * **1.4 was not a missing recursion guard.** It was classification order, and the fix adds
+>   no guard at all. Its repro is two lines, not three.
+> * **2.2 has a sibling, 2.2b**, a second priority range check with a different site, message
+>   and range, which this document did not list.
+> * **6.4/6.6/6.7 cannot be split** — they are one C function — and **6.1 has five sites, not
+>   four**.
+> * **6.2 was an over-refusal as well as a missing `+=`**: bounding the refusals to the
+>   dispatches that read each bit fixed 12 combinations the port had been rejecting outright.
 
 Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases),
 `FUZZ-V2-PLAN.md`, `FUZZ-V2-STATUS.md` (what was built),
@@ -155,12 +171,12 @@ does not compile. Nothing else before these.
 
 | Step | Finding | Change | Verify | Effort |
 |---|---|---|---|---|
-| **1.0** | **PD-A — `byte a[k]` FALSE REJECT (NEW, fuzz-v2)** | An entirely unported grammar production: `Src/spin.y:520-535`, `vardcl : NAME '[' NAME ']'` — *"make an exception for an initialized scalar"* — with a `warning: '%s' in array bound evaluated as %d` (and `evaluated as 1 by default (to avoid zero)`) on stderr. Port it. | `byte k = 4; byte a[k]; active proctype P(){a[0]=1}` → oracle exit 0 + six pan.* + the warning; port today exit 1, **no artifacts**, `spin: expected a constant expression, found Name("k")`. Affects `-a`/`-d`/`-C`/`-I`/sim. | **M** |
+| ~~1.0~~ | ~~PD-A — `byte a[k]` FALSE REJECT~~ | **DONE `4577543`** — `spin.y:520-535` ported. The mechanism is narrower than "evaluate the bound": C reads `$3->sym->ini->val` AS IT STANDS at that reduction, and `nn()` never sets `val` (`main.c:1338`), so `byte k = 2+2` gives bound **1**, not 4; `chan q = [3] of {byte}` gives 3; a bound that is not a field of the enclosing `typedef` gives 1, because every arm of `lookup` requires `samename(sp->owner, owner)`. Meets 2.5 head-on — `spin.y:474-485` is ONE `if (!initialization_ok)` whose two arms are 2.5 and 1.0, so this reads 2.5's flag rather than porting it twice |
 | **1.1** | **B22 — implied-semicolon FALSE REJECT** | `follows_token` keys on the raw `Tok::Name(_)`. C's `specials[]` (`spinlex.c:1348-1353`) lists **`NAME` only**; `check_name` (`:1898-1902`) returns `UNAME`/`PNAME`/`INAME` for typedef/proctype/inline names, none of which are special. Thread the parser's `NameKind` into `Parser::ensure`. | 3 probes: newline after an **inline** name (`inline foo(){skip}` … `foo⏎();`), after a **typedef** name, after a **proctype** name in a remote ref (`y = Q⏎[0]@L;`). Each rc=1/no artifacts → rc=0 + six byte-identical pan.*. The ASI decision touches every model: re-gate `corpus_gen` 78/78 × 7 **and** `corpus_pp`. | **M** |
 | **1.2** | **N4 — `q??eval(<struct>)` emits non-compiling `pan.m`** | Expand a struct-typed `eval` operand into one `, 1, <field>` pair per leaf field (`pangen2.c:2822-2829`); pad to `Mpars`. **If it cannot be done faithfully in this pass, make it `Error::Unsupported` — never emit the current bytes.** The comment at `putstmnt.rs:1344` calling a single `, 1, <e>` "the common case" is the forbidden hack pattern stated outright. **TWO emit sites, not one (0f):** besides `pan.m`'s `Q_has(now.q, 1, ((P0 *)_this)->t, 0, 0)` → `incompatible type for argument 3`, the **backward-move (undo) emitter** produces the same defect in `pan.b` — `unrecv(now.q, XX-1, 0, ((P0 *)_this)->t, 1)` → `expected 'int' but argument is of type 'struct T'`. Both need the leaf-field expansion; fixing only the roadmap's cited site leaves `pan.b` uncompilable. | the §2 N4 probe + `gcc -c pan.c` must succeed (0f locks it in); under `-n1 -p` the port must stop taking `else` | **M** |
 | **1.3** | **N1 / PD-Q — parse errors on the wrong stream, in the wrong shape** | Route parse/semantic errors to **stdout** (C's `printf`-based `non_fatal`/`yyerror`, `main.c:1256`), keeping `spin.y:475-479`'s array-init warning and `spinlex.c:1584`'s `value out of range` on stderr — those two really are `fprintf(stderr,…)`. fuzz-v2 shows this is 10 probes wide: the oracle prints `spin: <file>:<line>, Error: syntax error …` (+ often `aborting (ana_stmnt)`), the port prints e.g. `spin: expected an expression, found Semi` with no file:line. The stream half is XS; the **shape** half is step 8.4. **Blast radius is wider than "parse errors"** (0a): several *semantic* diagnostics — `cannot hide channels (q)`, `array in parameter list, a`, `no runable process` — also print bare `spin: Error: …` with no `<file>:<line>,`. Expect to touch every prefix site, not just `yyerror`. | step 0b; `spin -a bad.pml 2>/dev/null` must show the message | **XS** (stream only) |
 
-| **1.4** | **PORT STACK OVERFLOW on a self-referential typedef (NEW, 0a)** | `typedef T { T a }; T s; active proctype P(){skip}` → the port recurses until `thread 'main' has overflowed its stack` / `fatal runtime error: stack overflow, aborting`, **rc 134, nothing on stdout, no artifacts**. The oracle rejects it cleanly: `spin: m.pml:1, Error: syntax error saw 'an identifier'`. Find the unguarded recursion (struct layout / `Nid` sizing are the likely sites) and reject instead. **Needs the whole three-line model** — the `typedef` alone exits 1 normally, which is why a one-line reduction misses it. | `tests/reject/models/new_typedef_self_reference.pml`; rc must become 1 with no abort | **M** |
+| ~~1.4~~ | ~~PORT STACK OVERFLOW on a self-referential typedef~~ | **DONE `92e7352`** — and the root cause was NOT a missing recursion guard. It is classification ORDER: C's `setuname` runs in `utype`'s CLOSING action (`spin.y:261-271`), and it is the only writer of the `Unames` list `isutype` reads, so a typedef's own name is a plain `NAME` inside its own body and the grammar says syntax error. The port declared the name first. With the declaration moved the cyclic graph is UNREPRESENTABLE, so **no depth guard was added** — C has none either. **Correction to what this row used to say:** the model is TWO lines, `typedef T { T a }; T s;` — the variable is the trigger and the proctype is irrelevant |
 
 > **Why 1.0/1.1 first.** A false reject is the only failure mode with no user workaround.
 >
@@ -169,25 +185,33 @@ does not compile. Nothing else before these.
 > replacement may never produce — and it is the only defect in the tree where the port, not the
 > oracle, is the one that crashes.
 
-## Phase 2 — cheap correctness, provably zero corpus surface · **S** · [ORACLE, low risk]
+## Phase 2 — cheap correctness, provably zero corpus surface · **S** · [ORACLE, low risk] · **DONE**
 
-Each is 1-40 lines with a one-line C citation and no corpus surface. Land as one small series.
+Landed as a 13-commit series, `62f84b3`..`d9340df`, gated with `VERIFY_PAN=1`. Every step moved
+zero corpus bytes, as predicted. Order was forced twice: **2.3 immediately before 2.2** (2.3
+makes `priority 0` yield weight 0, which only 2.2's fatal then rejects), and each commit
+retiring its own reject-parity row / scope-out in the same commit.
 
-| Step | Finding | Change | Verify | Effort |
-|---|---|---|---|---|
-| **2.1** | **B2 — `NTIM` write-never** | add the missing `else`: a `timeout` inside a claim moves from `Etimeouts` to `Ntimeouts` (`main.c:1382-1385`). `facts.rs:883-885`. | `never{do :: timeout -> break :: else od}` → `#define NTIM 1`. The 4 corpus `timeout`s are all in proctype bodies. | **XS** |
-| **2.2** | **B5 — `priority` range fatal** | port `mk_rdy`'s `if (weight < 1 \|\| weight > 255) fatal("bad process priority, valid range: 1..255")` (`sched.c:70-72`) into the `Error::Fatal` path. | `active proctype Q() priority 0 {skip}` (also 256, 300) → rc=1, no artifacts, exact text. Corpus priorities are 1..5. | **S** |
-| **2.3** | **B4 — `priority 0` indistinguishable from no clause** | `priority: Option<i64>` on `Proctype`/`InitProc`/`Expr::Run`; count `has_priority` on `Some(_)` (`spin.y:875-876` bumps on the clause's PRESENCE). | `proctype Q(){skip} init{run Q() priority 0}` → `HAS_PRIORITY 1` + `HAS_ENABLED 1` + `NOREDUCE 1` + the two `if (TstOnly) return (II+1 == now._nr_pr);` blocks | **M** (wide, mechanical) |
-| ~~2.4~~ | ~~B3 `#line` canonicalization~~ | **DONE `9512133`** | | |
-| **2.5** | **B34 — dropped array-`= expr` warning** | push a `Diagnostic` for `spin.y:475-479`'s `warning: %s:%d initialization of %s[] could fail if placed here` — **to stderr**. `build.rs:828-831`. | `active proctype P(){byte y=2; y=3; byte a[3]=7; a[0]=a[1]}` → the stderr line; pan.* unchanged | **XS** |
-| **2.6** | **N7 — uninitialized-channel messages** | port `mesg.c:142` and `:222`. C prints and continues, so the surrounding trace is unchanged. | `chan c; c!1` and `chan c; byte v; c?v` under `-n1` | **XS** |
-| **2.7** | **N8 — poll never prints `[Recv]`** | call the existing `sr_talk` port on the poll path. C's gate is `(verbose&8) && !Rvous && depth >= jumpsteps`; `full` only selects the label (`mesg.c:435-438`, `:456-459`). | `q?[1,b]` and `q??[1,b]` under `-n1 -p -r -s` | **S** |
-| **2.8** | **PD-J — `Starting P with pid N` loses ` priority N` (NEW)** | `proctype P() priority 3 {skip}`; `sched.c:52-56` prints the suffix when `has_priority`. | fuzz-v2 probe `u03_proctype_priority` | **XS** |
-| **2.9** | **PD-G — `Escape taken <file>:<line>` never printed (NEW; = 5.4/B48)** | `run.c:276-282`. | `{g=1;g=2} unless {g>0->g=3}` under `-p -g` | **XS** |
-| **2.10** | **PD-F — `printm()` default arm dropped (NEW)** | pan.c loses `if (strcmp(s,"_unnamed_")==0) switch(x){default: Printf("%d",x); return;}` when only NAMED mtype lists exist. | fuzz-v2 probe `d03_mtype_named` | **S** |
-| **2.11** | **PD-E — `-d` prints the wrong proctype count (NEW)** | `byte n = 3; active [n] proctype P(){skip}` → oracle `proctype P 3`, port `proctype P 0`. Same for `D_proctype`. | probes `u01_active_name_count`, `u02_dproctype` | **S** |
-| **2.12** | **PD-T — `d_step` remote ref loses a whole diagnostic line (NEW, F11c)** | The oracle prints **two** lines: `illegal operator in 'd_step:' '((Q[1]._p==L))'` and then `spin: <file>:<line>, Error: 'remote reference in d_step'`. The port prints one, `spin: Error: 'remote reference in d_step'` — no first line and **no `<file>:<line>` prefix**. The missing prefix is 1.3's; the missing line is its own. | probe `r18_dstep_remote`; scope-out `known.dstep_remote_illegal_operator` | **S** |
-| **2.13** | **PD-R — `unknown labelname` loses two lines (NEW, 0a: it had no owning step)** | Exactly 2.12's shape, one step later: the oracle prints three lines where the port prints one. 1.3 owns the `<file>:<line>` prefix and 8.4 owns the syntax-error *shape*, but **neither owns the missing lines** — which is why 2.12 needed its own row and this needs one too. Filed here so PD-R stops being `UNFILED` in `tests/reject/MANIFEST.txt`. | the `PD-R` rows of the 0a lane | **S** |
+| Step | Finding | Landed |
+|---|---|---|
+| ~~2.1~~ | ~~B2 — `NTIM` write-never~~ | **DONE `62f84b3`** — the missing `else` at `main.c:1382-1385`; asserts BOTH directions so the branch cannot be always-taken |
+| ~~2.2~~ | ~~B5 — `priority` range fatal~~ | **DONE `02e4c11`** — raised in `spin_flow::build` at C's own `runnable` call site (`sched.c:69-71`), so it fires in EVERY mode; `pang::priority_fatal` deleted. Flips `b05.priority_zero`/`b05.priority_256` to MATCH |
+| **2.2b** | **the SECOND range check, on a `run` (NOT previously in this roadmap)** | **DONE `ec2f154`** — `pangen2.c:2468-2470`, a different site, message and range (`< 0 \|\| > 255`; C's own comment says *"0 itself is allowed"*). Found while doing 2.2 |
+| ~~2.3~~ | ~~B4 — `priority 0` indistinguishable from no clause~~ | **DONE `8c90596`** — `Option<i64>` on `Proctype`/`InitProc`/`Expr::Run`; note C's two DIFFERENT defaults (`?:1` for a header, `?:0` for a run) which one `i64` cannot express |
+| ~~2.4~~ | ~~B3 `#line` canonicalization~~ | **DONE `9512133`** |
+| ~~2.5~~ | ~~B34 — dropped array-`= expr` warning~~ | **DONE `de39fc1`** — needed `initialization_ok` (`flow.c:20`) ported with its full four-part lifecycle; emitted at the reduction so it interleaves with the lexer's stderr in source order |
+| ~~2.6~~ | ~~N7 — uninitialized-channel messages~~ | **DONE `2ead026`** |
+| ~~2.7~~ | ~~N8 — poll never prints `[Recv]`~~ | **DONE `ac1772d`** |
+| ~~2.8~~ | ~~PD-J — `Starting P with pid N` loses ` priority N`~~ | **DONE `4ba5623`** — `has_priority` was reading the FLOW WEIGHT; it is a parse-time counter keyed on the clause |
+| ~~2.9~~ | ~~PD-G — `Escape taken` never printed~~ | **DONE `39f94f5`** — the `!s_trail` guard travels with the printf (`run.c:259`); its probe rewrites a real pan trail, since pan never re-enters an escape with the escape live |
+| ~~2.10~~ | ~~PD-F — `printm()` default arm dropped~~ | **DONE `8e444ab`** — `find_mtype_list` CREATES the `_unnamed_` list (`sym.c:397-401`); a comment render mutates `Mtypes` |
+| ~~2.11~~ | ~~PD-E — `-d` prints the wrong proctype count~~ | **DONE `6cb50ba`** — `spin.y:152`'s `if (dumptab)` overwrite, so `-d`-only |
+| ~~2.12~~ | ~~PD-T — `d_step` remote ref loses a line~~ | **DONE `700ae13`** — `illegal()`'s `printf` + `comment()` (`dstep.c:102-107`); scope-out **re-keyed** to 1.3, not retired, because the `<file>:<line>` half remains |
+| ~~2.13~~ | ~~PD-R — `unknown labelname` loses two lines~~ | **DONE `d9340df`** — `fix_dest`'s two plain `printf`s routed through `parse_diags` (they are raised during the PARSE); the middle `non_fatal` is deliberately still missing, for want of a line on `Expr::RemoteLabel` |
+
+> **The one AST widening these leave behind.** 2.2b's residual line attribution, 2.12's and
+> 2.13's missing `<file>:<line>` prefixes, and 2.13's absent middle `non_fatal` are all the
+> same gap: `Expr::Run` and `Expr::RemoteLabel`/`RemoteVar` carry no line. One item, not four.
 
 ## Phase 3 — accept/reject parity (the silent-accept cluster) · **M-XL** · [ORACLE]
 
@@ -216,7 +240,7 @@ Phase 0.
 
 | Step | Finding | Change | Verify | Could break | Effort |
 |---|---|---|---|---|---|
-| **4.1** | **B19 — `prune_opts`/`check_sequence` not ported at all** (0 hits workspace-wide; the largest single unported C mechanism found) | port `check_sequence` (`flow.c:108-136`) and call it where C calls `prune_opts($$)` on **every** `IF`/`DO` reduction (`spin.y:616`, `:623`). It unlinks the 2nd+ consecutive **unlabelled** `skip` from each option (`e->status \|= DONE; le->nxt = e->nxt;`), guarded by `e != s->frst && e != s->last && e != s->extent` and `ntyp != PRINT/PRINTM`. `is_skip` and `has_lab(e,0)` both already exist in the port. | `byte x; active proctype P(){ if :: skip; skip; x=1 :: x=2 fi; x=3 }` → `src_ln0` must become `0,4,0,4,5,3,7,7,8,0` (today `0,4,4,4,…`), `src_file0` 3 ranges (today 1), `pan.t` 751 lines (today 752). Then full gate **+ `VERIFY_PAN=1`**. | changes **state numbering** for any model with consecutive unlabelled `skip`s in an option — a pan.m/pan.t/pan.c change across the board. The one step where a corpus regression is plausible. | **L** |
+| **4.1** | **B19 — `prune_opts`/`check_sequence` not ported at all** (0 hits workspace-wide; the largest single unported C mechanism found) | port `check_sequence` (`flow.c:108-136`) and call it where C calls `prune_opts($$)` on **every** `IF`/`DO` reduction (`spin.y:616`, `:623`). It unlinks the 2nd+ consecutive **unlabelled** `skip` from each option (`e->status \|= DONE; le->nxt = e->nxt;`), guarded by `e != s->frst && e != s->last && e != s->extent` and `ntyp != PRINT/PRINTM`. `is_skip` and `has_lab(e,0)` both already exist in the port. | `byte x; active proctype P(){ if :: skip; skip; x=1 :: x=2 fi; x=3 }` -> `src_ln0` must become `0,4,0,4,5,3,7,7,8,0` (today `0,4,4,4,...`), `src_file0` 3 ranges (today 1), `pan.t` 751 lines (today 752). Then full gate **+ `VERIFY_PAN=1`**. | **BLAST RADIUS IS ZERO — measured, and this column's original claim is refuted.** 0 of 78 corpus, 0 of 166 probe, 0 of 9 synthetic and 0 of 29 third-party models — **0 of 282 gated models** — contain two consecutive unlabelled `skip`s in an `if`/`do` option. Confirmed two independent ways, one of them C's OWN detector: `-v` prints `redundant skip` from outside the removal guard, and it prints zero lines over the corpus. The "changes state numbering across the board" claim is also wrong — `pan.h` is byte-identical in all 12 pruning cases tried. The real risk is the opposite one, **over**-pruning, which this row never named. | **L** |
 | **4.2** | **B1 — `ModelFacts` computed on the pre-lowering program** | generalise the single-flag retro-patch at `lib.rs:423-425` into `facts.rescan_claims(&lowered)` right after `lower_ltl`. C's counters (`Etimeouts`, `has_priority`, `has_np`, `has_pcvalue`, `has_enabled`, `has_last`) fire in `nn()`/the grammar, and C re-reads the generated claim through the same lexer/parser — so C's counters see the claim body; the port's post-parse walk never does. Delete `walk.rs:5-8`'s stale promise (D1) as part of THIS step. | 7 probes, one per flag: `ltl q { [] (timeout) }` → `NTIM 2` + `ETIM 1` + `q_cond` back to `(!(trpt->tau&1))`; `[] (_last==0)` → `HAS_LAST 3`; `[] (np_)` → `HAS_NP 3`; `[] (enabled(0))` → `HAS_ENABLED 1` + the pan.m `if (TstOnly) return 1;`; `[] (pc_value(0)==1)` → `HAS_PCVALUE 3`; `[] (_priority==1)` → `HAS_PRIORITY 3` + `HAS_ENABLED 1`; `REM_REFS` unchanged | **double-counting.** The corpus has ltl models (`pftp.pml` ×3, `ex_6.pml`); their formulas use only boolean atoms and channel polls so no flag should move — but a naive re-run over the whole lowered program counts proctype bodies twice. **Scan only the claims.** | **L** |
 | **4.3** | **PD-B / PD-C — the generated verifier loses two `uerror`s (NEW, fuzz-v2)** | `D_proctype W(){skip} init{run W()}` — every transition is missing `if (trpt->o_pm&1) uerror("non-determinism in D_proctype")`. `xr g5; g5??v8,…` — missing `uerror("rand receive on xr channel violates po reduction")`. **These are verifier SEMANTICS, not cosmetics: the generated pan no longer detects the condition.** | probes `u02_dproctype`, `s11_xr_poll_sorted`; then `VERIFY_PAN=1` | **M** |
 | **4.4** | **PD-D — `src_ln0` line map wrong (NEW, fuzz-v2)** | Two minimal shapes: a labelled empty statement (`end_L:;` → oracle `0,3,3,4,0`, port `0,2,3,4,0`) and a multi-line `{…} unless {…}` (oracle `…,8,9,0`, port `…,7,9,0`). Also in `pan_s.c` under `-S1`. 8 signatures / 30 occurrences. | probe `s23_unless_do` | **M** |
@@ -241,24 +265,30 @@ All reachable with no flags (`spin -n1 model.pml`). B42 changes `Priority_Sum`, 
 | **5.10** | **PD-K — `#include` attribution at RUNTIME (NEW)** | `sub/dir/m.pml` includes `inc.pml`; an error inside the include is reported against the top-level model. The parse-time half was fixed in `9512133`; the runtime half was not. | campaign `0beb1e8b` | **S** |
 | **5.11** | **PD-L — `value (…) truncated in assignment` (NEW)** | spurious, missing, and mis-lined truncation errors — 4 distinct findings, one of which changes the exit status 53→52. Not minimised by the validation; needs a port owner. | campaign `362dcc5d`, `79fb6f89`, `28d61af0`, `6c57aeae` | **M** |
 
-## Phase 6 — the CLI argument parser · **S** · one commit · [ORACLE]
+## Phase 6 — the CLI argument parser · **S** · [ORACLE] · **DONE**
 
-`crates/spin-cli/src/main.rs:14` promises *"never a silently-wrong run"*. These break it, and all
-are in one function.
+Landed as five commits, `8a78ff2`..`7823daf`. Not one commit as planned: 6.4/6.6/6.7 are a
+single C function and splitting them is what produced the first cut's defects, while 6.3
+had to wait for Phase 2 to release `sim.rs`.
 
-| Step | Finding | Change | Verify |
-|---|---|---|---|
-| **6.1** | **B53** | `tail.parse().unwrap_or(0)` → C's `atoi` leading-integer-prefix semantics. Sites: `main.rs:300` (`-j`), `:315` (`-n`), `:352` (`-S`), `:370` (`-u`). | `-n1 -u3x` must stop at `depth-limit (-u3 steps) reached`; today the limit is **silently discarded** |
-| **6.2** | **B52** | `verbose \|=` → `verbose +=` at `main.rs:295/308/330/350/362/371/376`; C uses `+=` at every `case 'g'/'l'/'p'/'r'/'s'/'v'/'w'`, so a repeated flag carries into the adjacent bit. | `-r -r` → oracle `verbose == 16` (behaves as `-s`); port today `8`. Also `-p -p` |
-| **6.3** | **B50** | port `qhide(atoi(&argv[1][2]))` (`main.c:943-945` → `mesg.c:628`) **or** add `-q` to `Cli::unsupported`. | **re-derive the repro first** — AUDIT-1's could not be reproduced. If no observable exists, prefer `unsupported()` |
-| **6.4** | **B54** | port `strcpy(PreProc, &argv[1][2])` (`main.c:936-938`) **or** add `-P` to `unsupported()`. | `-P/bin/true`: oracle rc=1 + `syntax error` (it really runs the given preprocessor); port today rc=0 + `1 process created` |
-| **6.5** | **N2 / PD-1 — `_spin_nvr.tmp` (NEW evidence)** | The oracle LEAVES it in the CWD after `-a`/`-d` on any model with an inline `ltl {}`; C only unlinks it in `fatal()` and on the `-run` path (`main.c:471,1271`). The port never writes it — yet its own pan.m emits `// STATE … _spin_nvr.tmp:N` comments referring to a file it never creates. 28 probe comparisons + 14 campaign signatures. | `ls` after `spin -a <ltl model>` |
-| **6.6** | **PD-2 — `pan.pre` after `-C`/`-I` (NEW)** | Those modes `return 0` from `main()` **without** calling `alldone()`, which is what unlinks `out1 == "pan.pre"` (`main.c:270-272`, `1182-1199`). The port deletes/never writes it. 846 probe comparisons. | `ls` after `spin -C m.pml` and `spin -I m.pml` |
-| **6.7** | **PD-S — cpp failure surface (NEW)** | `#if 1` with no `#endif`: oracle prints `spin: preprocessing failed gcc -std=gnu99 … > "pan.pre"` on **stdout**; port prints `spin: cannot preprocess <path>: preprocessing failed (exit status: 1)` on **stderr**. The largest single stdout family in the campaign (×20). | campaign `838a590f` |
+| Step | Finding | Landed |
+|---|---|---|
+| ~~6.1~~ | ~~B53 — `atoi` semantics~~ | **DONE `8a78ff2`** — FIVE sites, not the four listed here (`-t` has the same defect). Overflow clamps the SIGNED value then truncates, which `-u-9223372036854775807` distinguishes |
+| ~~6.2~~ | ~~B52 — `verbose \|=` should be `+=`~~ | **DONE `077d513`** — and the refusals of `-l`/`-v`/`-w` are now per-bit AND per-dispatch, because `+=` makes bit 2 reachable as `-g -g` and C reads each bit in only some dispatches (`-v` also in `chanaccess`, `sym.c:682`). 12 previously-refused combinations now match |
+| ~~6.3~~ | ~~B50 — `qhide`~~ | **DONE `7823daf`** — the observable DOES exist (two channels are needed to see it); ported rather than declared unsupported |
+| ~~6.4~~ | ~~B54 — `-P`~~ | **DONE `45a6017`** — `-P` replaces `PreProc` wholesale and is a COMMAND LINE handed to `system(3)`, so `-Pecho LEAK; cat` binds the redirect to `cat` alone |
+| ~~6.5~~ | ~~N2 / PD-1 — `_spin_nvr.tmp`~~ | **DONE `f054f6f`** — written as a BY-PRODUCT of the claim lowering, so the claim is translated once. Retires the 17-model allowance in `run-tests.sh` AND 0c's `NVR_TMP_MODELS` |
+| ~~6.6~~ | ~~PD-2 — `pan.pre` after `-C`/`-I`~~ | **DONE `45a6017`** — `-C`/`-I` return without calling `alldone`. Corpus `-C`, `-C -g`, `-I` all 0/78 → 78/78 |
+| ~~6.7~~ | ~~PD-S — cpp failure surface~~ | **DONE `45a6017`** — the same `cmd` string that ran is the one printed, on stdout |
 
-> **6.5/6.6 are gap G10** and were catalogued but never observable: G34 notes that the corpus
-> diff's fixed 6-file comparison hides them. Stage F is the first harness in the tree that sees
-> them, which is a concrete argument for doing Stage F first.
+> **What this retires.** All three `run-tests.sh` fileset allowances (17, 156, 78) are gone and
+> the whole `DS_ALLOW` mechanism with them — every lane now compares the CWD file set strictly.
+> `selftest.py`'s `TOLERATED_SELFTEST_DIVERGENCE` is `{}`. `known.spin_nvr_tmp_left_behind` is
+> deleted (7 probes) and `probes` matched went 132 → 139.
+>
+> **One widening, recorded rather than absorbed.** 6.5 makes PD-P (3.9) wider: the port accepts
+> an ltl formula the oracle rejects, so it now also writes a claim file C never wrote.
+> `known.ltl_chan_poll_accepted` and `pdp.ltl_chan_probe` each gained a `fileset` axis.
 
 ## Phase 7 — de-duplication and API hardening · **M** · [MECH except where noted]
 

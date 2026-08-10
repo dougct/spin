@@ -287,7 +287,11 @@ impl Parser {
         // claim), so a trace/notrace body local/label gets the `_<seq>_` path — like a
         // proctype/init, NOT like a source never (F1).
         self.dump_ctx_active = true;
+        // C's `open_seq(1)` for a `body` (flow.c:44) then `close_seq(0)` (spin.y:354),
+        // the only pair that sets `initialization_ok` back to 1. (B34)
+        self.top_body_pending = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.init_ok = true;
         self.cur_ctx = None;
         self.dump_ctx = None;
         self.dump_ctx_active = false;
@@ -451,7 +455,11 @@ impl Parser {
         // Tag inline-call actuals in this body with their caller (W20 per-caller remote
         // effects, `Program.3`).
         self.cur_ctx = Some(name.clone());
+        // C's `open_seq(1)` for a `body` (flow.c:44) then `close_seq(0)` (spin.y:354),
+        // the only pair that sets `initialization_ok` back to 1. (B34)
+        self.top_body_pending = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.init_ok = true;
         self.cur_ctx = None;
         self.dump_ctx = None;
         self.dump_ctx_active = false;
@@ -478,7 +486,11 @@ impl Parser {
         // `init` (like a proctype) sets `context` before its body brace (no `optname`), so
         // its locals/labels get `_<seq>_`.
         self.dump_ctx_active = true;
+        // C's `open_seq(1)` for a `body` (flow.c:44) then `close_seq(0)` (spin.y:354),
+        // the only pair that sets `initialization_ok` back to 1. (B34)
+        self.top_body_pending = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.init_ok = true;
         self.cur_ctx = None;
         self.dump_ctx = None;
         self.dump_ctx_active = false;
@@ -511,7 +523,11 @@ impl Parser {
         // it first), so its top-level names/labels get `_`. The ltl-generated claim re-read
         // (`claim_reparse`) DOES have `context` set there, so it flips this on.
         self.dump_ctx_active = self.claim_reparse;
+        // C's `open_seq(1)` for a `body` (flow.c:44) then `close_seq(0)` (spin.y:354),
+        // the only pair that sets `initialization_ok` back to 1. (B34)
+        self.top_body_pending = true;
         let (body, end_line, end_file) = self.body_end_loc()?;
+        self.init_ok = true;
         self.cur_ctx = None;
         self.dump_ctx = None;
         self.dump_ctx_active = false;

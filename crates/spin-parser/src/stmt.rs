@@ -77,6 +77,10 @@ impl Parser {
     }
 
     fn sequence_inner(&mut self) -> Result<Sequence, String> {
+        // C's `open_seq(top)` (flow.c:44-49): `initialization_ok = top`. `top` is set
+        // only by a unit's `body`; every nested sequence — a block, an `if`/`do` option,
+        // an `atomic`/`d_step`/`for` body — opens with 0. (B34)
+        self.init_ok = std::mem::take(&mut self.top_body_pending);
         let mut steps = Vec::new();
         loop {
             // stop at a sequence terminator: block end `}`, an option separator
@@ -124,6 +128,11 @@ impl Parser {
             ));
         }
         let st = self.stmt()?;
+        // `stmnt : Special { initialization_ok = 0; } | Stmnt { initialization_ok = 0; }`
+        // (spin.y:572-573) — every statement ends the body's leading declaration run,
+        // whichever alternative it took. A `one_decl` or `xr`/`xs` step returned above
+        // without reaching here, which is exactly why they do not. (B34)
+        self.init_ok = false;
         // A `return e` just rewritten to `x = e` (A3) is stamped at `x`'s CALL SITE, not
         // the re-lexed body's def line captured above (C's `nn(h, ASGN, …)`). Overrides
         // `line`/`file` for this one statement; consumed so it never leaks to the next.

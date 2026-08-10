@@ -149,10 +149,51 @@ impl Parser {
 
     /// `ivar : vardcl [ ASGN initialiser ]`.
     fn ivar(&mut self) -> Result<VarDecl, String> {
+        // C's `$1->ln` / `$1->sym->name` for the warning below are the VARDCL's, so both
+        // are captured at its first token — not the enclosing `one_decl`'s. They differ
+        // for a var list split across lines, and the raw name is the pre-`disambiguate`
+        // one a nested-scope declaration would otherwise report as `_1_a`.
+        let (dline, dfile) = (self.peek_line(), self.peek_file());
+        let raw_name = self.peek_at_text(0);
         let mut v = self.vardcl()?;
         if *self.peek() == Tok::Asgn {
             self.bump();
             v.init = Some(self.init()?);
+        }
+        // spin.y:474-479, the ARRAY arm of `ivar : vardcl ASGN expr`:
+        //
+        //     if (!initialization_ok)
+        //     {   if ($1->sym->isarray)
+        //         {   fprintf(stderr, "warning: %s:%d initialization of %s[] ",
+        //                 $1->fn->name, $1->ln, $1->sym->name);
+        //             fprintf(stderr, "could fail if placed here\n");
+        //         } else …
+        //
+        // Emitted HERE, at the reduction, because that is what makes it interleave with
+        // the lexer's own stderr warning (`value out of range`, spinlex.c:1584) in source
+        // order — the port's lexer is streaming, so both are written as the parse walks
+        // the file. Deferring it to a post-parse scan inverted that pair, and lost the
+        // warning entirely when a later construct failed the parse.
+        //
+        // Three properties separate it from every diagnostic on `Program.2`: it goes to
+        // STDERR, it is a plain `fprintf` (so `nr_errs`/the exit status is untouched),
+        // and C emits no element for the array arm — the startup broadcast stands — so
+        // `pan.*` is unaffected. The SCALAR arm is the inline `z = expr` element
+        // `spin_flow::build_inline_decl` builds. (B34)
+        //
+        // The file comes from the token's cpp `#line` origin. `None` means the source
+        // never went through cpp, which the shipped binary cannot produce (`main` always
+        // preprocesses, and gcc -E always emits the markers — verified: an `#include`d
+        // declaration reports `inc.pml`); it happens only for a direct
+        // `spin_parser::parse_program` on a raw string in a library test, where C has no
+        // counterpart to be faithful to. The reachable path is covered by the per-mode
+        // CLI differential test in `phase2_gen.rs`.
+        if !self.init_ok && v.array.is_some() && matches!(v.init, Some(Init::Scalar(_))) {
+            if let Some(file) = &dfile {
+                eprintln!(
+                    "warning: {file}:{dline} initialization of {raw_name}[] could fail if placed here"
+                );
+            }
         }
         Ok(v)
     }

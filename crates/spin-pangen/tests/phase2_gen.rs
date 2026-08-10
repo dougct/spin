@@ -298,3 +298,198 @@ fn run_priority_clause_in_a_discarded_inline_actual_counts() {
     );
     assert!(!plain.contains("#define HAS_PRIORITY"), "pan.h:\n{plain}");
 }
+
+// ===========================================================================
+// 2.5 — B34: the dropped array `= expr` placement warning (spin.y:474-479).
+//
+// C emits it from the GRAMMAR, to STDERR, in every mode. So does the port now, from
+// `spin_parser`'s `ivar` reduction — and the only way to observe that wiring is to run
+// the built CLI and capture the two streams apart. An earlier draft asserted the pure
+// scanner instead; deleting every call site left all 31 tests green (review MAJOR 4a).
+// ===========================================================================
+
+/// The port binary, next to this test binary: `target/<profile>/deps/<test>` →
+/// `target/<profile>/spin`. Works for both `--release` and debug.
+///
+/// A HARD requirement, deliberately: a `None`-returning skip is what let the wiring go
+/// untested in the first place. `cargo test --workspace` (what `run-tests.sh` step 3
+/// runs) builds this binary; a bare `cargo test -p spin-pangen` does not, and the panic
+/// says so rather than passing quietly.
+fn port_bin() -> std::path::PathBuf {
+    let mut p = std::env::current_exe().expect("current_exe");
+    p.pop(); // .../deps
+    p.pop(); // .../<profile>
+    p.push("spin");
+    assert!(
+        p.exists(),
+        "the port binary is missing at {}; run `cargo test --workspace` (or \
+         `cargo build`) so the CLI is built - this test drives it as a subprocess \
+         because the warning it checks is written straight to stderr",
+        p.display()
+    );
+    p
+}
+
+/// Run the port on `src` as `m.pml`, in its OWN empty scratch directory (never a shared
+/// CWD: `spin` writes and reads back `pan.pre`/`_spin_nvr.tmp`). Returns `(stdout, stderr)`.
+fn run_cli(tag: &str, src: &str, args: &[&str]) -> (String, String) {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("spinrs-p2-{}-{n}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    std::fs::write(dir.join("m.pml"), src).expect("write model");
+    let out = std::process::Command::new(port_bin())
+        .current_dir(&dir)
+        .args(args)
+        .arg("m.pml")
+        .output()
+        .expect("run the port");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const B34_MODEL: &str = "active proctype P(){byte y=2; y=3; byte a[3]=7; a[0]=a[1]}\n";
+const B34_LINE: &str = "warning: m.pml:1 initialization of a[] could fail if placed here\n";
+
+/// The wiring, one mode at a time. Ground truth: the oracle emits this on STDERR under
+/// `-a`, `-d`, `-C`, `-I` AND `-n1` - it is a grammar action, so the mode cannot matter.
+/// Deleting the emission, or moving it back behind one mode's entry point, fails here.
+#[test]
+fn array_expr_warning_reaches_stderr_in_every_mode() {
+    for args in [
+        &["-a"][..],
+        &["-d"][..],
+        &["-C"][..],
+        &["-I"][..],
+        &["-n1", "-u10"][..],
+    ] {
+        let (out, err) = run_cli("b34", B34_MODEL, args);
+        assert_eq!(err, B34_LINE, "stderr for {args:?}");
+        // ...and never on stdout: routing a diagnostic to the wrong stream is itself a
+        // tracked finding (N1/PD-Q).
+        assert!(
+            !out.contains("could fail if placed here"),
+            "stdout for {args:?}:\n{out}"
+        );
+    }
+}
+
+/// C writes it at the reduction, so it interleaves with the LEXER's own stderr warning
+/// (`value out of range`, spinlex.c:1584) in source order. Oracle, on a model with the
+/// array init on line 4 and an oversized literal on line 5:
+///   warning: m.pml:4 initialization of a[] could fail if placed here
+///   spin: value out of range: '99999999999999999999' read as '-1'
+/// Emitting the array warning from a post-parse scan inverted this pair.
+#[test]
+fn array_expr_warning_is_source_ordered_against_the_lexer() {
+    let (_out, err) = run_cli(
+        "b34ord",
+        "byte g;\nactive proctype P() {\n  skip;\n  byte a[2] = 7;\n  \
+         g = 99999999999999999999;\n  a[0] = 1\n}\n",
+        &["-a"],
+    );
+    assert_eq!(
+        err,
+        "warning: m.pml:4 initialization of a[] could fail if placed here\n\
+         spin: value out of range: '99999999999999999999' read as '-1'\n"
+    );
+}
+
+/// One warning per offending VARIABLE, each at its own `vardcl`'s line (measured).
+#[test]
+fn two_arrays_in_one_decl_warn_twice() {
+    let (_o, err) = run_cli(
+        "b34two",
+        "active proctype P(){ skip;\n  byte a[3] = 7, b[2] = 9;\n  a[0]=1 }\n",
+        &["-a"],
+    );
+    assert_eq!(
+        err,
+        "warning: m.pml:2 initialization of a[] could fail if placed here\n\
+         warning: m.pml:2 initialization of b[] could fail if placed here\n"
+    );
+}
+
+/// A nested scope is never `initialization_ok` (`open_seq(top=0)`, flow.c:48), and the
+/// name is the pre-`disambiguate` one (`a`, not `_1_a`).
+#[test]
+fn array_expr_init_warns_inside_a_nested_scope() {
+    let (_o, err) = run_cli(
+        "b34nest",
+        "active proctype P(){ skip; { byte a[3] = 7; a[0]=1 } }\n",
+        &["-a"],
+    );
+    assert_eq!(
+        err,
+        "warning: m.pml:1 initialization of a[] could fail if placed here\n"
+    );
+}
+
+/// `open_seq(0)` clears `initialization_ok` on ENTRY to a nested sequence, which only
+/// matters when the nested sequence is the body's FIRST step — before any statement has
+/// cleared the flag. Without that assignment the port keeps the body's leading `true`
+/// through the `atomic`/block/option and stays silent where C warns.
+/// Ground truth: all three shapes warn on the oracle.
+#[test]
+fn array_expr_init_warns_in_a_nested_sequence_that_opens_the_body() {
+    for (tag, src) in [
+        (
+            "atomic",
+            "active proctype P(){ atomic { byte a[3] = 7; a[0] = 1 } }\n",
+        ),
+        (
+            "block",
+            "active proctype P(){ { byte a[3] = 7; a[0] = 1 } }\n",
+        ),
+        (
+            "option",
+            "active proctype P(){ if :: byte a[3] = 7; a[0]=1 :: skip fi }\n",
+        ),
+    ] {
+        let (_o, err) = run_cli("b34open", src, &["-a"]);
+        assert_eq!(
+            err, "warning: m.pml:1 initialization of a[] could fail if placed here\n",
+            "case {tag}"
+        );
+    }
+}
+
+/// The negative controls, without which the assertions above would pass for a warning
+/// that fired unconditionally. `initialization_ok` is TRUE for a GLOBAL declaration
+/// (flow.c:20) and for the leading run of declarations in a body (`open_seq(1)`), and it
+/// is restored to 1 by `close_seq(0)` at the end of a body - so a global declared AFTER
+/// a proctype is init-ok again. The SCALAR arm of the same production emits an inline
+/// element instead of a warning. All four measured silent on the oracle.
+#[test]
+fn array_expr_init_is_silent_where_c_is_silent() {
+    for (tag, src) in [
+        ("g", "byte a[3] = 7;\nactive proctype P(){ skip }\n"),
+        ("t", "active proctype P(){ byte a[3] = 7; skip }\n"),
+        ("s", "active proctype P(){ skip; byte y = 7; y=1 }\n"),
+        // `close_seq(0)` restores init-ok for the global that follows the body.
+        (
+            "after",
+            "active proctype P(){ skip }\nbyte a[3] = 7;\ninit { skip }\n",
+        ),
+    ] {
+        let (_o, err) = run_cli("b34neg", src, &["-a"]);
+        assert_eq!(err, "", "case {tag}");
+    }
+}
+
+/// It is a plain `fprintf`, not a `non_fatal`, so it must not move `nr_errs` / the exit
+/// status - the oracle exits 0 on this model.
+#[test]
+fn array_expr_warning_does_not_affect_the_exit_status() {
+    let g = gen(B34_MODEL).expect("generate");
+    assert_eq!(g.nr_errs, 0);
+    let txt = String::from_utf8(g.gen_txt).expect("utf8");
+    assert!(
+        !txt.contains("could fail if placed here"),
+        "gen.txt:\n{txt}"
+    );
+}

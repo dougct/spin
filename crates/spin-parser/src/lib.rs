@@ -205,6 +205,26 @@ struct Parser {
     /// `label X redeclared` non_fatal (W23, `set_lab` flow.c:614). One entry per
     /// labeled statement, keyed by name + context + inline instance + block scope.
     label_decls: Vec<LabelDecl>,
+    /// C's `initialization_ok` (flow.c:20), tracked HERE and not post-parse because the
+    /// diagnostic it guards is a grammar action: `ivar : vardcl ASGN expr` writes its
+    /// array-placement warning to STDERR the moment the declaration reduces
+    /// (spin.y:474-479), interleaved with the lexer's own stderr warnings. Its
+    /// lifecycle is C's exactly:
+    ///   * `1` at start-up — a GLOBAL declaration is always init-ok (flow.c:20);
+    ///   * `open_seq(top)` sets `1` for a proctype/init/never/trace body and `0` for
+    ///     every nested sequence (flow.c:44-49) — see `top_body_pending`;
+    ///   * `stmnt` sets `0`, for BOTH its alternatives (spin.y:572-573);
+    ///   * `close_seq(0)` — the end of a `body`, and only that (spin.y:354) — restores
+    ///     `1`, which is what makes a global declared AFTER a proctype init-ok again.
+    ///
+    /// `spin_ast::parsewarn` models the same flag post-parse for the STDOUT sibling at
+    /// spin.y:487 (`place initialized chan decl …`); that one is a `non_fatal` collected
+    /// into the ordered diagnostic stream, so it does not need to fire mid-parse. Folding
+    /// the two models into one is a follow-up. (B34)
+    init_ok: bool,
+    /// Armed by a unit parser immediately before its `body`, and consumed by the next
+    /// `sequence` — C's `open_seq(top)` parameter (flow.c:44).
+    top_body_pending: bool,
     /// C's `is_inline()` (spinlex.c:353): the id of the inline definition whose body
     /// is currently being re-lexed, or 0 in a proctype/init/claim body. Set by
     /// [`Self::inline_call`] around the body parse; part of a label's redeclare key so
@@ -392,6 +412,8 @@ impl Parser {
             cur_ctx: None,
             inline_wrapper_loc: None,
             label_decls: Vec::new(),
+            init_ok: true,
+            top_body_pending: false,
             cur_uiid: 0,
             inline_uiids: HashMap::new(),
             inline_rval: Vec::new(),

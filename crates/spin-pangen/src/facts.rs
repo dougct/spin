@@ -39,8 +39,9 @@ pub struct ModelFacts {
     pub separate: u8,
     /// Any `ltl { }` property → `HAS_LTL 1` (`pangen2.c:383`).
     pub has_ltl: bool,
-    /// `timeout` exprs in non-claim bodies → `ETIM` (`pangen2.c:361`). The corpus
-    /// has none in claims, so `Ntimeouts`/`NTIM` stays 0.
+    /// `timeout` exprs in non-claim bodies → `ETIM` (`pangen2.c:361`). A timeout in a
+    /// claim body is charged to `n_timeouts`/`NTIM` instead (`main.c:1382-1385`); the
+    /// corpus has none in claims, so `ETIM` alone is what its 4 timeouts produce.
     pub e_timeouts: i32,
     /// Any `enabled()` (in a parsed process body) → `HAS_ENABLED 1`
     /// (`pangen2.c:393`; also set by `has_priority`).
@@ -761,8 +762,8 @@ impl ModelFacts {
     }
 
     /// Visit a process body, accumulating run/timeout/enabled flags. `countable`
-    /// is false for claim bodies, whose timeouts move to `Ntimeouts` (NTIM), not
-    /// `Etimeouts` (ETIM) -- the corpus has none, so it only affects ETIM here.
+    /// is false for claim bodies, whose timeouts are charged to `Ntimeouts` (NTIM)
+    /// rather than `Etimeouts` (ETIM) -- see the split at the end of this function.
     /// `provided` is the proctype's `provided(expr)` clause, whose expression C also
     /// feature-scans at parse time (a remote ref / `enabled` there counts identically).
     fn scan_body(&mut self, body: &Sequence, countable: bool, provided: Option<&Expr>) {
@@ -880,8 +881,17 @@ impl ModelFacts {
         self.has_remote += remote;
         self.has_unless += unless;
         self.has_badelse += badelse;
+        // A `timeout` MOVES from Etimeouts to Ntimeouts when it sits in a claim body.
+        // `nn()` bumps Etimeouts for every timeout it builds (main.c:1362); the
+        // `context->name == claimproc` arm then undoes that and charges the claim
+        // counter instead -- `case TIMEOUT: ... Ntimeouts++; Etimeouts--;`
+        // (main.c:1382-1385). The port never charges e_timeouts for a claim body
+        // (`countable` is false there), so the move is exactly the n_timeouts bump;
+        // NTIM/ETIM are then emitted from the two counters (pangen2.c:359-362).
         if countable {
             self.e_timeouts += etim;
+        } else {
+            self.n_timeouts += etim;
         }
     }
 }

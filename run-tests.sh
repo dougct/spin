@@ -903,6 +903,28 @@ FORMULAS
             bad "CLI -a -f claim injection: $ifail/$itot DIFFER (see $LOG/cli_inject.log)"
         fi
     fi
+
+    # ROADMAP 0c: the whole corpus invoked the way a user actually invokes it --
+    # `cd <dir> && spin -a <basename>`. Since 2.4 (9512133) the port keeps the model path
+    # VERBATIM, as C's Fname does, and cpp echoes it into pan.c's S_F_MAP and into every
+    # file:line -- so a relative invocation must yield relative artifacts. The checked-in
+    # goldens were captured with absolute paths and structurally cannot gate this; it is a
+    # live-oracle differential. A regression lock for 2.4, not a bug finder.
+    step "7c relative-path corpus lane (ROADMAP 0c)"
+    if SPIN_BIN="$SPIN_BIN" cargo test -p spin-cli --test relative_path_corpus \
+        -- --ignored --nocapture >"$LOG/relpath.log" 2>&1; then
+        res=$(grep -oE "relative-path corpus: [0-9]+/[0-9]+ match" "$LOG/relpath.log" | tail -1)
+        # The LITERAL 78/78, not an N==M comparison: a manifest shrunk to two models still
+        # prints a perfect "2/2 match", and `${m%/*}` = `${m#*/}` would call that a PASS.
+        case "$res" in
+            *"78/78 match")
+                pass "$res ($(grep -oE 'nvr-tmp allowance: [0-9]+ models' "$LOG/relpath.log" | tail -1), retires with 6.5)" ;;
+            *)  bad "relative-path corpus: ${res:-no output} -> $LOG/relpath.log" ;;
+        esac
+    else
+        bad "relative-path corpus lane -> $LOG/relpath.log"
+        grep -E "DIFF |panicked at|assertion" "$LOG/relpath.log" | head
+    fi
 fi
 
 step "summary"

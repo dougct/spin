@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 /// passed, because deleting both sides also satisfies the orphan check. An exact count is
 /// what the two sibling lanes already use (`CORPUS_MODELS = 78`, `EXPECT_PROBES = 166`),
 /// and it costs one line to update when a row is legitimately added or retired.
-const MANIFEST_ROWS: usize = 66;
+const MANIFEST_ROWS: usize = 67;
 
 /// The four comparison fields, in tuple order. A row's `fields` column is a subset of
 /// these; the spelling is shared by the manifest, the failure report and the summary.

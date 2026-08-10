@@ -1648,6 +1648,14 @@ impl<'a> Sim<'a> {
                     }
                 }
                 RecvArg::Const(e) | RecvArg::Eval(e) => vals.push(self.eval(pidx, e) as i32),
+                // C's `eval()` of an `EVAL` over a `,`-chain is the AND of the elements
+                // (`usertype6`, run.c:422-431) — ONE value for the whole struct, not one
+                // per leaf. (Defensive: the simulator's flow is not `structexp`-expanded,
+                // so this shape is produced only on the generator's side today.)
+                RecvArg::EvalList(es) => {
+                    let all = es.iter().all(|e| self.eval(pidx, e) != 0);
+                    vals.push(all as i32);
+                }
             }
         }
         vals
@@ -1662,6 +1670,7 @@ impl<'a> Sim<'a> {
                     .struct_type_for_var(pid, vr)
                     .map(|u| self.struct_leaf_refs(&u, vr).len())
                     .unwrap_or(1),
+                RecvArg::EvalList(es) => es.len(),
                 _ => 1,
             };
             let field = msg.get(off).copied().unwrap_or(0);
@@ -1669,6 +1678,17 @@ impl<'a> Sim<'a> {
                 RecvArg::Const(e) | RecvArg::Eval(e) => {
                     if field != self.eval(pid, e) as i32 {
                         return false;
+                    }
+                }
+                // A struct eval matches one CONSECUTIVE field per leaf (`usertype7`,
+                // mesg.c:385-405 walks the `,`-chain bumping `j`). Defensive — see
+                // `recv_arg_display_vals`.
+                RecvArg::EvalList(es) => {
+                    for (k, e) in es.iter().enumerate() {
+                        let want = self.eval(pid, e) as i32;
+                        if msg.get(off + k).copied().unwrap_or(0) != want {
+                            return false;
+                        }
                     }
                 }
                 RecvArg::Var(_) => {}
@@ -1691,6 +1711,10 @@ impl<'a> Sim<'a> {
                     .struct_type_for_var(pid, vr)
                     .map(|u| self.struct_leaf_count(&u))
                     .unwrap_or(1),
+                // NB: `EvalList` deliberately falls into `_ => 1`. `a_rcv` runs two loops
+                // with independent `j` cursors: the executability test walks the `,`-chain
+                // (`usertype7`, mesg.c:385-405), but the "set the fields" loop this models
+                // (mesg.c:427-451) has no chain case — one field per ARGUMENT.
                 _ => 1,
             };
             out.push((off, width));
@@ -3421,6 +3445,8 @@ fn render_recv_arg(a: &spin_ast::RecvArg) -> String {
     match a {
         spin_ast::RecvArg::Var(vr) => render_varref(vr),
         spin_ast::RecvArg::Eval(e) => format!("eval({})", render_expr(e)),
+        // A struct eval prints only the head of its `,`-chain (pangen3.c:415-418).
+        spin_ast::RecvArg::EvalList(es) => format!("eval({})", render_expr(&es[0])),
         // Const-match renders its constant bare (number or mtype name), never `eval(...)`.
         spin_ast::RecvArg::Const(e) => render_expr(e),
     }

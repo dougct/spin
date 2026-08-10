@@ -422,6 +422,12 @@ fn has_global_stmt(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, s: &S
             let glob = args.iter().any(|a| match a {
                 spin_ast::RecvArg::Var(v) => has_global_var(syms, ctx, v),
                 spin_ast::RecvArg::Eval(e) => has_global_expr(syms, ctx, meta, e),
+                // `glob_args` calls `has_global(v->lft->lft)` (pangen2.c:2242) — and for a
+                // struct eval that operand is the `,` node, which `has_global`'s switch has
+                // no case for, so it falls off the end and returns 0 (pangen2.c:2349). A
+                // struct eval therefore never makes the recv global, even on a global
+                // struct. C's, reproduced.
+                spin_ast::RecvArg::EvalList(_) => false,
                 spin_ast::RecvArg::Const(_) => false,
             });
             glob || (xu & (XR | XX)) != XR
@@ -489,6 +495,8 @@ fn has_global_expr(syms: &SymbolTable, ctx: Option<&str>, meta: &ProcMeta, e: &E
             let glob = args.iter().any(|a| match a {
                 RecvArg::Var(v) => has_global_var(syms, ctx, v),
                 RecvArg::Eval(e) => has_global_expr(syms, ctx, meta, e),
+                // `has_global` of a `,` node is 0 — see the `'r'` arm above.
+                RecvArg::EvalList(_) => false,
                 RecvArg::Const(_) => false,
             });
             let xu = meta.chan_xu(syms, ctx, &chan.name);
@@ -743,6 +751,9 @@ fn reads_recvarg(syms: &SymbolTable, ctx: Option<&str>, a: &RecvArg, reads: &mut
         // recv target is never hidden; an eval arg reads its expr; a const just matches.
         RecvArg::Var(v) => reads_varref(syms, ctx, v, reads),
         RecvArg::Eval(e) => reads_expr(syms, ctx, e, reads),
+        // A struct eval reads every leaf it matches against; they all share the operand's
+        // base symbol, so this marks exactly the name the unexpanded operand would have.
+        RecvArg::EvalList(es) => es.iter().for_each(|e| reads_expr(syms, ctx, e, reads)),
         RecvArg::Const(_) => {}
     }
 }

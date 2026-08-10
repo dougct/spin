@@ -118,6 +118,7 @@ fn decompose_stmt(s: &mut Stmt) {
 fn decompose_rarg(a: &mut RecvArg) {
     match a {
         RecvArg::Eval(e) | RecvArg::Const(e) => decompose_expr(e),
+        RecvArg::EvalList(es) => es.iter_mut().for_each(decompose_expr),
         RecvArg::Var(_) => {}
     }
 }

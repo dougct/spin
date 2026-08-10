@@ -102,15 +102,6 @@ struct ScopeOut {
 /// reverse direction**: it must still be broken, in the way it says, or the lane
 /// fails the entry as stale.
 const SCOPE_OUTS: &[ScopeOut] = &[
-    ScopeOut {
-        model: "n4_eval_struct",
-        broken: Broken::Compile,
-        step: "1.2 (N4)",
-        why: "q??eval(<struct>) emits one `, 1, <struct>` pair where \
-              Src/pangen2.c:2822-2829 expands one pair per leaf field, so \
-              `Q_has` (pan.m) and `unrecv` (pan.b) are handed a struct where \
-              pan.h declares an int",
-    },
     // The two below are `expect = reject` probes: the oracle writes nothing at
     // all, the port writes six pan.* — and they do not even build. Step 3.7
     // catalogues the silent accept; that the accepted output is uncompilable is

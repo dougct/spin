@@ -532,6 +532,10 @@ fn ana_stmt(syms: &SymbolTable, ctx: Option<&str>, s: &Stmt, val: &mut [Vec<UseV
                 match a {
                     spin_ast::RecvArg::Var(v) => ana_var(syms, ctx, v, LVAL, val),
                     spin_ast::RecvArg::Eval(e) => ana_expr(syms, ctx, e, RVAL, val),
+                    // A struct eval analyses only its FIRST leaf: `ana_stmnt(t,
+                    // v->lft->lft->lft, RVAL)` (pangen5.c:673-675) takes the head of the
+                    // `,`-chain and never walks the tail.
+                    spin_ast::RecvArg::EvalList(es) => ana_expr(syms, ctx, &es[0], RVAL, val),
                     spin_ast::RecvArg::Const(_) => {}
                 }
             }

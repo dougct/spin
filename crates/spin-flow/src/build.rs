@@ -337,6 +337,7 @@ fn recv_arg_remote_refs(a: &RecvArg, out: &mut Vec<(String, String)>) {
     match a {
         RecvArg::Var(v) => varref_remote_refs(v, out),
         RecvArg::Eval(e) => expr_remote_refs(e, out),
+        RecvArg::EvalList(es) => es.iter().for_each(|e| expr_remote_refs(e, out)),
         RecvArg::Const(_) => {}
     }
 }

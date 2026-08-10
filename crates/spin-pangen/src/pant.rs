@@ -512,6 +512,7 @@ fn stmt_supported(s: &Stmt) -> bool {
                 && args.iter().all(|a| match a {
                     spin_ast::RecvArg::Var(v) => varref_supported(v),
                     spin_ast::RecvArg::Const(e) | spin_ast::RecvArg::Eval(e) => expr_supported(e),
+                    spin_ast::RecvArg::EvalList(es) => es.iter().all(expr_supported),
                 })
         }
         // `else` is generic-routed (case 2). (`break`/`goto` statements are lowered
@@ -570,6 +571,7 @@ fn expr_supported(e: &Expr) -> bool {
                 && args.iter().all(|a| match a {
                     spin_ast::RecvArg::Var(v) => varref_supported(v),
                     spin_ast::RecvArg::Const(e) | spin_ast::RecvArg::Eval(e) => expr_supported(e),
+                    spin_ast::RecvArg::EvalList(es) => es.iter().all(expr_supported),
                 })
         }
         // The undecomposed remote-label ref should not survive the pre-flow
@@ -2287,6 +2289,13 @@ pub(crate) fn comment_node(
                     spin_ast::RecvArg::Eval(e) => {
                         b.extend_from_slice(b"eval(");
                         crate::comment::comwork(b, e, &syms.mtypes);
+                        b.push(b')');
+                    }
+                    // A struct `eval` prints its FIRST leaf only (pangen3.c:415-418) —
+                    // see `comment::rarg`.
+                    spin_ast::RecvArg::EvalList(es) => {
+                        b.extend_from_slice(b"eval(");
+                        crate::comment::comwork(b, &es[0], &syms.mtypes);
                         b.push(b')');
                     }
                 }

@@ -300,6 +300,7 @@ fn rarg_scan(a: &RecvArg, f: &mut impl FnMut(&Expr)) {
     match a {
         RecvArg::Var(v) => vref_scan(v, f),
         RecvArg::Eval(x) | RecvArg::Const(x) => expr_scan(x, f),
+        RecvArg::EvalList(xs) => xs.iter().for_each(|x| expr_scan(x, f)),
     }
 }
 

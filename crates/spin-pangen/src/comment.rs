@@ -446,6 +446,12 @@ fn rarg(b: &mut Vec<u8>, a: &RecvArg, style: &dyn NameStyle, mtypes: &MtypeTable
     match a {
         RecvArg::Var(v) => put_varref(b, v, style, mtypes, ltl),
         RecvArg::Eval(e) => wrap(b, b"eval(", e, style, mtypes, ltl),
+        // A struct `eval` prints only its FIRST leaf: `case EVAL: if (now->lft->ntyp ==
+        // ',') { Cat3("eval(", now->lft->lft, ")"); }` (pangen3.c:415-418) descends to the
+        // chain's head and never walks the tail. So `q??eval(t)` on `T {byte a; byte b}`
+        // reads back as `q??eval(t.a)` in the settr `"txt"`, the `//STATE` comment and the
+        // `-p` trace — measured against the oracle, not a simplification.
+        RecvArg::EvalList(es) => wrap(b, b"eval(", &es[0], style, mtypes, ltl),
         // A const-match arg renders its constant *bare* — a number for
         // `Const(Const)`, an mtype const via the global list for `Const(Mtype)`. This
         // reproduces C's `symbolic` (mtype → global-list name) / `comwork(CONST)`

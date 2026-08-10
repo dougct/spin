@@ -647,6 +647,7 @@ fn expr_has_priority(e: &Expr) -> bool {
 fn recvarg_has_priority(a: &spin_ast::RecvArg) -> bool {
     match a {
         spin_ast::RecvArg::Eval(e) => expr_has_priority(e),
+        spin_ast::RecvArg::EvalList(es) => es.iter().any(expr_has_priority),
         spin_ast::RecvArg::Var(v) => v.name == "_priority",
         spin_ast::RecvArg::Const(_) => false,
     }

@@ -357,6 +357,7 @@ impl ParseWarnScan<'_> {
     fn rarg(&mut self, a: &RecvArg) {
         match a {
             RecvArg::Eval(e) => self.expr(e),
+            RecvArg::EvalList(es) => es.iter().for_each(|e| self.expr(e)),
             RecvArg::Var(v) => self.vref(v),
             RecvArg::Const(_) => {}
         }

@@ -195,6 +195,7 @@ fn vref_visit(v: &VarRef, visit: &mut impl FnMut(&Expr)) {
 fn rarg_visit(a: &RecvArg, visit: &mut impl FnMut(&Expr)) {
     match a {
         RecvArg::Eval(e) => expr_visit(e, visit),
+        RecvArg::EvalList(es) => es.iter().for_each(|e| expr_visit(e, visit)),
         RecvArg::Var(v) => vref_visit(v, visit),
         RecvArg::Const(_) => {}
     }

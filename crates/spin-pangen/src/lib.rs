@@ -593,6 +593,17 @@ fn generate_inner(
     // the scalar arg list every downstream renderer expects. `syms` is unaffected (it
     // keys off declarations, not send/recv args), so it stays valid over the rewrite.
     let lowered = structexp::expand(lowered, &syms);
+    // A struct-typed `eval` reaching one of C's three match-test renderers (a NON-random
+    // receive statement, its d_step `TestOnly` twin, or an event-trace body at any
+    // `now->val`): none has a `,`-chain case, so `putstmnt` reaches its `default:` and
+    // aborts the run mid-write (`bad node type 44 (.m)`, pangen2.c:3310-3314). Refuse
+    // instead of emitting — see `structexp::unrenderable_struct_eval` for the measurement
+    // and why the partial-artifact abort is not reproduced here.
+    if structexp::unrenderable_struct_eval(&lowered) {
+        return Err(Error::Unsupported(
+            "eval(<struct>) in a non-random receive (C: bad node type 44 (.m))".into(),
+        ));
+    }
 
     // pan.h H1-H4 — gensrc prologue (guard, macros, feature flags, S_F_MAP).
     panh::preamble(&mut bufs.th, &facts, model_path);

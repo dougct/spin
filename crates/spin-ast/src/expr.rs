@@ -53,10 +53,22 @@ pub enum ProbeKind {
 /// const prints its value, an mtype const its name — exactly what rendering the inner
 /// `Expr` reproduces. This is distinct from `Eval`, which the comment wraps as
 /// `eval(...)`.
+/// [`RecvArg::EvalList`] is the SAME `rarg` after C's parse-time struct expansion has
+/// rewritten its operand: `varref: cmpnd { mk_explicit($1, Expand_Ok, NAME) }`
+/// (`spin.y:538`) turns a struct-typed operand into a `,`-chain of scalar leaf fields
+/// (`structs.c:596`), and `Expand_Ok` is raised by the enclosing `varref RCV`/`varref
+/// R_RCV` rule (`spin.y:588/687`) that the `eval` sits inside. C keeps that chain
+/// *under* the single `EVAL` node, so `eval(<struct>)` stays ONE receive argument
+/// spanning several message fields — which is exactly why every consumer has its own
+/// `if (v->lft->lft->ntyp == ',')` walk (`pangen2.c:2728` usertype1, `:2822` usertype2,
+/// `:2936` usertype9, `:2995` usertype4, `:3069`, `:3089` usertype3; `pangen4.c:99`;
+/// `pangen3.c:415`; `mesg.c:388` usertype7). Produced only by `spin_pangen`'s
+/// `structexp` pass, never by the parser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecvArg {
     Var(VarRef),
     Eval(Box<Expr>),
+    EvalList(Vec<Expr>),
     Const(Box<Expr>),
 }
 
@@ -234,6 +246,7 @@ pub fn visit_expr_vars(e: &Expr, f: &mut impl FnMut(&VarRef)) {
                 match a {
                     RecvArg::Var(v) => visit_varref_vars(v, f),
                     RecvArg::Eval(x) | RecvArg::Const(x) => visit_expr_vars(x, f),
+                    RecvArg::EvalList(xs) => xs.iter().for_each(|x| visit_expr_vars(x, f)),
                 }
             }
         }

@@ -337,6 +337,10 @@ impl<'a> PutCtx<'a> {
             for (i, a) in args.iter().enumerate() {
                 let e = match a {
                     RecvArg::Const(e) | RecvArg::Eval(e) => e,
+                    // pangen2.c:2705-2717 has no `,`-chain case — see `match_expr`.
+                    RecvArg::EvalList(_) => unreachable!(
+                        "a non-random recv with a struct eval is refused before codegen"
+                    ),
                     RecvArg::Var(_) => continue,
                 };
                 b.extend_from_slice(b"\n\t\t&& (");
@@ -347,21 +351,46 @@ impl<'a> PutCtx<'a> {
         } else {
             // random recv: `&& Q_has(ch, <is_const,val> pairs padded to Mpars)`.
             self.name(b, "\n\t\t&& Q_has(", chan, "");
-            for a in args {
-                match a {
-                    RecvArg::Const(e) | RecvArg::Eval(e) => {
-                        b.extend_from_slice(b", 1, ");
-                        self.expr(b, e);
-                    }
-                    RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
-                }
-            }
-            for _ in (args.len() as i32)..self.mpars {
-                b.extend_from_slice(b", 0, 0");
-            }
+            self.q_has_pairs(b, args);
             b.push(b')');
         }
         b.push(b')');
+    }
+
+    /// The `Q_has(<ch>, <is_const>, <val>, …)` match-pair list, padded to `Mpars`. C spells
+    /// it out three times, identically: pangen2.c:2719-2745 (`'r'` under `TestOnly`,
+    /// `usertype1`), :2814-2839 (`'r'` random recv, `usertype2`) and :3081-3104 (`'R'`
+    /// random poll, `usertype3`).
+    ///
+    /// A `CONST`/plain `EVAL` arg contributes `, 1, <value>`, a store var `, 0, 0`, and a
+    /// struct-typed `eval` — C's `EVAL` over a `,`-chain — contributes ONE PAIR PER LEAF
+    /// FIELD, each bumping C's field cursor `i` **in addition to** the per-argument bump the
+    /// `for` header does. That double count is C's, and it is load-bearing for the padding
+    /// loop `for ( ; i < Mpars; i++)` below: on `q??eval(<2-field struct>), v` the cursor
+    /// ends at 4 with `Mpars == 2`, so no padding is emitted and the call carries three
+    /// pairs — more arguments than `Q_has` declares. Reproduced, not corrected.
+    fn q_has_pairs(&mut self, b: &mut Vec<u8>, args: &[RecvArg]) {
+        let mut i: i32 = 0;
+        for a in args {
+            match a {
+                RecvArg::Const(e) | RecvArg::Eval(e) => {
+                    b.extend_from_slice(b", 1, ");
+                    self.expr(b, e);
+                }
+                RecvArg::EvalList(es) => {
+                    for e in es {
+                        i += 1;
+                        b.extend_from_slice(b", 1, ");
+                        self.expr(b, e);
+                    }
+                }
+                RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
+            }
+            i += 1;
+        }
+        for _ in i..self.mpars {
+            b.extend_from_slice(b", 0, 0");
+        }
     }
 
     /// `Bailout` (pangen2.c:2353): what a blocking statement does when its guard is
@@ -683,30 +712,42 @@ impl<'a> PutCtx<'a> {
                 let var_args = args.iter().filter(|a| matches!(a, RecvArg::Var(_))).count();
                 if !*random || var_args == args.len() {
                     self.name(b, "(q_len(", chan, ") > 0");
-                    for (i, a) in args.iter().enumerate() {
-                        let e = match a {
-                            RecvArg::Const(e) | RecvArg::Eval(e) => e,
-                            RecvArg::Var(_) => continue,
-                        };
-                        self.name(b, " \\\n\t\t&& qrecv(", chan, ", ");
-                        write!(b, "0, {i}, 0) == ").unwrap();
-                        self.expr(b, e);
+                    // C's field cursor `i` (pangen2.c:3057), which a struct `eval`
+                    // advances once per leaf INSIDE the clause it is already writing
+                    // (:3069-3077, `usertype2`). The `qrecv(ch, 0, i, 0) ==` head is
+                    // printed once, before those bumps, and the leaves then follow it
+                    // with NO separator — so a struct eval here yields
+                    // `qrecv(q,0,0,0) == ((int)t.a)((int)t.b)`, which no C compiler
+                    // accepts. That is the oracle's own output for `q?[eval(<struct>)]`
+                    // (measured), and a byte-exact port reproduces it rather than
+                    // inventing a repair C never performs.
+                    let mut i: i32 = 0;
+                    for a in args {
+                        match a {
+                            RecvArg::Var(_) => {
+                                i += 1;
+                                continue;
+                            }
+                            RecvArg::Const(e) | RecvArg::Eval(e) => {
+                                self.name(b, " \\\n\t\t&& qrecv(", chan, ", ");
+                                write!(b, "0, {i}, 0) == ").unwrap();
+                                self.expr(b, e);
+                            }
+                            RecvArg::EvalList(es) => {
+                                self.name(b, " \\\n\t\t&& qrecv(", chan, ", ");
+                                write!(b, "0, {i}, 0) == ").unwrap();
+                                for e in es {
+                                    i += 1;
+                                    self.expr(b, e);
+                                }
+                            }
+                        }
+                        i += 1;
                     }
                     b.push(b')');
                 } else {
                     self.name(b, "Q_has(", chan, "");
-                    for a in args {
-                        match a {
-                            RecvArg::Const(e) | RecvArg::Eval(e) => {
-                                b.extend_from_slice(b", 1, ");
-                                self.expr(b, e);
-                            }
-                            RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
-                        }
-                    }
-                    for _ in (args.len() as i32)..self.mpars {
-                        b.extend_from_slice(b", 0, 0");
-                    }
+                    self.q_has_pairs(b, args);
                     b.push(b')');
                 }
             }
@@ -1271,6 +1312,15 @@ impl<'a> PutCtx<'a> {
             for (i, arg) in args.iter().enumerate() {
                 let val = match arg {
                     RecvArg::Const(e) | RecvArg::Eval(e) => e.as_ref(),
+                    // pangen2.c:2677-2686 has no `,`-chain case either, and unlike its two
+                    // siblings it is NOT gated on `now->val` — a struct eval kills C here
+                    // whether the recv is random or not. `structexp::unrenderable_struct_eval`
+                    // therefore scans event-trace bodies at ANY `random`, so this stays
+                    // unreachable if trace bodies ever start being struct-expanded.
+                    RecvArg::EvalList(_) => unreachable!(
+                        "a struct eval in an event-trace recv is refused before codegen \
+                         (C: bad node type 44 (.m))"
+                    ),
                     RecvArg::Var(_) => continue,
                 };
                 b.extend_from_slice(b" \\\n\t\t|| qrecv(");
@@ -1351,21 +1401,7 @@ impl<'a> PutCtx<'a> {
         if random {
             b.extend_from_slice(b";\n\t\tif (!(XX = ");
             self.name(b, "Q_has(", chan, "");
-            for a in args {
-                match a {
-                    // NOTE (as in the poll `'R'` path): a `usertype2` eval comma-list
-                    // (`eval((a,b))`, pangen2.c:2822-2829) would expand to several pairs;
-                    // no corpus/probe hits it, so a single `, 1, <e>` mirrors the common case.
-                    RecvArg::Const(e) | RecvArg::Eval(e) => {
-                        b.extend_from_slice(b", 1, ");
-                        self.expr(b, e);
-                    }
-                    RecvArg::Var(_) => b.extend_from_slice(b", 0, 0"),
-                }
-            }
-            for _ in (args.len() as i32)..self.mpars {
-                b.extend_from_slice(b", 0, 0");
-            }
+            self.q_has_pairs(b, args);
             b.extend_from_slice(b"))) ");
             self.bailout(b, "");
         } else {
@@ -1442,9 +1478,24 @@ impl<'a> PutCtx<'a> {
         // A const/eval field that is not the last is skipped (it was matched above and
         // is dequeued when the last field's `fully=1` qrecv fires); the `_` sink and a
         // trailing const/eval still qrecv (to dequeue) but store nowhere.
-        for (i, a) in args.iter().enumerate() {
-            let is_last = i + 1 == n;
+        //
+        // `i` is the MESSAGE-FIELD cursor, not the argument index: a struct `eval` covers
+        // several fields, and C walks its `,`-chain to advance `i` by `nleaves` (`usertype9`,
+        // pangen2.c:2933-2941 — `i++` per element, then one `i--` because the `for` header's
+        // own `i++` completes the count). A trailing struct eval therefore dequeues at the
+        // LAST leaf's index, which is what makes `qrecv(ch, XX-1, <nleaves-1>, 1)` correct.
+        let mut i: i32 = 0;
+        for (k, a) in args.iter().enumerate() {
+            let is_last = k + 1 == n;
+            if let RecvArg::EvalList(es) = a {
+                let old = i;
+                i += es.len() as i32;
+                if i > old {
+                    i -= 1;
+                }
+            }
             if is_const_eval(a) && !is_last {
+                i += 1;
                 continue;
             }
             b.extend_from_slice(b";\n\t\t");
@@ -1475,6 +1526,7 @@ impl<'a> PutCtx<'a> {
                     }
                 }
             }
+            i += 1;
         }
         b.extend_from_slice(b";\n\t\t");
         // HAS_CODE readtrail/gui `%d?` echo (note: simtmp[32] and 3-tab args, unlike
@@ -1487,23 +1539,36 @@ impl<'a> PutCtx<'a> {
         for (i, a) in args.iter().enumerate() {
             // An EVAL field's echo has a LEADING `\n` (pangen2.c:3003), unlike a
             // Var/Const field (pangen2.c:2993) — so an eval recv gets a blank line
-            // before its first echoed field. (usertype4 comma-list eval,
-            // pangen2.c:2995-3001, is a no-corpus deferral like the poll path.)
+            // before its first echoed field.
             match a {
                 RecvArg::Eval(e) => {
                     b.extend_from_slice(b"\n\t\t\tsprintf(simtmp, \"%d\", ");
                     self.expr(b, e);
+                    b.extend_from_slice(b"); strcat(simvals, simtmp);");
+                }
+                // `usertype4` (pangen2.c:2995-3001): a struct eval echoes one line per
+                // leaf, and its format string carries a TRAILING COMMA (`"%d,"`) that no
+                // other field kind uses — the inter-argument `strcat(simvals, ",")` below
+                // is driven by `v->rgt` (the next ARGUMENT), so C separates the leaves
+                // inside the format instead.
+                RecvArg::EvalList(es) => {
+                    for e in es {
+                        b.extend_from_slice(b"\n\t\t\tsprintf(simtmp, \"%d,\", ");
+                        self.expr(b, e);
+                        b.extend_from_slice(b"); strcat(simvals, simtmp);");
+                    }
                 }
                 RecvArg::Var(v) => {
                     b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
                     self.read_var(b, v);
+                    b.extend_from_slice(b"); strcat(simvals, simtmp);");
                 }
                 RecvArg::Const(e) => {
                     b.extend_from_slice(b"\t\t\tsprintf(simtmp, \"%d\", ");
                     self.expr(b, e);
+                    b.extend_from_slice(b"); strcat(simvals, simtmp);");
                 }
             }
-            b.extend_from_slice(b"); strcat(simvals, simtmp);");
             if i + 1 < n {
                 b.extend_from_slice(b"\n\t\t\tstrcat(simvals, \",\");\n");
             }
@@ -1695,6 +1760,15 @@ impl<'a> PutCtx<'a> {
                         write!(b, "{i}, ").unwrap();
                         match a {
                             RecvArg::Const(e) | RecvArg::Eval(e) => self.expr(b, e),
+                            // A struct `eval` re-sends only its FIRST leaf (pangen4.c:99-101,
+                            // `undostmnt(v->lft->lft->lft, m)` — C takes the head of the
+                            // `,`-chain and never walks it), and the field index `i` stays
+                            // the plain argument index, so one `unrecv` is emitted for the
+                            // whole struct. That under-restores the remaining leaves; it is
+                            // C's backward move, reproduced verbatim.
+                            RecvArg::EvalList(es) => {
+                                self.expr(b, &es[0]);
+                            }
                             RecvArg::Var(v) if v.name == "_" => {
                                 b.extend_from_slice(b"trpt->bup.oval");
                                 if mo > 0 {
@@ -1871,17 +1945,29 @@ pub(crate) fn ept_pair(vals: &[i32]) -> (i32, i32) {
 /// (`v->lft->ntyp == CONST || == EVAL`, pangen2.c). C keeps these two together in
 /// almost every recv branch (count `j`, skip in the set/backup loops, the match test).
 fn is_const_eval(a: &RecvArg) -> bool {
-    matches!(a, RecvArg::Const(_) | RecvArg::Eval(_))
+    matches!(
+        a,
+        RecvArg::Const(_) | RecvArg::Eval(_) | RecvArg::EvalList(_)
+    )
 }
 
 /// The expression a const/eval match arg tests against: the const value
 /// (`Const(Const)`/`Const(Mtype)`) or the eval operand (`Eval(e)`) — C's `v->lft`
-/// (CONST) / `v->lft->lft` (EVAL). `None` for a store `Var`. (A usertype eval
-/// `eval((a,b))` would carry a `,`-list operand; no corpus async recv uses one, so a
-/// single operand suffices — the multi-field advance is the documented gap.)
+/// (CONST) / `v->lft->lft` (EVAL). `None` for a store `Var`.
+///
+/// Only the NON-random match test uses this (`cat3("if (", v->lft->lft, " != ")`,
+/// pangen2.c:2805; the `TestOnly` twin at :2712; the event-trace twin at :2681). Those
+/// three are exactly the sites where C has **no** `,`-chain case, so handing them a
+/// struct `eval` reaches `putstmnt`'s `default:` and kills the run with `bad node type 44
+/// (.m)` (pangen2.c:3310-3314). [`crate::structexp::unrenderable_struct_eval`] rejects such
+/// a model up front, so an `EvalList` cannot arrive here.
 fn match_expr(a: &RecvArg) -> Option<&Expr> {
     match a {
         RecvArg::Const(e) | RecvArg::Eval(e) => Some(e),
+        RecvArg::EvalList(_) => unreachable!(
+            "a non-random recv with a struct eval is refused before codegen \
+             (C dies with `bad node type 44 (.m)`)"
+        ),
         RecvArg::Var(_) => None,
     }
 }

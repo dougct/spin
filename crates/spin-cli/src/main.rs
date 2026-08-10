@@ -79,6 +79,9 @@ struct Cli {
     nvr_file: Option<String>, // -N file (E5)
     ltl_requested: bool,      // -f or -F was seen (for "missing argument to -f")
     xyz: bool,                // -X/-x/-Y (E5, xspin hooks)
+    /// C's `qh_lst` (mesg.c:25), the queue numbers `-q<N>` hid via `qhide`
+    /// (main.c:944-946 -> mesg.c:628-633). Threaded to `SimOpts::qhide`.
+    qhide: Vec<i32>,
     /// C's `buzzed` (main.c:953/1031): 2 for `-run`/`-search`/`-replay`, 1 for `-x`.
     /// Non-zero means "compile and run `pan`", which the port cannot do yet.
     buzzed: u8,
@@ -212,6 +215,7 @@ impl Cli {
             no_wrapup: self.no_wrapup,
             verbose: self.verbose,
             jumpsteps: self.jumpsteps,
+            qhide: self.qhide.clone(),
         }
     }
 }
@@ -697,12 +701,15 @@ fn run(argv: &[String]) -> ExitCode {
                 cli.verbose += 4;
             }
             // main.c:944-946 — `case 'q': if (isdigit(argv[1][2])) qhide(atoi(&argv[1][2]));`
-            // hides queue N from the simulator's channel-i/o printout. NOT ported in this
-            // series: the check is `qishidden` at the top of `sr_talk` (mesg.c:636-641,
-            // :644-649), i.e. in `spin-sim`. Recognized and ignored here, which IS a
-            // divergence for `-q<N>` together with `-r`/`-s` — the finished port is held
-            // as a separate patch (see the Phase 6 report, step 6.3).
-            'q' => { /* -qN: hide queue N in the io printout — see above */ }
+            // hides queue N from the simulator's channel-i/o printout. The `isdigit` guard
+            // is on the FIRST tail byte only, so a bare `-q` (and `-qx`) is an exact no-op
+            // in C, and `-q1x` hides queue 1. The check itself is `qishidden` at the top of
+            // `sr_talk` (mesg.c:636-641, :644-649) — see `SimOpts::qhide`.
+            'q' => {
+                if tail.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    cli.qhide.push(c_atoi(tail));
+                }
+            }
             // C matches these with `strcmp(&argv[1][1], …)` BEFORE falling through to
             // the single-letter meaning (main.c:948/993), so `-run` is not `-r`.
             'r' if a == "-run" => {

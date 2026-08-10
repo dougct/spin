@@ -49,6 +49,12 @@ pub struct SimOpts {
     /// `-jN` jumpsteps (C's `jumpsteps`, main.c:923): suppress the per-step verbose
     /// display for the first N steps (`depth >= jumpsteps` gates every talk/dump). [E3]
     pub jumpsteps: i32,
+    /// `-q<N>` hidden queues — C's `qh_lst` (mesg.c:25), filled by `qhide`
+    /// (main.c:944-946 -> mesg.c:628-633). `sr_talk` returns without printing when the
+    /// event's queue number is in this list (`qishidden`, mesg.c:636-641, :644-649), so
+    /// `-q1` drops queue 1 from the `-r`/`-s` channel-i/o printout, and a number that
+    /// matches no live queue changes nothing. [E3]
+    pub qhide: Vec<i32>,
 }
 
 impl SimOpts {
@@ -157,6 +163,7 @@ pub fn simulate_with_status(
     // so the default `spin -n` path is byte-identical.
     s.verbose = opts.verbose;
     s.jumpsteps = opts.jumpsteps;
+    s.qhide = opts.qhide.clone();
     s.ltl_labels = collect_ltl_labels(prog);
 
     // Output produced before the simulation proper (all at C parse time, so it

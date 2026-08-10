@@ -543,3 +543,99 @@ fn cpp_failure_covers_a_redirect_that_cannot_be_opened() {
         assert!(dir.join("pan.pre").is_dir(), "the directory is left alone");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 6.3 (B50) — `-q<N>` hides a queue from the `-r`/`-s` channel-i/o printout
+// ---------------------------------------------------------------------------
+
+/// Two channels so the flag has something to select BETWEEN: hiding the only queue
+/// would be indistinguishable from suppressing the display altogether.
+const TWO_CHANS: &str = "chan p = [2] of { byte };\n\
+chan q = [2] of { byte };\n\
+active proctype A()\n{\n\tp!1;\n\tq!2\n}\n\
+active proctype B()\n{\n\tbyte v;\n\tp?v;\n\tq?v\n}\n";
+
+/// The `-r` receive lines this model produces, by queue number.
+fn queue_lines(args: &[&str]) -> Vec<String> {
+    let dir = tempdir();
+    let m = model(&dir, TWO_CHANS);
+    let out = spin()
+        .current_dir(&dir)
+        .args(args)
+        .arg(&m)
+        .assert()
+        .success();
+    let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    let lines: Vec<String> = stdout
+        .lines()
+        .filter(|l| l.contains("queue"))
+        .map(str::to_string)
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    lines
+}
+
+/// C's `qhide` (`main.c:944-946` -> `mesg.c:628-633`) pushes N onto `qh_lst`, and
+/// `sr_talk`'s first act is `if (qishidden(eval(n->lft))) return;` (`mesg.c:645-649`) --
+/// the only reader of that list in all of Spin. So `-q1` drops queue 1's line and leaves
+/// queue 2's.
+///
+/// Ground truth, each side in its own scratch dir:
+/// ```text
+/// spin -n1 -r m.pml        2 lines: `Recv 1 <- queue 1 (p)`, `Recv 2 <- queue 2 (q)`
+/// spin -n1 -r -q1 m.pml    1 line:  queue 2 only
+/// spin -n1 -r -q2 m.pml    1 line:  queue 1 only
+/// spin -n1 -r -q1 -q2      0 lines
+/// ```
+/// The unfiltered case is asserted FIRST so a `-q` that suppressed everything -- or a
+/// display that never fired at all -- cannot read as a pass.
+#[test]
+fn qhide_removes_only_the_named_queue() {
+    let all = queue_lines(&["-n1", "-r"]);
+    assert_eq!(all.len(), 2, "baseline -r must show both queues: {all:?}");
+    assert!(all[0].contains("queue 1") && all[1].contains("queue 2"));
+
+    let no_1 = queue_lines(&["-n1", "-r", "-q1"]);
+    assert_eq!(no_1.len(), 1, "-q1 must hide exactly one line: {no_1:?}");
+    assert!(no_1[0].contains("queue 2"), "-q1 must keep queue 2");
+
+    let no_2 = queue_lines(&["-n1", "-r", "-q2"]);
+    assert_eq!(no_2.len(), 1, "-q2 must hide exactly one line: {no_2:?}");
+    assert!(no_2[0].contains("queue 1"), "-q2 must keep queue 1");
+
+    assert!(
+        queue_lines(&["-n1", "-r", "-q1", "-q2"]).is_empty(),
+        "`qhide` accumulates: C pushes each -q onto the same qh_lst"
+    );
+}
+
+/// The `isdigit` guard is on the FIRST tail byte ONLY (`main.c:944`), and the value goes
+/// through `atoi`, so a bare `-q` and `-qx` are exact no-ops while `-q1x` hides queue 1.
+/// A number matching no live queue is also a no-op -- `qishidden` simply never matches.
+#[test]
+fn qhide_argument_follows_isdigit_then_atoi() {
+    for noop in [
+        vec!["-n1", "-r", "-q"],
+        vec!["-n1", "-r", "-qx"],
+        vec!["-n1", "-r", "-q9"],
+    ] {
+        assert_eq!(
+            queue_lines(&noop).len(),
+            2,
+            "{noop:?} must change nothing at all"
+        );
+    }
+    let trailing = queue_lines(&["-n1", "-r", "-q1x"]);
+    assert_eq!(trailing.len(), 1, "-q1x is -q1: atoi takes the digit run");
+    assert!(trailing[0].contains("queue 2"));
+}
+
+/// The same list gates the SEND display, because both go through `sr_talk`.
+#[test]
+fn qhide_applies_to_the_send_display_too() {
+    let all = queue_lines(&["-n1", "-s"]);
+    assert_eq!(all.len(), 2, "baseline -s must show both queues: {all:?}");
+    let hidden = queue_lines(&["-n1", "-s", "-q1"]);
+    assert_eq!(hidden.len(), 1);
+    assert!(hidden[0].contains("queue 2"));
+}

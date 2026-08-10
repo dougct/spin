@@ -111,6 +111,9 @@ pub struct Sim<'a> {
     /// `-jN` jumpsteps: suppress the verbose display for the first N steps (`depth >=
     /// jumpsteps`, sched.c:705). [E3 part 2a]
     pub(crate) jumpsteps: i32,
+    /// C's `qh_lst` (mesg.c:25) — the `-q<N>` hidden queue numbers. See
+    /// [`crate::SimOpts::qhide`].
+    pub(crate) qhide: Vec<i32>,
     /// The element of the statement currently executing (C's `LastStep` for the file/line
     /// of the running statement). Set in `eval_sub`'s `Stmt` path before `exec_leaf`, so
     /// `do_send`/`do_recv` can render `-s`/`-r` message events with the send/recv
@@ -207,6 +210,7 @@ impl<'a> Sim<'a> {
             no_print: false,
             verbose: 0,
             jumpsteps: 0,
+            qhide: Vec::new(),
             cur_elem: None,
             rvous_recv: None,
         }
@@ -1497,6 +1501,15 @@ impl<'a> Sim<'a> {
         qid: i32,
         chan: &str,
     ) {
+        // C's `qishidden` guard, the FIRST thing `sr_talk` does (mesg.c:645-649):
+        //     if (qishidden(eval(n->lft))) return;
+        // `qh_lst` holds the `-q<N>` numbers (mesg.c:628-633) and `eval(n->lft)` is this
+        // event's queue number, so a `-q` naming a queue that never carries traffic is a
+        // no-op — the comparison simply never matches. This is the only reader of
+        // `qh_lst` in all of Spin.
+        if self.qhide.contains(&qid) {
+            return;
+        }
         let layout = self.chan_field_layout(qid);
         for j in 0..nflds {
             if j == 0 {

@@ -30,6 +30,39 @@ Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases)
 `FUZZ-V2-VALIDATION.md` (the independent audit of it), the codex adversarial review of
 `21d90ca..26a0cbd`, `AUDIT-UNCLOSED-GAPS.md` and `SPIN-RS-REMAINING-GAPS.md`.
 
+## WHAT IS STILL OPEN — the tracking table
+
+**40 steps across 6 phases.** Everything not listed here is done; the per-phase tables below
+carry the detail and the C citations. Last consolidated 2026-08-10, after Phases 0, 1.0/1.4,
+2 and 6 landed (22 commits, gated with `VERIFY_PAN=1`).
+
+| Phase | Open steps | Count | Gist | Blocked by |
+|---|---|---|---|---|
+| **1 — drop-in killers** | 1.1, 1.2, 1.3 | 3 | one FALSE REJECT left (`1.1`), one uncompilable `pan.*` (`1.2`), and the parse-error stream (`1.3`) | nothing — **do these next** |
+| **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12 | 10 | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | **order matters** — C's precedence is pipeline order; `3.7` is XL and wants its own milestone |
+| **4 — large unported mechanisms** | 4.1, 4.2, 4.3, 4.4 | 4 | `prune_opts` (4.1), `ModelFacts` on the pre-lowering program (4.2), two lost `uerror`s (4.3), the `src_ln0` line map (4.4) | Phase 0 (done). **4.1's blast radius is measured at ZERO** |
+| **5 — simulator default path** | 5.1, 5.2, 5.3, 5.5, 5.6, 5.7, 5.9, 5.10, 5.11 | 9 | divergences reachable with no flags at all. `5.1` shifts the whole random trace, so it and `5.2` are separate commits | `5.5` overlaps 2.9's `!s_trail` guard; `5.11` needs minimisation first |
+| **7 — de-duplication** | 7.1 … 7.9 | 9 | no output change intended | **Phases 1-6** — do not tangle a rename with a correctness bisect |
+| **8 — ergonomics** | 8.1 … 8.5 | 5 | behaviour-preserving. `8.4` owns the parse-error SHAPE that `1.3` splits with | **Phase 4**, explicitly |
+
+Closed and not to be reopened: **0a-0f**, **1.0**, **1.4**, **2.1-2.13** (incl. the unlisted
+**2.2b**), **2.4**, **3.2**, **3.5**, **5.4** (folded into 2.9), **6.1-6.7**. **5.8 is a
+DO-NOT-FIX** — matching `sched.c:769-775` exactly reproduces a C hang.
+
+### The three cross-cutting items worth pulling out of the table
+
+* **One AST widening unblocks four residuals.** `Expr::Run` and
+  `Expr::RemoteLabel`/`RemoteVar` carry no source line, which is why 2.2b mis-attributes a
+  split `run`, 2.12 and 2.13 cannot print their `<file>:<line>` prefixes, and 2.13 cannot emit
+  `fix_dest`'s middle `non_fatal` at all. One item, not four — and 1.3 wants it too.
+* **`3.7` is really two things.** The `run`-of-an-undefined-proctype and send-arity halves are
+  small; the undeclared-VARIABLE half needs a real name-resolution pass and is the single
+  largest piece of work left in the document. It is also a Phase-1 symptom, not just Phase 3:
+  the port ships a verifier that `gcc -c` rejects.
+* **The reject lane is now a 5-tuple.** `0a`'s tuple compares whole streams and artifact
+  CONTENTS, not first lines and file names. Eight rows changed shape when it was widened; a
+  step landing in Phases 1/3/5 should expect to touch `tests/reject/MANIFEST.txt`.
+
 ## Ground rules (unchanged, they apply to every step below)
 
 * The gate for every step is `CLI_DIFF=1 SIM_SEEDS=1,2,3,17,99 ./run-tests.sh`, which must end
@@ -158,7 +191,7 @@ regress.
 | Step | Change | Verify | Effort |
 |---|---|---|---|
 | ~~0a~~ | ~~Reject-parity lane~~ | **DONE `8fb164e`** (+ `50ccc60` visibility) — **66 rows, 58 diverging.** By field: stdout 50, exit 35, fileset 26, stderr 16. `fields` is compared for EQUALITY both ways, so a row a fix closes FAILS as STALE (F11a's rule). Ten fault injections, ten red. The fileset field paid for itself at once: `mtype = { a, a }` has byte-identical diagnostics AND exit status, and differs only in that the oracle writes six `pan.*`. Four findings had no row → **1.4, 3.10, 3.11, 3.12** below, plus 2.13. | |
-| **0b** | **stdout/stderr separation** in the CLI differential. **Measured 2026-08-10: the corpus carries NO stderr signal** — over 78 models × {pp, sim} × both binaries, 312/312 stdout non-empty and **0/312 stderr non-empty**; every corpus diagnostic (`character quote missing`, truncation errors, `never claim not used`) is on stdout on both sides, as C's `printf`-based `non_fatal`/`yyerror` implies. 0c already separates the streams for `-a`. So this is a **regression lock**, not a bug finder: the positive N1/PD-Q signal lives in 0a (16 stderr-diverging rows) and the fuzz probes (10). Do not store 312 empty `.err` goldens — assert emptiness, and prove the lock can fail by injection. | a merged `2>&1` capture cannot see a stream MOVE: the same bytes land in the same file either way | **S** |
+| ~~0b~~ | ~~stdout/stderr separation in the CLI differential~~ | **DONE `103d206`** (+ `66766be` review). Re-scoped honestly before landing: measured over 78 models x {pp, sim} x both binaries, **312/312 stdout non-empty and 0/312 stderr non-empty** — the corpus carries NO stderr signal, so this is a REGRESSION LOCK, not a bug finder, and the positive N1/PD-Q signal lives in 0a and the fuzz probes. Justified by measurement rather than assertion: a shim moving its last stdout line to stderr produces a byte-identical MERGED capture (the old `2>&1` harness is blind to a stream MOVE) while the separated comparison catches it. | | **S** |
 | ~~0c~~ | ~~Relative-path corpus lane~~ | **DONE `834032b`** — 78/78, live-oracle, copies each model's whole directory so the `#include` family is measured not skipped; also asserts `S_F_MAP` holds no absolute path on BOTH sides. Asserts the LITERAL 78/78 (a manifest shrunk to two prints a perfect `2/2 match`). **Carries a counted allowance of exactly 17 models for `_spin_nvr.tmp`, which retires itself when 6.5 lands.** | |
 | ~~0d~~ | ~~Cold-cache switch~~ | **DONE `a554aea`** — `SPIN_LTL_NO_CACHE=1` bypasses the Büchi cache in BOTH directions and is now the gate default. Measured: `cargo test -p spin-pangen` **13.3 s → 192.1 s** (14.4×); full gate 27m19s, inside run-to-run noise. The key is missed by reading: the cache is keyed on the translator's INPUT, not the translator, so a `spin_ltl` change without a `CLAIM_CACHE_VERSION` bump was served the previous build's answer. | |
 | ~~0e~~ | ~~Un-vacuum the five weak corpus lanes~~ | **DONE `cee7807`** — and `corpus_gen`/`corpus_pp` with them: `tests/golden` missing silenced the two lanes the byte-identity claim rests on. Holes proved by fault injection, then re-proved closed. gcc is now a hard requirement (as `corpus_gen` always treated it), the tracked manifest/goldens must exist, `sym`/`flow` no longer `continue` past an unparseable model, and each lane asserts a processed count. | |

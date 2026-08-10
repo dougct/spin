@@ -185,6 +185,28 @@ else
         bad "verifier verdict-equivalence -> $LOG/verify.log"
         grep -E "DIFF:|verifier corpus default|panicked" "$LOG/verify.log" | head
     fi
+
+    # ROADMAP 0f: the same question -- "does the emitted C build?" -- asked OUTSIDE the
+    # corpus, over the 166 fuzz probe models plus a checked-in N4 fixture. The corpus is
+    # byte-exact, so the lane above can only ever prove that the ORACLE's C compiles;
+    # every model whose pan.c the port gets wrong is by construction not in it. Shares
+    # VERIFY_PAN (and every VERIFY_* knob) with its sibling: 11 s next to a lane that
+    # compiles AND RUNS 156 verifiers is not worth a flag of its own.
+    if cargo test -p spin-pangen --test compile_verifier_probes -- --ignored --nocapture \
+        >"$LOG/verify_probes.log" 2>&1; then
+        # Assert the LITERAL population. "built == processed" would pass just as happily
+        # on a probe corpus somebody collapsed to 11 models -- which is exactly how a
+        # 166->11 collapse stayed green here once before.
+        if grep -q "processed     : 167 " "$LOG/verify_probes.log"; then
+            nb=$(grep -oE "built +: [0-9]+" "$LOG/verify_probes.log" | grep -oE '[0-9]+' | tail -1)
+            pass "probe pan.c compiles: $nb built of 167, 4 scoped (1.0/1.2/3.7)"
+        else
+            bad "probe pan.c compile lane: population is not 167 -> $LOG/verify_probes.log"
+        fi
+    else
+        bad "probe pan.c compile lane -> $LOG/verify_probes.log"
+        grep -E "FAILURES|STALE|UNKNOWN-MODEL|panicked" "$LOG/verify_probes.log" | head
+    fi
 fi
 
 # Stage-J search-mode VARIANTS (T5.5 / D5): compile+run a SAMPLE of verifiers under the

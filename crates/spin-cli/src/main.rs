@@ -185,6 +185,53 @@ impl Cli {
     }
 }
 
+/// C's `atoi(&argv[1][2])` — the conversion behind `-j` (`main.c:923`), `-n` (`:933`),
+/// `-S` (`:1001`), `-t` (`:1013-1016`) and `-u` (`:1020`). `atoi` is specified as
+/// `(int) strtol(nptr, (char **) NULL, 10)`, i.e. **a leading-integer prefix**: skip
+/// leading whitespace, take an optional sign and the longest run of decimal digits, and
+/// STOP at the first character that is not one — the remainder of the string is ignored,
+/// and a string with no digits at all converts to 0.
+///
+/// `str::parse` instead rejects the whole string, so `tail.parse().unwrap_or(0)` turned
+/// `-u3x` into "no cutoff" rather than into C's 3: the limit was silently discarded (B53).
+///
+/// Overflow follows `strtol`, then the `(int)` cast: the magnitude is accumulated wide,
+/// the SIGN IS APPLIED FIRST, and only then is the result clamped to `[LONG_MIN,
+/// LONG_MAX]` (64-bit `long` here) and truncated to the low 32 bits. Clamping the
+/// magnitude instead is wrong at exactly one input: `-9223372036854775807` is
+/// representable, so `strtol` returns it and `(int)` gives 1, whereas a saturated
+/// magnitude cannot tell it from an overflow and yields `LONG_MIN` → 0.
+fn c_atoi(s: &str) -> i32 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    // `strtol`'s leading `isspace()` skip, in the "C" locale.
+    while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')) {
+        i += 1;
+    }
+    let neg = match b.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    // `i128` holds the full `long` range with the sign applied, so the clamp below is the
+    // only place a value is lost — exactly where `strtol` loses it.
+    let mut mag: i128 = 0;
+    while let Some(d) = b.get(i).and_then(|c| (*c as char).to_digit(10)) {
+        // Saturating at `i128::MAX` is safe: it is far outside the clamp window, so any
+        // digit string long enough to reach it is already an overflow either way.
+        mag = mag.saturating_mul(10).saturating_add(i128::from(d));
+        i += 1;
+    }
+    let signed = if neg { -mag } else { mag };
+    let clamped = signed.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    clamped as i32
+}
 /// `-oN` (`optimizations`, main.c:711): toggle a flag; returns whether it counts as a
 /// "usedopts" optimization (`-o1..5` do, `-o6/-o7` do not). A bad parameter → usage.
 fn apply_opt(cli: &mut Cli, c: char) -> bool {
@@ -401,7 +448,7 @@ fn run(argv: &[String]) -> ExitCode {
             'i' => cli.interactive = true,
             'I' => cli.inlineonly = true,
             'J' => cli.like_java = true,
-            'j' => cli.jumpsteps = tail.parse().unwrap_or(0),
+            'j' => cli.jumpsteps = c_atoi(tail), // main.c:923
             'k' => {
                 // -k fname: explicit trail file (next arg); implies -t.
                 cli.s_trail = true;
@@ -416,7 +463,8 @@ fn run(argv: &[String]) -> ExitCode {
                 i += 1;
                 cli.nvr_file = argv.get(i).cloned();
             }
-            'n' => cli.seed = Some(tail.parse().unwrap_or(0)),
+            // main.c:933 — `T = atoi(&argv[1][2]); tl_terse = 1;`. `T` is an `int`.
+            'n' => cli.seed = Some(i64::from(c_atoi(tail))),
             'O' => cli.old_scope_rules = true,
             'o' => {
                 if apply_opt(&mut cli, tail.chars().next().unwrap_or(' ')) {
@@ -453,7 +501,11 @@ fn run(argv: &[String]) -> ExitCode {
             }
             'r' => cli.verbose |= 8,
             'S' => {
-                cli.separate = tail.parse().unwrap_or(0);
+                // main.c:1001 — `separate = atoi(&argv[1][2]);`. C's `separate` is an
+                // `int` used to index `Cfile[].nm[separate]` (pangen2.c:197-205), so only
+                // 1/2 are meaningful and anything else is C's own undefined behaviour;
+                // the port keeps it in a `u8` and treats every other value as `separate 0`.
+                cli.separate = c_atoi(tail) as u8;
                 cli.analyze = true;
             }
             // `-simulate` is an EXACT no-op in C (`break;`, main.c:1005-1006) — it exists
@@ -466,12 +518,16 @@ fn run(argv: &[String]) -> ExitCode {
             's' => cli.verbose |= 16,
             'T' => cli.notabs = true,
             't' => {
+                // main.c:1013-1016 — `s_trail = 1; if (isdigit(argv[1][2])) ntrail =
+                // atoi(&argv[1][2]);`. The guard is `isdigit` on the FIRST tail byte
+                // only (so `-t` leaves `ntrail` alone and `-tx` does too), and what runs
+                // behind it is `atoi`, not a whole-string parse: `-t3x` is trail 3.
                 cli.s_trail = true;
-                if let Ok(n) = tail.parse::<i32>() {
-                    cli.ntrail = n;
+                if tail.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    cli.ntrail = c_atoi(tail);
                 }
             }
-            'u' => cli.cutoff = tail.parse().unwrap_or(0),
+            'u' => cli.cutoff = c_atoi(tail), // main.c:1020
             'v' => cli.verbose |= 32,
             'V' => {
                 println!("{SPIN_VERSION}");

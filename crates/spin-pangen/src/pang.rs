@@ -1316,6 +1316,30 @@ fn c_wrapper(
     b.extend_from_slice(b"void\nprintm(int x, char *s)\n{\n\tif (!s) { s = \"_unnamed_\"; }\n");
     // C's `Mtypes` list is head-prepended (`setmtype`, sym.c:388), so iterate the
     // source-order lists newest-first.
+    //
+    // `Mtypes` may hold one list the DECLARATIONS never created: rendering a bare mtype
+    // constant into a comment goes through `find_mtype_list("_unnamed_")`, which creates
+    // an EMPTY `_unnamed_` list when none was declared (sym.c:397-401). It is prepended,
+    // and `c_wrapper` runs at the end of `gensrc` (pangen2.c:737) — long after every
+    // comment — so the entry is always at the head and its block is emitted FIRST, with
+    // only the `default:` arm. `spin_ast::MtypeTable` is built from declarations alone,
+    // so the flag the comment renderer set is what stands in for the mutation. (PD-F)
+    if crate::comment::unnamed_list_touched()
+        && !syms
+            .mtypes
+            .lists
+            .iter()
+            .any(|l| l.name == spin_ast::MtypeTable::UNNAMED)
+    {
+        writeln!(
+            b,
+            "\tif (strcmp(s, \"{}\") == 0)",
+            spin_ast::MtypeTable::UNNAMED
+        )
+        .unwrap();
+        b.extend_from_slice(b"\tswitch (x) {\n");
+        b.extend_from_slice(b"\tdefault: Printf(\"%d\", x); return;\n\t}\n");
+    }
     for lst in syms.mtypes.lists.iter().rev() {
         writeln!(b, "\tif (strcmp(s, \"{}\") == 0)", lst.name).unwrap();
         b.extend_from_slice(b"\tswitch (x) {\n");

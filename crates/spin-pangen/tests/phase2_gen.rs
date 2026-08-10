@@ -35,6 +35,10 @@ fn pan_h(src: &str) -> String {
     String::from_utf8(gen(src).expect("generate").pan_h).expect("utf8")
 }
 
+fn pan_c(src: &str) -> String {
+    String::from_utf8(gen(src).expect("generate").pan_c).expect("utf8")
+}
+
 fn pan_m(src: &str) -> String {
     String::from_utf8(gen(src).expect("generate").pan_m).expect("utf8")
 }
@@ -297,6 +301,83 @@ fn run_priority_clause_in_a_discarded_inline_actual_counts() {
         "proctype Q() { skip }\ninline ignore(x) { skip }\ninit { ignore(run Q()); run Q() }\n",
     );
     assert!(!plain.contains("#define HAS_PRIORITY"), "pan.h:\n{plain}");
+}
+
+// ===========================================================================
+// 2.10 — PD-F: `printm()` lost its `_unnamed_` default arm (sym.c:397-401).
+// ===========================================================================
+
+const UNNAMED_ARM: &str =
+    "\tif (strcmp(s, \"_unnamed_\") == 0)\n\tswitch (x) {\n\tdefault: Printf(\"%d\", x); return;\n\t}\n";
+
+/// Rendering a bare mtype CONSTANT into a comment calls `find_mtype_list("_unnamed_")`,
+/// which CREATES the list when the model declared only NAMED ones — and `printm`, emitted
+/// at the end of `gensrc`, then gets a leading default-only arm for it.
+///
+/// Oracle: `spin -a m.pml` on the `d03_mtype_named` probe emits, in this order,
+/// `_unnamed_` (default only), `Fruit`, `Colour`. All six artifacts match the port.
+#[test]
+fn printm_gains_the_unnamed_arm_for_a_named_mtype_constant() {
+    let c = pan_c(
+        "mtype:Colour = { red, green, blue };\nmtype:Fruit  = { apple, pear };\n\
+         mtype:Colour c = red;\nmtype:Fruit  f = pear;\n\
+         active proctype P() { c = blue; f = apple; printm(c) }\n",
+    );
+    let printm = c.split("printm(int x, char *s)").nth(1).expect("no printm");
+    assert!(
+        printm.starts_with(&format!(
+            "\n{{\n\tif (!s) {{ s = \"_unnamed_\"; }}\n{UNNAMED_ARM}"
+        )),
+        "printm body:\n{}",
+        &printm[..printm.find("\n}\n").unwrap_or(printm.len())]
+    );
+}
+
+/// Four negative controls, each measured on the oracle as producing NO `_unnamed_` arm.
+/// Without them the assertion above would pass for an implementation that always emits
+/// the arm.
+#[test]
+fn printm_omits_the_unnamed_arm_when_c_does() {
+    // No mtype constant is rendered anywhere.
+    assert!(
+        !pan_c("mtype:Colour = { red, green, blue };\nactive proctype P() { skip }\n")
+            .contains(UNNAMED_ARM)
+    );
+    // `printm(c)` on a VARIABLE: `comwork`'s NAME case, no constant.
+    assert!(!pan_c(
+        "mtype:Colour = { red, green, blue };\nmtype:Colour c = red;\nactive proctype P() { printm(c) }\n"
+    )
+    .contains(UNNAMED_ARM));
+    // `printm(blue)` on a CONSTANT: C's PRINTM arm prints the number directly and never
+    // reaches `comwork` (pangen3.c:475), so the list is not created.
+    assert!(
+        !pan_c("mtype:Colour = { red, green, blue };\nactive proctype P() { printm(blue) }\n")
+            .contains(UNNAMED_ARM)
+    );
+    // A global initializer is not a rendered statement.
+    assert!(!pan_c(
+        "mtype:Colour = { red, green, blue };\nmtype:Fruit = { apple, pear };\nactive proctype P() { skip }\n"
+    )
+    .contains(UNNAMED_ARM));
+}
+
+/// A DECLARED `_unnamed_` list keeps its declaration position (it is found, not
+/// created), so the arm is NOT hoisted to the front and carries its real cases. This is
+/// the shape the corpus has (`Examples/test_mtype.pml`), which is why 2.10 moves no
+/// corpus byte. Oracle: `Colour` first, then `_unnamed_` with `two`/`one`.
+#[test]
+fn a_declared_unnamed_list_keeps_its_position() {
+    let c = pan_c(
+        "mtype = { one, two };\nmtype:Colour = { red, green, blue };\n\
+         mtype:Colour c = red;\nactive proctype P() { c = blue }\n",
+    );
+    let printm = c.split("printm(int x, char *s)").nth(1).expect("no printm");
+    let colour = printm.find("\"Colour\"").expect("no Colour arm");
+    let unnamed = printm
+        .find("\"_unnamed_\") == 0")
+        .expect("no _unnamed_ arm");
+    assert!(colour < unnamed, "the declared list was hoisted:\n{printm}");
+    assert!(printm.contains("case 1: Printf(\"two\"); return;"));
 }
 
 // ===========================================================================

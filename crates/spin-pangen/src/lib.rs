@@ -390,6 +390,11 @@ fn generate_inner(
     opts: &GenOpts,
     prefix: &mut String,
 ) -> Result<GeneratedPan, Error> {
+    // C starts every process with `Mtypes == NULL`; this library can generate many times
+    // in one process, so the "an `_unnamed_` list was created while rendering a comment"
+    // state (PD-F) is cleared per run rather than accumulated across runs.
+    comment::reset_unnamed_list_touched();
+
     // Reject any non-default flag whose codegen has not landed yet (the four pillars:
     // never emit plausible-but-wrong bytes). Each Tier-5 milestone un-gates its flag.
     if let Some(what) = opts.unsupported() {

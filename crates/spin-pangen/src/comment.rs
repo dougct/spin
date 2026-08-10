@@ -50,6 +50,40 @@ thread_local! {
     /// (like C's global `terse`/`in_settr`/`evalindex` renderer state). The counter is
     /// balanced by [`IndexGuard`], so a panic mid-render cannot leak the flag.
     static INDEX_DEPTH: Cell<u32> = const { Cell::new(0) };
+
+    /// Whether this generation run has resolved a bare mtype CONSTANT against the
+    /// `_unnamed_` list — i.e. whether it has reached C's `find_mtype_list("_unnamed_")`.
+    ///
+    /// That lookup is not read-only. `find_mtype_list` CREATES the list when it is
+    /// absent (sym.c:397-401, `lst->nxt = Mtypes; Mtypes = lst;`), head-prepending an
+    /// EMPTY one, and `c_wrapper` walks the very same `Mtypes` much later
+    /// (pangen1.c:815) to emit `printm`. So rendering `c = blue` in a model whose mtype
+    /// lists are all NAMED silently adds a list, and `printm` gains a leading
+    ///
+    /// ```text
+    ///     if (strcmp(s, "_unnamed_") == 0)
+    ///     switch (x) {
+    ///     default: Printf("%d", x); return;
+    ///     }
+    /// ```
+    ///
+    /// block for it — the same empty list that made the comment render `1` instead of
+    /// `blue` in the first place. This flag is C's global mutation, scoped to a run.
+    /// (PD-F)
+    static UNNAMED_LIST_TOUCHED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clear [`UNNAMED_LIST_TOUCHED`] at the start of a generation run. C starts each
+/// process with `Mtypes == NULL`; the port is a library that can generate many times
+/// in one process, so the state is reset explicitly rather than accumulated.
+pub(crate) fn reset_unnamed_list_touched() {
+    UNNAMED_LIST_TOUCHED.with(|c| c.set(false));
+}
+
+/// Whether [`render_mtype_const`] has run since the last reset — i.e. whether C would
+/// have an `_unnamed_` entry in `Mtypes` by the time `c_wrapper` emits `printm`.
+pub(crate) fn unnamed_list_touched() -> bool {
+    UNNAMED_LIST_TOUCHED.with(Cell::get)
 }
 
 /// RAII guard that raises the array-index render flag ([`INDEX_DEPTH`]) for the
@@ -104,6 +138,10 @@ pub(crate) fn printm_list_name(
 /// (`sym->mtype_name` is set only on typed *variables*), so a typed-mtype constant
 /// like `pear` renders by its VALUE via the global list, not as `pear`.
 fn render_mtype_const(b: &mut Vec<u8>, mtypes: &MtypeTable, name: &str) {
+    // This IS C's `find_mtype_list("_unnamed_")` call (through `sr_buf`, mesg.c:713, or
+    // `symbolic`, pangen3.c:275), and that call creates the list when it is missing.
+    // Record it; `c_wrapper`'s `printm` reads the flag back. See UNNAMED_LIST_TOUCHED.
+    UNNAMED_LIST_TOUCHED.with(|c| c.set(true));
     let v = mtypes.value_of(name).unwrap_or(0);
     match mtypes.name_of(MtypeTable::UNNAMED, v) {
         Some(g) => b.extend_from_slice(g.as_bytes()),

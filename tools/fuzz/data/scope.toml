@@ -130,15 +130,6 @@ owner = "ROADMAP 1.3 (stream) + 8.4 (shape)"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.printm_default_arm"
-kind = "known"
-probe = "d03_mtype_named"
-match = { signature = "L1.generation|file:pan.c|file:pan.c|if (", probes = ["d03_mtype_named"] }
-reason = "PD-F: pan.c loses printm()'s `_unnamed_` default arm when only NAMED mtype lists exist"
-owner = "ROADMAP 2.10"
-expires = "2027-01-01"
-
-[[scope_out]]
 id = "known.array_name_bound_false_reject"
 kind = "known"
 probe = "d06_array_name_bound"

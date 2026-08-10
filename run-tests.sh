@@ -60,6 +60,15 @@ export FUZZ_OUT="${FUZZ_OUT:-$LOG/fuzz-findings}"
 # suite on disk -- but give each run its own subdirectory, tagged from $LOG.
 export FUZZ_SCRATCH="${FUZZ_SCRATCH:-/dev/shm/fuzz-$(id -u)-$(basename "$LOG")}"
 
+# ROADMAP 0d (B25): the canonical gate runs with the Büchi claim cache OFF.
+# spin-pangen caches `translate_claim` on disk, keyed by the translator's INPUT and a
+# manually-maintained CLAIM_CACHE_VERSION -- not by the translator itself. So a spin_ltl
+# regression that forgets to bump that constant is served the PREVIOUS BUILD's never claim,
+# and every LTL lane passes on an artifact this build never produced. Warm, the lanes
+# cannot fail; that is the defect class this suite keeps finding in itself.
+# Set SPIN_LTL_NO_CACHE=0 for fast local iteration -- but the gate's claim is cold.
+export SPIN_LTL_NO_CACHE="${SPIN_LTL_NO_CACHE:-1}"
+
 step() { printf '\n=== %s ===\n' "$1"; }
 pass() { printf '  [PASS] %s\n' "$1"; }
 bad()  { printf '  [FAIL] %s\n' "$1"; fail=1; }

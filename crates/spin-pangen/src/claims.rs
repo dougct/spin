@@ -19,6 +19,10 @@
 //! `translate_claim` input plus a version salt. Writes are atomic (temp + rename) so
 //! parallel test binaries can share it safely; any I/O failure falls back to a direct
 //! translate (the cache is a pure speedup, never a source of truth).
+//!
+//! Set `SPIN_LTL_NO_CACHE=1` to bypass it entirely (roadmap 0d / B25): a cache hit
+//! answers from a *previous build*, so without a cold lane the LTL gates cannot fail
+//! on a `spin_ltl` regression that forgot to bump `CLAIM_CACHE_VERSION`.
 
 use std::path::PathBuf;
 
@@ -182,8 +186,22 @@ pub(crate) fn never_template_unit() -> Unit {
     })
 }
 
+/// `SPIN_LTL_NO_CACHE=1` bypasses the disk cache in BOTH directions — no read, no
+/// publish — so the run genuinely re-derives every Büchi automaton.
+///
+/// The key is content-addressed over the translator's *input*, not over the
+/// translator, so a `spin_ltl` change without a matching `CLAIM_CACHE_VERSION` bump
+/// is served the previous build's answer and the LTL lanes pass on a stale artifact.
+/// The cold switch is what makes those lanes able to fail.
+fn cache_disabled() -> bool {
+    std::env::var("SPIN_LTL_NO_CACHE").ok().as_deref() == Some("1")
+}
+
 /// `spin_ltl::translate_claim` behind a content-addressed disk cache (see module doc).
 fn cached_translate_claim(name: &str, neg: &str) -> Result<String, String> {
+    if cache_disabled() {
+        return spin_ltl::tl::translate_claim(name, neg);
+    }
     let key = format!(
         "v{CLAIM_CACHE_VERSION}_{:016x}",
         fnv1a(&format!("{name}\0{neg}"))

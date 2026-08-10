@@ -118,7 +118,7 @@ b21b.duplicate_else      | b21b_duplicate_else.pml      | -a | EXPECT_DIVERGE | 
 # failure mode with no user workaround, which is why they are Phase 1.
 # ---------------------------------------------------------------------------
 b22.inline_name_newline  | b22_inline_name_newline.pml  | -a | EXPECT_DIVERGE | exit,fileset,stderr | ROADMAP 1.1 | a newline after an INLINE name: C's specials[] lists NAME only, so no semicolon is implied -- oracle exit 0 + six pan.*, port exit 1 with nothing
-pda.array_name_bound     | pda_array_name_bound.pml     | -a | EXPECT_DIVERGE | exit,fileset,stderr | ROADMAP 1.0 | `byte a[k]` with `k` an initialised scalar (spin.y:520-535) is an entirely unported production
+pda.array_name_bound     | pda_array_name_bound.pml     | -a | MATCH          | -                   | regression lock | PD-A, closed in 1.0: `vardcl : NAME '[' NAME ']'` (spin.y:520-535) is ported, so all four fields agree -- including the stderr `spin: m.pml:2, warning: 'k' in array bound evaluated as 4`
 
 # ---------------------------------------------------------------------------
 # ORACLE CRASHES -- the PORT is right.  Permanent; see ROADMAP "Explicitly DO

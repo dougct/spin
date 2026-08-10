@@ -195,14 +195,6 @@ const SCOPE_OUTS: &[ScopeOut] = &[
               `Q_has` (pan.m) and `unrecv` (pan.b) are handed a struct where \
               pan.h declares an int",
     },
-    ScopeOut {
-        model: "d06_array_name_bound",
-        broken: Broken::Generation,
-        step: "1.0 (PD-A)",
-        why: "`byte k = 4; byte a[k]` is a false reject — Src/spin.y:520-535's \
-              `vardcl : NAME '[' NAME ']'` exception for an initialized scalar \
-              is unported, so the parse dies before any pan.c exists",
-    },
     // The two below are `expect = reject` probes: the oracle writes nothing at
     // all, the port writes six pan.* — and they do not even build. Step 3.7
     // catalogues the silent accept; that the accepted output is uncompilable is

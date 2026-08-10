@@ -286,7 +286,22 @@ struct Parser {
     /// at decl end — a chan initializer's `{…}` bumps the counter mid-decl); `one_decl`
     /// drains it, pairs each with its type/init, and appends [`spin_ast::DumpSym`]s.
     pending_dump: Vec<PendingDump>,
+    /// C's `Symbol.ini` (`spin.h`), reduced to the one field the `vardcl : NAME '[' NAME ']'`
+    /// exception reads: `ini->val` (`spin.y:526-528`). Absent or `None` is C's NULL `ini`
+    /// pointer — an unmatched name (for which `lookup` mints a fresh zeroed `Symbol`), or
+    /// the non-array scalar C clears at `spin.y:484`; `Some(v)` is an `ini` Lextok whose
+    /// `val` is `v`. mtype CONSTANTS are deliberately absent: `check_name` hands them to
+    /// the parser as `CONST` (`spinlex.c:1837-1842`), so they can never reach the
+    /// `NAME '[' NAME ']'` production. Keyed and resolved by [`Parser::sym_ini_lookup`].
+    sym_ini: HashMap<SymKey, Option<i64>>,
 }
+
+/// A `sym_ini` key: C's three symbol-identity fields, in the order `lookup` tests them
+/// (`sym.c:113-141`) — `context` (the enclosing proctype, NULL for a global), `owner`
+/// (the enclosing `typedef`, NULL outside one) and the name. Block scope (`bscp` vs
+/// `CurScope`) is already folded into the name by `declare_scoped`/`resolve_scoped`,
+/// the port's `disambiguate` (`sym.c:50`).
+type SymKey = (Option<String>, Option<String>, String);
 
 /// One `vardcl` captured for the `-d` dump before its type is known (see
 /// [`Parser::pending_dump`]).
@@ -426,6 +441,7 @@ impl Parser {
             dump_ctx_active: false,
             claim_reparse: false,
             pending_dump: Vec::new(),
+            sym_ini: HashMap::new(),
         }
     }
 

@@ -137,16 +137,6 @@ owner = "ROADMAP 1.3 (stream) + 8.4 (shape)"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.array_name_bound_false_reject"
-kind = "known"
-probe = "d06_array_name_bound"
-match = { signature = "L1.generation|exit,fileset,stderr|exit|<none>", probes = ["d06_array_name_bound"] }
-reason = "PD-A: `byte a[k]` is a FALSE REJECT -- an entirely unported grammar production (Src/spin.y:520-535)"
-evidence = "oracle exit 0 + six pan.* + `warning: 'k' in array bound evaluated as 4`; port exit 1, no artifacts"
-owner = "ROADMAP 1.0"
-expires = "2027-01-01"
-
-[[scope_out]]
 id = "known.ltl_chan_poll_accepted"
 kind = "known"
 probe = "l07_ltl_chan_probe"

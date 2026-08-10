@@ -13,7 +13,6 @@
 //! but a set-yet-unwired flag is rejected up front by [`Cli::unsupported`] with a
 //! clear message — never a silently-wrong run. Each milestone deletes its line there.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 const SPIN_VERSION: &str = "Spin Version 6.5.2 -- 18 September 2025";
@@ -49,6 +48,10 @@ struct Cli {
     usedopts: bool, // any -o1..5 seen (for the "-o ignored in simulations" warning)
     // cpp control (-D/-E/-U passed through to the preprocessor).
     pre_args: Vec<String>,
+    /// C's `PreProc` (`main.c:121`): the preprocessor COMMAND LINE. Seeded with the
+    /// `CPP` macro (`main.c:896-897`, = [`spin_lexer::preprocess::DEFAULT_CPP`]) and
+    /// replaced wholesale by `-P<cmd>` (`main.c:936-938`). `None` = the default.
+    preproc: Option<String>,
     // --- wired, or recognized-but-deferred to E2/E3/E5 (the latter gated in
     // `unsupported`; `-C`/`-d`/`-I` and the wired verbose bits are live) ---
     export_ast: bool,         // -A (E5)
@@ -107,6 +110,7 @@ impl Cli {
     fn simulates(&self) -> bool {
         !(self.inlineonly || self.caccess || self.dumptab || self.analyze)
     }
+
     /// The first RECOGNIZED-but-not-yet-wired flag, or `None` when the run uses only
     /// implemented features. Mirrors `GenOpts::unsupported`/`SimOpts::unsupported`: the
     /// driver never dispatches a half-supported mode. Each E2-E5 milestone removes its
@@ -255,6 +259,7 @@ fn c_atoi(s: &str) -> i32 {
     let clamped = signed.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     clamped as i32
 }
+
 /// `-oN` (`optimizations`, main.c:711): toggle a flag; returns whether it counts as a
 /// "usedopts" optimization (`-o1..5` do, `-o6/-o7` do not). A bad parameter → usage.
 fn apply_opt(cli: &mut Cli, c: char) -> bool {
@@ -280,9 +285,184 @@ fn apply_opt(cli: &mut Cli, c: char) -> bool {
     true
 }
 
+impl Cli {
+    /// C's `PreProc` (`main.c:121`) as one string: the `CPP` macro (`main.c:106`, the
+    /// same tokens as [`spin_lexer::preprocess::DEFAULT_CPP`]) unless `-P` replaced it
+    /// (`main.c:936-938`).
+    fn preproc(&self) -> String {
+        match &self.preproc {
+            Some(p) => p.clone(),
+            None => spin_lexer::preprocess::DEFAULT_CPP.join(" "),
+        }
+    }
+
+    /// C's `precmd` (`main.c:597-601`): `PreProc`, then every `-D`/`-U`/`-E` argument,
+    /// joined with single spaces. Note this is TEXT being concatenated, not an argv —
+    /// see [`preprocess`].
+    fn precmd(&self) -> String {
+        let mut s = self.preproc();
+        for a in &self.pre_args {
+            s.push(' ');
+            s.push_str(a);
+        }
+        s
+    }
+}
+
+/// C's `preprocess(a, b, a_tmp)` (`Src/main.c:580-614`), ported whole. `b` is always
+/// [`OUT1`]; `a` is the model file, or the `<model>.nvr` wrapper on the `-f`/`-F`/`-N`
+/// path, in which case `a_tmp` is set and C deletes it afterwards.
+///
+/// ```c
+/// strcpy(precmd, PreProc);
+/// for (i = 1; i <= PreCnt; i++) { strcat(precmd, " "); strcat(precmd, PreArg[i]); }
+/// sprintf(cmd, "%s \"%s\" > \"%s\"", precmd, a, b);
+/// if (e_system(2, (const char *) cmd)) {          /* e_system(2, s) is plain system(s) */
+///         (void) unlink((const char *) b);
+///         if (a_tmp) (void) unlink((const char *) a);
+///         fprintf(stdout, "spin: preprocessing failed %s\n", cmd);
+///         alldone(1); /* no return, error exit */
+/// }
+/// if (a_tmp) (void) unlink((const char *) a);
+/// ```
+///
+/// It is ONE mechanism and has to be ported as one — splitting it is what produced a
+/// synthetic `pan.pre` write, a second reconstruction of the command string for the error
+/// message, and an argv-shaped `-P`. Four consequences, every one of them observable:
+///
+///  * **`PreProc` and the `PreArg`s are shell TEXT, not argv entries.** `system()` is
+///    defined as `/bin/sh -c <string>`, so `spin '-Pecho LEAK; cat' m.pml` runs two
+///    commands and C's redirect binds to `cat` alone, while `-D'GOOD=1; echo LEAK'`
+///    likewise splits. Running the `-P` value as `sh -c '<cmd> "$@"'` gets the first of
+///    those wrong (it redirects the whole pipeline) and a direct `execvp` of the default
+///    gets the second wrong.
+///  * **`> "pan.pre"` is a real redirect**, so cpp's output IS the file — there is no
+///    separate "write the captured bytes" step that could disagree with it, and the file
+///    exists on exactly the runs C leaves it on.
+///  * **A redirect that cannot be opened fails through this same arm.** `mkdir pan.pre`
+///    then `spin -a m.pml` is `spin: preprocessing failed …` on stdout, exit 1 — not an
+///    I/O error from a separate write.
+///  * **`e_system(2, …)` is a plain `system()`** — the `-v`/`-w` echo and the `-w`
+///    suppression are `v == 1` only (`main.c:251-258`) — so stderr is inherited and cpp's
+///    own diagnosis reaches the terminal interleaved, exactly where C puts it.
+///
+/// The message goes to **stdout** (`fprintf(stdout, …)`), which is PD-S.
+fn preprocess(cli: &Cli, a: &str, a_tmp: bool) -> Result<(), ExitCode> {
+    let cmd = format!("{} \"{a}\" > \"{OUT1}\"", cli.precmd());
+    // `system(3)`: `/bin/sh -c <cmd>`, stdin/stdout/stderr inherited. A non-zero status —
+    // including the 127 the shell reports for a command it cannot find, and the 1 it
+    // reports when the redirect cannot be opened — is C's `if (e_system(...))`.
+    let failed = !std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&cmd)
+        .status()
+        .is_ok_and(|s| s.success());
+    if a_tmp {
+        // C unlinks the temp on BOTH arms (main.c:609 and :613).
+        let _ = std::fs::remove_file(a);
+    }
+    if failed {
+        let _ = std::fs::remove_file(OUT1);
+        println!("spin: preprocessing failed {cmd}");
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+/// C's `yyin = fopen(out1, "r")` (`main.c:1106-1109`) — reading the preprocessed source
+/// back out of `pan.pre`. Separate from [`preprocess`] because `-Z` exits between the two
+/// (`main.c:1102-1104`), which is exactly why `-Z` leaves the file behind.
+fn read_out1() -> Result<String, ExitCode> {
+    let Ok(bytes) = std::fs::read(OUT1) else {
+        // main.c:1107 — `printf("spin: cannot open %s\n", out1); alldone(1);`
+        println!("spin: cannot open {OUT1}");
+        return Err(ExitCode::FAILURE);
+    };
+    String::from_utf8(bytes).map_err(|e| {
+        // Pre-existing residual G04: C is byte-based and accepts non-UTF-8 model text.
+        // Documented at length in `spin-lexer/src/preprocess.rs`; unchanged here.
+        eprintln!("spin: preprocessor output not UTF-8: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+/// C's `recompile:` rewrite of `PreProc` into a COMPILER command (`main.c:435-440`): a
+/// command whose name contains `cpp` is replaced wholesale by `gcc`; otherwise the string
+/// is truncated at the first `-E`, dropping the preprocessing flags. C's `CPP` macro puts
+/// `-E -x c` last precisely so this truncation works (`main.c:97-104`).
+fn cc_command(preproc: &str) -> String {
+    if preproc.contains("cpp") {
+        "gcc".to_string()
+    } else if let Some(i) = preproc.find("-E") {
+        preproc[..i].to_string()
+    } else {
+        preproc.to_string()
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
     run(&argv)
+}
+
+/// C's `alldone(estatus)` (main.c:264-274), the part the driver needs:
+///
+/// ```c
+/// if (preprocessonly == 0 && strlen(out1) > 0) { (void) unlink((const char *) out1); }
+/// (void) unlink(TMP_FILE1);
+/// (void) unlink(TMP_FILE2);
+/// ```
+///
+/// `out1` is `"pan.pre"` (main.c:1076) and the two `TMP_FILE`s are the never-claim
+/// scratch files C never creates on these paths — so what this does, and all it does, is
+/// remove the preprocessed source unless `-Z` asked for exactly that file.
+///
+/// It matters WHO calls it. Every mode ends here EXCEPT `-I` (`repro_src(); return 0;`,
+/// main.c:1183-1186) and `-C` (`chanaccess()`, then the `if (!Caccess)` block is skipped
+/// and `main` falls to `return 0`, main.c:1188-1199): those two return from `main()`
+/// without ever calling `alldone`, which is why — and only why — they leave `pan.pre`
+/// behind. Note `_spin_nvr.tmp` is NOT in the list: on a clean run nothing removes it.
+///
+/// The unlink is split out as [`alldone_files`] because C does it FIRST, at the top of
+/// `alldone`, and only then falls through to the `-run` compile-and-run driver further
+/// down the same function (`main.c:344`). Rust evaluates `dispatch_generate()` — which
+/// contains that driver — before it can call this wrapper, so the driver has to invoke
+/// the cleanup itself to keep C's order.
+fn alldone(cli: &Cli, code: ExitCode) -> ExitCode {
+    alldone_files(cli);
+    code
+}
+
+/// `alldone`'s opening file cleanup (main.c:270-275), on its own so the `-run` driver can
+/// run it at the point C does.
+fn alldone_files(cli: &Cli) {
+    if !cli.preprocessonly {
+        let _ = std::fs::remove_file(OUT1);
+    }
+}
+
+/// How C leaves `main()`, which decides what is left in the CWD. There are exactly three
+/// routes and they differ only in their cleanup, so the dispatches name the one they take
+/// instead of each re-deciding:
+///
+///  * [`Exit::Alldone`] — `alldone(nr_errs)` (`main.c:1196`), reached by `-a`, `-d` and
+///    the simulator. Unlinks `pan.pre`.
+///  * [`Exit::Direct`] — `return 0` straight out of `main()`: `-I` at `main.c:1184`, `-C`
+///    at `:1199`, and the LTL translator's `Fatal`, which is a bare `exit(1)` from inside
+///    `tl_main` (`tl_main.c:287-291`). Cleans up nothing.
+enum Exit {
+    Alldone(ExitCode),
+    Direct(ExitCode),
+}
+
+impl Exit {
+    /// Run the cleanup this route implies and yield the process status.
+    fn finish(self, cli: &Cli) -> ExitCode {
+        match self {
+            Exit::Alldone(code) => alldone(cli, code),
+            Exit::Direct(code) => code,
+        }
+    }
 }
 
 /// C's `fatal()` from inside the option loop (main.c:951/1029), where no file has been
@@ -499,7 +679,10 @@ fn run(argv: &[String]) -> ExitCode {
                     cli.usedopts = true;
                 }
             }
-            'P' => { /* -Pxxx: alternate preprocessor — accepted, uses the default cpp */ }
+            // main.c:936-938 — `assert(strlen(&argv[1][2]) < sizeof(PreProc));
+            // strcpy(PreProc, &argv[1][2]);`. C's `assert` on a >511-byte value is an
+            // abort (SIGABRT) and is deliberately not reproduced.
+            'P' => cli.preproc = Some(tail.to_string()),
             'p' => {
                 if tail == "p" {
                     // `-pp`: C runs `pretty_print(); alldone(0)` INLINE in the option
@@ -652,44 +835,41 @@ fn run(argv: &[String]) -> ExitCode {
     // WITH a model file), C injects it via a `<model>.nvr` = `#include "<model>"` +
     // claim, then preprocesses THAT (main.c:1078-1100); otherwise it preprocesses the
     // model directly (`preprocess(argv[1], "pan.pre", 0)`).
-    let pre = if cli.add_ltl.is_some() || cli.ltl_file.is_some() || cli.nvr_file.is_some() {
-        match build_injected_source(&mut cli, &file) {
-            Ok(s) => s,
-            Err(code) => return code, // the banner / cpp error was already printed
+    if cli.add_ltl.is_some() || cli.ltl_file.is_some() || cli.nvr_file.is_some() {
+        // `preprocess(out2, out1, 1)` on the `<model>.nvr` wrapper (main.c:1093/:1097).
+        if let Err(code) = build_injected_source(&mut cli, &file) {
+            return code; // the tl banner / cpp error was already printed
         }
-    } else {
-        match spin_lexer::preprocess(Path::new(&file), &cli.pre_args) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("spin: cannot preprocess {file}: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
+    } else if let Err(code) = preprocess(&cli, &file, false) {
+        // `preprocess(argv[1], out1, 0)` (main.c:1099).
+        return code;
+    }
     if cli.preprocessonly {
-        // -Z: stop right after the preprocessing step (`alldone(0)`, main.c:1102-1104).
-        // C has no "dump the preprocessed text" mode — cpp's output ALWAYS goes to
-        // `out1` = the bare relative name `"pan.pre"` (main.c:1076, `sprintf(cmd,
-        // "%s \"%s\" > \"%s\"", …)` at main.c:606), i.e. into the CWD, and `-Z` is
-        // simply the run that stops before reading it back. `alldone` skips its
+        // -Z: stop right after the preprocessing step (`alldone(0)`, main.c:1102-1104),
+        // BEFORE `pan.pre` is read back. C has no "dump the preprocessed text" mode;
+        // cpp's redirect already put the text in the file, and `alldone` skips its
         // `unlink(out1)` exactly when `preprocessonly` (main.c:270-272), so the file
-        // survives and stdout stays empty; xspin's `-Z` entry point reads the file.
-        // (C also leaves `pan.pre` behind under `-C`/`-I`, whose `main` returns without
-        // calling `alldone` at all — that half is gap G10 and is not modelled here: the
-        // port writes `pan.pre` only on this path.)
-        if let Err(e) = std::fs::write(OUT1, &pre) {
-            // C's equivalent failure is the shell redirect failing inside `e_system`,
-            // which reports through the `preprocessing failed` path (main.c:606-611).
-            eprintln!("spin: cannot write {OUT1}: {e}");
-            return ExitCode::FAILURE;
-        }
+        // survives and stdout stays empty. xspin's `-Z` entry point reads it.
         return ExitCode::SUCCESS;
     }
+    let pre = match read_out1() {
+        Ok(s) => s,
+        Err(code) => return alldone(&cli, code),
+    };
     let prog = match spin_parser::parse_program(&pre) {
         Ok(p) => p,
         Err(e) => {
+            // C's parse errors are `non_fatal`s, not `fatal`s: the parse runs on and the
+            // MODE still decides where `main()` ends — `alldone(nr_errs)` for
+            // `-a`/`-d`/simulation (main.c:1196) but a bare `return 0` for `-I`/`-C`
+            // (main.c:1184/:1199). The port cannot resume a failed parse, so it diverges
+            // on stdout and on the exit status (that half is ROADMAP 1.3/8.4), but it can
+            // still leave the CWD the way the mode it was asked for leaves it.
             eprintln!("spin: {e}");
-            return ExitCode::FAILURE;
+            if cli.inlineonly || cli.caccess {
+                return ExitCode::FAILURE;
+            }
+            return alldone(&cli, ExitCode::FAILURE);
         }
     };
 
@@ -698,17 +878,23 @@ fn run(argv: &[String]) -> ExitCode {
     // `chanaccess` (main.c:1187) runs BEFORE the `if(!Caccess)` block that leads to
     // `sched()` (dumptab/analyze), so `-C` wins over `-d`/`-a`; `-d` in turn wins over `-a`
     // (sched.c:630 vs :650).
-    if cli.inlineonly {
-        dispatch_repro(&prog, &file)
+    //
+    // `-I` and `-C` are also the two modes that `return 0` from `main()` DIRECTLY
+    // (main.c:1184 and main.c:1199) instead of ending at `alldone(nr_errs)`
+    // (main.c:1196) — and `alldone` is the only thing that unlinks `out1`. That is the
+    // whole of PD-2: those two, and only those two, leave `pan.pre` in the CWD.
+    let exit = if cli.inlineonly {
+        Exit::Direct(dispatch_repro(&prog, &file))
     } else if cli.caccess {
-        dispatch_caccess(&cli, &prog, &file)
+        Exit::Direct(dispatch_caccess(&cli, &prog, &file))
     } else if cli.dumptab {
         dispatch_dumptab(&cli, &prog, &file)
     } else if cli.analyze {
         dispatch_generate(&cli, &prog, &file)
     } else {
         dispatch_simulate(&cli, &prog, &file)
-    }
+    };
+    exit.finish(&cli)
 }
 
 /// Print a generator/utility-path fatal to STDOUT the way C does. C emits its fatals with
@@ -727,6 +913,19 @@ fn print_fatal(e: &spin_pangen::Error) {
     }
 }
 
+/// The file half of C's `fatal()` (main.c:1259-1273): after `non_fatal()` has printed it
+/// unlinks `pan.b`/`pan.c`/`pan.h`/`pan.m`/`pan.t`/`pan.p` and `pan.pre`, then
+/// `alldone(1)`. The six `pan.*` the port never wrote; `pan.pre` it does.
+///
+/// Split from [`print_fatal`] because the `-I` dispatch must print WITHOUT it: the fatals
+/// the port raises there are ones C detects later, in `sched()`, which `-I` returns before
+/// reaching (main.c:1183-1186) — so the oracle never calls `fatal()` on that path and
+/// keeps its `pan.pre`. (That the port raises them at all under `-I` is a separate,
+/// pre-existing divergence; see the Phase 6 report.)
+fn fatal_cleanup() {
+    let _ = std::fs::remove_file(OUT1);
+}
+
 /// `spin -I` (`inlineonly`): reprint every process from its flow graph — the source after
 /// SPIN's parse-time rewrites (main.c:1182 `repro_src`). C returns 0 straight after, so a
 /// successful dump always exits 0; a flow-graph fatal fires during the parse (before
@@ -738,6 +937,7 @@ fn dispatch_repro(prog: &spin_ast::Program, file: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            // No `fatal_cleanup`: see its doc — C's `-I` never reaches `fatal()`.
             print_fatal(&e);
             ExitCode::FAILURE
         }
@@ -754,16 +954,17 @@ fn dispatch_caccess(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode
 
 /// `spin -d` (dumptab): the `ltl` echoes + `symdump` + `dumplabels` to stdout. A fatal
 /// (e.g. an undefined-label `goto`) prints to stdout and exits 1, matching the oracle.
-fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     match spin_pangen::dumptab(prog, file) {
         Ok(out) => {
             print!("{out}");
-            ExitCode::SUCCESS
+            Exit::Alldone(ExitCode::SUCCESS)
         }
         Err(e) => {
             // C routes dumptab-path fatals through `printf` (stdout), like `-a`.
             print_fatal(&e);
-            ExitCode::FAILURE
+            fatal_cleanup();
+            Exit::Alldone(ExitCode::FAILURE)
         }
     }
 }
@@ -786,21 +987,20 @@ fn dispatch_dumptab(_cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
 ///
 /// NOT ported, and refused rather than approximated: `-replay` (rejected by
 /// `Cli::unsupported`), and the `-swarm`/`-biterate` iterative-refinement loop
-/// (main.c:494-534), rejected by [`add_runtime`]. C also unlinks `_spin_nvr.tmp` here when
-/// `has_ltl` (main.c:470); the port never writes that file (gap G10), so there is nothing
-/// to remove.
+/// (main.c:494-534), rejected by [`add_runtime`].
 fn drive_verifier(cli: &mut Cli, has_accept: bool) -> ExitCode {
+    // The driver lives INSIDE `alldone` (main.c:344), so everything at the top of
+    // `alldone` has already happened — in particular `unlink(out1)` at main.c:270-272.
+    // The generated verifier can observe that: `spin -run` on a model whose `c_code`
+    // stats `pan.pre` must not find one.
+    alldone_files(cli);
+
     final_fiddle(cli, has_accept);
 
-    // `recompile:` — the port's cpp command is the same `gcc … -E -x c` C uses
-    // (`spin_lexer::CPP`), whose name contains `cpp`? It does not, so take C's second
-    // branch and strip the preprocessing flags at `-E`.
-    let cc: String = spin_lexer::preprocess::DEFAULT_CPP
-        .iter()
-        .take_while(|a| **a != "-E")
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
+    // `recompile:` (main.c:435-440) rewrites the SAME `PreProc` string `-P` overrides,
+    // so the compiler follows the preprocessor: `spin -P<cmd> -run` compiles with
+    // `<cmd>` truncated at its `-E`, exactly as C does.
+    let cc = cc_command(&cli.preproc());
     let c_x = if cli.buzzed == 2 { "-O" } else { "" };
     let compile = format!("{cc} {c_x}{} -o pan pan.c", cli.pan_comptime);
     let runit = format!("./pan{}", cli.pan_runtime);
@@ -845,7 +1045,7 @@ fn e_system(cli: &Cli, cmd: &str) -> i32 {
         .map_or(1, |s| s.code().unwrap_or(1))
 }
 
-fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     match spin_pangen::generate_with_opts(prog, file, &cli.gen_opts()) {
         Ok(pan) => {
             use std::io::Write;
@@ -867,12 +1067,12 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
                 let name = format!("{stem}{suffix}.{ext}");
                 if let Err(e) = std::fs::write(&name, bytes) {
                     eprintln!("spin: cannot write {name}: {e}");
-                    return ExitCode::FAILURE;
+                    return Exit::Alldone(ExitCode::FAILURE);
                 }
             }
             if let Err(e) = std::fs::write("pan.p", &pan.pan_p) {
                 eprintln!("spin: cannot write pan.p: {e}");
-                return ExitCode::FAILURE;
+                return Exit::Alldone(ExitCode::FAILURE);
             }
             // gen.txt is C's captured stdout (ltl echoes, multi-claim block, diagnostics).
             std::io::stdout().write_all(&pan.gen_txt).ok();
@@ -880,18 +1080,19 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
             // wrote (main.c:344-542). Guarded on `!estatus` there, so a non-zero
             // `nr_errs` skips it.
             if cli.buzzed != 0 && pan.nr_errs == 0 {
-                return drive_verifier(&mut cli.clone(), pan.has_accept);
+                return Exit::Direct(drive_verifier(&mut cli.clone(), pan.has_accept));
             }
             // `sched()` returns straight after `gensrc()` (sched.c:653) into
             // `alldone(nr_errs)` (main.c:1196), so `spin -a` exits with the `non_fatal`
             // COUNT — a model can carry a diagnostic and still write all six pan.*.
-            ExitCode::from(pan.nr_errs.min(255) as u8)
+            Exit::Alldone(ExitCode::from(pan.nr_errs.min(255) as u8))
         }
         Err(e) => {
             // C's `fatal`/`non_fatal` print to STDOUT via `printf` (main.c:1235), not
             // stderr — and `unlink` the artifacts (the port simply never wrote them).
             print_fatal(&e);
-            ExitCode::FAILURE
+            fatal_cleanup();
+            Exit::Alldone(ExitCode::FAILURE)
         }
     }
 }
@@ -899,7 +1100,7 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
 /// The default random simulation (`spin -n<seed> -u<cutoff>`) or `-t`/`-k` trail replay,
 /// writing the produced stdout bytes. The seed defaults to the wall clock (C's
 /// `T = time(0)`, main.c:888) when `-n` is absent — so only `-n<seed>` is deterministic.
-fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     use std::io::Write;
     let seed = cli.seed.unwrap_or_else(now_seed) as u32;
     let (bytes, status) =
@@ -908,7 +1109,7 @@ fn dispatch_simulate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCod
     // C ends the simulation path with `alldone(nr_errs)` (main.c:1196) — the exit status
     // is the COUNT of `non_fatal`s, not a boolean, except on the `wrapup(1)`/`fatal()`
     // paths that pin it at 1. `exit()` keeps only the low byte, like C.
-    ExitCode::from(status as u8)
+    Exit::Alldone(ExitCode::from(status as u8))
 }
 
 /// `-F file`: read the LTL formula from the file's first line (`main.c:1063`, a
@@ -967,7 +1168,7 @@ fn pretty_print_stdin() -> ExitCode {
 ///  - A formula referencing an UNDECLARED proposition: the oracle `fatal`s
 ///    ("undeclared variable"); the port has no undeclared-variable detection (a general
 ///    pre-existing semantic gap) and generates output. Define props via `#define`.
-fn build_injected_source(cli: &mut Cli, file: &str) -> Result<String, ExitCode> {
+fn build_injected_source(cli: &mut Cli, file: &str) -> Result<(), ExitCode> {
     // -F: read the formula from the file's first line (getline, main.c:1063).
     if let Some(path) = cli.ltl_file.clone() {
         match read_ltl_first_line(&path) {
@@ -1007,14 +1208,10 @@ fn build_injected_source(cli: &mut Cli, file: &str) -> Result<String, ExitCode> 
             let _ = f.write_all(trailer.as_bytes());
         }
     }
-    let pre = spin_lexer::preprocess(Path::new(&nvr_path), &cli.pre_args);
-    // C's `preprocess(..., a_tmp=1)` unlinks the .nvr after cpp runs (success OR
-    // failure); its name is already baked into pan.*'s src_file1.
-    let _ = std::fs::remove_file(&nvr_path);
-    pre.map_err(|e| {
-        eprintln!("spin: cannot preprocess {nvr_path}: {e}");
-        ExitCode::FAILURE
-    })
+    // `preprocess(out2, out1, 1)` (main.c:1093/:1097): `a_tmp` is set, so the `.nvr` is
+    // unlinked after cpp runs on either arm, and the failure message names it (its name
+    // is already baked into pan.*'s `src_file1`).
+    preprocess(cli, &nvr_path, true)
 }
 
 /// C's default seed `T = (int) time(0)` (main.c:888) when `-n` is absent.

@@ -1,8 +1,9 @@
 //! ROADMAP Phase 6 — the CLI argument parser (`crates/spin-cli/src/main.rs`).
 //!
-//! Regression locks for 6.1 (`atoi` semantics) and 6.2 (`verbose +=`). Each one FAILED
-//! before its step landed; the doc comment on every test names the `Src/*.c` line the
-//! behaviour comes from and the measured oracle output it was written against.
+//! Regression locks for 6.1, 6.2 and the unified 6.4/6.6/6.7 preprocess mechanism.
+//! Each one FAILED before its step landed; the doc comment on every test names the `Src/*.c` line the behaviour comes from and the
+//! measured oracle output it was written against. The whole-CWD file-set half of 6.5/6.6
+//! lives in `phase6_artifacts.rs`.
 //!
 //! These are self-contained (no oracle binary, no corpus): the oracle numbers are baked
 //! in as literals, captured from `tools/oracle/spin-oracle` (Spin 6.5.2) in a fresh
@@ -346,4 +347,199 @@ fn dash_v_is_refused_wherever_chanaccess_reads_it() {
         .assert()
         .success()
         .stdout(predicate::str::contains("proctype P()"));
+}
+
+// ---------------------------------------------------------------------------
+// 6.4 (B54) — `-P<cmd>` really replaces the preprocessor
+// ---------------------------------------------------------------------------
+
+/// `strcpy(PreProc, &argv[1][2])` (main.c:936-938): `-P` replaces the whole cpp command
+/// line, which `preprocess` then runs through `system()` (main.c:606-607). Measured:
+/// `spin -P/bin/true m.pml` makes the oracle exit 1 with a syntax error, because
+/// `/bin/true` produces an EMPTY `pan.pre` — the port used to ignore `-P` entirely and
+/// print `1 process created`.
+#[test]
+fn dash_p_runs_the_given_preprocessor() {
+    let dir = tempdir();
+    let m = model(&dir, FIVE_STEPS);
+    // /bin/true swallows the model: nothing reaches the parser.
+    spin()
+        .current_dir(&dir)
+        .arg("-P/bin/true")
+        .arg(&m)
+        .assert()
+        .stdout(predicate::str::contains("1 process created").not());
+    // ...and with -a it must NOT produce a verifier out of thin air.
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-P/bin/true"])
+        .arg(&m)
+        .assert()
+        .failure();
+    assert!(
+        !dir.join("pan.c").exists(),
+        "-P/bin/true fed the parser nothing, so there is nothing to generate"
+    );
+}
+
+/// C's `-P` value is a COMMAND LINE run by `system()` (`/bin/sh -c`), not a program
+/// name — the `usage()` banner's own example is `spin -P"icc -E/Pd+ -E/Q+"`. A
+/// multi-word value that happens to be the default command must behave like the default.
+#[test]
+fn dash_p_accepts_a_multi_word_command() {
+    let dir = tempdir();
+    let m = model(&dir, FIVE_STEPS);
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-Pgcc -std=gnu99 -E -x c"])
+        .arg(&m)
+        .assert()
+        .success();
+    assert!(dir.join("pan.c").exists());
+}
+
+/// The sharp edge of "it is a command line": C's `sprintf(cmd, "%s \"%s\" > \"%s\"",
+/// precmd, a, b)` (main.c:606) puts the redirect at the END of the whole string, so with
+/// `-P'echo LEAK; cat'` the shell runs TWO commands and only `cat`'s output is captured —
+/// `echo LEAK` goes to the terminal and never reaches the parser.
+///
+/// Measured on the oracle: stdout is `LEAK` then `1 process created`, exit 0. An
+/// implementation that runs the value as `sh -c '<cmd> "$@"'` and captures the pipeline's
+/// stdout instead feeds `LEAK` to the parser and dies with a syntax error, which is what
+/// the first cut of this step did.
+#[test]
+fn dash_p_redirect_binds_to_the_last_command_only() {
+    let dir = tempdir();
+    let m = model(
+        &dir,
+        "byte g;\nactive proctype P()\n{\n\tg = 1;\n\tg = 2\n}\n",
+    );
+    spin()
+        .current_dir(&dir)
+        .arg("-Pecho LEAK; cat")
+        .arg(&m)
+        .assert()
+        .success()
+        .stdout("LEAK\n1 process created\n");
+}
+
+/// The same for the `-D`/`-U` args, which C `strcat`s into `precmd` (main.c:598-601) and
+/// therefore also hands to the shell as text. `-D'GOOD=1; echo LEAK'` makes the oracle
+/// run `gcc … -DGOOD=1` (with no input file — it errors) and then `echo LEAK`, whose
+/// output IS redirected into `pan.pre` and does reach the parser. Measured: oracle exit 1
+/// with no artifacts; the port used to exit 0 and write all six `pan.*`.
+#[test]
+fn pre_args_are_shell_text_not_argv_entries() {
+    let dir = tempdir();
+    let m = model(
+        &dir,
+        "byte g;\nactive proctype P()\n{\n\tg = 1;\n\tg = 2\n}\n",
+    );
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-DGOOD=1; echo LEAK"])
+        .arg(&m)
+        .assert()
+        .failure();
+    assert!(
+        !dir.join("pan.c").exists(),
+        "the model never reached the parser, so nothing may be generated"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 6.7 (PD-S) — the cpp failure surface
+// ---------------------------------------------------------------------------
+
+/// `main.c:606-611`: on a non-zero `e_system(2, cmd)` C prints
+/// `spin: preprocessing failed <cmd>` — the WHOLE shell command, `> "pan.pre"` redirect
+/// included — to **stdout**, and exits 1. cpp's own diagnosis has already gone to the
+/// inherited stderr. The port used to print `spin: cannot preprocess <path>: …` on
+/// stderr instead.
+///
+/// Measured oracle line for `#if 1` with no `#endif`:
+/// `spin: preprocessing failed gcc -std=gnu99 -Wno-unknown-warning-option \
+///  -Wformat-overflow=0 -E -x c "<path>" > "pan.pre"`
+#[test]
+fn cpp_failure_names_the_command_on_stdout() {
+    let dir = tempdir();
+    let m = model(&dir, "#if 1\nbyte g;\nactive proctype P() { g = 1 }\n");
+    let expect = format!(
+        "spin: preprocessing failed gcc -std=gnu99 -Wno-unknown-warning-option \
+         -Wformat-overflow=0 -E -x c \"{}\" > \"pan.pre\"\n",
+        m.display()
+    );
+    // Every mode reaches `preprocess` the same way.
+    for args in [vec!["-a"], vec!["-n1"], vec!["-Z"], vec!["-C"], vec!["-d"]] {
+        spin()
+            .current_dir(&dir)
+            .args(&args)
+            .arg(&m)
+            .assert()
+            .failure()
+            .stdout(expect.clone());
+    }
+    assert!(!dir.join("pan.pre").exists(), "C unlinks `b` on failure");
+}
+
+/// The `-D`/`-U` args are part of `precmd` (`strcat`ed at main.c:599-601), so they
+/// appear in the message between the command and the quoted file.
+#[test]
+fn cpp_failure_includes_the_pre_args() {
+    let dir = tempdir();
+    let m = model(&dir, "#if 1\nbyte g;\n");
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-DFOO=1", "-UBAR"])
+        .arg(&m)
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(format!(
+            "-E -x c -DFOO=1 -UBAR \"{}\" > \"pan.pre\"",
+            m.display()
+        )));
+}
+
+/// With `-P`, the message names the `-P` command, not the default one.
+#[test]
+fn cpp_failure_names_the_dash_p_command() {
+    let dir = tempdir();
+    let m = model(&dir, FIVE_STEPS);
+    spin()
+        .current_dir(&dir)
+        .args(["-a", "-P/no/such/cpp"])
+        .arg(&m)
+        .assert()
+        .failure()
+        .stdout(format!(
+            "spin: preprocessing failed /no/such/cpp \"{}\" > \"pan.pre\"\n",
+            m.display()
+        ));
+}
+
+/// The redirect is part of the command, so a redirect that cannot be OPENED fails
+/// through this same arm — it is not a separate "cannot write pan.pre" I/O error on
+/// stderr. With a directory in the way, measured: the oracle prints the usual
+/// `spin: preprocessing failed …` on stdout, the shell's `pan.pre: Is a directory` on
+/// stderr, and exits 1 — on `-a` and on a plain simulation alike, the latter being a
+/// path that never touched the CWD before this step.
+#[test]
+fn cpp_failure_covers_a_redirect_that_cannot_be_opened() {
+    for args in [vec!["-a"], vec!["-n1"]] {
+        let dir = tempdir();
+        let m = model(&dir, FIVE_STEPS);
+        std::fs::create_dir(dir.join("pan.pre")).unwrap();
+        spin()
+            .current_dir(&dir)
+            .args(&args)
+            .arg(&m)
+            .assert()
+            .failure()
+            .stdout(format!(
+                "spin: preprocessing failed gcc -std=gnu99 -Wno-unknown-warning-option \
+                 -Wformat-overflow=0 -E -x c \"{}\" > \"pan.pre\"\n",
+                m.display()
+            ));
+        assert!(dir.join("pan.pre").is_dir(), "the directory is left alone");
+    }
 }

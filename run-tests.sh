@@ -313,10 +313,10 @@ step "5d fuzz differential harness (tools/fuzz, ~10s)"
 # run -- when a Stage P step lands, its entry stops absorbing and the gate FAILS
 # until the fixed probe is removed from scope.toml. That is the intended lifecycle.
 #
-# surface reports 3 divergences over 20 cases today: two are ROADMAP 6.7 (PD-S, the
-# cpp failure surface -- the oracle's `spin: preprocessing failed gcc ...` on stdout
-# against the port's `spin: cannot preprocess ...` on stderr) and one is 1.3
-# (N1/PD-Q, a missing file:line on an empty model). All 8 `-f` formula cases match.
+# surface reports 1 divergence over 20 cases today: `L17.empty_file`, ROADMAP 1.3
+# (N1/PD-Q, a missing file:line on an empty model). The two PD-S cases that used to
+# sit beside it -- `L17.dir_as_file` and `L17.missing_file` -- landed with 6.7 and now
+# match byte for byte. All 8 `-f` formula cases match.
 #
 # Each lane decides its own availability: `tests` is pure Python and always runs;
 # the other three SKIP when python3 is older than 3.11 or the oracle is absent.
@@ -828,7 +828,6 @@ else
         # balancing, and never-used channels). Also runs the `-C -g` variant, which forces the
         # full report (balanced + formal-parameter channels, the `'F'`/`'A'` sections).
         cfail=0; ctot=0; cgfail=0
-        DS_ALLOW="pan.pre"; DS_ALLOWED=0   # ROADMAP 6.6 / PD-2
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             ctot=$((ctot+1)); m="$(pwd)/$f"
@@ -837,14 +836,15 @@ else
             diff_streams Cg -C -g "$m" \
                  || { cgfail=$((cgfail+1)); printf '    DIFF -C -g %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
-        DS_ALLOW=""
         # Literal 78, not $ctot/$ctot: an empty manifest prints a perfect "0/0 match".
-        # 156 = 78 models x {-C, -C -g}; C leaves pan.pre on both because neither mode
-        # calls alldone() (main.c:270-272, 1182-1199).
-        if [ "$cfail" = 0 ] && [ "$cgfail" = 0 ] && [ "$ctot" = 78 ] && [ "$DS_ALLOWED" = 156 ]; then
-            pass "CLI -C chanaccess (live oracle): $ctot/78 match (+ -C -g $ctot/78; pan.pre allowance: 156, retires with 6.6)"
+        # NO pan.pre allowance any more: it was 156 (= 78 models x {-C, -C -g}) because C
+        # leaves pan.pre on both -- neither mode calls alldone() (main.c:270-272,
+        # 1182-1199) -- and the port wrote none. 6.6 ported that, so the FILE SET is now
+        # compared strictly, which is stronger than any counted allowance.
+        if [ "$cfail" = 0 ] && [ "$cgfail" = 0 ] && [ "$ctot" = 78 ]; then
+            pass "CLI -C chanaccess (live oracle): $ctot/78 match (+ -C -g $ctot/78; full CWD file set, no allowance)"
         else
-            bad "CLI -C chanaccess: $cfail/$ctot DIFFER (-C -g: $cgfail/$ctot; expected 78 models, 156 pan.pre allowances; got $ctot, $DS_ALLOWED)"
+            bad "CLI -C chanaccess: $cfail/$ctot DIFFER (-C -g: $cgfail/$ctot; expected 78 models, got $ctot)"
         fi
 
         # E5-I: `spin -I` (inlineonly: repro_src — every process reprinted from its flow
@@ -853,18 +853,17 @@ else
         # message-arg expansion, for/select lowering, `break` -> `goto :bN`, unless operands,
         # never/trace claims and the `provided` clause).
         rfail=0; rtot=0
-        DS_ALLOW="pan.pre"; DS_ALLOWED=0   # ROADMAP 6.6 / PD-2
         while read -r f; do
             case "$f" in ''|\#*) continue;; esac
             rtot=$((rtot+1)); m="$(pwd)/$f"
             diff_streams I -I "$m" \
                  || { rfail=$((rfail+1)); printf '    DIFF -I %s\n' "$f"; }
         done < tests/corpus/MANIFEST.txt
-        DS_ALLOW=""
-        if [ "$rfail" = 0 ] && [ "$rtot" = 78 ] && [ "$DS_ALLOWED" = 78 ]; then
-            pass "CLI -I repro_src (live oracle): $rtot/78 match (pan.pre allowance: 78, retires with 6.6)"
+        # The 78-model pan.pre allowance is gone with 6.6; the file set is now strict.
+        if [ "$rfail" = 0 ] && [ "$rtot" = 78 ]; then
+            pass "CLI -I repro_src (live oracle): $rtot/78 match (full CWD file set, no allowance)"
         else
-            bad "CLI -I repro_src: $rfail/$rtot DIFFER (expected 78 models, 78 pan.pre allowances; got $rtot, $DS_ALLOWED)"
+            bad "CLI -I repro_src: $rfail/$rtot DIFFER (expected 78 models, got $rtot)"
         fi
 
         # E5-a: `spin -f '<formula>'` (standalone LTL -> never claim). LIVE-oracle diff

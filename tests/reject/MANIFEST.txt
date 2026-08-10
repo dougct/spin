@@ -132,7 +132,7 @@ oracle.sigsegv_return    | oracle_sigsegv_return.pml    | -a | EXPECT_DIVERGE | 
 # ---------------------------------------------------------------------------
 # PD-S -- the preprocessor-failure surface.  ROADMAP 6.7.
 # ---------------------------------------------------------------------------
-pds.cpp_unterminated_if  | pds_cpp_unterminated_if.pml  | -a | EXPECT_DIVERGE | stdout              | ROADMAP 6.7 | `#if 1` with no `#endif`: oracle prints the whole failing gcc command line on stdout, the port a Rust-shaped message on stderr
+pds.cpp_unterminated_if  | pds_cpp_unterminated_if.pml  | -a | MATCH          | -                   | regression lock | PD-S, closed in 6.7: `preprocess()` (main.c:606-611) is ported whole, so the port prints the same `spin: preprocessing failed <cmd>` on STDOUT and leaves gcc's own lines on stderr.  Locks the command string too -- it is built once, by the code that runs it
 
 # ---------------------------------------------------------------------------
 # NEW -- found while building this lane; no ROADMAP row yet.  UNFILED is a

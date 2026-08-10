@@ -237,8 +237,14 @@ fn d_dumptab_symbol_and_label_dump() {
          init { run P(1, c) }\nltl prop { [] (g > 0) }\n",
     )
     .unwrap();
-    spin().arg("-d").arg(&model).assert().success().stdout(
-        "ltl prop: [] ((g>0))\n\
+    spin()
+        .current_dir(&dir)
+        .arg("-d")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(
+            "ltl prop: [] ((g>0))\n\
          mtype \tA\t2\t<:global:>\t<constant>\t{scope _}\n\
          mtype \tB\t1\t<:global:>\t<constant>\t{scope _}\n\
          chan  \tc\t2\t<:global:>\t<variable>\t2\tmtype \tbyte  \t{scope _}\n\
@@ -250,7 +256,7 @@ fn d_dumptab_symbol_and_label_dump() {
          label\taccept_all\t9\t<prop>\t{scope _6_}\n\
          label\tT0_init\t6\t<prop>\t{scope _6_}\n\
          label\tL1\t1\t<P>\t{scope _3_}\n",
-    );
+        );
 }
 
 /// `-d` regression probes for the E5-d adversarial-review findings (byte-exact vs oracle):
@@ -264,11 +270,17 @@ fn d_dumptab_review_regressions() {
     // F1: trace body scope.
     let m1 = dir.join("f1.pml");
     std::fs::write(&m1, "chan c = [1] of { byte };\ntrace { byte t; L: c?1 }\n").unwrap();
-    spin().arg("-d").arg(&m1).assert().success().stdout(
-        "chan  \tc\t1\t<:global:>\t<variable>\t1\tbyte  \t{scope _}\n\
+    spin()
+        .current_dir(&dir)
+        .arg("-d")
+        .arg(&m1)
+        .assert()
+        .success()
+        .stdout(
+            "chan  \tc\t1\t<:global:>\t<variable>\t1\tbyte  \t{scope _}\n\
          byte  \tt\t0\t<:trace:>\t<variable>\t{scope _2_}\n\
          label\tL\t1\t<:trace:>\t{scope _2_}\n",
-    );
+        );
     // F2: accept label on `break` — seqno 4 (with the inserted skip), not 3.
     let m2 = dir.join("f2.pml");
     std::fs::write(
@@ -277,6 +289,7 @@ fn d_dumptab_review_regressions() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-d")
         .arg(&m2)
         .assert()
@@ -293,6 +306,7 @@ fn d_dumptab_review_regressions() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-d")
         .arg(&m3)
         .assert()
@@ -322,8 +336,14 @@ fn c_chanaccess_full_report() {
          carg!snd;\n poll?[x];\n lv = lval\n}\nltl p { [] (true) }\n",
     )
     .unwrap();
-    spin().arg("-C").arg(&model).assert().success().stdout(
-        "ltl p: [] (1)\n\
+    spin()
+        .current_dir(&dir)
+        .arg("-C")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(
+            "ltl p: [] (1)\n\
          chan snd\t\n\tused as parameter in send stmnt by: P par 1\n\tsent to by: P\n\
          chan rcv\t\n\treceived from by: P\n\
          chan carg\t\n\tsent to by: P\n\
@@ -331,7 +351,7 @@ fn c_chanaccess_full_report() {
          chan lval\t\n\tused as r-value in asgnmnt by: P\n\
          chan unused\t\n\tnever used under this name\n\
          chan P-lv\t\n\tused as l-value in asgnmnt by: P\n",
-    );
+        );
 }
 
 /// `spin -C -g` (`verbose&1`): the `-g` bit makes `chan_check` force a report for EVERY
@@ -349,7 +369,7 @@ fn c_chanaccess_g_forces_formal_and_run() {
          init { run worker(g1, 0, g2); run worker(g2, 0, g1) }\n",
     )
     .unwrap();
-    spin().arg("-C").arg("-g").arg(&model).assert().success().stdout(
+    spin().current_dir(&dir).arg("-C").arg("-g").arg(&model).assert().success().stdout(
         "chan g1\t\n\texported as run parameter by: :init: to worker par 3, :init: to worker par 1\n\
          chan g2\t\n\texported as run parameter by: :init: to worker par 1, :init: to worker par 3\n\
          chan worker-a\t\n\timported as proctype parameter by: worker par 1\n\treceived from by: worker\n\
@@ -375,10 +395,16 @@ fn c_chanaccess_for_in_and_struct_field() {
          for (i in arr) { skip }\n}\n",
     )
     .unwrap();
-    spin().arg("-C").arg(&model).assert().success().stdout(
-        "chan arr[3]\t\n\tnever used under this name\n\
+    spin()
+        .current_dir(&dir)
+        .arg("-C")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(
+            "chan arr[3]\t\n\tnever used under this name\n\
          chan sink\t\n\tnever used under this name\n",
-    );
+        );
 }
 
 /// `-C` regression probes for the E5-C adversarial-review findings (byte-exact vs oracle):
@@ -397,10 +423,16 @@ fn c_chanaccess_review_regressions() {
          active proctype P() {\n int x;\n hc?eval(e);\n x = arr[e];\n x = y + arr[e]\n}\n",
     )
     .unwrap();
-    spin().arg("-C").arg(&model).assert().success().stdout(
-        "chan hc\t\n\treceived from by: P\n\
+    spin()
+        .current_dir(&dir)
+        .arg("-C")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(
+            "chan hc\t\n\treceived from by: P\n\
          chan e\t\n\tused as r-value in asgnmnt by: P\n",
-    );
+        );
 }
 
 /// A model with no symbols and no labels produces empty `-d` output, exit 0 (like the
@@ -410,7 +442,13 @@ fn d_dumptab_empty_model() {
     let dir = tempdir();
     let model = dir.join("m.pml");
     std::fs::write(&model, "init { printf(\"hi\\n\") }\n").unwrap();
-    spin().arg("-d").arg(&model).assert().success().stdout("");
+    spin()
+        .current_dir(&dir)
+        .arg("-d")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout("");
 }
 
 /// `spin -I` (`inlineonly` → `repro_src`, main.c:1182 / reprosrc.c:132): reprint each
@@ -431,6 +469,7 @@ fn i_repro_src_basic() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -471,6 +510,7 @@ fn i_repro_src_labels_and_break() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -517,6 +557,7 @@ fn i_repro_src_blocks_provided_and_struct() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -563,6 +604,7 @@ fn i_repro_src_c_code_and_c_expr() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -593,6 +635,7 @@ fn i_repro_src_for_select_inline_and_claim() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -672,6 +715,7 @@ fn i_repro_src_ltl_echo_without_claim() {
     )
     .unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()
@@ -766,6 +810,7 @@ fn i_repro_src_flow_fatal() {
     let model = dir.join("m.pml");
     std::fs::write(&model, "active proctype P() { goto nowhere }\n").unwrap();
     spin()
+        .current_dir(&dir)
         .arg("-I")
         .arg(&model)
         .assert()

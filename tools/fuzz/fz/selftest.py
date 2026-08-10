@@ -60,20 +60,13 @@ SELFTEST_MODELS = {
 #   a listed one that no longer diverges -> FAIL.  The gap got fixed; delete the row
 #       rather than leaving a hole the next regression can hide in.
 #
-# All eleven are the same two ROADMAP items: -C/-I leave pan.pre behind (6.6/PD-2),
-# and an `ltl {}` model leaves _spin_nvr.tmp (6.5/N2/PD-1).  Both are fileset-only.
+# The nine `-C`/`-I` rows retired with 6.6 (PD-2): the port now leaves `pan.pre`
+# exactly where C does, so those lanes agree on the file set and the rule above
+# deleted the rows.  The two that remain are the OTHER item -- an `ltl {}` model
+# leaves `_spin_nvr.tmp` behind (6.5/N2/PD-1) -- and retire with it.
 TOLERATED_SELFTEST_DIVERGENCE: dict[tuple[str, str], tuple[str, ...]] = {
-    ("L5.chanaccess", "trivial"): ("fileset",),
-    ("L5.chanaccess_g", "trivial"): ("fileset",),
-    ("L6.inlineonly", "trivial"): ("fileset",),
-    ("L5.chanaccess", "chan"): ("fileset",),
-    ("L5.chanaccess_g", "chan"): ("fileset",),
-    ("L6.inlineonly", "chan"): ("fileset",),
     ("L1.generation", "claim"): ("fileset",),
     ("L4.dump", "claim"): ("fileset",),
-    ("L5.chanaccess", "claim"): ("fileset",),
-    ("L5.chanaccess_g", "claim"): ("fileset",),
-    ("L6.inlineonly", "claim"): ("fileset",),
 }
 
 

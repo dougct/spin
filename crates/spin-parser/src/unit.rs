@@ -613,7 +613,6 @@ impl Parser {
     fn typedef_unit(&mut self) -> Result<Typedef, String> {
         self.bump(); // typedef
         let name = self.name()?;
-        self.declare(&name, NameKind::Typedef);
         self.expect_char('{')?;
         self.in_seq += 1;
         // -d: fields declared here record `<:struct-field:>` with this typedef as `owner`
@@ -625,6 +624,18 @@ impl Parser {
         self.in_seq -= 1;
         let fields = fields?;
         self.expect_char('}')?;
+        // The type name becomes a `UNAME` only in the CLOSING action of `utype`
+        // (`spin.y:268` calls `setuname($5)`, which is what appends to `Unames`,
+        // `structs.c:31-49`; `check_name`'s `isutype(s)` -> `UNAME` reads that same list,
+        // `spinlex.c:1894` / `structs.c:72-79`). So a `typedef`'s own name is a plain
+        // `NAME` throughout its own body, and `typedef T { T a }` is a syntax error in C:
+        // `one_decl` admits only `TYPE` or `UNAME` as the type, never a bare `NAME`.
+        // Declaring it BEFORE the body — as this did — accepted a self-referential
+        // struct, whose field graph is then cyclic; the later per-field walks follow
+        // `user_type` unguarded and the process died of a stack overflow (1.4). No depth
+        // guard is added, and C has none either: with the name registered here the cycle
+        // is unconstructible, because a typedef body can only name typedefs already closed.
+        self.declare(&name, NameKind::Typedef);
         Ok(Typedef { name, fields })
     }
 

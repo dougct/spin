@@ -41,7 +41,17 @@ use spin_lexer::{Lexer, Tok, Token};
 /// How a declared name should be classified when later referenced — the
 /// symbol-table half of `check_name` (`spinlex.c`). Populated as declarations are
 /// parsed (one pass, so a name is classified by what precedes it).
-#[derive(Clone, Copy, PartialEq, Eq)]
+///
+/// The variants are in `check_name`'s TEST order, which is therefore also their
+/// PRIORITY: C asks `ismtype` (`spinlex.c:1837-1842`, → `CONST`), then `isutype`
+/// (`:1894`, → `UNAME`), `isproctype` (`:1896`, → `PNAME`), `iseqname` (`:1898`,
+/// → `INAME`), returning on the first hit. Those four read four INDEPENDENT lists —
+/// `Mtypes` (`sym.c:480-493`), `Unames` and `Pnames` (`structs.c:23-24`) and
+/// `seqnames` (`spinlex.c:202`) — and no declaration ever removes a name from a list
+/// it is already in. So a name that lands in several resolves to the earliest-tested
+/// one *whatever order it was declared in*, which is why the derived `Ord` is
+/// load-bearing: [`Parser::declare`] keeps the MINIMUM.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum NameKind {
     /// An `mtype` value → a constant.
     Mtype,
@@ -569,9 +579,22 @@ impl Parser {
         });
     }
 
-    /// Record a declared name's classification.
+    /// Record a declared name's classification, keeping the highest-priority one the
+    /// name has acquired — see [`NameKind`] for why priority, and not recency, is the
+    /// rule.
+    ///
+    /// This map flattens four lists C keeps separate, and an `insert` here modelled a
+    /// list that does not exist: it let a later declaration ERASE an earlier one.
+    /// `typedef T { byte a }; inline T() { skip }` then classified `T` as an `INAME`,
+    /// where `check_name` still answers `UNAME` because `def_inline` (`spinlex.c:232-233`)
+    /// only appends to `seqnames` and leaves `Unames` alone. Measured on the model
+    /// `typedef T { byte a }; inline T() { skip }; active proctype P() { T s; s.a = 1 }`,
+    /// which has no newline for the implied-semicolon rule to act on: with the
+    /// overwrite the port lost the declaration entirely and answered
+    /// `spin: expected '}', found Name("s")`.
     fn declare(&mut self, name: &str, kind: NameKind) {
-        self.syms.insert(name.to_string(), kind);
+        let slot = self.syms.entry(name.to_string()).or_insert(kind);
+        *slot = (*slot).min(kind);
     }
 
     /// Whether `name` was declared with the given classification.

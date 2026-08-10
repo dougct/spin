@@ -530,6 +530,64 @@ fn dstep_for_bound_illegal_line_is_a_known_residual() {
 }
 
 // ===========================================================================
+// 2.13 — PD-R: `unknown labelname` lost `fix_dest`'s lines (flow.c:741-746).
+// ===========================================================================
+
+/// Oracle: `spin -a m.pml` on the `r14_remote_bad_label` probe prints THREE lines,
+///   spin: label 'NOSUCH' (proctype Q)
+///   spin: m.pml:3, Error: unknown label 'NOSUCH' near 'NOSUCH'
+///   spin: m.pml:3, Error: unknown labelname: NOSUCH
+/// The port now emits the first and the third. The middle `non_fatal` is a documented
+/// residual: its `lineno` is the LABEL TOKEN's line (measured on a split-line ref) and
+/// its ` near '<yytext>'` tail is 8.4's suffix machinery — and C drops that tail
+/// entirely for a 1-character label (`strlen(yytext) > 1`, main.c:1253).
+#[test]
+fn unknown_remote_label_prints_the_fix_dest_line() {
+    assert_eq!(
+        fatal(
+            "byte g;\nproctype Q() { g = 1 }\n\
+             active proctype P() { run Q(); (Q[0]@NOSUCH) -> skip }\n"
+        ),
+        "spin: label 'NOSUCH' (proctype Q)\nspin: Error: unknown labelname: NOSUCH\n"
+    );
+}
+
+/// `fix_dest`'s third line, when the reference names the proctype it sits in
+/// (`if (context == a)`, flow.c:744). Oracle prints it after the `non_fatal`.
+#[test]
+fn remote_ref_inside_the_same_proctype_adds_its_line() {
+    assert_eq!(
+        fatal("byte g;\nactive proctype P() { (P[0]@NOSUCH) -> skip }\n"),
+        "spin: label 'NOSUCH' (proctype P)\n\
+         spin: cannot remote ref a label inside the same proctype\n\
+         spin: Error: unknown labelname: NOSUCH\n"
+    );
+}
+
+/// `fix_dest` fires once per BAD REFERENCE, in source order, while the later
+/// `remotelab` fatal names only one. Oracle: two `label '...'` lines (AA then BB) and
+/// one `unknown labelname: AA`.
+#[test]
+fn every_unresolved_remote_label_gets_its_own_line() {
+    assert_eq!(
+        fatal(
+            "byte g;\nproctype Q() { g = 1 }\nproctype R() { g = 2 }\n\
+             active proctype P() { run Q(); run R(); (Q[0]@AA) -> (R[1]@BB) -> skip }\n"
+        ),
+        "spin: label 'AA' (proctype Q)\nspin: label 'BB' (proctype R)\n\
+         spin: Error: unknown labelname: AA\n"
+    );
+}
+
+/// The negative control: a remote label that RESOLVES draws none of this and the model
+/// generates normally.
+#[test]
+fn a_resolvable_remote_label_is_silent() {
+    gen("byte g;\nproctype Q() { L: g = 1 }\nactive proctype P() { run Q(); (Q[1]@L) -> skip }\n")
+        .expect("valid remote label rejected");
+}
+
+// ===========================================================================
 // 2.5 — B34: the dropped array `= expr` placement warning (spin.y:474-479).
 //
 // C emits it from the GRAMMAR, to STDERR, in every mode. So does the port now, from

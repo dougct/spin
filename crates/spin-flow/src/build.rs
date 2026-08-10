@@ -663,12 +663,41 @@ impl Builder {
                 }
             });
         let Some((body, elid)) = target else {
-            // Forward/unknown ref: no split. NO-CORPUS GAP (session review): C's `fix_dest`
-            // (flow.c:741) prints a parse-time `unknown label` error (and, for a same-proctype
-            // forward ref, `cannot remote ref a label inside the same proctype`) and produces
-            // no matching claim/tables; here the later `RemoteLabelNum` render still resolves
-            // the label once defined, so an (invalid) forward self-ref emits a transition
-            // rather than erroring. No corpus model has a forward remote ref.
+            // C's `!l` arm (flow.c:741-747) — the label is not in `labtab` for that
+            // proctype. No split, and THREE lines:
+            //
+            //     printf("spin: label '%s' (proctype %s)\n", c->name, a->name);
+            //     non_fatal("unknown label '%s'", c->name);
+            //     if (context == a)
+            //     printf("spin: cannot remote ref a label inside the same proctype\n");
+            //
+            // The two plain `printf`s go into `parse_diags`, which every mode already
+            // merges with the parser's own `Program.2` by source position
+            // (`in_source_order`) — so they land in `-a`'s gen.txt, `-d`, `-C`, `-I` and
+            // the simulator at once, in C's order, which is the point: `fix_dest` runs
+            // from `rem_lab` during the PARSE (spin.y:867 → main.c:1420), so it precedes
+            // anything the later pipeline says. (PD-R)
+            //
+            // The middle `non_fatal` is deliberately NOT emitted. Its `lineno` is the one
+            // C had when `rem_lab` reduced — the LABEL TOKEN's line, measured on a ref
+            // split as `(Q[0]@` / `NOSUCH)` to be the second line, not the statement's —
+            // and no `Expr::RemoteLabel`/`RemoteLabelNum` carries a line, so the port
+            // cannot place it. Inventing `cur_line` would be right only for a
+            // single-line reference. The same missing line is what keeps 2.12's
+            // `remote reference in d_step` fatal on its bare `spin: Error:` form; both
+            // close together the day the AST carries a line on remote refs. Consequence
+            // to know: `non_fatal` bumps `nr_errs`, so `-d` still exits 0 where the
+            // oracle exits 1.
+            self.g.parse_diags.push(spin_ast::Diagnostic::Plain {
+                line: self.cur_line,
+                text: format!("spin: label '{label}' (proctype {proc})"),
+            });
+            if self.cur_proc.as_deref() == Some(proc) {
+                self.g.parse_diags.push(spin_ast::Diagnostic::Plain {
+                    line: self.cur_line,
+                    text: "spin: cannot remote ref a label inside the same proctype".to_string(),
+                });
+            }
             return;
         };
         // Only a `goto` is split (flow.c:750); C calls `find_maxel`/`Unique++` — i.e.

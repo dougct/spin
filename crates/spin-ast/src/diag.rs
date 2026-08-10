@@ -60,6 +60,15 @@ pub enum Diagnostic {
         file: Option<String>,
         name: String,
     },
+    /// A bare `printf` C emits ALONGSIDE a diagnostic, carrying none of `non_fatal`'s
+    /// `spin: <file>:<line>, Error:` framing and contributing nothing to `nr_errs`.
+    ///
+    /// Currently `fix_dest`'s two companion lines for an unresolved remote label
+    /// (`flow.c:742` `spin: label '%s' (proctype %s)` and `flow.c:745` `spin: cannot
+    /// remote ref a label inside the same proctype`). `text` is the whole line minus its
+    /// newline; `line` is the ORDERING key only (C prints these at the reduction, so they
+    /// interleave with the rest of the stream by source position) and is never rendered.
+    Plain { line: u32, text: String },
     /// C's `end_labs` visibility warning (`pangen1.c:466-472`): an `end`/`progress`/
     /// `accept` label on a state inside a `d_step` — or a `progress`/`accept` label on a
     /// non-final state inside an `atomic` — can never be observed, because the whole
@@ -82,6 +91,7 @@ impl Diagnostic {
             | Diagnostic::NonFatal { line, .. }
             | Diagnostic::EmptyInline { line, .. }
             | Diagnostic::LabelOnOption { line, .. }
+            | Diagnostic::Plain { line, .. }
             | Diagnostic::LabelInvisible { line, .. } => *line,
         }
     }
@@ -98,6 +108,7 @@ impl Diagnostic {
             // Plain `printf`s, not `non_fatal`s.
             Diagnostic::EmptyInline { .. }
             | Diagnostic::LabelOnOption { .. }
+            | Diagnostic::Plain { .. }
             | Diagnostic::LabelInvisible { .. } => false,
         }
     }
@@ -119,6 +130,8 @@ impl Diagnostic {
                 // C's `printf("%3d: %s, warning: empty inline definition (%s)\n", ...)`.
                 format!("{line:3}: {f}, warning: empty inline definition ({name})")
             }
+            // Verbatim, exactly as C's `printf` wrote it.
+            Diagnostic::Plain { text, .. } => text.clone(),
             Diagnostic::LabelInvisible { line, file, what } => {
                 let f = file.as_deref().unwrap_or(model_file);
                 // C's `printf("spin: %3d:%s, warning, %s - is invisible\n", …)`.

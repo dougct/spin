@@ -7,12 +7,15 @@
 //! * **Automatic semicolon insertion.** A newline that follows a
 //!   statement-ending token, while inside a sequence (`in_seq > 0`) and outside
 //!   parentheses (`par_cnt == 0`), is turned into a synthetic `SEMI`
-//!   ([`follows_token`] mirrors Spin's `specials[]`; the `} unless` pair is
-//!   exempt). `par_cnt` is maintained as `(`/`)` are consumed and `in_seq` is
+//!   ([`Parser::follows_token`] mirrors Spin's `specials[]`; the `} unless` pair
+//!   is exempt). `par_cnt` is maintained as `(`/`)` are consumed and `in_seq` is
 //!   raised while parsing a sequence (see `stmt::sequence`).
 //!
 //! Identifier classification (`NAME` → `UNAME`/`PNAME`/`INAME`/mtype-`CONST`) is
-//! the remaining half of the loop and lands with the symbol table.
+//! the other half of the loop. The two halves are not independent: C classifies in
+//! the LEXER, so the token `specials[]` is tested against is the CLASSIFIED one, and
+//! a `typedef`/`proctype`/`inline` name implies no semicolon — which is why
+//! [`Parser::follows_token`] is a method and reads the parser's tables.
 
 #![allow(dead_code)]
 
@@ -602,6 +605,65 @@ impl Parser {
         self.syms.get(name) == Some(&kind)
     }
 
+    /// `follows_token` (`spinlex.c:1348-1361`, over `specials[]`): the tokens after
+    /// which a newline becomes an implied `SEMI`.
+    ///
+    /// It is a method, and not the free function it was, because `specials[]` is
+    /// compared against `last_token` — **the token `check_name` returned**
+    /// (`spinlex.c:1659`, `last_token = c`), not the raw spelling. C decides that in
+    /// the LEXER; this port defers identifier classification to the parser, so the
+    /// decision has to read the parser's tables. `specials[]` lists `NAME`, and
+    /// `check_name` returns `NAME` only once all three of
+    ///
+    /// * `isutype`    (`spinlex.c:1894`, `structs.c:72-79`)   → `UNAME`,
+    /// * `isproctype` (`spinlex.c:1896`, `structs.c:673-680`) → `PNAME`,
+    /// * `iseqname`   (`spinlex.c:1898`, `spinlex.c:288-296`) → `INAME`
+    ///
+    /// have said no. None of those three is in `specials[]`, so C implies **no**
+    /// semicolon after a typedef / proctype / inline name — where this port used to
+    /// imply one and reject valid input. An `mtype` value is the opposite case:
+    /// `check_name` hands it back as `CONST` (`spinlex.c:1837-1842`), and `CONST` *is*
+    /// special, as is the plain `NAME` of an ordinary or undeclared variable. Both
+    /// keep implying a semicolon. (B22 / ROADMAP 1.1.)
+    fn follows_token(&self, t: &Tok) -> bool {
+        match t {
+            // `Unames`/`Pnames` are `syms`, written at exactly C's two points (the
+            // `utype` closing action, and before a proctype body) — and read through
+            // [`Self::is_kind`], so a name that is in two of C's lists answers with the
+            // one `check_name` would reach first (see [`NameKind`]).
+            //
+            // `seqnames` is `inline_defs`, and deliberately NOT `syms`' `Inline` entry:
+            // that one is pre-seeded for the WHOLE FILE (`unit::prescan_inline_names`) to
+            // model C re-lexing an inline BODY at its call site, by which time every
+            // inline is defined. `seqnames` itself is appended by `def_inline` only once
+            // a definition's body has been scanned (`spinlex.c:232-233`, from
+            // `prep_inline`'s call at `:1266`), which is where `inline_defs` is filled —
+            // so a name whose `inline` comes LATER in the file is still a plain `NAME`
+            // here, and still implies a semicolon, in C and now here.
+            Tok::Name(w) => {
+                !self.is_kind(w, NameKind::Typedef)
+                    && !self.is_kind(w, NameKind::Proctype)
+                    && !self.inline_defs.contains_key(w)
+            }
+            _ => matches!(
+                t,
+                Tok::Char('}')
+                    | Tok::Char(')')
+                    | Tok::Char(']')
+                    | Tok::Od
+                    | Tok::Fi
+                    | Tok::Else
+                    | Tok::Break
+                    | Tok::CCode(_)
+                    | Tok::CExpr(_)
+                    | Tok::CDecl(_)
+                    | Tok::Const(_)
+                    | Tok::Incr
+                    | Tok::Decr
+            ),
+        }
+    }
+
     /// Fill the lookahead buffer to at least `n` tokens, applying automatic
     /// semicolon insertion as each token is pulled.
     fn ensure(&mut self, n: usize) {
@@ -632,7 +694,7 @@ impl Parser {
             let insert_nl = nl
                 && self.in_seq > 0
                 && self.par_cnt == 0
-                && follows_token(&prev)
+                && self.follows_token(&prev)
                 && !(prev == Tok::Char('}') && tok.tok == Tok::Unless);
             // (b),(c) the two SAME-LINE implied-semi rules in `yylex` (spinlex.c:1919
             // & 1928): after `else`, or after `}`, insert a SEMI unless the next token
@@ -833,26 +895,4 @@ impl Parser {
         }
         self.expect_eof()
     }
-}
-
-/// `follows_token` (`spinlex.c`'s `specials[]`): the tokens after which a newline
-/// is turned into a `SEMI`.
-fn follows_token(t: &Tok) -> bool {
-    matches!(
-        t,
-        Tok::Char('}')
-            | Tok::Char(')')
-            | Tok::Char(']')
-            | Tok::Od
-            | Tok::Fi
-            | Tok::Else
-            | Tok::Break
-            | Tok::CCode(_)
-            | Tok::CExpr(_)
-            | Tok::CDecl(_)
-            | Tok::Name(_)
-            | Tok::Const(_)
-            | Tok::Incr
-            | Tok::Decr
-    )
 }

@@ -874,9 +874,19 @@ fn run(argv: &[String]) -> ExitCode {
             // MODE still decides where `main()` ends — `alldone(nr_errs)` for
             // `-a`/`-d`/simulation (main.c:1196) but a bare `return 0` for `-I`/`-C`
             // (main.c:1184/:1199). The port cannot resume a failed parse, so it diverges
-            // on stdout and on the exit status (that half is ROADMAP 1.3/8.4), but it can
-            // still leave the CWD the way the mode it was asked for leaves it.
-            eprintln!("spin: {e}");
+            // on the message SHAPE and on the exit status (that half is ROADMAP 8.4), but
+            // it can still leave the CWD the way the mode it was asked for leaves it.
+            //
+            // STDOUT, not stderr (ROADMAP 1.3 / N1 / PD-Q). `yyerror` (main.c:1226-1229)
+            // is `non_fatal("%s", ...)`, and every byte `non_fatal` emits goes through
+            // `printf` (main.c:1235-1255) — C writes NOTHING about a parse error to
+            // stderr. The whole of C's stderr, outside `tl_*` and the msc/postscript
+            // helper, is five sites: `main.c:1134` (no filename), `spin.y:476-479` (the
+            // array-init placement warning), `spin.y:522-529` (the `'%s' in array bound`
+            // warning), `spinlex.c:1584` (`value out of range`), and the two mtype
+            // type-mismatch reports (`sym.c:253`, `mesg.c:820`) — and the port already
+            // has each of those on stderr. This was the only misrouted site.
+            println!("spin: {e}");
             if cli.inlineonly || cli.caccess {
                 return ExitCode::FAILURE;
             }

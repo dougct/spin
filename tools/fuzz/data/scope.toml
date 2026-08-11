@@ -125,15 +125,15 @@ expires = "2027-01-01"
 id = "known.parse_error_stream_and_shape"
 kind = "known"
 probe = "c18_leading_semi_in_body"
-match = { signature = "L1.generation|stderr,stdout|stdout|spin:", probes = [
+match = { signature = "L1.generation|stdout|stdout|spin:", probes = [
   "c18_leading_semi_in_body", "d13_labelled_xu", "d14_labelled_decl",
   "d24_unsigned_wide", "r05_empty_block", "r07_mtype_in_proctype",
   "r09_unterminated_string", "r10_syntax_garbage", "r16_inline_arity",
   "x01_printf_string_arg",
 ] }
-reason = "N1/PD-Q: parse errors go to stderr in the port and stdout in the oracle, and lose the `<file>:<line>, Error:` shape with them"
-evidence = "oracle `spin: m.pml:4, Error: syntax error statement separator` + `aborting (ana_stmnt)` on stdout; port `spin: expected an expression, found Semi` on stderr"
-owner = "ROADMAP 1.3 (stream) + 8.4 (shape)"
+reason = "N1/PD-Q, SHAPE HALF ONLY: 1.3 routed the port's parse error to stdout with the oracle (`yyerror`/`non_fatal` are printf-based, main.c:1226/1235), so `stderr` left this signature; what is left is the message shape -- no `<file>:<line>, Error:` prefix and no `aborting (ana_stmnt)` tail"
+evidence = "oracle `spin: m.pml:4, Error: syntax error statement separator` + `aborting (ana_stmnt)`; port `spin: expected an expression, found Semi` -- both on stdout now"
+owner = "ROADMAP 8.4"
 expires = "2027-01-01"
 
 [[scope_out]]
@@ -169,7 +169,7 @@ expires = "2027-01-01"
 id = "known.oracle_sigabrt_typedef"
 kind = "known"
 probe = "r11_typedef_in_proctype"
-match = { signature = "L1.generation|exit,fileset,signal,stderr|exit|<none>", probes = ["r11_typedef_in_proctype"] }
+match = { signature = "L1.generation|exit,fileset,signal,stderr,stdout|exit|<none>", probes = ["r11_typedef_in_proctype"] }
 reason = "the ORACLE aborts (spinlex.c:1714, `scope_level > 0`, signal 6, core dumped); the port's clean exit 1 is CORRECT"
 evidence = "`active proctype P(){ typedef T { byte a }; skip }` -> oracle signal 6 + pan.pre left behind"
 owner = "ROADMAP 'Explicitly DO NOT DO' #7 -- never to be fixed"

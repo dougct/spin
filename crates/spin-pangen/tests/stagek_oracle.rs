@@ -5676,6 +5676,12 @@ fn c_expr_precondition_line_is_dln_matches_oracle() {
 /// `x++` and `printf(…)` are the discriminating arms — both look like ordinary
 /// statements but reduce without lookahead, while `assert(x==2)` (an UNPARENTHESISED
 /// `full_expr`) and `q!1` do not.
+///
+/// EVERY self-terminating case above is written on ONE line, which is why they all
+/// passed while the port was reading the escape's LAST STATEMENT's line rather than the
+/// line of its CLOSING TOKEN — the two coincide only on one line. The `*_multiline`
+/// cases below separate them (`{ x==2;` on one line, the `}` on the next), so a port
+/// that reads the last statement fails them.
 #[test]
 fn unless_join_target_line_matches_oracle() {
     assert_gen_txt(
@@ -5737,6 +5743,40 @@ fn unless_join_target_line_matches_oracle() {
             (
                 "uj_same_line",
                 "active proctype P(){ byte x; x=1 unless skip }\n",
+            ),
+            // The closing token on a LATER line than the escape's last statement: the
+            // join takes the `}`, not the statement. The normal operand is a block /
+            // atomic / d_step in every case, because those are numbered BEFORE the
+            // escape — so only the join line is under test here.
+            (
+                "uj_block_normal_block_escape",
+                "active proctype P(){ byte x;\n { x=1 } unless { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_atomic_normal_block_escape",
+                "active proctype P(){ byte x;\n atomic { x=1 } unless { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_dstep_normal_block_escape",
+                "active proctype P(){ byte x;\n d_step { x=1 } unless { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_block_normal_atomic_escape",
+                "active proctype P(){ byte x;\n { x=1 } unless atomic { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_block_normal_dstep_escape",
+                "active proctype P(){ byte x;\n { x=1 } unless d_step { x==2;\n  x=3\n }\n}\n",
+            ),
+            // the same join, built by the label-lift paths (`build_labeled_wrapper_unless`
+            // for the atomic form, `lift_labeled_unless` for the block form)
+            (
+                "uj_labelled_atomic_block_escape",
+                "active proctype P(){ byte x;\n L: atomic { x=1 }\n unless { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_labelled_block_block_escape",
+                "active proctype P(){ byte x;\n L: { x=1 }\n unless { x==2;\n  x=3\n }\n}\n",
             ),
         ],
     );

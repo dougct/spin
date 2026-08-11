@@ -1507,6 +1507,56 @@ impl Builder {
         guard
     }
 
+    /// C's `lineno`/`Fname` immediately after statement `s`'s OWN grammar reduction —
+    /// the value a later `nn(ZN, …, ZN, ZN)` picks up (main.c:1353).
+    ///
+    /// Bison reduces without reading a lookahead exactly when the state it is in has a
+    /// single (default) action, which for a `stmnt` means its rule ENDS IN A FIXED
+    /// TERMINAL: `{…}`/`atomic{…}`/`d_step{…}`/`c_code{…}` end on `}`, `if…fi`/`do…od`
+    /// on `fi`/`od`, `printf(…)`/`printm(…)` on `)`, `x++`/`x--` on `++`/`--`. Then
+    /// `lineno` is that CLOSING TOKEN's line. Every other rule ends in an open-ended
+    /// nonterminal (a bare `full_expr`, `assert full_expr`, an assignment's rhs, a
+    /// `q!args`/`q?args` argument list, `goto NAME`), so bison must read one more token
+    /// to decide, and `lineno` has advanced to it — `next_line`, which already accounts
+    /// for `yylex`'s extra read past a `;`/`->` separator (spinlex.c:1954).
+    ///
+    /// The AST records the closing token's line for the block/branch shapes
+    /// ([`Builder::close_token`]), so those are exact. `printf`/`printm`/`c_code`/`++`/
+    /// `--` do not record theirs; their closing terminal is on the element's own line
+    /// unless the statement is split across lines, so `cur_line` stands in — the residual
+    /// here, and it needs an AST field to close.
+    fn lineno_after(&self, s: &Stmt) -> (u32, Option<String>) {
+        if let Some(close) = Self::close_token(s) {
+            return close;
+        }
+        match s {
+            Stmt::Print { .. }
+            | Stmt::Printm(..)
+            | Stmt::CCode { .. }
+            | Stmt::Incr(..)
+            | Stmt::Decr(..) => (self.cur_line, self.cur_file.clone()),
+            _ => (self.next_line, self.next_file.clone()),
+        }
+    }
+
+    /// The source position of `s`'s CLOSING TERMINAL, for the rules that end in one AND
+    /// record it in the AST: `}` for `{…}`/`atomic`/`d_step`/`for(…){…}`, `fi`/`od` for
+    /// `if`/`do`. `None` means "bison reads a lookahead to reduce this rule, or the
+    /// terminal's line is not recorded" — see [`Builder::lineno_after`].
+    fn close_token(s: &Stmt) -> Option<(u32, Option<String>)> {
+        match s {
+            Stmt::Block(_, l, f)
+            | Stmt::Atomic(_, l, f)
+            | Stmt::DStep(_, l, f)
+            | Stmt::If(_, l, f)
+            | Stmt::Do(_, l, f) => Some((*l, f.clone())),
+            Stmt::For {
+                end_line, end_file, ..
+            } => Some((*end_line, end_file.clone())),
+            _ => None,
+        }
+    }
+
     /// Build an `unless` (`unless_seq`): the normal and escape operand sequences
     /// are numbered first, then the guard, then the `.` join target; the escape
     /// is wired into each normal-sequence element's `esc`. Returns the guard.
@@ -1632,47 +1682,9 @@ impl Builder {
         };
         // C builds the join with `new_el(nn(ZN, '.', ZN, ZN))` (unless_seq, flow.c:510),
         // and a `nn` with no source operands falls back to the CURRENT `lineno`
-        // (main.c:1353) — the last line the LEXER has reached when the
-        // `stmt unless stmt` reduces. That depends on whether the escape operand is
-        // self-terminating: a `{…}` / `atomic` / `d_step` / `if…fi` / `do…od` ends on a
-        // token that closes it, so the reduction happens with no further token read and
-        // `lineno` is the escape's own last line; a BARE escape (`x = 1`, `skip`, an
-        // expression) only ends when the parser reads the FOLLOWING token, so `lineno`
-        // has already advanced to the lookahead.
-        //
-        // Verified against the oracle with the unless on line 2 and the enclosing `}` on
-        // line 3: a bare escape puts the join on 3, while `{…}`/`atomic {…}` put it on 2.
-        // The port used the escape's end unconditionally, so every bare-escape `unless`
-        // whose next token sits on a later line had `src_ln0` one line early (codex
-        // review #11 — pre-existing, and independent of labels).
-        // A statement is self-terminating exactly when its grammar rule ENDS IN A FIXED
-        // TERMINAL, so bison can reduce it without reading another token. Classified
-        // empirically against the oracle (unless on line 3, enclosing `}` on line 4; a
-        // join line of 3 means self-terminating, 4 means lookahead):
-        //   `{…}` `atomic{…}` `d_step{…}` -> `}` ; `if…fi` `do…od` -> `fi`/`od`
-        //   `printf(…)` `printm(…)` -> `)` ; `c_code{…}` -> `}` ; `x++`/`x--` -> `++`/`--`
-        // and NOT: a bare expression, `assert full_expr` (an unparenthesised expression,
-        // so it can always continue), `q!args` / `q?args` (the arg list can continue),
-        // `goto NAME`, an assignment. `x++` and `printf(…)` are the discriminating cases
-        // — both "look like" ordinary statements but reduce without lookahead.
-        let self_terminating = matches!(
-            escape,
-            Stmt::Block(..)
-                | Stmt::Atomic(..)
-                | Stmt::DStep(..)
-                | Stmt::If(..)
-                | Stmt::Do(..)
-                | Stmt::Print { .. }
-                | Stmt::Printm(..)
-                | Stmt::CCode { .. }
-                | Stmt::Incr(..)
-                | Stmt::Decr(..)
-        );
-        let (after_line, after_file) = if self_terminating {
-            (self.cur_line, self.cur_file.clone())
-        } else {
-            (self.next_line, self.next_file.clone())
-        };
+        // (main.c:1353) — the line the LEXER has reached when `stmt unless stmt`
+        // reduces, i.e. [`Builder::lineno_after`] of the ESCAPE operand.
+        let (after_line, after_file) = self.lineno_after(escape);
 
         self.cur_line = guard_line;
         self.cur_file = guard_file;
@@ -1740,16 +1752,18 @@ impl Builder {
         self.end_dstep_scope(bits);
         // 2. escape.
         let esc = self.build_operand_seq(escape, 1);
-        let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
-        // 3. unless guard (label line) + `.` target (escape end line), after the escape.
+        let (after_line, after_file) = self.lineno_after(escape);
+        // 3. unless guard (label line) + `.` target, after the escape. The target is
+        //    `nn(ZN,'.',ZN,ZN)` (unless_seq, flow.c:510) = `lineno` when the
+        //    `stmt unless stmt` reduces = [`Builder::lineno_after`] of the ESCAPE.
         self.cur_line = lab_line;
         self.cur_file = lab_file.clone();
         let guard = self.new_el(ElNode::Unless {
             normal,
             escape: esc,
         });
-        self.cur_line = esc_line;
-        self.cur_file = esc_file;
+        self.cur_line = after_line;
+        self.cur_file = after_file;
         let target = self.new_el(ElNode::Nop);
         for &s in &[normal, esc] {
             if let Some(last) = self.g.seqs[s].last {

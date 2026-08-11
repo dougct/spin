@@ -582,28 +582,19 @@ impl Parser {
             return;
         }
         // C's `non_fatal` uses `yychar` (the parser lookahead) for the ` statement
-        // separator` / `\tsaw '…'` part and `yytext`/`lineno` (the last token the LEXER
-        // scanned) for the ` near '…'` part and the reported line. When a `;` (real or
-        // ASI) separates the if/do from the next statement, `yychar` is the SEMI but the
-        // lexer has already read the token AFTER it — `yylex` does `hold = lex()` the
-        // moment `lex` hands it a SEMI or an ARROW (spinlex.c:1954) — so `yytext`/
-        // `lineno` come from there. Otherwise both are the immediate lookahead.
+        // separator` / `\tsaw '…'` part and `yytext`/`lineno` (the LEXER's state) for the
+        // ` near '…'` part and the reported line. Both come off the SAME buffered token
+        // here, because `Parser::delivered_sep` stamps a separator that `yylex` KEEPS with
+        // the state of the token it is holding (`hold = lex()`, spinlex.c:1954) — and a
+        // separator the lookahead COLLAPSES (spinlex.c:1955-1960) is never delivered at
+        // all, so whatever `self.peek()` returns is `yychar`, whichever arm C took.
         //
-        // `self.peek()` is C's `yychar` exactly, INCLUDING the case where the separator
-        // is not delivered at all: the same `yylex` block drops it when the held token is
-        // `}`, `->` or `;` (spinlex.c:1955-1960), which `Parser::ensure` reproduces. That
-        // is why `if … fi` followed by a newline and `}` reports `saw ''}' = 125'` and
-        // not ` statement separator` — the one-newline pair that pins ROADMAP 1.5.
+        // That is why `if … fi` followed by a newline and `}` reports `saw ''}' = 125'`
+        // and not ` statement separator` (the one-newline pair that pins ROADMAP 1.5),
+        // while `fi;;` and a newline report ` statement separator` at the SECOND `;`'s OWN
+        // line — the collapsed token, for which C has no `hold` to take a line from.
         let yychar = self.peek().clone();
-        let (yytext, line, file) = if yychar == Tok::Semi {
-            (
-                self.peek_at_text(1),
-                self.peek_at_line(1),
-                self.peek_at_file(1),
-            )
-        } else {
-            (self.peek_at_text(0), self.peek_line(), self.peek_file())
-        };
+        let (yytext, line, file) = (self.peek_at_text(0), self.peek_line(), self.peek_file());
         let suffix = crate::diag::nn_suffix(&yychar, &yytext);
         // flow.c:429-436 — the SAME site is a `fatal` when an `xr`/`xs` assertion has
         // been seen and a `non_fatal` (immediately undone by `nr_errs--`) otherwise:

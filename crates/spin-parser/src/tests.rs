@@ -1728,11 +1728,65 @@ fn separator_lookahead_omits_a_redundant_semi() {
         diags(&format!("{HEAD};; }}\n")),
         "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator"
     );
-    // A separator followed by a real statement is kept, and `yytext`/`lineno` come from
-    // the token the lexer already held.
+    // ...and the SAME shape with the `}` on its own line. Everything above puts the
+    // follower on the delivered token's line, so it cannot tell "the collapsed `;`" from
+    // "the token after it" apart; this can. C's `c = hold; hold = 0;` leaves NO held
+    // token, so the delivered `;` keeps its own line 2 — reading a follower would say 3.
+    assert_eq!(
+        diags(&format!("{HEAD};;\n}}\n")),
+        "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator"
+    );
+    // The same, with a MULTI-CHARACTER token on the later line: the collapsed `;`'s own
+    // `yytext` is `;`, one byte, so `non_fatal`'s `strlen(yytext) > 1` guard drops the
+    // ` near` clause. Reading the follower would both move the line AND add ` near
+    // 'assert'`. Ground truth `spin -a`.
+    assert_eq!(
+        diags(&format!("{HEAD};;\nassert(1)\n}}\n")),
+        "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator"
+    );
+    // A separator followed by a real statement is KEPT, and `yytext`/`lineno` are the
+    // held token's — the other direction of the same stamp, on a LATER line so that it,
+    // too, distinguishes the two readings.
     assert_eq!(
         diags(&format!("{HEAD}; skip }}\n")),
         "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator near 'skip'"
+    );
+    assert_eq!(
+        diags(&format!("{HEAD};\nskip }}\n")),
+        "spin: m.pml:3, Error: dubious use of 'else' combined with i/o, statement separator near 'skip'"
+    );
+}
+
+/// The second `yychar`-at-a-separator site, `set_lab`'s `label X redeclared` (flow.c:619,
+/// W23), reads the same stamp — so the four arms of `yylex`'s lookahead are visible in a
+/// second diagnostic, with a different `explain` and a different reduction. Ground truth
+/// for all four, from `spin -a`.
+#[test]
+fn a_redeclared_label_reports_the_delivered_separator() {
+    const HEAD: &str = "byte g;\nactive proctype P(){\nL: g=1;\n";
+    // KEPT: the implied `;` at the end of line 4 holds the real `;` on line 5, which is
+    // itself collapsed into... nothing — `hold == SEMI` omits the FIRST, so what is
+    // delivered is line 5's `;`, at its own line, `yytext` `;` (one byte, no ` near`).
+    assert_eq!(
+        diags(&format!("{HEAD}L: g=2\n;\n}}\n")),
+        "spin: m.pml:5, Error: label L redeclared statement separator"
+    );
+    // COLLAPSED into `}`: no separator is delivered at all, so `yychar` is the `}`.
+    assert_eq!(
+        diags(&format!("{HEAD}L: g=2;\n}}\n")),
+        "spin: m.pml:5, Error: label L redeclared\tsaw ''}' = 125'"
+    );
+    // COLLAPSED into the second `;`, with the next statement on a LATER line: the
+    // delivered token is line 4's second `;`, NOT line 5's `skip`.
+    assert_eq!(
+        diags(&format!("{HEAD}L: g=2;;\nskip\n}}\n")),
+        "spin: m.pml:4, Error: label L redeclared statement separator"
+    );
+    // KEPT `->`, holding a multi-character token on a later line: `explain(ARROW)` plus
+    // the held `yytext`, and the held token's line.
+    assert_eq!(
+        diags(&format!("{HEAD}L: g=2 ->\nskip\n}}\n")),
+        "spin: m.pml:5, Error: label L redeclared\tsaw '->' near 'skip'"
     );
 }
 

@@ -661,32 +661,18 @@ impl Parser {
         });
         if redeclared {
             // `set_lab` runs from `add_seq` (flow.c:600), so C's `yychar` is the parser
-            // lookahead at that per-step reduction, and `yytext` the last token the LEXER
-            // scanned. A `;` between two steps is a separator (MS): `yychar` = the SEMI,
-            // `yytext` = the token AFTER it. A trailing `;` before the block's `}` is the
-            // OS of `'{' sequence OS '}'` (spin.y:353) — consumed before the reduction, so
-            // `yychar` = `}` itself. (od/fi and a real follower keep `yychar` = SEMI.)
-            let p0 = self.peek().clone();
-            // A step SEPARATOR (MS = `;` or `->`, spin.y:770-775): `yychar` is the
-            // separator, `yytext` the token AFTER it (the lexer read ahead to reduce). A
-            // trailing separator before the block's `}` is the OS (spin.y:353), consumed
-            // before the reduction, so `yychar` = `}`. `Tok::Semi` renders as ` statement
-            // separator`; `Tok::Arrow` as `saw '->'` (via `explain`).
-            let (yychar, yytext, line, file) = if matches!(p0, Tok::Semi | Tok::Arrow) {
-                let yc = if *self.peek_at(1) == Tok::Char('}') {
-                    Tok::Char('}')
-                } else {
-                    p0.clone()
-                };
-                (
-                    yc,
-                    self.peek_at_text(1),
-                    self.peek_at_line(1),
-                    self.peek_at_file(1),
-                )
-            } else {
-                (p0, self.peek_at_text(0), self.peek_line(), self.peek_file())
-            };
+            // lookahead at that per-step reduction, and `lineno`/`yytext` the lexer state
+            // that goes with it. [`Parser::delivered_sep`] has already stamped a delivered
+            // separator with the state C holds while it is the lookahead, so the whole
+            // diagnostic reads off the SAME buffered token — no `peek_at(1)`.
+            //
+            // A trailing separator before the block's `}` never reaches here as a SEMI:
+            // the lookahead collapses it into the `}` (`spinlex.c:1955-1960`), which is
+            // why the OS of `'{' sequence OS '}'` (spin.y:353) reports `saw ''}' = 125'`.
+            // `Tok::Semi` renders as ` statement separator`; `Tok::Arrow` as `saw '->'`
+            // (via `explain`).
+            let yychar = self.peek().clone();
+            let (yytext, line, file) = (self.peek_at_text(0), self.peek_line(), self.peek_file());
             let suffix = crate::diag::nn_suffix(&yychar, &yytext);
             self.diags.push(spin_ast::Diagnostic::NonFatal {
                 line,
@@ -844,8 +830,9 @@ impl Parser {
             //     bison's `yychar` is that token and `non_fatal` prints `saw '<it>'`
             //     instead of ` statement separator`;
             //   * when it is KEPT, the lexer has nonetheless already scanned the next
-            //     token, so `yytext`/`lineno` describe THAT one — which is why the
-            //     ` near '…'` clause and the reported line come from `peek_at(1)`.
+            //     token, so C's `lineno`/`Fname`/`yytext` describe THAT one for as long
+            //     as the separator is the parser's lookahead — see
+            //     [`Parser::delivered_sep`], which is where this port records it.
             //
             // It applies to whatever `lex()` produced, i.e. to a real `;`/`->` AND to the
             // newline-implied SEMI (case (a)) — but NOT to the two `yylex` insertions
@@ -858,23 +845,25 @@ impl Parser {
                 |t| matches!(t, Tok::Char('}') | Tok::Arrow | Tok::Semi);
             if insert_else || insert_brace {
                 // (b)/(c): `return SEMI` with `tok` held — never collapsed.
-                self.buf.push_back(self.asi_semi(&tok));
+                self.buf.push_back(Self::delivered_sep(Tok::Semi, &tok));
                 self.buf.push_back(tok);
             } else if insert_nl {
                 // (a): `lex()` returned SEMI and `tok` is the very next token, so it is
                 // the `hold = lex()` of rule (d) — no extra pull is needed.
                 if !OMITS_SEPARATOR(&tok.tok) {
-                    self.buf.push_back(self.asi_semi(&tok));
+                    self.buf.push_back(Self::delivered_sep(Tok::Semi, &tok));
                 }
                 self.buf.push_back(tok);
             } else if matches!(tok.tok, Tok::Semi | Tok::Arrow) {
                 // A real `;`/`->` from the source: pull rule (d)'s `hold`.
                 let (nxt, _nl) = self.pull_raw();
                 if !OMITS_SEPARATOR(&nxt.tok) {
-                    self.buf.push_back(tok);
+                    self.buf.push_back(Self::delivered_sep(tok.tok, &nxt));
                 }
                 self.buf.push_back(nxt);
             } else {
+                // Delivered straight from `lex()`, or out of `hold` — either way the
+                // lexer state is this token's own.
                 self.buf.push_back(tok);
             }
         }
@@ -901,16 +890,34 @@ impl Parser {
         }
     }
 
-    /// A synthesized implied separator, positioned at the token it precedes. C's
-    /// `yytext` is unchanged by `ValToken(1, SEMI)` / `last_token = SEMI; return SEMI`,
-    /// and this token is never itself a diagnostic's `near` follower, so an empty
-    /// spelling is correct.
-    fn asi_semi(&self, at: &Token) -> Token {
+    /// A separator `yylex` DELIVERS while still holding the token after it — stamped
+    /// with the lexer state C has at that moment, which is `hold`'s, not the
+    /// separator's own.
+    ///
+    /// C keeps exactly one `lineno`/`Fname`/`yytext`, advanced by `lex()`. All three
+    /// paths that deliver a separator have already called `lex()` one more time before
+    /// returning:
+    ///
+    /// * `hold = c; last_token = SEMI; return SEMI;` — the `else` and `}` insertions
+    ///   (`spinlex.c:1919-1926`, `:1928-1943`), where `c` is the token `lex()` just
+    ///   scanned;
+    /// * `hold = lex(); ... return c;` with `c` still SEMI/ARROW — the kept arm of the
+    ///   separator lookahead (`spinlex.c:1945-1960`).
+    ///
+    /// Neither writes `yytext` or rewinds `lineno`, so for as long as bison's `yychar`
+    /// is that separator, C's `lineno`/`yytext` describe **`hold`**. The COLLAPSED arm
+    /// (`c = hold; hold = 0;`) is the opposite case and does not come through here: the
+    /// token delivered there is `hold` itself, so its state is its own.
+    ///
+    /// Recording it on the buffered token — rather than making each consumer re-derive
+    /// it from `peek_at(1)` — is what makes the two readings agree: after a collapse
+    /// there IS no `hold`, and `peek_at(1)` would name a token C has not yet scanned.
+    fn delivered_sep(sep: Tok, hold: &Token) -> Token {
         Token {
-            tok: Tok::Semi,
-            line: at.line,
-            file: at.file.clone(),
-            text: String::new(),
+            tok: sep,
+            line: hold.line,
+            file: hold.file.clone(),
+            text: hold.text.clone(),
         }
     }
 

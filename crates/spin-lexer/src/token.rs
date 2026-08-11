@@ -176,19 +176,25 @@ pub enum Tok {
     Eof,
 }
 
-/// A token plus the 1-based source line it started on (the C lexer's `lineno`)
-/// and the current cpp-mapped source file, when known.
+/// A token plus the LEXER STATE that goes with it: C's `lineno`, `Fname` and `yytext`
+/// at the moment the token is handed to the parser.
+///
+/// For a token straight out of `lex()` that is the state the token itself was scanned
+/// with. It is NOT, for a separator that `yylex` delivers while holding the token after
+/// it — C has already scanned that one, and keeps only one `lineno`/`yytext`. The parser
+/// stamps those (`spin_parser::Parser::delivered_sep`), so every consumer can read all
+/// three fields off the one token bison has in `yychar`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
     pub tok: Tok,
     pub line: u32,
     pub file: Option<String>,
-    /// The RAW source spelling the lexer scanned for this token — C's `yytext`
-    /// (main.c's `extern char yytext[]`). A diagnostic's ` near '<yytext>'` clause
-    /// (`non_fatal`, main.c:1253) prints this verbatim, so a keyword-CONST keeps its
-    /// word form (`skip`/`true`/`false` — not the folded `1`/`0`). Empty for a
-    /// synthesized token (ASI `SEMI`, the rewritten `( timeout )`, `Eof`), which never
-    /// supplies a `near` clause. Ignored by everything except the diagnostic renderer,
-    /// so it has no effect on pan.* output.
+    /// The RAW source spelling — C's `yytext` (main.c's `extern char yytext[]`). A
+    /// diagnostic's ` near '<yytext>'` clause (`non_fatal`, main.c:1253) prints this
+    /// verbatim, so a keyword-CONST keeps its word form (`skip`/`true`/`false` — not the
+    /// folded `1`/`0`), and `strlen(yytext) > 1` is what decides whether the clause
+    /// appears at all. Empty for a token the lexer synthesizes outright (the rewritten
+    /// `( timeout )`, `Eof`). Ignored by everything except the diagnostic renderer, so it
+    /// has no effect on pan.* output.
     pub text: String,
 }

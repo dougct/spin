@@ -208,15 +208,6 @@ owner = "ROADMAP 1.3"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.verifier_loses_xr_uerror"
-kind = "known"
-probe = "s11_xr_poll_sorted"
-match = { signature = "L1.generation|file:pan.m|file:pan.m|uerror", probes = ["s11_xr_poll_sorted"] }
-reason = "PD-C: pan.m loses `uerror(\"rand receive on xr channel violates po reduction\")` -- verifier SEMANTICS, not cosmetics"
-owner = "ROADMAP 4.3"
-expires = "2027-01-01"
-
-[[scope_out]]
 id = "known.src_line_map"
 kind = "known"
 probe = "s23_unless_do"

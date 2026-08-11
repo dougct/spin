@@ -235,6 +235,7 @@ pub fn emit_tables(
             )
             .with_event(is_event)
             .with_claim(is_claim)
+            .with_random(facts.has_random > 0)
             .with_separate(facts.separate);
         walk.tn = tn as i32;
         // `Det = p->det` (pangen2.c:969), set at the top of `putproc` for every
@@ -3420,6 +3421,97 @@ mod tests {
             m.matches(GUARD).count(),
             0,
             "a plain proctype must carry no non-determinism check:\n{m}"
+        );
+    }
+
+    /// ROADMAP 4.3 / PD-C: inside the `has_xu` receive prefix, C emits
+    /// `uerror("rand receive on xr channel violates po reduction")` when
+    /// `has_random && now->val != 0` (pangen2.c:2755-2756). Verifier SEMANTICS again:
+    /// without it the generated pan silently accepts a partial-order-unsound receive.
+    ///
+    /// The predicate is a MIXTURE and each half is pinned separately, because a port
+    /// that read only one of them would still pass a single positive case:
+    ///   * `has_random` is MODEL-WIDE (`??` appears somewhere), not per-statement —
+    ///     `xr` + a plain `?` alone emits none, and adding a `??` on an unrelated
+    ///     channel does not retro-fit one onto the plain `?`.
+    ///   * `now->val != 0` is this receive's own kind — a NON-random fifo poll
+    ///     `q?<v>` (val 2) DOES trip it once some other statement uses `??`. A port
+    ///     keyed on the random bit alone would emit 1 there where C emits 2.
+    ///
+    /// Counts are the oracle's (`spin -a` on each model, grep pan.m).
+    #[test]
+    fn rand_recv_on_xr_chan_uerror_tracks_has_random_and_val() {
+        const UERR: &str = "uerror(\"rand receive on xr channel violates po reduction\")";
+        let count = |src: &str| -> usize {
+            let prog = spin_parser::parse_program(src).expect("parse");
+            let pan = crate::generate(&prog, "t.pml").expect("generate");
+            String::from_utf8(pan.pan_m).unwrap().matches(UERR).count()
+        };
+
+        // `xr` + a random receive: one, and placed inside the `q_claim&1` body.
+        let src = "chan q = [2] of { byte };\n\
+                   active proctype P() { byte v; xr q; q!1; q??v }\n";
+        let prog = spin_parser::parse_program(src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert_eq!(m.matches(UERR).count(), 1, "xr + `??` emits one:\n{m}");
+        assert!(
+            m.contains(&format!(
+                "{{\tq_R_check(now.q, II);\n\t\t\t{UERR};\n\t\t}}\n#endif"
+            )),
+            "the uerror sits inside the q_claim&1 body, one tab deeper:\n{m}"
+        );
+
+        // has_random OFF: the same `xr` channel with a plain `?` emits none...
+        assert_eq!(
+            count(
+                "chan q = [2] of { byte };\n\
+                 active proctype P() { byte v; xr q; q!1; q?v }\n"
+            ),
+            0,
+            "no `??` anywhere -> has_random is 0 -> no uerror"
+        );
+        // ...and neither does a NON-random poll, while has_random is still 0.
+        assert_eq!(
+            count(
+                "chan q = [2] of { byte };\n\
+                 active proctype P() { byte v; xr q; q!1; q?<v> }\n"
+            ),
+            0,
+            "a fifo poll without any `??` in the model emits none"
+        );
+
+        // val == 0: a plain `?` stays clean even once `??` appears elsewhere — the one
+        // uerror belongs to the `r??v`, not to the `q?v`.
+        assert_eq!(
+            count(
+                "chan q = [2] of { byte };\n\
+                 chan r = [2] of { byte };\n\
+                 active proctype P() { byte v; xr q; q!1; q?v; r??v }\n"
+            ),
+            1,
+            "a plain `?` does not trip the check even with `??` elsewhere"
+        );
+
+        // val == 2: the non-random fifo poll DOES, once has_random is on -> 2 total.
+        assert_eq!(
+            count(
+                "chan q = [2] of { byte };\n\
+                 chan r = [2] of { byte };\n\
+                 active proctype P() { byte v; xr q; q!1; if :: q?<v> :: r??v fi }\n"
+            ),
+            2,
+            "a fifo poll trips the check once the model has a `??` somewhere"
+        );
+
+        // has_xu OFF: no `xr`/`xs` at all -> the whole prefix, and the uerror, vanish.
+        assert_eq!(
+            count(
+                "chan q = [2] of { byte };\n\
+                 active proctype P() { byte v; q!1; q??v }\n"
+            ),
+            0,
+            "without xr/xs there is no q_claim prefix to hang the uerror on"
         );
     }
 }

@@ -69,6 +69,11 @@ pub(crate) struct PutCtx<'a> {
     /// test becomes `1` (pangen2.c:2590). Off by default; set from `facts.m_loss` via
     /// [`PutCtx::with_chans`]. (T5.2)
     m_loss: bool,
+    /// C global `has_random` (`pangen2.c:54`): the spec contains a `??` random-receive
+    /// ANYWHERE (`spin.y:690/702/850`) — a model-wide flag, not a per-statement one.
+    /// With `has_xu`, it gates the `rand receive on xr channel` po-reduction error
+    /// (pangen2.c:2755). Set from `facts.has_random` via [`PutCtx::with_random`].
+    has_random: bool,
     /// C global `nocast`: suppresses the `(int)` read cast in lvalue position.
     nocast: bool,
     /// C global `terse`: render names *plain* — no `now.`/`((Pn *)_this)->` prefix,
@@ -251,6 +256,7 @@ impl<'a> PutCtx<'a> {
             u_sync: 0,
             rvopt: false,
             m_loss: false,
+            has_random: false,
             nocast: false,
             terse: false,
             gen_code: false,
@@ -291,6 +297,13 @@ impl<'a> PutCtx<'a> {
     /// Mark this context as a never/ltl claim (`pid_is_claim`), for the d_step boq gate.
     pub(crate) fn with_claim(mut self, is_claim: bool) -> Self {
         self.is_claim = is_claim;
+        self
+    }
+
+    /// C global `has_random` (`pangen2.c:54`): does the spec contain a `??` receive
+    /// anywhere? Read by the `xr` receive guard (pangen2.c:2755).
+    pub(crate) fn with_random(mut self, has_random: bool) -> Self {
+        self.has_random = has_random;
         self
     }
 
@@ -1335,12 +1348,27 @@ impl<'a> PutCtx<'a> {
             return;
         }
         // q_R_check: an `xr` recv asserts exclusive-receive access under partial-order
-        // reduction (pangen2.c:2751-2759), gated on `has_xu`. (The supported recv is
-        // never random, so the rand-on-xr uerror at 2755-2756 is not emitted.)
+        // reduction (pangen2.c:2751-2759), gated on `has_xu`.
         if self.meta.has_xu() {
             b.extend_from_slice(b"\n#if !defined(XUSAFE) && !defined(NOREDUCE)\n\t\t");
             self.name(b, "if (q_claim[", chan, "]&1)\n\t\t");
             self.name(b, "{\tq_R_check(", chan, ", II);\n\t\t");
+            // C (pangen2.c:2755-2756):
+            //     if (has_random && now->val != 0)
+            //     fprintf(fd, "	uerror(\"rand receive on xr channel violates po
+            //         reduction\");\n\t\t");
+            // Nested INSIDE the `q_claim&1` body, so the error fires only on a channel
+            // actually declared `xr`. The predicate is a MIXTURE: `has_random` is the
+            // model-wide "`??` appears somewhere" flag (spin.y:690/702/850), while
+            // `now->val != 0` is this receive's own kind — 1 `??`, 2 `?<…>` poll,
+            // 3 `??<…>` random poll. So a plain `?` (val 0) never trips it, but a
+            // NON-random fifo poll `?<…>` (val 2) does, as soon as some other statement
+            // in the model uses `??`. That is C's condition, quirk included.
+            if self.has_random && (random || poll) {
+                b.extend_from_slice(
+                    b"\tuerror(\"rand receive on xr channel violates po reduction\");\n\t\t",
+                );
+            }
             b.extend_from_slice(b"}\n#endif\n\t\t");
         }
         // rendezvous handshake, recv side (pangen2.c:2760-2786). A NON-destructive poll

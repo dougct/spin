@@ -482,6 +482,32 @@ impl Lexer {
                 .get(tok_start..self.pos)
                 .map(|s| s.iter().collect())
                 .unwrap_or_default();
+            // ...and then TRUNCATED the way C's `lex` leaves it. `lex` opens with
+            // `yytext[0] = (char) c; yytext[1] = '\0';` (spinlex.c:1489-1490) and only
+            // three of its arms overwrite that single character: `case '\"'` (getword
+            // over the string, :1547-1551), `isdigit_` (:1580) and `isalpha_ || '_'`
+            // (:1591) — the last of which covers every keyword, since they all arrive
+            // through `check_name`. A token assembled by `follow()` — `::`, `->`, `++`,
+            // `--`, `==`, `!=`, `<=`, `>=`, `<<`, `>>`, `&&`, `||`, `??`, `!!` — never
+            // touches `yytext`, so C's `yytext` for it is its FIRST CHARACTER, one byte
+            // long, and `non_fatal`'s `if (strlen(yytext) > 1)` (main.c:1253) therefore
+            // prints no ` near '…'` clause for it at all. Measured: an `if…fi` followed
+            // by `::` gives the oracle `, statement separator` where the port gave
+            // `, statement separator near '::'`.
+            //
+            // Keying on the FIRST character is not a heuristic; it is C's own switch
+            // dispatch. (A `'c'` character literal likewise keeps only its opening quote,
+            // C never rewriting `yytext` in that arm either, :1560-1573. The `$…$` LTL
+            // form is the one arm not reproduced: C rewrites it to a `"`-quoted string.)
+            let raw_text = match raw_text.chars().next() {
+                Some(c0)
+                    if c0 == '"' || c0.is_ascii_digit() || c0.is_alphanumeric() || c0 == '_' =>
+                {
+                    raw_text
+                }
+                Some(c0) => c0.to_string(),
+                None => raw_text,
+            };
             // Inline call-site param substitution (spinlex.c:1851): while re-lexing an
             // inline body, a formal-parameter NAME is replaced by its actual-argument
             // text, which is then lexed in its place. Skipped inside a just-spliced

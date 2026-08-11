@@ -580,8 +580,15 @@ impl Parser {
         // separator` / `\tsaw '…'` part and `yytext`/`lineno` (the last token the LEXER
         // scanned) for the ` near '…'` part and the reported line. When a `;` (real or
         // ASI) separates the if/do from the next statement, `yychar` is the SEMI but the
-        // lexer has already read the token AFTER it — so `yytext`/`lineno` come from
-        // there. Otherwise both are the immediate lookahead (`}`/`od`/`fi`).
+        // lexer has already read the token AFTER it — `yylex` does `hold = lex()` the
+        // moment `lex` hands it a SEMI or an ARROW (spinlex.c:1954) — so `yytext`/
+        // `lineno` come from there. Otherwise both are the immediate lookahead.
+        //
+        // `self.peek()` is C's `yychar` exactly, INCLUDING the case where the separator
+        // is not delivered at all: the same `yylex` block drops it when the held token is
+        // `}`, `->` or `;` (spinlex.c:1955-1960), which `Parser::ensure` reproduces. That
+        // is why `if … fi` followed by a newline and `}` reports `saw ''}' = 125'` and
+        // not ` statement separator` — the one-newline pair that pins ROADMAP 1.5.
         let yychar = self.peek().clone();
         let (yytext, line, file) = if yychar == Tok::Semi {
             (

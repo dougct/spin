@@ -716,21 +716,7 @@ impl Parser {
                 .back()
                 .map(|t| t.tok.clone())
                 .unwrap_or_else(|| self.last.clone());
-            let (tok, nl) = match self.lx.pull() {
-                Ok(x) => x,
-                Err(e) => {
-                    self.lex_err.get_or_insert(e);
-                    (
-                        Token {
-                            tok: Tok::Eof,
-                            line: 0,
-                            file: None,
-                            text: String::new(),
-                        },
-                        false,
-                    )
-                }
-            };
+            let (tok, nl) = self.pull_raw();
             // (a) newline-based implied semi (spinlex.c:1504-1530, in `lex`): a
             // newline after a statement-ender, inside a sequence and outside parens.
             let insert_nl = nl
@@ -764,19 +750,88 @@ impl Parser {
                         | Tok::Arrow
                         | Tok::Eof
                 );
-            if insert_nl || insert_else || insert_brace {
-                let line = tok.line;
-                self.buf.push_back(Token {
-                    tok: Tok::Semi,
-                    line,
-                    file: tok.file.clone(),
-                    // A synthesized ASI separator: C's `yytext` is unchanged by
-                    // `ValToken(1, SEMI)`, and this token is never itself a diagnostic's
-                    // `near` follower, so an empty spelling is correct.
-                    text: String::new(),
-                });
+            // (d) `yylex`'s SEPARATOR LOOKAHEAD (spinlex.c:1945-1961) — the piece that
+            // makes `yychar` at a `non_fatal` the token AFTER the separator whenever the
+            // separator is redundant:
+            //
+            //     if (c == SEMI || c == ARROW)
+            //     {   hold = lex();      /* look ahead */
+            //         if (hold == '}' || hold == ARROW || hold == SEMI)
+            //         {   c = hold; hold = 0;   /* omit ';' */
+            //     }   }
+            //
+            // Two consequences, both observable:
+            //   * the separator is DROPPED when the next token is `}`, `->` or `;`, so
+            //     bison's `yychar` is that token and `non_fatal` prints `saw '<it>'`
+            //     instead of ` statement separator`;
+            //   * when it is KEPT, the lexer has nonetheless already scanned the next
+            //     token, so `yytext`/`lineno` describe THAT one — which is why the
+            //     ` near '…'` clause and the reported line come from `peek_at(1)`.
+            //
+            // It applies to whatever `lex()` produced, i.e. to a real `;`/`->` AND to the
+            // newline-implied SEMI (case (a)) — but NOT to the two `yylex` insertions
+            // (b)/(c), which `return SEMI` before reaching it, nor to a token taken from
+            // `hold`, which skips the whole block. Measured on one-newline pairs:
+            // `fi }` -> oracle `saw ''}' = 125'`; `fi;; }` -> ` statement separator`
+            // (the FIRST `;` is dropped and the second delivered, so `yytext` is `;`);
+            // `fi; skip }` -> ` statement separator near 'skip'`.
+            const OMITS_SEPARATOR: fn(&Tok) -> bool =
+                |t| matches!(t, Tok::Char('}') | Tok::Arrow | Tok::Semi);
+            if insert_else || insert_brace {
+                // (b)/(c): `return SEMI` with `tok` held — never collapsed.
+                self.buf.push_back(self.asi_semi(&tok));
+                self.buf.push_back(tok);
+            } else if insert_nl {
+                // (a): `lex()` returned SEMI and `tok` is the very next token, so it is
+                // the `hold = lex()` of rule (d) — no extra pull is needed.
+                if !OMITS_SEPARATOR(&tok.tok) {
+                    self.buf.push_back(self.asi_semi(&tok));
+                }
+                self.buf.push_back(tok);
+            } else if matches!(tok.tok, Tok::Semi | Tok::Arrow) {
+                // A real `;`/`->` from the source: pull rule (d)'s `hold`.
+                let (nxt, _nl) = self.pull_raw();
+                if !OMITS_SEPARATOR(&nxt.tok) {
+                    self.buf.push_back(tok);
+                }
+                self.buf.push_back(nxt);
+            } else {
+                self.buf.push_back(tok);
             }
-            self.buf.push_back(tok);
+        }
+    }
+
+    /// One raw token from the lexer — C's `lex()`, before `yylex`'s insertion and
+    /// separator-lookahead rules. The `bool` is "a newline preceded this token", which
+    /// drives the implied-semicolon rule inside C's own `lex` (spinlex.c:1504-1530).
+    fn pull_raw(&mut self) -> (Token, bool) {
+        match self.lx.pull() {
+            Ok(x) => x,
+            Err(e) => {
+                self.lex_err.get_or_insert(e);
+                (
+                    Token {
+                        tok: Tok::Eof,
+                        line: 0,
+                        file: None,
+                        text: String::new(),
+                    },
+                    false,
+                )
+            }
+        }
+    }
+
+    /// A synthesized implied separator, positioned at the token it precedes. C's
+    /// `yytext` is unchanged by `ValToken(1, SEMI)` / `last_token = SEMI; return SEMI`,
+    /// and this token is never itself a diagnostic's `near` follower, so an empty
+    /// spelling is correct.
+    fn asi_semi(&self, at: &Token) -> Token {
+        Token {
+            tok: Tok::Semi,
+            line: at.line,
+            file: at.file.clone(),
+            text: String::new(),
         }
     }
 

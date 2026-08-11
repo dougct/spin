@@ -1510,3 +1510,84 @@ fn iarg_capture_matches_c_iarg_cont() {
     // A no-arg call captures a single empty slot (ignored against 0 formals).
     assert_eq!(cap("()"), vec![String::new()]);
 }
+
+// ===========================================================================
+// ROADMAP 1.5 — `yylex`'s separator lookahead (spinlex.c:1945-1961)
+// ===========================================================================
+
+/// The whole parser diagnostic stream, rendered as C would print it.
+fn diags(src: &str) -> String {
+    crate::parse_program(src)
+        .expect("parse")
+        .2
+        .iter()
+        .map(|d| d.render("m.pml"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `yylex` looks ahead the instant `lex` hands it a SEMI or an ARROW, and DROPS the
+/// separator when the held token is `}`, `->` or `;` (spinlex.c:1954-1960). What bison
+/// stores in `yychar` is therefore the held token, and `non_fatal` prints
+/// `\tsaw '<explain>'` instead of ` statement separator`.
+///
+/// The minimal pair is ONE NEWLINE, and the whole point is that the two sides must
+/// disagree: `fi }` (nothing between them) and `fi\n}` (an implied `;` that the lookahead
+/// then omits) both report `saw ''}' = 125'`, while `fi;; }` reports ` statement
+/// separator` because the token held after the FIRST `;` is the SECOND one — which is
+/// also delivered, so `yytext` is `;` and there is no ` near` tail. Ground truth for all
+/// four, from `spin -a`.
+#[test]
+fn separator_lookahead_omits_a_redundant_semi() {
+    const HEAD: &str = "chan q=[1] of {byte};\nactive proctype P(){ if :: q?1 :: else -> skip fi";
+    // `}` directly after `fi` — no separator was ever produced.
+    assert!(
+        diags(&format!("{HEAD} }}\n")).ends_with(",\tsaw ''}' = 125'"),
+        "{}",
+        diags(&format!("{HEAD} }}\n"))
+    );
+    // A NEWLINE produces an implied `;`, which the lookahead then omits.
+    let nl = diags(&format!("{HEAD}\n}}\n"));
+    assert!(nl.ends_with(",\tsaw ''}' = 125'"), "{nl}");
+    assert_eq!(
+        nl,
+        "spin: m.pml:3, Error: dubious use of 'else' combined with i/o,\tsaw ''}' = 125'"
+    );
+    // An explicit `;` before the `}` is omitted the same way.
+    let semi = diags(&format!("{HEAD}; }}\n"));
+    assert!(semi.ends_with(",\tsaw ''}' = 125'"), "{semi}");
+    // `;;` — the first is omitted IN FAVOUR OF the second, which IS delivered, so this
+    // is the one shape that really does say ` statement separator`. The coincidence that
+    // pinned the diagnosis; keep it as the negative direction.
+    assert_eq!(
+        diags(&format!("{HEAD};; }}\n")),
+        "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator"
+    );
+    // A separator followed by a real statement is kept, and `yytext`/`lineno` come from
+    // the token the lexer already held.
+    assert_eq!(
+        diags(&format!("{HEAD}; skip }}\n")),
+        "spin: m.pml:2, Error: dubious use of 'else' combined with i/o, statement separator near 'skip'"
+    );
+}
+
+/// C's `lex` writes `yytext[0] = c; yytext[1] = 0` and only its string/number/identifier
+/// arms overwrite that, so a token assembled by `follow()` has a ONE-BYTE `yytext` and
+/// `non_fatal`'s `strlen(yytext) > 1` guard (main.c:1253) drops the ` near` clause.
+/// `::` after an implied separator is the reachable case; a following keyword (scanned by
+/// `check_name`, so full spelling) is the other direction.
+#[test]
+fn yytext_of_a_multichar_operator_is_its_first_character_only() {
+    const HEAD: &str =
+        "chan q=[1] of {byte};\nactive proctype P(){ do :: if :: q?1 :: else -> skip fi";
+    // next token `::` -> yytext is `:`, one char, so NO ` near`
+    assert_eq!(
+        diags(&format!("{HEAD}\n:: skip od }}\n")),
+        "spin: m.pml:3, Error: dubious use of 'else' combined with i/o, statement separator"
+    );
+    // next token a keyword -> `check_name` filled yytext, so the ` near` clause appears
+    assert_eq!(
+        diags(&format!("{HEAD}\nassert(1) od }}\n")),
+        "spin: m.pml:3, Error: dubious use of 'else' combined with i/o, statement separator near 'assert'"
+    );
+}

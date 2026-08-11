@@ -91,7 +91,17 @@ impl Parser {
             ) {
                 break;
             }
-            steps.push(self.step()?);
+            let mut step = self.step()?;
+            // C's `lineno`/`Fname` once bison has read the lookahead that ends this step
+            // — the `MS`/`OS` separator, or the `}`/`fi`/`od`/`::` that closes the
+            // sequence. Captured HERE, before the separator is consumed, because that is
+            // where C is when the step's own rule reduces and when `add_seq` runs; a
+            // later `nn(ZN, …, ZN, ZN)` inherits it (main.c:1353). [`Parser::peek`]
+            // reports the state `yylex` delivers a token with, so a separator that
+            // survived the lookahead names the token AFTER it, and one the lookahead
+            // collapsed names itself ([`Parser::delivered_sep`]).
+            step.after = Some((self.peek_line(), self.peek_file()));
+            steps.push(step);
             // consume separators (one or more `;`/`->`)
             if matches!(self.peek(), Tok::Semi | Tok::Arrow) {
                 while matches!(self.peek(), Tok::Semi | Tok::Arrow) {

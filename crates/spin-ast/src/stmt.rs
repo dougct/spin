@@ -154,6 +154,19 @@ pub struct Step {
     /// its first statement's line when a comment/blank follows the `::`. `None` for any
     /// other step.
     pub opt_marker: Option<u32>,
+    /// C's `(lineno, Fname)` once bison has read the lookahead that ENDS this step —
+    /// recorded by the parser at the step boundary, before the `MS`/`OS` separator is
+    /// consumed. This is the state a following `nn(ZN, …, ZN, ZN)` picks up
+    /// (main.c:1353), so it is what an `if`/`do` join target and `lineno_after` want.
+    ///
+    /// [`Self::head_line`] of the NEXT step is only a proxy for it, and a wrong one when
+    /// `yylex`'s separator lookahead collapses a run of separators (`c = hold; hold = 0;`,
+    /// spinlex.c:1955-1960): C then stops at the SECOND separator and has not scanned the
+    /// next statement at all.
+    ///
+    /// `None` for a step the flow builder synthesizes (the `for` guard and increment),
+    /// which never had a boundary — those keep the proxy.
+    pub after: Option<(u32, Option<String>)>,
 }
 
 /// The content of a [`Step`].
@@ -182,6 +195,7 @@ impl Step {
             head_file: None,
             kind,
             opt_marker: None,
+            after: None,
         }
     }
     pub fn new_at(line: u32, file: Option<String>, kind: StepKind) -> Self {
@@ -192,6 +206,7 @@ impl Step {
             file,
             kind,
             opt_marker: None,
+            after: None,
         }
     }
     /// A statement step at unknown line (test/construction convenience).

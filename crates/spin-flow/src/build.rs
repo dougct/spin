@@ -962,28 +962,42 @@ impl Builder {
         let saved_next = self.next_line;
         let saved_next_file = self.next_file.clone();
         for (i, step) in steps.0.iter().enumerate() {
-            // The next step's HEAD line is what C's lookahead stamps on join targets
-            // (`lineno` at if_seq = the next statement's first token, not its deeper
-            // `nn` state line); for the last step keep the enclosing `next_line`. A
-            // step may override the line its PREDECESSOR's join sees via `opt_marker`
-            // (like an option's `::` marker) — used by the synthesized for-increment,
-            // which C appends only AFTER the for-body is closed, so the last body
-            // statement's loop-back join takes the for-body CLOSE line, not the
+            // What C's lookahead stamps on join targets (`lineno` at if_seq) is the state
+            // the LEXER is in once bison has read the token that ends this step. The
+            // parser records exactly that on the step ([`spin_ast::Step::after`]), which
+            // is the only source that survives `yylex`'s separator collapse — after
+            // `c = hold; hold = 0` (spinlex.c:1955-1960) C is sitting on the second
+            // separator and has never scanned the next statement.
+            //
+            // A step the flow builder SYNTHESIZES has no boundary, so it falls back to
+            // the proxy: the next step's HEAD line (the next statement's first token, not
+            // its deeper `nn` state line), or, for the last step, the enclosing
+            // `next_line`. A step may override the line its PREDECESSOR's join sees via
+            // `opt_marker` (like an option's `::` marker) — used by the synthesized
+            // for-increment, which C appends only AFTER the for-body is closed, so the
+            // last body statement's loop-back join takes the for-body CLOSE line, not the
             // increment's own (for-head) line (finding 005 #2).
-            self.next_line = steps
-                .0
-                .get(i + 1)
-                .map(|s| s.opt_marker.unwrap_or(s.head_line))
-                .unwrap_or(saved_next);
-            // `head_file` (not `file`): the file C's `lineno`/`Fname` hold at the join
-            // lookahead. They differ only for an expanded inline-call wrapper, whose
-            // state file is the inline def but whose head file is the call site — so a
-            // join before an inline call is attributed to the caller (finding 005 #2).
-            self.next_file = steps
-                .0
-                .get(i + 1)
-                .and_then(|s| s.head_file.clone())
-                .or_else(|| saved_next_file.clone());
+            //
+            // `head_file` (not `file`) pairs with the proxy line: the file C's `lineno`/
+            // `Fname` hold at the join lookahead. They differ only for an expanded
+            // inline-call wrapper, whose state file is the inline def but whose head file
+            // is the call site — so a join before an inline call is attributed to the
+            // caller (finding 005 #2).
+            (self.next_line, self.next_file) = match &step.after {
+                Some((l, f)) => (*l, f.clone()),
+                None => (
+                    steps
+                        .0
+                        .get(i + 1)
+                        .map(|s| s.opt_marker.unwrap_or(s.head_line))
+                        .unwrap_or(saved_next),
+                    steps
+                        .0
+                        .get(i + 1)
+                        .and_then(|s| s.head_file.clone())
+                        .or_else(|| saved_next_file.clone()),
+                ),
+            };
             self.build_step(step, &mut seq);
         }
         self.next_line = saved_next;
@@ -1279,17 +1293,20 @@ impl Builder {
                         // the `':'` node above it takes (`nn($1, ':', ...)`). The
                         // `Special: NAME ':' .` state is a shift/reduce against
                         // `Special: NAME ':' . stmnt`, so bison must read a lookahead
-                        // before it reduces; `lineno` is therefore the FOLLOWING token's
-                        // line. When that token is a `;`, `yylex` has already read one
-                        // more (spinlex.c:1954 `hold = lex(); /* look ahead */`), so
-                        // `lineno` lands on the token after the separator — i.e. exactly
-                        // the port's `next_line` (the next step's head line, or the
-                        // enclosing construct's close). The port used the label's own
-                        // line, which is right only when nothing follows it on a later
-                        // line.
+                        // before it reduces, and `lineno`/`Fname` are the lexer state
+                        // that comes with THAT token.
+                        //
+                        // `body_line`/`body_file` are exactly that state: the parser
+                        // records `peek()`'s position at the `NAME ':' .` point, and a
+                        // delivered separator carries the state `yylex` has while holding
+                        // it (`spin_parser::Parser::delivered_sep`). Reading the NEXT
+                        // STEP's head instead is wrong whenever the separator run
+                        // collapses (`c = hold; hold = 0;`, spinlex.c:1955-1960) — then C
+                        // stops at the second separator and never scans the next
+                        // statement. `L: ;;` + a blank line + `g=2` measured `src_ln0`
+                        // `{0,3,4,6,7,0}` against the port's `{0,3,6,6,7,0}`.
                         None => {
-                            self.cur_line = self.next_line;
-                            self.cur_file = self.next_file.clone();
+                            self.cur_file = body_file.clone();
                             let e = self.new_el(ElNode::Stmt(skip_stmt()));
                             self.append(seq, e);
                             for name in names.iter().rev() {

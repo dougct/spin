@@ -5742,6 +5742,68 @@ fn unless_join_target_line_matches_oracle() {
     );
 }
 
+/// A BARE label (`L:` with no statement) guards a `skip` that C builds with
+/// `nn(ZN, 'c', nn(ZN,CONST,ZN,ZN), ZN)` (spin.y:637-645) — no source operand, so the
+/// `nn` falls through to the CURRENT `lineno` (main.c:1353), NOT the label's own line
+/// (only the `':'` node above it takes that, via `nn($1, ':', …)`).
+///
+/// `Special: NAME ':' .` is a shift/reduce against `Special: NAME ':' . stmnt`, so bison
+/// must read a lookahead before reducing and `lineno` is the FOLLOWING token's line. When
+/// that token is `;`/`->`, `yylex` has already read one further (spinlex.c:1954
+/// `hold = lex(); /* look ahead */`), so `lineno` lands on the token AFTER the separator.
+/// The port stamped the label's own line, which is right only when nothing follows on a
+/// later line — so the two `bl_*_same_line`/`bl_no_semi` controls below must NOT move
+/// while every other case must.
+#[test]
+fn bare_label_skip_line_matches_oracle() {
+    assert_gen_txt(
+        "bare_label_skip_line",
+        &[
+            // the separator's lookahead reaches the enclosing `}`
+            (
+                "bl_last_in_body",
+                "active proctype P(){ byte x;\n x=1;\nL: ;\n\n\n}\n",
+            ),
+            // ... or the next statement, several lines down
+            (
+                "bl_before_next_stmt",
+                "active proctype P(){ byte x;\nL: ;\n\n x=1\n}\n",
+            ),
+            (
+                "bl_arrow_sep",
+                "active proctype P(){ byte x;\n L: ->\n\n x=1\n}\n",
+            ),
+            (
+                "bl_stacked",
+                "active proctype P(){ byte x;\nA: B: ;\n\n x=1\n}\n",
+            ),
+            // the same rule inside each nesting that resets the lookahead
+            (
+                "bl_in_if_option",
+                "active proctype P(){ byte x;\n if\n :: L: ;\n\n :: x=1\n fi\n}\n",
+            ),
+            (
+                "bl_in_do_option",
+                "active proctype P(){ byte x;\n do\n :: x=1;\n    L: ;\n\n od\n}\n",
+            ),
+            (
+                "bl_in_atomic",
+                "active proctype P(){ byte x;\n atomic { x=1;\n  L: ;\n\n }\n}\n",
+            ),
+            // controls, which must stay put: no separator at all, and everything on one
+            // line. Both were already byte-exact, so a fix that moved them would be wrong.
+            (
+                "bl_no_semi",
+                "active proctype P(){ byte x;\n x=1;\nL:\n\n}\n",
+            ),
+            (
+                "bl_same_line",
+                "active proctype P(){ byte x;\n x=1;\nL: ; x=2\n}\n",
+            ),
+        ],
+    );
+}
+
 /// C3 — the two `d_step` jump mechanisms, which report DIFFERENT errors and fire at
 /// different times, so a single blanket "is this goto inside a d_step?" test cannot
 /// reproduce either. Both are driven by `indstep`, the `DstepStart` value `nn` stamps on

@@ -1215,8 +1215,24 @@ impl Builder {
                     }
                     match body {
                         Some(inner) => cur = inner,
-                        // A bare label guards a `skip`.
+                        // A bare label guards a `skip`. C builds that skip with
+                        // `nn(ZN, 'c', nn(ZN,CONST,ZN,ZN), ZN)` (spin.y:637-645), and a
+                        // `nn` whose operands carry no `fn` falls back to the CURRENT
+                        // `lineno` (main.c:1353) — NOT the label's own line, which only
+                        // the `':'` node above it takes (`nn($1, ':', ...)`). The
+                        // `Special: NAME ':' .` state is a shift/reduce against
+                        // `Special: NAME ':' . stmnt`, so bison must read a lookahead
+                        // before it reduces; `lineno` is therefore the FOLLOWING token's
+                        // line. When that token is a `;`, `yylex` has already read one
+                        // more (spinlex.c:1954 `hold = lex(); /* look ahead */`), so
+                        // `lineno` lands on the token after the separator — i.e. exactly
+                        // the port's `next_line` (the next step's head line, or the
+                        // enclosing construct's close). The port used the label's own
+                        // line, which is right only when nothing follows it on a later
+                        // line.
                         None => {
+                            self.cur_line = self.next_line;
+                            self.cur_file = self.next_file.clone();
                             let e = self.new_el(ElNode::Stmt(skip_stmt()));
                             self.append(seq, e);
                             for name in names.iter().rev() {

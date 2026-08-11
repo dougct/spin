@@ -5844,6 +5844,50 @@ fn bare_label_skip_line_matches_oracle() {
     );
 }
 
+/// `do_unless` (flow.c:229-270) builds BOTH operands' elements itself, while `lineno` is
+/// parked at the ESCAPE's end: `stmnt UNLESS @3 stmnt .` is the only item in its state, so
+/// bison reduces it by default action, without reading past the escape's last token. Any
+/// `nn(ZN, …, ZN, ZN)` those `add_seq` calls make therefore takes THAT line — not the line
+/// after the whole `unless`, which is what the port's `next_line` holds.
+///
+/// Two `.` join targets are affected, and they are separate code paths:
+///  * `add_seq(Es)` on a bare `if…fi`/`do…od` ESCAPE runs `if_seq`, whose join is built
+///    here (only the escape's OPTIONS were numbered during `IF options FI`);
+///  * `add_seq(No)` on a direct `if…fi`/`do…od` NORMAL (flow.c:269, incl. the labelled
+///    form) does the same on the normal side, and additionally makes the `do`'s loop-back
+///    target — the shape the `s23_unless_do` probe reduced to.
+#[test]
+fn unless_operand_joins_take_escape_lineno() {
+    assert_gen_txt(
+        "unless_operand_joins",
+        &[
+            // escape side: `if_seq` for the escape runs inside `do_unless`
+            (
+                "uj_if_escape_multiline",
+                "active proctype P(){ byte x;\n { x=1 } unless if\n :: x==2\n fi\n}\n",
+            ),
+            (
+                "uj_do_escape_multiline",
+                "active proctype P(){ byte x;\n { x=1 } unless do\n :: x==2\n od\n}\n",
+            ),
+            // normal side: the `if`/`do` element is created after the escape
+            (
+                "uj_if_normal_block_escape",
+                "active proctype P(){ byte x;\n if\n :: x==1\n fi unless { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_do_normal_block_escape",
+                "active proctype P(){ byte x;\n do\n :: x<3 -> x++\n :: else -> break\n \
+                 od unless { x==2;\n  x=9\n }\n}\n",
+            ),
+            (
+                "uj_labelled_do_block_escape",
+                "active proctype P(){ byte x;\n L: do\n :: break\n od unless { x==2;\n  x=3\n }\n}\n",
+            ),
+        ],
+    );
+}
+
 /// C3 — the two `d_step` jump mechanisms, which report DIFFERENT errors and fire at
 /// different times, so a single blanket "is this goto inside a d_step?" test cannot
 /// reproduce either. Both are driven by `indstep`, the `DstepStart` value `nn` stamps on

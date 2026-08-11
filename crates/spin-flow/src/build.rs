@@ -1557,6 +1557,30 @@ impl Builder {
         }
     }
 
+    /// `do_unless`'s `open_seq(0); add_seq(Es); close_seq(1)` (flow.c:236-238) — build the
+    /// ESCAPE operand's sequence.
+    ///
+    /// C runs it while `lineno` already sits at [`Builder::lineno_after`] of the escape:
+    /// the `stmnt UNLESS stmnt` state has a single (default) action, so bison reduces it
+    /// without reading past the escape's last token. Anything `add_seq(Es)` creates with
+    /// `nn(ZN, …, ZN, ZN)` therefore takes THAT line — in particular a bare `if…fi` /
+    /// `do…od` escape's `.` join target, which `if_seq` builds HERE and not at parse time
+    /// (only the escape's OPTIONS were numbered during `IF options FI`). The port's
+    /// `next_line` is the line after the whole `unless`, one lookahead too far.
+    fn build_escape_seq(&mut self, escape: &Stmt) -> SeqId {
+        let saved = (self.next_line, self.next_file.clone());
+        // `None` = a rule bison cannot reduce without a lookahead, so `lineno` IS the
+        // following token's line and `next_line` already holds it.
+        if let Some((line, file)) = Self::close_token(escape) {
+            self.next_line = line;
+            self.next_file = file;
+        }
+        let esc = self.build_operand_seq(escape, 1);
+        self.next_line = saved.0;
+        self.next_file = saved.1;
+        esc
+    }
+
     /// Build an `unless` (`unless_seq`): the normal and escape operand sequences
     /// are numbered first, then the guard, then the `.` join target; the escape
     /// is wired into each normal-sequence element's `esc`. Returns the guard.
@@ -1588,7 +1612,7 @@ impl Builder {
                 // read `DstepStart == -1`. The wrapper's Lextok was `nn`'d back at spin.y:725
                 // though, so it keeps the d_step's own identity: carry it across by hand.
                 let ds = self.end_dstep_scope(bits);
-                let esc = self.build_operand_seq(escape, 1);
+                let esc = self.build_escape_seq(escape);
                 // The join `.` target keeps the escape's END line (C numbers `t` in
                 // unless_seq at the end of the reduction). `wrapper_el` moves `cur_line`
                 // to the wrapper's line, so snapshot the escape end first and restore it
@@ -1607,7 +1631,7 @@ impl Builder {
             }
             Stmt::Block(..) => {
                 let normal = self.build_operand_seq(body, 2);
-                let esc = self.build_operand_seq(escape, 1);
+                let esc = self.build_escape_seq(escape);
                 (normal, esc)
             }
             // `L: if …fi unless …` / `L: do …od unless …`. C's `do_unless` label-lift
@@ -1632,9 +1656,12 @@ impl Builder {
                 if let Some(f) = file {
                     self.cur_file = Some(f);
                 }
-                let parts = self.branch_options(kind, &opts, end_line, end_file);
-                let esc = self.build_operand_seq(escape, 1);
+                let mut parts = self.branch_options(kind, &opts, end_line, end_file);
+                let esc = self.build_escape_seq(escape);
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                // `if_seq` runs inside `do_unless`, so its `.` join takes `lineno` AFTER
+                // the escape, not the enclosing lookahead `branch_options` captured.
+                (parts.next_line, parts.next_file) = self.lineno_after(escape);
                 let mut nseq = Sequence::default();
                 let guard_el = self.branch_element(parts, &mut nseq);
                 // `colons` recurses into `n->lft` BEFORE calling `set_lab` (flow.c:584-586),
@@ -1664,9 +1691,12 @@ impl Builder {
                 } else {
                     BranchKind::If
                 };
-                let parts = self.branch_options(kind, opts, *end_line, end_file.clone());
-                let esc = self.build_operand_seq(escape, 1);
+                let mut parts = self.branch_options(kind, opts, *end_line, end_file.clone());
+                let esc = self.build_escape_seq(escape);
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                // `if_seq` runs inside `do_unless`, so its `.` join takes `lineno` AFTER
+                // the escape, not the enclosing lookahead `branch_options` captured.
+                (parts.next_line, parts.next_file) = self.lineno_after(escape);
                 let mut nseq = Sequence::default();
                 self.branch_element(parts, &mut nseq);
                 nseq.extent = nseq.last;
@@ -1675,7 +1705,7 @@ impl Builder {
                 (self.g.add_seq(nseq), esc)
             }
             _ => {
-                let esc = self.build_operand_seq(escape, 1);
+                let esc = self.build_escape_seq(escape);
                 let normal = self.build_operand_seq(body, 2);
                 (normal, esc)
             }
@@ -1751,7 +1781,7 @@ impl Builder {
         // takes the post-reset `DstepStart` — nothing to carry over.
         self.end_dstep_scope(bits);
         // 2. escape.
-        let esc = self.build_operand_seq(escape, 1);
+        let esc = self.build_escape_seq(escape);
         let (after_line, after_file) = self.lineno_after(escape);
         // 3. unless guard (label line) + `.` target, after the escape. The target is
         //    `nn(ZN,'.',ZN,ZN)` (unless_seq, flow.c:510) = `lineno` when the

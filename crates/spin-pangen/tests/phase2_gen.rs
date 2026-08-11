@@ -204,18 +204,47 @@ fn run_priority_fatal_reports_the_nested_run_line() {
     }
 }
 
-/// KNOWN RESIDUAL, pinned so it cannot be mistaken for agreement: an assignment split
-/// as `g =` / `run Q() priority 300` puts the RUN node one line BELOW its step, and C
-/// reports the node (`lineno = now->ln`, pangen2.c:2394) where the port reports the step.
-/// Oracle says `m.pml:5`; the port says `m.pml:4`. Closing it needs a line on
-/// `Expr::Run` — the same AST widening 2.12's and 2.13's missing `<file>:<line>`
-/// prefixes need, so it is one follow-up, not three.
+/// C reports the RUN NODE's own line (`lineno = now->ln`, pangen2.c:2394), which
+/// `nn($2, RUN, $5, ZN)` stamped from the proctype-NAME token (spin.y:836, `nn` arm 1,
+/// main.c:1344-1346) — not the enclosing statement's line. Both directions are pinned,
+/// on a pair that differs by ONE newline, so a regression to "the step's line" fails:
+///
+/// * `g = run Q() priority 300` on line 4 → `m.pml:4` (node and step agree)
+/// * `g =` on line 4, `run Q() priority 300` on line 5 → `m.pml:5` (they do not)
+///
+/// Ground truth: `spin -a` on the split form says `m.pml:5`; the port said `m.pml:4`
+/// before `Expr::Run` carried a line.
 #[test]
-fn run_priority_fatal_split_assignment_line_is_a_known_residual() {
-    let f = fatal("proctype Q() { skip }\nbyte g;\ninit {\n  g =\n     run Q() priority 300\n}\n");
+fn run_priority_fatal_reports_the_run_node_line_not_the_step() {
+    let joined = fatal("proctype Q() { skip }\nbyte g;\ninit {\n  g = run Q() priority 300\n}\n");
+    assert_eq!(
+        joined,
+        "spin: m.pml:4, Error: bad process in run Q, valid range: 1..255"
+    );
+    let split =
+        fatal("proctype Q() { skip }\nbyte g;\ninit {\n  g =\n     run Q() priority 300\n}\n");
+    assert_eq!(
+        split,
+        "spin: m.pml:5, Error: bad process in run Q, valid range: 1..255"
+    );
+}
+
+/// KNOWN RESIDUAL, pinned so it cannot be mistaken for agreement: with ACTUAL PARAMETERS
+/// C's `lineno` at the fatal is no longer the RUN node's. `putstmnt` re-enters itself per
+/// argument (`cat2(", ", v->lft)`, pangen2.c:2450) and `check_param_count` then sets
+/// `lineno = m->lft->ln` (sched.c:264) — the `,`-list head, which `nn(ZN, ',', $1, $3)`
+/// inherits from its TAIL (`nn` arm 2), i.e. the LAST actual parameter. On `run Q(` /
+/// `1,` / `2) priority 300` at lines 3-5 the oracle says `m.pml:5`; the port says
+/// `m.pml:3`, the RUN node's line. Closing it needs an `ln` on every argument
+/// expression — the full `nn()` widening, not a line on the RUN node.
+#[test]
+fn run_priority_fatal_with_args_reports_the_run_node_a_known_residual() {
+    let f = fatal(
+        "proctype Q(byte a; byte b) { skip }\ninit {\n  run Q(\n  1,\n  2) priority 300\n}\n",
+    );
     assert_eq!(
         f,
-        "spin: m.pml:4, Error: bad process in run Q, valid range: 1..255"
+        "spin: m.pml:3, Error: bad process in run Q, valid range: 1..255"
     );
 }
 

@@ -2553,23 +2553,30 @@ fn recv_dup_fatal(
 /// reachable. Note the message still SAYS `1..255`.
 ///
 /// This is a codegen-time fatal like the rest of [`check_fatals`], so `-a` only, matching
-/// C. C reports `now->ln`, the RUN node's own line (`lineno = now->ln` at the head of
-/// `putstmnt`, pangen2.c:2394); the port reports the line of the STEP the `run` sits in,
-/// which `putstmnt`'s per-element walk makes the same thing for every statement whose
-/// `run` starts on the statement's own first line. **Residual:** an assignment split as
-/// `g =` / `run Q() priority 300` puts the RUN node one line below its step, and the port
-/// then reports the step's line (measured: oracle 5, port 4). Closing that needs a line
-/// on `Expr::Run`, which is the same AST widening 2.12/2.13's missing `<file>:<line>`
-/// prefixes need — one item, not three.
+/// C. C reports `now->ln`, the RUN node's OWN line (`lineno = now->ln` at the head of
+/// `putstmnt`, pangen2.c:2394), which `nn($2, RUN, $5, ZN)` stamped from the proctype-name
+/// token — so [`spin_ast::Expr::Run`]'s `line` is read here, not the enclosing step's.
+/// The two differ whenever the `run` does not begin its statement: `g =` / `run Q()
+/// priority 300` on consecutive lines is oracle 5, and was port 4 before this.
+///
+/// The step walk below therefore no longer decides the LINE — only the ORDER, i.e. which
+/// `run` C's element-by-element `putstmnt` walk reaches first.
+///
+/// **Residual (measured, not closed here):** when the `run` has ACTUAL PARAMETERS, C's
+/// `lineno` at the fatal is no longer `now->ln`. The arg loop `cat2(", ", v->lft)`
+/// (pangen2.c:2450) re-enters `putstmnt` per argument, and `check_param_count` then does
+/// `lineno = m->lft->ln` (sched.c:264) — the `,`-list head, which `nn(ZN, ',', $1, $3)`
+/// inherits from its TAIL, i.e. the LAST argument. `run Q(` / `1,` / `2) priority 300` on
+/// lines 3-5 is oracle 5, port 3. Reproducing that needs an `ln` on every argument
+/// expression — the full `nn()` widening — not a line on the RUN node.
 ///
 /// NOT in ROADMAP Stage P: step 2.2/B5 cites only `runnable`'s check.
 fn run_priority_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Error> {
     use spin_ast::{Expr, StepKind, Stmt};
-    /// The `run`s belonging to THIS statement — not to any nested sequence, which has
-    /// its own steps and therefore its own lines. This is deliberately not
-    /// `walk::stmt_visit`: that one descends into `if`/`do` options, `atomic`/`d_step`/
-    /// block bodies and `for` bodies, so every nested `run` would be attributed to the
-    /// enclosing compound's step.
+    /// The `run`s belonging to THIS statement — not to any nested sequence, which is
+    /// visited by `scan` in its own turn. This is deliberately not `walk::stmt_visit`:
+    /// that one descends into `if`/`do` options, `atomic`/`d_step`/block bodies and
+    /// `for` bodies, so a nested `run` would be reached out of C's element order.
     fn own_runs(s: &Stmt, f: &mut impl FnMut(&Expr)) {
         let mut e = |x: &Expr| crate::walk::expr_visit(x, f);
         match s {
@@ -2591,8 +2598,8 @@ fn run_priority_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Err
                 e(lo);
                 e(hi);
             }
-            // These wrap a STATEMENT rather than a sequence, so they share this step's
-            // line — exactly as C's single element does.
+            // These wrap a STATEMENT rather than a sequence, so they are part of this
+            // element — exactly as C's single element is.
             Stmt::Label { body: Some(b), .. } => own_runs(b, f),
             Stmt::Unless { body, escape } => {
                 own_runs(body, f);
@@ -2610,11 +2617,14 @@ fn run_priority_fatal(prog: &Program, model_path: &str) -> Result<(), crate::Err
                 if let Expr::Run {
                     name,
                     priority: Some(v),
+                    line,
                     ..
                 } = e
                 {
                     if !(0..=255).contains(v) && out.is_none() {
-                        *out = Some((name.clone(), st.line));
+                        // C's `lineno = now->ln` (pangen2.c:2394) — the RUN node's own
+                        // stamp, not the step's.
+                        *out = Some((name.clone(), *line));
                     }
                 }
             });

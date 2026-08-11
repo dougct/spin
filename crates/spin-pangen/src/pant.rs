@@ -188,6 +188,7 @@ pub fn emit_tables(
         marks: HashMap::new(),
         uniq: 3,
         tn: 0,
+        det: false,
         is_claim: false,
         is_event: false,
         done: std::collections::HashSet::new(),
@@ -236,6 +237,9 @@ pub fn emit_tables(
             .with_claim(is_claim)
             .with_separate(facts.separate);
         walk.tn = tn as i32;
+        // `Det = p->det` (pangen2.c:969), set at the top of `putproc` for every
+        // proctype — including the ones the `-S1`/`-S2` early returns above skip.
+        walk.det = p.det;
         // `Walk::iglob` (C's `mark_seq` set) is accumulated inline during the walk —
         // `put_sub`/`put_dstep` mark each global-referencing atomic/d_step body as they
         // reach it (exactly C's `put_sub` timing, pangen2.c:1199-1202), so `check3`
@@ -624,6 +628,11 @@ struct Walk<'a> {
     uniq: i32,
     /// `Pid_nr`: the current proctype's declaration index (set per proctype).
     tn: i32,
+    /// `Det = p->det` (pangen2.c:969): the current proctype was declared
+    /// `D_proctype`. Every forward move it emits — except a bare `else` — is followed
+    /// by the runtime non-determinism check (`doforward`, pangen2.c:1533-1536). Set
+    /// per proctype, like `tn`/`is_claim`.
+    det: bool,
     /// `pid_is_claim(Pid_nr)`: the current proctype is a never claim (N_CLAIM only,
     /// pangen2.c:136). Set per proctype; drives the per-state claim reporting block
     /// and suppresses `IfNotBlocked` (pangen2.c:1741/1757).
@@ -1647,13 +1656,33 @@ impl Walk<'_> {
         Some(casenr)
     }
 
-    /// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`) followed by
-    /// the dead-variable reset loop (back up dead-after-read locals, zero dead
-    /// locals). `node`/`dead` are borrowed from `self.g`/`self.merge` (lifetime
-    /// independent of `&mut self`), so no per-element clone is needed (S1).
+    /// `doforward` (pangen2.c:1527): the element's forward C (`putstmnt`), the
+    /// `D_proctype` non-determinism check, then the dead-variable reset loop (back up
+    /// dead-after-read locals, zero dead locals). `node`/`dead` are borrowed from
+    /// `self.g`/`self.merge` (lifetime independent of `&mut self`), so no per-element
+    /// clone is needed (S1).
     fn doforward(&mut self, tm: &mut Vec<u8>, ctx: &mut PutCtx, bup: &mut CaseBackup, eid: ElId) {
         let node = &self.g.el(eid).node;
         putstmnt(tm, ctx, bup, node);
+        // C (pangen2.c:1533-1536):
+        //     if (e->n->ntyp != ELSE && Det)
+        //     {   fprintf(tm_fd, ";\n\t\tif (trpt->o_pm&1)\n\t\t");
+        //         fprintf(tm_fd, "\tuerror(\"non-determinism in D_proctype\")");
+        //     }
+        // A `D_proctype` promises that at most one option of any selection is
+        // executable. `trpt->o_pm&1` is the bit `do_transit` sets when a SECOND option
+        // of the same selection was also executable (pangen4.c:277), so the generated
+        // verifier reports the broken promise at run time. `else` is exempt: it is
+        // executable exactly when no sibling is, so it can never be the second option.
+        // Note C uses `trpt->o_pm` unconditionally here — unlike `else`/`timeout`/`np_`
+        // (pangen2.c:2423/2499/3120) there is no bare-`o_pm` `-S2` variant, and none is
+        // reachable: `-S2` compiles only the claim, and a claim is never a D_proctype.
+        // A d_step body is emitted by `putcode`, not `doforward`, so it is unaffected.
+        if self.det && !matches!(node, ElNode::Stmt(Stmt::Else)) {
+            tm.extend_from_slice(
+                b";\n\t\tif (trpt->o_pm&1)\n\t\t\tuerror(\"non-determinism in D_proctype\")",
+            );
+        }
         // C: `if (deadvar && !has_code)` (pangen2.c:1537). `deadvar` (`-o2`) is on by
         // default; `has_code` (any embedded C) disables the dead-var optimization
         // model-wide (embedded C may read any variable). `-o1` (dataflow) instead empties
@@ -3347,5 +3376,50 @@ mod tests {
             args: vec![],
         };
         assert!(!any_undo(&ElNode::Stmt(plain)));
+    }
+
+    /// ROADMAP 4.3 / PD-B: `doforward` (pangen2.c:1533-1536) follows every forward
+    /// move of a `D_proctype` with `if (trpt->o_pm&1) uerror("non-determinism in
+    /// D_proctype")`. This is verifier SEMANTICS — without it the generated pan cannot
+    /// detect the condition at all — so the counts are pinned against the oracle's
+    /// `spin -a` output rather than asserted as "at least one".
+    ///
+    /// Both directions, and both halves of C's predicate:
+    ///   * `Det` — a plain `proctype` (and `:init:`, which is never a D_proctype) must
+    ///     emit ZERO. The same model spelled `proctype` is the negative control.
+    ///   * per-proctype scope — the 3 guards belong to `W`, not to `:init:`, so the
+    ///     pan.m is split at the `PROC W` banner and each half counted.
+    #[test]
+    fn d_proctype_forward_moves_carry_the_nondeterminism_check() {
+        const GUARD: &str = "if (trpt->o_pm&1)\n\t\t\tuerror(\"non-determinism in D_proctype\")";
+        let body = "byte g;\n%%% W() { g = 1; g = g + 1 }\ninit { run W() }\n";
+
+        let src = body.replace("%%%", "D_proctype");
+        let prog = spin_parser::parse_program(&src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        // Oracle: `spin -a` on this model emits exactly 3, all inside `PROC W`.
+        let (init_half, w_half) = m.split_once("/* PROC W */").expect("PROC W banner");
+        assert_eq!(
+            w_half.matches(GUARD).count(),
+            3,
+            "D_proctype W must carry 3 non-determinism checks:\n{m}"
+        );
+        assert_eq!(
+            init_half.matches(GUARD).count(),
+            0,
+            ":init: is not a D_proctype and must carry none:\n{m}"
+        );
+
+        // Negative control: the identical model as a plain `proctype` emits none.
+        let src = body.replace("%%%", "proctype");
+        let prog = spin_parser::parse_program(&src).expect("parse");
+        let pan = crate::generate(&prog, "t.pml").expect("generate");
+        let m = String::from_utf8(pan.pan_m).unwrap();
+        assert_eq!(
+            m.matches(GUARD).count(),
+            0,
+            "a plain proctype must carry no non-determinism check:\n{m}"
+        );
     }
 }

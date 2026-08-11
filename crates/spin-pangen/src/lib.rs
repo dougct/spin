@@ -342,8 +342,16 @@ pub fn chanaccess(program: &spin_ast::Program, model_path: &str, verbose: u32) -
 /// echoes, then every process reprinted from its flow graph — the source as SPIN sees it
 /// after the parse-time rewrites (inline splice, struct-arg expansion, `for`/`select`
 /// lowering, `break` → `goto :bN`). See [`crate::reprosrc`].
-pub fn repro_src(program: &spin_ast::Program, model_path: &str) -> Result<String, Error> {
-    reprosrc::repro_src(program, model_path)
+///
+/// `verbose` is C's global of the same name; the only bit `repro_src` can observe is
+/// `32` (`-v`), which turns on `check_sequence`'s `redundant skip` reports
+/// (`flow.c:122-124`). Those are printed during the PARSE, so they precede the dump.
+pub fn repro_src(
+    program: &spin_ast::Program,
+    model_path: &str,
+    verbose: u32,
+) -> Result<String, Error> {
+    reprosrc::repro_src(program, model_path, verbose)
 }
 
 /// Run the full `spin -a` pipeline under the command-line options `opts` (Tier 5).
@@ -439,6 +447,30 @@ pub(crate) fn claim_reject_error(
 /// fires — the parser's (`program.2`) and the flow build's (`close_seq(6)`), interleaved
 /// into C's single stdout order. Dropping either group would under-report a rejected
 /// model: C prints as it parses and the fatal only stops what comes AFTER.
+/// The parse-time diagnostics a mode should print, with `check_sequence`'s redundant-skip
+/// reports (`flow.c:122-124`) folded in when the caller has `verbose&32` — C's own gate on
+/// that `printf`, and the reason `FlowGraph::redundant_skips` is collected apart from
+/// `FlowGraph::parse_diags` at all.
+///
+/// Both inputs are already in source order and both are written by the parser as it
+/// reduces, so the merge key is the reported line — the same key `in_source_order` uses one
+/// level up for the parser/flow merge. A tie keeps the `parse_diags` entry first: the only
+/// one that can share a line with a redundant skip is `close_seq(6)`'s label-on-option
+/// block, which fires at the OPTION reduction, before the `IF options FI` reduction that
+/// runs `prune_opts`.
+pub(crate) fn parse_diags_with_verbose(
+    flow: &spin_flow::FlowGraph,
+    verbose: u32,
+) -> Vec<spin_ast::Diagnostic> {
+    if verbose & 32 == 0 || flow.redundant_skips.is_empty() {
+        return flow.parse_diags.clone();
+    }
+    spin_ast::in_source_order(&flow.parse_diags, &flow.redundant_skips)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn parse_diag_prefix(
     program: &spin_ast::Program,
     flow_diags: &[spin_ast::Diagnostic],

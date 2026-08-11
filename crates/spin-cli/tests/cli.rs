@@ -802,6 +802,120 @@ fn label_placed_incorrectly_has_no_trailing_blank_line() {
     }
 }
 
+/// `prune_opts`/`check_sequence` (flow.c:109-149), which `spin.y:616`/`:623` run at every
+/// `if`/`do` reduction. `-I` is the one dispatch this port accepts `-v` on, so it is where
+/// both halves are observable at once: the pruning (unconditional) and the `verbose&32`
+/// `redundant skip` report.
+///
+/// Both bytes below were read off the oracle. Option 1 shows that a `printf` EXTENDS a run
+/// of skips without ever being the element removed — the THIRD element goes, leaving the
+/// print between the surviving skip and `x = 1`. Option 2 shows a candidate C reports and
+/// then declines to remove, because the second skip is the option's `s->last`.
+#[test]
+fn i_v_reports_and_prunes_redundant_skips() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "byte x;\nactive proctype P()\n{\n  if\n  :: skip; printf(\"h\\n\"); skip; x=1\n\
+         \x20\x20:: skip; skip\n  fi\n}\n",
+    )
+    .unwrap();
+    let dump = concat!(
+        "proctype P()\n",
+        "{\n",
+        "   if\n",
+        "   ::\n",
+        "      (1);\n",
+        "      printf('h\\\\n');\n",
+        "      x = 1;\n",
+        "\n",
+        "   ::\n",
+        "      (1);\n",
+        "      (1);\n",
+        "\n",
+        "   fi;\n",
+        "}\n",
+    );
+    // Without `-v` the pruning still happens — only the report is gated (flow.c:122).
+    spin()
+        .current_dir(&dir)
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(dump);
+    // With `-v`, both candidates are reported: the one that was removed (line 5) and the
+    // one that was kept (line 6).
+    spin()
+        .current_dir(&dir)
+        .arg("-v")
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(format!(
+            "spin: {m}:5, redundant skip\nspin: {m}:6, redundant skip\n{dump}",
+            m = model.display()
+        ));
+}
+
+/// `prune_opts` returns before `check_sequence` when `context->name == claimproc`
+/// (flow.c:145), so a never claim is exempt from BOTH the pruning and the report — while a
+/// proctype parsed after it, with `claimproc` still set, is not. One model, both
+/// directions: the claim keeps its two `(1)`s and draws no line, `P` loses one and draws
+/// the only line there is.
+#[test]
+fn i_v_never_claim_is_exempt_from_pruning() {
+    let dir = tempdir();
+    let model = dir.join("m.pml");
+    std::fs::write(
+        &model,
+        "byte x;\nnever {\nS:\n  if\n  :: skip; skip; goto S\n  :: goto S\n  fi\n}\n\
+         active proctype P()\n{\n  if\n  :: skip; skip; x=1\n  :: x=2\n  fi\n}\n",
+    )
+    .unwrap();
+    spin()
+        .current_dir(&dir)
+        .arg("-v")
+        .arg("-I")
+        .arg(&model)
+        .assert()
+        .success()
+        .stdout(format!(
+            concat!(
+                "spin: {m}:12, redundant skip\n",
+                "proctype never_0()\n",
+                "{{\n",
+                "S:\n",
+                "   if\n",
+                "   ::\n",
+                "      (1);\n",
+                "      (1);\n",
+                "      goto S;\n",
+                "\n",
+                "   ::\n",
+                "      goto S;\n",
+                "\n",
+                "   fi;\n",
+                "}}\n",
+                "proctype P()\n",
+                "{{\n",
+                "   if\n",
+                "   ::\n",
+                "      (1);\n",
+                "      x = 1;\n",
+                "\n",
+                "   ::\n",
+                "      x = 2;\n",
+                "\n",
+                "   fi;\n",
+                "}}\n",
+            ),
+            m = model.display()
+        ));
+}
+
 /// A flow-graph `fatal()` fires during the parse (`get_lab`, flow.c:688), i.e. before
 /// `repro_src` is reached — so `-I` prints the error and exits 1 with no dump.
 #[test]

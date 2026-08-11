@@ -909,7 +909,7 @@ fn run(argv: &[String]) -> ExitCode {
     // (main.c:1205-1207), so no claim is translated and no `_spin_nvr.tmp` appears —
     // which is why only the other three dispatches thread one out.
     let exit = if cli.inlineonly {
-        Exit::Direct(dispatch_repro(&prog, &file))
+        Exit::Direct(dispatch_repro(&cli, &prog, &file))
     } else if cli.caccess {
         Exit::Direct(dispatch_caccess(&cli, &prog, &file))
     } else if cli.dumptab {
@@ -1005,8 +1005,10 @@ fn fatal_cleanup(cli: &Cli) {
 /// SPIN's parse-time rewrites (main.c:1182 `repro_src`). C returns 0 straight after, so a
 /// successful dump always exits 0; a flow-graph fatal fires during the parse (before
 /// `repro_src` is reached) and prints to stdout like the other pre-`sched` paths.
-fn dispatch_repro(prog: &spin_ast::Program, file: &str) -> ExitCode {
-    match spin_pangen::repro_src(prog, file) {
+fn dispatch_repro(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode {
+    // `-v` (`verbose&32`) is accepted on this dispatch and no other (see
+    // `Cli::unsupported`); it adds `check_sequence`'s `redundant skip` reports.
+    match spin_pangen::repro_src(prog, file, cli.verbose) {
         Ok(out) => {
             print!("{out}");
             ExitCode::SUCCESS

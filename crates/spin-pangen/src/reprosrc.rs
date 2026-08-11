@@ -208,10 +208,18 @@ impl Repro<'_> {
 /// `_spin_nvr.tmp` (`ltl_list`, main.c:1205) and so never parses the generated claim.
 /// A flow-graph `fatal()` fires during C's parse, before `repro_src` is reached, so it
 /// is surfaced here as an `Err` with no dump.
-pub(crate) fn repro_src(program: &Program, model_path: &str) -> Result<String, Error> {
+pub(crate) fn repro_src(
+    program: &Program,
+    model_path: &str,
+    verbose: u32,
+) -> Result<String, Error> {
     let (syms, flow) = crate::lower_for_flow(program);
+    // `-v` adds `check_sequence`'s `redundant skip` lines to the parse-time stream
+    // (flow.c:122-124). C prints them from the grammar, so they sit with the other
+    // parse-time diagnostics, ahead of the dump.
+    let diags = crate::parse_diags_with_verbose(&flow, verbose);
     // C had already printed any `close_seq(6)` block before it reached the fatal.
-    let prefix = crate::parse_diag_prefix(program, &flow.parse_diags, model_path);
+    let prefix = crate::parse_diag_prefix(program, &diags, model_path);
     if let Some(e) = crate::flow_error(&flow, model_path) {
         return Err(crate::with_parse_prefix(&prefix, e));
     }
@@ -219,7 +227,7 @@ pub(crate) fn repro_src(program: &Program, model_path: &str) -> Result<String, E
     // The parse-time diagnostics + `ltl <name>: <formula>` echoes (spin.y:1114) print
     // during the parse, so they precede the dump — the same prefix `-C`/`-d` use, and
     // NOT the `multi_claims` block (that lives on the analyze path).
-    let (prefix, _names) = crate::gentxt::ltl_echo_prefix(program, model_path, &flow.parse_diags);
+    let (prefix, _names) = crate::gentxt::ltl_echo_prefix(program, model_path, &diags);
     let mut r = Repro {
         out: String::from_utf8_lossy(&prefix).into_owned(),
         flow: &flow,

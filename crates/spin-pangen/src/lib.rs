@@ -304,19 +304,30 @@ pub(crate) fn lower_for_flow(
 /// `all_names` entry), then `dumplabels`. Reads the parse-time `all_names` side-table
 /// ([`spin_ast::Program`]'s `.5`) for the symbols and builds the flow graph for the
 /// labels' state numbers. See [`crate::dumptab`].
-/// Returns the dump, and — like [`generate_with_opts`] — the `_spin_nvr.tmp` text the
-/// claim lowering produced on the way, so the driver never has to translate twice.
+/// Returns the dump, the `_spin_nvr.tmp` text the claim lowering produced on the way (so
+/// the driver never has to translate twice), and — like [`generate_with_opts`] — C's
+/// `nr_errs`.
+///
+/// `-d` ends at the SAME `alldone(nr_errs)` as `-a` and the simulator (`main.c:1196`;
+/// `sched.c:630`'s `dumptab` arm returns into it), so a `non_fatal` raised during the
+/// parse is the process exit status here too. It was being dropped: `spin -d` on
+/// `int x; active proctype P(){ c_expr { x = 1 } -> skip }` printed C's
+/// `c_expr c_code1 has side-effects` and still exited 0, where the oracle exits 1.
 pub fn dumptab(
     program: &spin_ast::Program,
     model_path: &str,
-) -> Result<(String, Option<String>), Error> {
+) -> Result<(String, Option<String>, u32), Error> {
     // `dumplabels` builds the flow first — its invalid-input fatals (undefined-label goto,
     // misplaced label) must surface before any output, matching the oracle. Then the
     // symbol dump (which cannot fatal) is prepended.
     let (labels, flow_diags, nvr) = dumptab::dumplabels(program, model_path)?;
     let mut out = dumptab::symdump(program, model_path, &flow_diags);
     out.push_str(&labels);
-    Ok((out, nvr))
+    // Exactly `generate`'s tally, and for the same reason — see the comment there.
+    let nr_errs = program.2.iter().filter(|d| d.counts()).count() as u32
+        + flow_diags.iter().filter(|d| d.counts()).count() as u32
+        + spin_ast::parse_time_warnings_counted(program, model_path).1;
+    Ok((out, nvr, nr_errs))
 }
 
 /// `spin -C` (chanaccess, sym.c:655): the `ltl` echoes, then a `chan_check` report for

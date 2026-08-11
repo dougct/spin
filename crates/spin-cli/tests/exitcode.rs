@@ -118,6 +118,34 @@ fn parse_diagnostics_count_except_the_else_io_one() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("has side-effects"));
 }
 
+/// `-d` (dumptab) returns into the SAME `alldone(nr_errs)` as the simulator and `-a`
+/// (`sched.c:630` -> `main.c:1196`), so a counted parse-time `non_fatal` is its exit
+/// status too. The port hard-coded `SUCCESS`, so `spin -d` printed C's diagnostic and
+/// exited 0 on every model. Both directions, and the count really is a count.
+/// Ground truth, all three from the 6.5.2 oracle: 0, 1, 1.
+#[test]
+fn dumptab_exits_with_nr_errs() {
+    // no diagnostic at all
+    assert_eq!(code(&run("active proctype P() { skip }\n", &["-d"])), 0);
+    // one counted `non_fatal` (`c_expr` side-effects, spinlex.c:1056)
+    let o = run(
+        "int x;\nc_code { int cx; };\nactive proctype P() { c_expr { cx++ } -> x = 1 }\n",
+        &["-d"],
+    );
+    assert_eq!(code(&o), 1);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("has side-effects"));
+    // the `else` + i/o warning is the one that is decremented back (flow.c:436), so `-d`
+    // prints it and still exits 0 — the negative direction that stops this becoming
+    // "any diagnostic means 1".
+    let o = run(
+        "chan c = [1] of {byte};\nbyte x;\n\
+         active proctype P() { if :: c?x :: else -> skip fi }\n",
+        &["-d"],
+    );
+    assert_eq!(code(&o), 0);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("dubious use of 'else'"));
+}
+
 /// A `fatal()` inside `eval` (`run.c:381`) prints the `spin: <file>:<line>, Error: <msg>`
 /// line and exits 1 with NO end-of-run wrapup dump.
 #[test]

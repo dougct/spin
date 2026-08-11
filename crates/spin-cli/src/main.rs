@@ -1031,12 +1031,15 @@ fn dispatch_caccess(cli: &Cli, prog: &spin_ast::Program, file: &str) -> ExitCode
 /// (e.g. an undefined-label `goto`) prints to stdout and exits 1, matching the oracle.
 fn dispatch_dumptab(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
     match spin_pangen::dumptab(prog, file) {
-        Ok((out, nvr)) => {
+        Ok((out, nvr, nr_errs)) => {
             if let Err(code) = write_nvr(nvr) {
                 return Exit::Alldone(code);
             }
             print!("{out}");
-            Exit::Alldone(ExitCode::SUCCESS)
+            // `sched.c:630`'s dumptab arm returns into `main`'s `alldone(nr_errs)`
+            // (main.c:1196), exactly as `-a` does, so a parse-time `non_fatal` sets the
+            // exit status here too.
+            Exit::Alldone(ExitCode::from(nr_errs.min(255) as u8))
         }
         // `tl_main`'s `Fatal` is `exit(1)`, not `fatal()` — nothing is cleaned up.
         Err(spin_pangen::Error::ClaimRejected { stdout, nvr }) => claim_rejected(&stdout, nvr),

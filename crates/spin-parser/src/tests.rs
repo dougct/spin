@@ -1591,3 +1591,57 @@ fn yytext_of_a_multichar_operator_is_its_first_character_only() {
         "spin: m.pml:3, Error: dubious use of 'else' combined with i/o, statement separator near 'assert'"
     );
 }
+
+/// The line a remote reference stamps on its enclosing ELEMENT — C's `Lextok->ln`,
+/// which reaches `src_ln0`, `pan.t`'s `tr_2_src` and the pan.m `// STATE` comment.
+/// `stmt.rs` takes it from `Parser::nn_line` for a bare-expression guard.
+fn guard_step_line(src: &str) -> u32 {
+    let prog = crate::parse_program(src).expect("parse");
+    let p = prog
+        .0
+        .iter()
+        .find_map(|u| match u {
+            spin_ast::Unit::Proc(p) if p.name == "P" => Some(p),
+            _ => None,
+        })
+        .expect("proctype P");
+    // `atomic{ run Q() }` is step 0; the remote-ref guard is step 1.
+    p.body.0[1].line
+}
+
+/// `rem_lab` (main.c:1425-1431) and `rem_var` (main.c:1444-1453) do NOT stamp the
+/// reference's head. `nn` prefers `s`, then `rl`, then `ll`, then `lineno`
+/// (main.c:1344-1356), and both builders pass `s = ZN`:
+///
+/// * `rem_lab`'s `EQ` takes `rl` = the `'q'` node = `lineno` at the reduction, and that
+///   production reduces by DEFAULT, so `lineno` is the LABEL token's line.
+/// * `rem_var`'s `'p'` node is `nn(ZN, 'p', tmp1, ndx)`: `rl` = the target ARRAY INDEX
+///   when present, else `ll` = the `'?'` node = the PID expression's line when present,
+///   else `lineno` — and `pfld : NAME` is a shift/reduce decision, so that `lineno` is
+///   the token AFTER the variable name.
+///
+/// Each case is pinned against a same-line control, so a regression to "the head's line"
+/// fails. Ground truth: `spin -a` on the four split models reports state line 5 in
+/// `pan.m`/`pan.t`/`src_ln0` where the port reported 4.
+#[test]
+fn remote_ref_stamps_its_element_the_way_nn_does() {
+    const P: &str =
+        "proctype Q(){ byte v; byte w[3]; L: skip }\nactive proctype P(){\natomic{ run Q() };\n";
+    // rem_lab: the label token, not the proctype name.
+    assert_eq!(guard_step_line(&format!("{P}(Q[0]@L) -> skip\n}}\n")), 4);
+    assert_eq!(guard_step_line(&format!("{P}(Q[0]@\nL) -> skip\n}}\n")), 5);
+    // rem_lab with no pid index: same rule.
+    assert_eq!(guard_step_line(&format!("{P}(Q@\nL) -> skip\n}}\n")), 5);
+    // rem_var: the PID expression's line (`ll`, the `'?'` node).
+    assert_eq!(
+        guard_step_line(&format!("{P}(Q[\n0\n]:v) -> skip\n}}\n")),
+        5
+    );
+    // rem_var: the TARGET array index wins over the pid (`rl` before `ll`).
+    assert_eq!(
+        guard_step_line(&format!("{P}(Q[0]:w[\n0\n]) -> skip\n}}\n")),
+        5
+    );
+    // rem_var with neither: the token AFTER the variable name.
+    assert_eq!(guard_step_line(&format!("{P}(Q:v\n) -> skip\n}}\n")), 5);
+}

@@ -329,7 +329,12 @@ impl Parser {
             self.bump();
             let label_line = self.peek_line();
             let label = self.name()?;
-            self.nn_line = head_line;
+            // `rem_lab` returns `nn(ZN, EQ, tmp1, tmp3)` (main.c:1431): `s` is null so
+            // `nn` arm 2 takes `rl` = the `'q'` node, whose line is the label token's
+            // (see the `Expr::RemoteLabel` docs). NOT the head's — an `@`-ref split
+            // across lines stamps the enclosing element, and therefore `src_ln0`,
+            // `pan.t`'s `tr_2_src` and the pan.m `// STATE` comment, at the LABEL.
+            self.nn_line = label_line;
             // `rem_lab`'s EQ node takes its `ln` from the `'q'`/`NAME` pair, both built
             // by an all-null `nn` and so stamped with the lexer's `lineno` at the
             // reduction (main.c:1429-1431). `PNAME '[' expr ']' '@' NAME` is a DEFAULT
@@ -353,8 +358,10 @@ impl Parser {
             && self.is_kind(&chan.name, crate::NameKind::Proctype)
         {
             self.bump();
-            let rv = self.remote_var_suffix(chan.name, chan.index)?;
-            self.nn_line = head_line;
+            // `remote_var_suffix` publishes `rem_var`'s own `nn` line (main.c:1451-1452);
+            // unlike the varref/poll forms it is NOT the head's.
+            let idx_line = self.vr_index_nn_line;
+            let rv = self.remote_var_suffix(chan.name, chan.index, idx_line)?;
             return Ok(rv);
         }
         let random = match self.peek() {
@@ -377,24 +384,45 @@ impl Parser {
     /// already consumed): `pfld` = `var` with an optional array index (`P[i]:a[j]`,
     /// spin.y:868). Shared by the expression (`name_or_recv_poll`) and statement
     /// (`varref_led_stmt`) parse paths.
+    ///
+    /// `index_nn_line` is the `nn` line of the PID index the caller already parsed
+    /// (`Parser::vr_index_nn_line`), needed for this node's own line — see below.
     pub(crate) fn remote_var_suffix(
         &mut self,
         proc: String,
         index: Option<Box<Expr>>,
+        index_nn_line: Option<u32>,
     ) -> Result<Expr, String> {
         let var = self.name()?;
+        // `pfld : NAME` (spin.y:868) is a shift/reduce decision — the alternative is
+        // `NAME '[' expr ']'` — so bison DOES pull a lookahead to reduce it, and C's
+        // `lineno` at `rem_var` is that following token's line. This is the last of
+        // `nn`'s four arms for the `'?'` node when there is no pid index.
+        let after_var_line = self.peek_line();
         // An array index is a grammar `expr` but is rendered by the *executable*
         // path (putstmnt), not comwork — so a temporal index makes C abort codegen
         // ("bad node type", pangen2.c). Keep it non-LTL-aware so Rust rejects such
         // input at parse rather than accepting what C rejects (same for `cmpnd`).
+        let mut var_index_nn_line = None;
         let var_index = if *self.peek() == Tok::Char('[') {
             self.bump();
             let ix = self.expr(0)?;
+            var_index_nn_line = Some(self.nn_line);
             self.expect_char(']')?;
             Some(Box::new(ix))
         } else {
             None
         };
+        // `rem_var` builds `tmp1 = nn(ZN, '?', b, ZN)` then `nn(ZN, 'p', tmp1, ndx)`
+        // (main.c:1451-1452). `nn` prefers `rl` over `ll` (main.c:1347-1352), so the
+        // `'p'` node's line is the TARGET ARRAY INDEX's when there is one, else the
+        // `'?'` node's — which is the PID expression's when there is one, else the
+        // `lineno` at the reduction. Measured against the oracle on `P[0]:v[j]`,
+        // `P[i]:v` and `P:v` each split across lines: 3 of 3 took the head's line before
+        // this and now take C's.
+        self.nn_line = var_index_nn_line
+            .or(index_nn_line)
+            .unwrap_or(after_var_line);
         Ok(Expr::RemoteVar {
             proc,
             index,
@@ -516,10 +544,14 @@ impl Parser {
             Tok::Name(s) => s,
             other => return Err(format!("expected a name, found {other:?}")),
         };
+        self.vr_index_nn_line = None;
         let index = if *self.peek() == Tok::Char('[') {
             self.bump();
             let idx = self.expr(0)?;
+            // The index expression's own `nn` line, for `rem_var`'s `'?'` node.
+            let idx_line = self.nn_line;
             self.expect_char(']')?;
+            self.vr_index_nn_line = Some(idx_line);
             Some(Box::new(idx))
         } else {
             None

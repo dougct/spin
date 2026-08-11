@@ -802,8 +802,8 @@ impl Parser {
             && self.is_kind(&vr.name, crate::NameKind::Proctype)
         {
             self.bump();
-            let rv = self.remote_var_suffix(vr.name, vr.index)?;
-            self.nn_line = head_line;
+            let idx_line = self.vr_index_nn_line;
+            let rv = self.remote_var_suffix(vr.name, vr.index, idx_line)?;
             let e = self.led_loop(rv, 0)?;
             return Ok(Stmt::Expr(Box::new(e)));
         }

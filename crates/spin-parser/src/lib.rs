@@ -190,6 +190,12 @@ struct Parser {
     /// expression parser at each leaf/head; binary inherits its right operand (rl),
     /// prefix/paren/ternary/`enabled`-family their operand (ll).
     nn_line: u32,
+    /// The [`Self::nn_line`] of the ARRAY INDEX the most recent [`Self::cmpnd_raw`]
+    /// parsed (`None` when that varref had none). C keeps the index as `Lextok->lft` of
+    /// the varref node and `rem_var` reads it back as the `b` of `nn(ZN, '?', b, ZN)`
+    /// (main.c:1451), whose `ln` the `'p'` node then inherits — so the port has to carry
+    /// the index's own `nn` line out of the varref parse to reproduce it.
+    vr_index_nn_line: Option<u32>,
     /// C's lexer block-scope counter (`scope_seq`/`scope_level`, spinlex.c:54/1708):
     /// each `{` does `scope_seq[scope_level++]++`, each `}` does `scope_level--`.
     /// Monotonic per level across the whole file (never reset). Tracked as tokens are
@@ -467,6 +473,7 @@ impl Parser {
             syms: HashMap::new(),
             nclaims: 0,
             nn_line: 0,
+            vr_index_nn_line: None,
             scope_seq: Vec::new(),
             scope_level: 0,
             scope_frames: Vec::new(),

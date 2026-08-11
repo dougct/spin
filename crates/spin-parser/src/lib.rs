@@ -150,6 +150,75 @@ pub fn parse_ltl_seeded_full(src: &str, proctypes: &[String]) -> Result<LtlParse
     out
 }
 
+/// Check an `ltl {…}` body against C's `ltl_body : '{' full_expr OS '}'` production
+/// (`Src/spin.y:207`) and, when it does not parse, build the diagnostic `yyerror`
+/// prints for it.
+///
+/// `body` is the RAW body text with its closing `}` put back on — that brace is C's
+/// last `ltl_body` token, so it is the `yychar` a truncated formula errors on
+/// (`ltl q { [] }` → `saw ''}' = 125'`). `origin_line`/`file` place the text where C
+/// lexes it: the lexer DEFERS every `ltl` block to end of input (`put_deferred`,
+/// spinlex.c:1399) and replays it there, so the body's lines continue from the lineno
+/// the main scan reached at EOF. The port's lexer defers identically, so the caller
+/// just passes its own position after the opening `{`.
+///
+/// `Some(d)` is `spin.y:208`'s `ltl_body : error { $$ = NULL; }` case: a
+/// `non_fatal("syntax error")` (`spin.y:1160`) at the offending token, with
+/// `main.c:1244-1255`'s `\tsaw '<explain(yychar)>'[ near '<yytext>']` suffix. It
+/// counts toward `nr_errs`, so it carries the exit status — but C's parse CONTINUES
+/// (the `error` alternative reduces and `spin.y:203` still runs `has_ltl = 1`), which
+/// is why the oracle still writes all six `pan.*` for a model whose only fault is an
+/// unparsable formula.
+///
+/// The scan is muted ([`spin_lexer::Lexer::mute_scan_warnings`]): C lexes an ltl body
+/// once, and the port's own single scan of it is the memoized
+/// [`parse_ltl_seeded_full`] that every renderer shares.
+pub fn ltl_body_reject(
+    body: &str,
+    origin_line: u32,
+    file: Option<String>,
+    proctypes: &[String],
+) -> Option<spin_ast::Diagnostic> {
+    let mut p = Parser::with_origin(body, origin_line, file);
+    p.lx.ltl_mode = true;
+    p.lx.mute_scan_warnings();
+    for name in proctypes {
+        p.declare(name, NameKind::Proctype);
+    }
+    let ok = p.ltl_bp(0).is_ok()
+        // `OS : /* empty */ | semi` and `semi : SEMI | ARROW` (spin.y:766-772) — one
+        // optional separator. A RUN of them still parses: `yylex`'s separator lookahead
+        // (spinlex.c:1945-1961) drops a SEMI whose follower is another `;`, so
+        // `ltl q { p ;;; }` reaches the parser as a single one (measured — the oracle
+        // accepts it). That collapsing is the lexer's, so one `bump` is right here.
+        && {
+            if matches!(p.peek(), Tok::Semi | Tok::Arrow) {
+                p.bump();
+            }
+            *p.peek() == Tok::Char('}')
+        }
+        && {
+            p.bump();
+            p.finish().is_ok()
+        };
+    if ok {
+        return None;
+    }
+    // C's `non_fatal` reports the LEXER's position and the parser's LOOKAHEAD
+    // (main.c:1236/1245). The recursive-descent parse stops ON the offending token, so
+    // `peek` is that `yychar` and `peek_at_text(0)` its raw `yytext` spelling.
+    let line = p.peek_line();
+    let file = p.peek_file();
+    let yychar = p.peek().clone();
+    let yytext = p.peek_at_text(0);
+    Some(spin_ast::Diagnostic::NonFatal {
+        line,
+        file,
+        msg: format!("syntax error{}", crate::diag::nn_suffix(&yychar, &yytext)),
+        counts: true,
+    })
+}
+
 fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<LtlParse, String> {
     let mut p = Parser::new(src);
     p.lx.ltl_mode = true;

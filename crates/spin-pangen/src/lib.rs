@@ -326,6 +326,7 @@ pub fn dumptab(
     // Exactly `generate`'s tally, and for the same reason — see the comment there.
     let nr_errs = program.2.iter().filter(|d| d.counts()).count() as u32
         + flow_diags.iter().filter(|d| d.counts()).count() as u32
+        + spin_ast::ltl_reject_errs(program)
         + spin_ast::parse_time_warnings_counted(program, model_path).1;
     Ok((out, nvr, nr_errs))
 }
@@ -434,6 +435,7 @@ pub(crate) fn claim_reject_error(
         &proctypes,
         &mut nltl,
         Some(e.echoed_before + 1),
+        model_path,
     );
     s.push_str(&String::from_utf8_lossy(&echoes));
     s.push_str(&e.banner);
@@ -888,6 +890,7 @@ fn generate_inner(
     // parse-time groups contribute. See `spin_ast::Diagnostic::counts`.
     let nr_errs = program.2.iter().filter(|d| d.counts()).count() as u32
         + flow.parse_diags.iter().filter(|d| d.counts()).count() as u32
+        + spin_ast::ltl_reject_errs(program)
         + spin_ast::parse_time_warnings_counted(program, model_path).1;
 
     // Move each fd buffer into its artifact, in the C fd order. The other five

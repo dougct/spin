@@ -232,6 +232,20 @@ pub fn simulate_with_status(
     ltl::reset_counter();
     for unit in &prog.0 {
         if let Unit::Ltl(l) = unit {
+            // A body that did not parse reaches neither `ltl_to_string`'s echo nor
+            // `ltl_list` (`spin.y:202`'s `if ($4)`); `yyerror`'s `non_fatal` takes the
+            // echo's place in the stream and bumps `nr_errs` (`spin_ast::LtlProp::reject`).
+            // The unnamed-`ltl` counter still advanced inside `ltl::echo`'s caller — see
+            // the `optname2` note there — so it is bumped here too.
+            if let Some(d) = &l.reject {
+                if l.name.is_none() {
+                    ltl::bump_unnamed_counter();
+                }
+                s.out.extend_from_slice(d.render(fname).as_bytes());
+                s.out.push(b'\n');
+                s.nr_errs += 1;
+                continue;
+            }
             s.out.extend_from_slice(ltl::echo(l).as_bytes());
         }
     }

@@ -1259,7 +1259,8 @@ fn ltl_property_capture() {
         parse_unit("ltl { [](p -> <>q) }").unwrap(),
         Unit::Ltl(LtlProp {
             name: None,
-            formula: "[](p -> <>q)".into()
+            formula: "[](p -> <>q)".into(),
+            reject: None
         })
     );
     // named ltl; trailing OS `;` is stripped
@@ -1267,9 +1268,67 @@ fn ltl_property_capture() {
         parse_unit("ltl safe { []!(a && b) ; }").unwrap(),
         Unit::Ltl(LtlProp {
             name: Some("safe".into()),
-            formula: "[]!(a && b)".into()
+            formula: "[]!(a && b)".into(),
+            reject: None
         })
     );
+}
+
+/// `ltl_body : '{' full_expr OS '}'` and its `| error { $$ = NULL; }` twin
+/// (`spin.y:207-208`), through the unit parser: a body that does not parse carries
+/// `yyerror`'s `non_fatal`, and one that does carries nothing.
+///
+/// The line below is the DEFERRED one: the lexer moves every `ltl` block to end of input
+/// (`put_deferred`, spinlex.c:1399) and replays it there, so a 3-line model's formula is
+/// lexed at line 4 — the oracle reports exactly `spin: m.pml:4, Error: …` for this model.
+#[test]
+fn ltl_body_syntax_error_is_recorded_and_located() {
+    let src = "byte x;\nactive proctype P(){skip}\nltl c { [] }\n";
+    let Unit::Ltl(l) = &parse_program(src).unwrap().0[2] else {
+        panic!("expected ltl")
+    };
+    assert_eq!(
+        l.reject.as_ref().map(|d| d.render("m.pml")),
+        Some("spin: m.pml:4, Error: syntax error\tsaw ''}' = 125'".to_string())
+    );
+    // The OTHER direction: a well-formed body records nothing. Without it the assertion
+    // above passes just as well for a parser that rejects every formula.
+    let ok = "byte x;\nactive proctype P(){skip}\nltl c { [] (x < 2) }\n";
+    let Unit::Ltl(l) = &parse_program(ok).unwrap().0[2] else {
+        panic!("expected ltl")
+    };
+    assert_eq!(l.reject, None);
+}
+
+/// `OS : /* empty */ | semi` (`spin.y:766-768`) admits at most one separator in the
+/// GRAMMAR, but `yylex`'s separator lookahead (spinlex.c:1945-1961) drops a SEMI whose
+/// follower is another `;`, so a run of them reaches the parser as one — the oracle
+/// accepts `ltl c { [](x<2) ;;; }` and so must the port (measured, both exit 0 with the
+/// same echo). The suffix is C's `yychar`/`yytext` pair: an identifier lookahead longer
+/// than one char adds ` near '…'` (`main.c:1253`), a one-char one does not.
+#[test]
+fn ltl_body_reject_reproduces_c_yychar_suffixes() {
+    let cases: &[(&str, Option<&str>)] = &[
+        ("[] (x < 2) }", None),
+        ("[] (x < 2) ; }", None),
+        ("[] (x < 2) ;;; }", None),
+        ("}", Some("syntax error\tsaw ''}' = 125'")),
+        (
+            "p qq }",
+            Some("syntax error\tsaw 'an identifier' near 'qq'"),
+        ),
+        ("p q }", Some("syntax error\tsaw 'an identifier'")),
+    ];
+    for (body, want) in cases {
+        let got = crate::ltl_body_reject(body, 4, None, &[]).map(|d| match d {
+            spin_ast::Diagnostic::NonFatal { msg, line, .. } => {
+                assert_eq!(line, 4, "{body}");
+                msg
+            }
+            other => panic!("{body}: unexpected {other:?}"),
+        });
+        assert_eq!(got.as_deref(), *want, "{body}");
+    }
 }
 
 #[test]

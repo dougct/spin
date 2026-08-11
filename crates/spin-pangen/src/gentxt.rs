@@ -126,7 +126,8 @@ pub(crate) fn ltl_echo_prefix(
     let mtypes = MtypeTable::from_program(program);
     let proctypes = proctype_names(program);
 
-    let (echoes, echo_names) = ltl_echoes(program, &mtypes, &proctypes, &mut nltl, None);
+    let (echoes, echo_names) =
+        ltl_echoes(program, &mtypes, &proctypes, &mut nltl, None, model_path);
     out.extend_from_slice(&echoes);
     names.extend(echo_names);
 
@@ -137,12 +138,21 @@ pub(crate) fn ltl_echo_prefix(
 /// `limit` of them. C translates the claims one at a time in source order and echoes each
 /// as it goes, so a claim the translator REFUSES leaves exactly the echoes up to and
 /// including itself on stdout — see [`crate::claim_reject_error`].
+///
+/// An `ltl` whose BODY did not parse contributes its `yyerror` line here INSTEAD of an
+/// echo, in the same stream position: both are grammar actions on the same reduction
+/// (`ltl_to_string`'s `printf` at `spin.y:1114` vs `yyerror`'s `non_fatal` at
+/// `spin.y:1160`), so with several `ltl`s the errors and echoes interleave in declaration
+/// order. Such a property yields no claim, so it adds no `name` — but its `optname2`
+/// number IS consumed (`spin.y:235-238` reduces before `ltl_body`), which is why `nltl`
+/// advances before the check.
 pub(crate) fn ltl_echoes(
     program: &Program,
     mtypes: &MtypeTable,
     proctypes: &[String],
     nltl: &mut u32,
     limit: Option<usize>,
+    model_path: &str,
 ) -> (Vec<u8>, Vec<String>) {
     let mut out = Vec::new();
     let mut names = Vec::new();
@@ -159,6 +169,11 @@ pub(crate) fn ltl_echoes(
                 s
             }
         };
+        if let Some(d) = &p.reject {
+            out.extend_from_slice(d.render(model_path).as_bytes());
+            out.push(b'\n');
+            continue;
+        }
         out.extend_from_slice(b"ltl ");
         out.extend_from_slice(name.as_bytes());
         out.extend_from_slice(b": ");

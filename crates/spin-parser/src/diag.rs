@@ -91,11 +91,25 @@ pub(crate) fn explain(tok: &Tok) -> String {
         Type(_) => "data typename",
         Name(_) => "an identifier",
         Str(_) => "a string",
+        // The temporal operators (`main.c:1488-1494`, inside the `#if 1`). C spells
+        // them bare, with no `operator: `/`keyword: ` prefix. `->` is `IMPLIES` in
+        // ltl_mode and `ARROW` elsewhere; both explain to `->`. RELEASE has NO case in
+        // C's switch, so it falls through to the `default` arm and prints its raw bison
+        // token number ([`spin_ast::LtlBin::token`] = 336) — reproduced here rather than
+        // given a name, because the oracle really does print `saw '336'`.
+        Next => "X",
+        Always => "[]",
+        Eventually => "<>",
+        Implies => "->",
+        Equiv => "<->",
+        Until => "U",
+        WeakUntil => "W",
+        Release => return spin_ast::LtlBin::Release.token().to_string(),
         // default arm: a single-char token renders as `'<c>' = <n>`.
         Char(c) => return explain_char(*c),
-        // Anything else (ltl operators, DotDot, Preproc, Eof, Return, Select, For,
-        // Notrace) is not a `non_fatal` lookahead in the ported diagnostics; fall back
-        // to the numeric default C would print for an out-of-range token number.
+        // Anything else (DotDot, Preproc, Eof, Return, Select, For, Notrace) is not a
+        // `non_fatal` lookahead in the ported diagnostics; fall back to the numeric
+        // default C would print for an out-of-range token number.
         _ => "",
     };
     s.to_string()

@@ -234,12 +234,25 @@ impl ModelFacts {
                     f.scan_body(&n.body, false, None); // claim body: timeouts -> Ntimeouts
                 }
                 Unit::Ltl(p) => {
-                    f.nr_rdy += 1;
+                    // `spin.y:203` runs `has_ltl = 1` after BOTH `ltl_body` alternatives,
+                    // so a body that failed to parse still sets it (`#define HAS_LTL 1`)…
                     f.has_ltl = true;
-                    f.note_claim(tn);
+                    // …but `spin.y:202`'s `if ($4)` guard means such a body never reaches
+                    // `ltl_list`, so no never claim is `mk_rdy`'d for it: it consumes no
+                    // `tn` and contributes no `NCLAIMS`. Measured on `ltl c { [] }`:
+                    // counting it moved `NCLAIMS`, `VERI`, `pan.c`'s `locinit1` and
+                    // `pan.t`'s `trans` allocation off the oracle.
+                    if p.reject.is_none() {
+                        f.nr_rdy += 1;
+                        f.note_claim(tn);
+                    }
                     // The formula is NOT opaque to C's parser: `ltl_body: '{' full_expr
                     // OS '}'` (spin.y:207) runs it through the very grammar a process
                     // body goes through, so every parse-time counter fires over it once.
+                    // Left unconditional: on the reject path C had already reduced the
+                    // formula's well-formed PREFIX, and this is also the one scan of the
+                    // body text that still emits its lexical warnings (see
+                    // `spin_parser::ltl_body_reject`, which mutes its own).
                     f.scan_formula(&p.formula, &proctypes);
                 }
                 Unit::Trace(t) => {

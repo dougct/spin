@@ -272,6 +272,16 @@ impl Lexer {
         self.inline_name == name || self.sources.iter().any(|s| s.inline_name == name)
     }
 
+    /// Mute the scan-time diagnostics C's `lex()` prints as a side effect (currently
+    /// just the `strtol` out-of-range warning, spinlex.c:1583) — the same switch
+    /// [`Self::run`] flips, exposed for the port's other auxiliary scans over text the
+    /// real scan already covers. `spin_parser::ltl_body_reject` uses it: C scans an
+    /// `ltl {…}` body exactly once, so the port's extra locating pass over that same
+    /// text must not warn a second time.
+    pub fn mute_scan_warnings(&mut self) {
+        self.batch_scan = true;
+    }
+
     /// Run to EOF, returning all tokens (the trailing [`Tok::Eof`] included).
     ///
     /// This is a **batch scan**, which C has no counterpart for: `lex()` there is only

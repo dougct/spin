@@ -319,6 +319,10 @@ impl Parser {
             self.buf.is_empty(),
             "ltl body capture needs empty lookahead"
         );
+        // The lexer sits immediately after the `{`, so this is the line C's `lineno`
+        // holds when it starts tokenizing `full_expr` — see `crate::ltl_body_reject`.
+        let body_line = self.lx.line();
+        let body_file = self.lx.file_now();
         let raw = self.lx.scan_braced_body()?;
         // `scan_braced_body` consumed the matching `}` straight from the lexer (bypassing
         // `bump`), so mirror C's lexer decrementing `scope_level` for that `}` (spinlex.c:
@@ -327,9 +331,25 @@ impl Parser {
         // undercounting the top-level brace total (`Program.7`, the `-d` claim-scope seed).
         self.scope_level = self.scope_level.saturating_sub(1);
         self.scope_frames.pop();
+        // `ltl_body`'s own parse (spin.y:207), with the closing `}` the raw capture
+        // swallowed put back on so a truncated formula errors on it exactly as C does.
+        // Every proctype is already declared here: the lexer defers `ltl` blocks to end
+        // of input, so this unit reduces after the whole model — which is also why C
+        // parses formulas against the full symbol table.
+        let proctypes: Vec<String> = self
+            .syms
+            .iter()
+            .filter(|(_, k)| **k == NameKind::Proctype)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let reject = crate::ltl_body_reject(&format!("{raw}}}"), body_line, body_file, &proctypes);
         // strip surrounding whitespace and an optional trailing `;` (the OS).
         let formula = raw.trim().trim_end_matches(';').trim().to_string();
-        Ok(LtlProp { name, formula })
+        Ok(LtlProp {
+            name,
+            formula,
+            reject,
+        })
     }
 
     /// `ns : INLINE nm l_par params r_par` followed by a `{ body }`. The C

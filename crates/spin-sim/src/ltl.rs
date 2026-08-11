@@ -18,6 +18,13 @@ pub fn reset_counter() {
     UNNAMED.store(0, Ordering::Relaxed);
 }
 
+/// Consume one `ltl_<n>` number without echoing. C's `optname2` (`spin.y:235-238`)
+/// reduces BEFORE `ltl_body`, so an unnamed `ltl { }` whose body fails to parse still
+/// takes its number and the next unnamed one is `ltl_<n+1>`.
+pub fn bump_unnamed_counter() {
+    UNNAMED.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Render the `ltl <name>: <formula>\n` echo line for one property.
 pub fn echo(prop: &LtlProp) -> String {
     let name = match &prop.name {

@@ -143,6 +143,17 @@ pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims
                 s
             }
         };
+        // `spin.y:202`'s guard is `if ($4) ltl_list(...)`, and `ltl_body : error`
+        // (`:208`) yields NULL — so a body that did not parse never reaches `ltl_list`:
+        // no `fopen` of `_spin_nvr.tmp`, no claim. Leaving `opened` false here is what
+        // keeps the port from writing a claim file C never created. The check sits AFTER
+        // the name above because `optname2` (`spin.y:235-238`) reduces BEFORE `ltl_body`,
+        // so a rejected unnamed `ltl { }` still consumes its number — measured: with the
+        // check first, `ltl { [] } ltl { [](x<2) }` named the second claim `ltl_0` where
+        // the oracle names it `ltl_1`.
+        if p.reject.is_some() {
+            continue;
+        }
         // render -> `!(fm)` -> claim-mode translate. A formula that does not PARSE/translate
         // is skipped: no claim is injected (never a wrong one). The corpus case is
         // patterns.pml's `ltl pc10`, whose `!R&` is a bitwise `&` (a typo for `&&`)

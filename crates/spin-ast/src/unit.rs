@@ -262,6 +262,29 @@ pub struct TraceDecl {
 pub struct LtlProp {
     pub name: Option<String>,
     pub formula: String,
+    /// C's `ltl_body : error { $$ = NULL; }` (`Src/spin.y:208`) — the body did not
+    /// parse, so bison error-recovered to the `error` alternative and `ltl_body`
+    /// yielded NULL. `spin.y:202`'s guard is `if ($4) ltl_list(...)`, so a rejected
+    /// body reaches neither `ltl_to_string` (no `ltl <name>: …` echo, `spin.y:1114`)
+    /// nor `ltl_list` (no `_spin_nvr.tmp`, no never claim) — while `spin.y:203`'s
+    /// `has_ltl = 1` still runs, so `pan.h` keeps `#define HAS_LTL 1`.
+    ///
+    /// The payload is `yyerror`'s `non_fatal("syntax error")` (`spin.y:1160` →
+    /// `main.c:1232`), already carrying the `yychar`/`yytext` suffix, and it counts
+    /// toward `nr_errs` — hence the process exit status. `None` = the body parsed.
+    pub reject: Option<crate::Diagnostic>,
+}
+
+/// How much every rejected `ltl` body adds to C's `nr_errs` — one `non_fatal` each
+/// ([`LtlProp::reject`], `spin.y:1160`), and `alldone(nr_errs)` (`main.c:1196`) makes
+/// that the process exit status. Kept beside the AST rather than folded into
+/// `Program.2` because C prints these INTERLEAVED with the `ltl` echoes, not with the
+/// rest of the parse-time stream (see `spin_pangen::gentxt::ltl_echoes`).
+pub fn ltl_reject_errs(prog: &Program) -> u32 {
+    prog.0
+        .iter()
+        .filter(|u| matches!(u, Unit::Ltl(p) if p.reject.is_some()))
+        .count() as u32
 }
 
 /// An `inline` macro definition (`spin.y`'s `ns`). The body is parsed as a

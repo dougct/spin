@@ -9,7 +9,10 @@ One document for everything still open, in the order it should be done:
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
   landed since, and merged with the 13 new defects the fuzz-v2 validation found.
   **Phase 0 (harness), Phase 1.0/1.1/1.2/1.4, Phase 2, Phase 4.2 and Phase 6 are DONE** as of 2026-08-10.
-  **← start here: the next open work is Phase 1.3 (with the AST line widening), then Phase 3.**
+  **← start here.** Wave 2 is IN FLIGHT as of 2026-08-11: the AST source-line widening with
+  1.3/1.5 and the four Phase-2 residuals, `4.4` (`src_ln0`), and `4.3` (the two lost
+  `uerror`s). Wave 3 is `4.1` (it needs `spin-flow/src/build.rs` to itself, so it waits for
+  4.4), then Phase 3 in the pipeline order now recorded under that phase's heading.
 
 > **What the three parallel streams changed about this document.** Landing them corrected
 > the plan in five places, each measured before being written down:
@@ -38,9 +41,9 @@ carry the detail and the C citations. Last consolidated 2026-08-10, after Phases
 
 | Phase | Open steps | Count | Gist | Blocked by |
 |---|---|---|---|---|
-| **1 — drop-in killers** | 1.3, 1.5 | 2 | one FALSE REJECT left (`1.1`), one uncompilable `pan.*` (`1.2`), and the parse-error stream (`1.3`) | nothing — **do these next** |
-| **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14 | 12 | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | **order matters** — C's precedence is pipeline order; `3.7` is XL and wants its own milestone |
-| **4 — large unported mechanisms** | 4.1, 4.3, 4.4 | 3 | `prune_opts` (4.1), `ModelFacts` on the pre-lowering program (4.2), two lost `uerror`s (4.3), the `src_ln0` line map (4.4) | Phase 0 (done). **4.1's blast radius is measured at ZERO** |
+| **1 — drop-in killers** | 1.3, 1.5 | 2 | both are diagnostic-shape defects now that the two false rejects are closed: parse errors go to the wrong STREAM (`1.3`) and `non_fatal` reports the separator rather than the token after it (`1.5`) | nothing — **in flight, wave 2** |
+| **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14 | 12 rows, **11 commits** | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | order is now WRITTEN DOWN — see "What C's pipeline order actually is" below. **`3.1`+`3.3` are one C loop and must be one commit**; `3.7` is XL and wants its own milestone |
+| **4 — large unported mechanisms** | 4.1, 4.3, 4.4 | 3 | `prune_opts`/`check_sequence` never ported (`4.1`), two `uerror`s the generated verifier lost (`4.3`), the `src_ln0` line map (`4.4`) | Phase 0 (done). `4.3`/`4.4` **in flight, wave 2**; `4.1` waits for `build.rs`. **4.1's blast radius is measured at ZERO** |
 | **5 — simulator default path** | 5.1, 5.2, 5.3, 5.5, 5.6, 5.7, 5.9, 5.10, 5.11 | 9 | divergences reachable with no flags at all. `5.1` shifts the whole random trace, so it and `5.2` are separate commits | `5.5` overlaps 2.9's `!s_trail` guard; `5.11` needs minimisation first |
 | **7 — de-duplication** | 7.1 … 7.9 | 9 | no output change intended | **Phases 1-6** — do not tangle a rename with a correctness bisect |
 | **8 — ergonomics** | 8.1 … 8.5 | 5 | behaviour-preserving. `8.4` owns the parse-error SHAPE that `1.3` splits with | **Phase 4**, explicitly |
@@ -251,6 +254,42 @@ retiring its own reject-parity row / scope-out in the same commit.
 
 The port writes six `pan.*` and exits 0 where the oracle rejects with nothing. **Order matters** —
 C's precedence is pipeline order; land them in C's order and re-check the earlier ones each time.
+
+### What "C's pipeline order" actually is (traced 2026-08-11, before wave 3)
+
+This section said "order matters" for months without ever saying what the order IS, so every
+stream had to re-derive it. Each check's enclosing C function was traced to its caller:
+
+| C stage | Checks that fire here, in C's own order | Step |
+|---|---|---|
+| **lex**, per token | `check_name` classifies against the four name lists (`spinlex.c:1837-1901`); `prep_inline` sets `s->type = PREDEF` (`:1204`) | 3.14, 3.13 |
+| **parse**, at each reduction | `setmtype` (`sym.c:442`) · `setptype` (`sym.c:274`) · the `active` count (`spin.y:175`) · `validref` (`structs.c:376`, called from `spin.y:563`) · `if_seq` (`flow.c:390`, reached via `flow.c:291`) · `walk_atomic` (`flow.c:1094`, via `make_atomic` `:838`) · `for_index` (`flow.c:966`) · `set_lab` (`flow.c:608`) | 3.10, 3.11, 3.8, 3.6a, **3.1+3.3**, 3.12, 3.4, 3.8b |
+| **codegen** | `typ2c` (`pangen1.c:1278`, called from `:878`/`:895`) | 3.6b, and where 3.7's undeclared-variable half becomes uncompilable C |
+
+**Within the parse stage the order is SOURCE order, not step order** — each check fires as its
+own construct reduces. So the constraint that actually binds is only the three-stage split plus
+`fatal` vs `non_fatal`: a `fatal` ends the run, a `non_fatal` prints and continues (and C still
+writes all six `pan.*`, which is why 3.10 diverges on the FILESET while its text matches
+byte for byte).
+
+### 3.1 and 3.3 are ONE loop in C, and cannot be landed separately
+
+`if_seq`'s loop (`flow.c:399-416`) is a single pass over the option list that does both jobs at
+once: the duplicate-`else` `fatal` is at `:403-404`, and `ref_chans |= has_chanref(...)` is
+**the `else` arm of the same `if`** at `:413-414` — so `ref_chans` is accumulated only over
+options that are NOT `else`-headed, and only 3.1's walk produces the `prev_z` that 3.3's test
+at `:424-437` reads. This is the 6.4/6.6/6.7 situation again: **one C function, therefore one commit.**
+Merge the two rows before starting; the table below still lists them apart.
+
+Two mechanisms inside that loop the rows do not mention, both of which move bytes:
+
+* **`move_else` REORDERS the option list.** When `else` is not already last, C unlinks it and
+  re-appends it (`:405-412`, `:417-423`), mutating `n->sl` — the very list codegen emits. This
+  is not diagnostics; it changes emitted option order, so it needs the same `VERIFY_PAN=1`
+  care as 3.3's own "CAN move a corpus model's pan.h" warning.
+* **`nr_errs--` (`:436`).** After the dubious-`else` `non_fatal`, C *decrements* the error
+  counter, so that diagnostic deliberately does NOT count toward the exit status. A port that
+  routes it through the normal `non_fatal` path gets the text right and the exit code wrong.
 
 | Step | Finding | Change | Verify | Effort |
 |---|---|---|---|---|

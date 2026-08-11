@@ -110,6 +110,13 @@ pub fn build(prog: &Program) -> FlowGraph {
                 b.start_weight_fatal(i.priority.unwrap_or(1), i.end_line);
             }
             Unit::Never(n) => {
+                // C's `claim: CLAIM optname` action sets `claimproc = $1->sym->name`
+                // (spin.y:219) at the HEADER reduction — before the body is parsed — and
+                // never clears it, so from here on `claimproc` names the most recent claim.
+                // `prune_opts` (flow.c:145) compares it against `context->name`, which is
+                // what suppresses pruning inside this body. Set it before `build_body`,
+                // which is what sets `cur_proc` (C's `context`, spin.y:215).
+                b.claimproc = Some(n.name.clone());
                 // C's `-S1` no-claim `_:never_template:_` (pangen2.c:318-324) is injected
                 // as a bare `Sequence` with `minel = -1` — an EMPTY claim that bypasses the
                 // normal `close_seq` (no `-end-`/`@` element), so `maxel == 0` and
@@ -378,6 +385,39 @@ struct BranchParts {
     next_file: Option<String>,
 }
 
+/// Whether a branch being built is one of the two reductions at which C calls
+/// `prune_opts($$)`. `IF options FI` and `DO options OD` (`spin.y:616`, `:623`) do;
+/// `for_body`/`sel_index` (`flow.c:1053`, `:1078`) build their `do` by hand and do not,
+/// so a `for` body's consecutive skips survive (measured: `for (i : 1..3) { skip; skip;
+/// x=1 }` keeps both under `spin -I` and draws no `redundant skip` from `spin -v`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prune {
+    Opts,
+    No,
+}
+
+/// C's `is_skip` (`flow.c:98-107`) — [`Builder::check_sequence`]'s only caller, so it lives
+/// beside it:
+///
+/// ```c
+/// return (n->ntyp == PRINT
+/// ||      n->ntyp == PRINTM
+/// ||      (n->ntyp == 'c' && n->lft && n->lft->ntyp == CONST && n->lft->val == 1));
+/// ```
+///
+/// Wider than "a `skip`": `printf`/`printm` qualify, which is what lets a print extend a
+/// run of skips (see `check_sequence`). `'c'` is the expression-guard wrapper
+/// ([`Stmt::Expr`]), and both `skip` and `true` lex to `CONST` with `val == 1`
+/// (`spinlex.c:1801`), so the third arm is exactly "a guard whose expression is the literal
+/// 1" — `x`, `2` and `1+0` all fail it, the last because its top node is `'+'`, not `CONST`.
+fn is_skip(node: &ElNode) -> bool {
+    match node {
+        ElNode::Stmt(Stmt::Print { .. } | Stmt::Printm(_)) => true,
+        ElNode::Stmt(Stmt::Expr(e)) => matches!(**e, Expr::Const(1)),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct Builder {
     g: FlowGraph,
@@ -414,6 +454,12 @@ struct Builder {
     /// `fix_dest` recognise a remote ref to the *current* (not-yet-`ready`) proctype's
     /// own label (C's `find_maxel` `Elcnt++` fallback, sched.c:161).
     cur_proc: Option<String>,
+    /// C's global `claimproc` (`spin.y:55`, assigned at `spin.y:219`): the name of the most
+    /// recently reduced `never` claim HEADER, or `None` before the first one. Never cleared
+    /// — a proctype declared after a claim still sees it set. Read only by
+    /// [`Builder::prune_opts`], whose early return (`flow.c:145`) is
+    /// `context && claimproc && strcmp(context->name, claimproc) == 0`.
+    claimproc: Option<String>,
     /// Counter for synthetic `_f0r_t3mpN` locals introduced when lowering
     /// `for (x in chan)`; the names are recorded on each `ProcEntry`
     /// (`synth_locals`) so the runtime can register them as INT locals.
@@ -1122,12 +1168,23 @@ impl Builder {
     /// target (the "entry"), if any.
     fn build_stmt(&mut self, s: &Stmt, seq: &mut Sequence) -> Option<ElId> {
         match s {
-            Stmt::If(opts, end_line, end_file) => {
-                Some(self.build_branch(BranchKind::If, opts, *end_line, end_file.clone(), seq))
-            }
-            Stmt::Do(opts, end_line, end_file) => {
-                Some(self.build_branch(BranchKind::Do, opts, *end_line, end_file.clone(), seq))
-            }
+            // The two `prune_opts($$)` reductions (spin.y:616, :623).
+            Stmt::If(opts, end_line, end_file) => Some(self.build_branch(
+                BranchKind::If,
+                opts,
+                *end_line,
+                end_file.clone(),
+                Prune::Opts,
+                seq,
+            )),
+            Stmt::Do(opts, end_line, end_file) => Some(self.build_branch(
+                BranchKind::Do,
+                opts,
+                *end_line,
+                end_file.clone(),
+                Prune::Opts,
+                seq,
+            )),
 
             // `atomic`/`d_step`/`{...}` bodies are numbered first, then a single
             // wrapper element (mirrors `new_el(ATOMIC/D_STEP/NON_ATOMIC)`).
@@ -1336,12 +1393,18 @@ impl Builder {
     }
 
     /// Build an `if`/`do` and return the guard element (`if_seq`).
+    ///
+    /// `prune` is [`Prune::Opts`] when this branch IS a source `if`/`do` — the two
+    /// reductions at which C calls `prune_opts($$)` (`spin.y:616`, `:623`) — and
+    /// [`Prune::No`] for the synthesized `do`s that `for_body`/`sel_index` build
+    /// (`flow.c:1053`/`:1078`), which call no such thing.
     fn build_branch(
         &mut self,
         kind: BranchKind,
         opts: &[AstSeq],
         end_line: u32,
         end_file: Option<String>,
+        prune: Prune,
         seq: &mut Sequence,
     ) -> ElId {
         // The normal path numbers options then immediately creates the guard + join
@@ -1350,7 +1413,7 @@ impl Builder {
         // branch element after (C's `do_unless` else branch, flow.c:269 — the same
         // body/wrapper split `build_wrapper_body`/`wrapper_el` gives an atomic/d_step
         // normal). The composition here is byte-identical to the old single function.
-        let parts = self.branch_options(kind, opts, end_line, end_file);
+        let parts = self.branch_options(kind, opts, end_line, end_file, prune);
         self.branch_element(parts, seq)
     }
 
@@ -1365,6 +1428,7 @@ impl Builder {
         opts: &[AstSeq],
         end_line: u32,
         end_file: Option<String>,
+        prune: Prune,
     ) -> BranchParts {
         // The guard carries the `if`/`do`'s own line; the join target carries the
         // *next* statement's line (C's parser lookahead). Building the options
@@ -1402,14 +1466,33 @@ impl Builder {
                     .and_then(|next| next.0.first())
                     .map(|s| (s.opt_marker.unwrap_or(s.head_line), s.head_file.clone()))
                     .unwrap_or((end_line, end_file.clone()));
-                let s = self.build_seq_with_next(o, nl, nf);
+                let mut s = self.build_seq_with_next(o, nl, nf);
                 // C `close_seq(6)` (spin.y:760), fired as each option reduces — so a
                 // nested `if`/`do` inside this option has already reported its own
                 // options (they reduce first), which the recursion above reproduces.
                 self.check_close_seq(&s, 6);
+                // The rest of `close_seq`: freeze the option's true body end
+                // (`s->extent = s->last`, flow.c:222). `extent` is the boundary the d_step
+                // `putCode` recursion stops at before emitting `goto <join>`
+                // (dstep.c:403) and the range `attach_escape` walks; it is read by the
+                // d_step emitter and the unless path, never by the sim or the merge
+                // analysis. Set HERE rather than in `branch_element` because
+                // `check_sequence` runs between the two and reads it (`e != s->extent`,
+                // flow.c:132) — in C it is already equal to `last` by then, since
+                // `if_seq`'s `add_el(t, z->this)` has not yet overwritten `last` with the
+                // join target.
+                s.extent = s.last;
                 self.g.add_seq(s)
             })
             .collect();
+
+        // C's `prune_opts($$)` (`spin.y:616`/`:623`), at the `IF options FI` / `DO options
+        // OD` reduction — after every option's `close_seq`, before `add_seq` reaches
+        // `if_seq`. Running it here keeps that order: the `else` move below is `if_seq`
+        // (flow.c:405), and C prunes first.
+        if prune == Prune::Opts {
+            self.prune_opts(&opt_seqs);
+        }
 
         // `if_seq` (flow.c:405): an `else` option that is not already last is moved to the
         // END of the option list, so the verifier/sim reaches it only as the fallback
@@ -1434,6 +1517,126 @@ impl Builder {
             guard_file: file,
             next_line: next,
             next_file,
+        }
+    }
+
+    /// C's `prune_opts` (`flow.c:138-149`):
+    ///
+    /// ```c
+    /// void prune_opts(Lextok *n)
+    /// {   SeqList *l;
+    ///     extern Symbol *context;
+    ///     extern char *claimproc;
+    ///     if (!n
+    ///     || (context && claimproc && strcmp(context->name, claimproc) == 0))
+    ///         return;
+    ///     for (l = n->sl; l; l = l->nxt)  /* find sequences of unlabeled skips */
+    ///         check_sequence(l->this);
+    /// }
+    /// ```
+    ///
+    /// The early return is the half a naive port drops, and it is the one that matters:
+    /// `context` is the body being parsed (`spin.y:133`/`:191`/`:215`) and `claimproc` the
+    /// name of the most recent `never` header (`spin.y:219`), so **nothing inside a never
+    /// claim is pruned** — nor even reported, since the `verbose&32` `printf` lives inside
+    /// `check_sequence`. Measured against the oracle: `never { S: if :: skip; skip; goto S
+    /// :: goto S fi }` draws no `redundant skip` line from `spin -v` and keeps both `(1)`s
+    /// under `spin -I`, while the identical `if` in a proctype loses one.
+    ///
+    /// Only the OPTION sequences (`n->sl`) are visited — no recursion. An
+    /// `atomic`/`d_step`/`{…}` inside an option is a single element there, and its body is
+    /// a different sequence that nothing calls `check_sequence` on, so `if :: atomic {
+    /// skip; skip; x=1 } fi` keeps both skips (measured).
+    fn prune_opts(&mut self, opt_seqs: &[SeqId]) {
+        if self.cur_proc.is_some() && self.cur_proc == self.claimproc {
+            return;
+        }
+        for &s in opt_seqs {
+            self.check_sequence(s);
+        }
+    }
+
+    /// C's `check_sequence` (`flow.c:109-136`), in full:
+    ///
+    /// ```c
+    /// for (e = s->frst; e; le = e, e = e->nxt)
+    /// {   n = e->n;
+    ///     if (is_skip(n) && !has_lab(e, 0))
+    ///     {   cnt++;
+    ///         if (cnt > 1 && n->ntyp != PRINT && n->ntyp != PRINTM)
+    ///         {   if (verbose&32)
+    ///                 printf("spin: %s:%d, redundant skip\n", n->fn->name, n->ln);
+    ///             if (e != s->frst && e != s->last && e != s->extent)
+    ///             {   e->status |= DONE;  /* not unreachable */
+    ///                 le->nxt = e->nxt;   /* remove it */
+    ///                 e = le;
+    ///     }   }   } else
+    ///         cnt = 0;
+    /// }
+    /// ```
+    ///
+    /// Four details a shorter reading of it loses:
+    ///
+    /// * the run is counted with [`is_skip`], which also matches `printf`/`printm`, while
+    ///   the removal test excludes those two — so a print EXTENDS a run without ever being
+    ///   removed, and `skip; printf("x"); skip` prunes the THIRD element (measured);
+    /// * `cnt` is reset only by the `else` arm, never after a removal, so a run of four
+    ///   unlabelled skips loses three (measured: three `redundant skip` lines, one `(1)`
+    ///   left);
+    /// * `e = le` rewinds the cursor so that the loop's own `le = e, e = e->nxt` reads
+    ///   `le->nxt` — the element after the one just unlinked — keeping `le` the true
+    ///   predecessor across consecutive removals;
+    /// * the report is printed OUTSIDE the removal guard, so C reports candidates it
+    ///   declines to remove (`if :: skip; skip fi`: the second skip is `s->last`, reported
+    ///   and kept).
+    ///
+    /// The unlinked element keeps its `seqno`/`Seqno` and stays in the element arena, as in
+    /// C — which is why `pan.h`'s state counts do not move and the vacated slot shows up as
+    /// `src_ln 0` / a `"-"` `src_file` range / `reached 0` in `pan.c`.
+    ///
+    /// Two of the three removal guards are inert at this call site and are ported anyway
+    /// because they are C's: `cnt > 1` cannot hold on `s->frst` (the first element can only
+    /// reach `cnt == 1`), and `s->extent == s->last` here, `close_seq` having just set it
+    /// and `if_seq` not yet having replaced `last` with the join target.
+    fn check_sequence(&mut self, s: SeqId) {
+        let (frst, last, extent) = {
+            let q = &self.g.seqs[s];
+            (q.frst, q.last, q.extent)
+        };
+        let mut le: Option<ElId> = None;
+        let mut cur = frst;
+        let mut cnt = 0u32;
+        while let Some(mut e) = cur {
+            if is_skip(&self.g.els[e].node) && self.g.has_lab(e).is_none() {
+                cnt += 1;
+                // C's `n->ntyp != PRINT && n->ntyp != PRINTM`.
+                let is_print = matches!(
+                    self.g.els[e].node,
+                    ElNode::Stmt(Stmt::Print { .. } | Stmt::Printm(_))
+                );
+                if cnt > 1 && !is_print {
+                    // C's `verbose&32` printf. Recorded unconditionally; the caller that
+                    // holds the flags decides whether to render it.
+                    self.g
+                        .redundant_skips
+                        .push(spin_ast::Diagnostic::RedundantSkip {
+                            line: self.g.els[e].line,
+                            file: self.g.els[e].file.clone(),
+                        });
+                    if Some(e) != frst && Some(e) != last && Some(e) != extent {
+                        self.g.els[e].status |= DONE;
+                        // `e != s->frst` above, so the cursor has passed at least one
+                        // element and `le` is set — C dereferences it unchecked.
+                        let p = le.expect("e is not s->frst, so a predecessor exists");
+                        self.g.els[p].nxt = self.g.els[e].nxt;
+                        e = p;
+                    }
+                }
+            } else {
+                cnt = 0;
+            }
+            le = Some(e);
+            cur = self.g.els[e].nxt;
         }
     }
 
@@ -1468,12 +1671,9 @@ impl Builder {
             if let Some(last) = self.g.seqs[os].last {
                 self.g.els[last].nxt = Some(target);
             }
-            // Freeze the option's true body end (before the join becomes its `last`)
-            // as `extent` — C's `h->this->extent`, the boundary the d_step `putCode`
-            // recursion stops at before emitting `goto <join>` (dstep.c:403). `extent`
-            // is read only by the d_step emitter and the unless path, never by the sim
-            // or the merge analysis, so this is codegen-only (spin-sim unaffected).
-            self.g.seqs[os].extent = self.g.seqs[os].last;
+            // `extent` — the option's true body end, before the join becomes its `last`
+            // — was already frozen by the `close_seq` in `branch_options`, which is where
+            // C sets it (flow.c:222) and where `check_sequence` needs it.
             self.g.seqs[os].last = Some(target);
         }
 
@@ -1656,7 +1856,9 @@ impl Builder {
                 if let Some(f) = file {
                     self.cur_file = Some(f);
                 }
-                let mut parts = self.branch_options(kind, &opts, end_line, end_file);
+                // `if …fi unless …` still reduces the `if` through spin.y:616 first, so
+                // `prune_opts` has already run by the time `do_unless` sees it.
+                let mut parts = self.branch_options(kind, &opts, end_line, end_file, Prune::Opts);
                 let esc = self.build_escape_seq(escape);
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
                 // `if_seq` runs inside `do_unless`, so its `.` join takes `lineno` AFTER
@@ -1691,7 +1893,10 @@ impl Builder {
                 } else {
                     BranchKind::If
                 };
-                let mut parts = self.branch_options(kind, opts, *end_line, end_file.clone());
+                // As in the labelled arm above: the `if`/`do` reduction, and therefore
+                // `prune_opts` (spin.y:616/:623), precedes `do_unless`.
+                let mut parts =
+                    self.branch_options(kind, opts, *end_line, end_file.clone(), Prune::Opts);
                 let esc = self.build_escape_seq(escape);
                 let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
                 // `if_seq` runs inside `do_unless`, so its `.` join takes `lineno` AFTER
@@ -2150,11 +2355,14 @@ impl Builder {
         // re-run `v = lo` on every `goto L` and never terminate — a verdict-flipping
         // missed bug (review Finding 2). Fall-through is unaffected: the init is already
         // appended before this do-branch, so it still runs once on entry.
+        // `for_body` (flow.c:1053) builds this `do` by hand; there is no `prune_opts`
+        // call on that path, so the body's consecutive skips survive.
         self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
             end_line,
             end_file,
+            Prune::No,
             seq,
         )
     }
@@ -2293,11 +2501,13 @@ impl Builder {
         opt1.extend(body.0.iter().cloned());
         opt1.push(Step::stmt(Stmt::Incr(tmp)));
         let opt2 = vec![Step::stmt(Stmt::Else), Step::stmt(Stmt::Break)];
+        // `for_body` again (flow.c:1053) — no `prune_opts`.
         self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
             self.next_line,
             self.next_file.clone(),
+            Prune::No,
             seq,
         );
         entry
@@ -2346,11 +2556,13 @@ impl Builder {
         let saved_next_file = self.next_file.clone();
         self.next_line = line;
         self.next_file = file.clone();
+        // `sel_index` -> `for_body` (flow.c:1078) — no `prune_opts` here either.
         let guard_el = self.build_branch(
             BranchKind::Do,
             &[AstSeq(opt1), AstSeq(opt2)],
             line,
             file,
+            Prune::No,
             seq,
         );
         self.next_line = saved_next;

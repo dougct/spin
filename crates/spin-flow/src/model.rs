@@ -17,6 +17,12 @@ pub type ElId = usize;
 pub type SeqId = usize;
 
 // Status bit flags (`spin.h:224-232`) relevant to simulation.
+/// Generic "already handled" marker (`spin.h:224`). `check_sequence` sets it on the element
+/// it unlinks from a `do`/`if` option, under C's own comment `/* not unreachable */`
+/// (`flow.c:128`): the pruned element stays in the global element list and keeps its state
+/// number, so without the bit the unreachable-state report (`pangen5.c:749`, also
+/// `verbose&32`) would flag the state slot the pruned skip left behind.
+pub const DONE: u32 = 1;
 /// Inside an `atomic`/`d_step` (non-terminal element of the chain).
 pub const ATOM: u32 = 2;
 /// Last element of an atomic chain (atomicity ends here).
@@ -253,6 +259,16 @@ pub struct FlowGraph {
     /// option sequence — see [`Builder::check_close_seq`](crate::build). Empty on the
     /// corpus.
     pub parse_diags: Vec<spin_ast::Diagnostic>,
+    /// `check_sequence`'s redundant-skip candidates (`flow.c:122-124`), in the order C's
+    /// parser reduces the `if`/`do`s that produce them — every element for which C would
+    /// print `spin: <file>:<line>, redundant skip`, whether or not it went on to unlink it.
+    ///
+    /// Kept SEPARATE from [`parse_diags`](Self::parse_diags) because C's `printf` is gated
+    /// on `verbose&32` while everything in `parse_diags` prints unconditionally. The gate
+    /// belongs to the caller, which is the only place that knows the flags; a mode that
+    /// does not have `-v` simply ignores this list. Always empty for a never claim's own
+    /// options — `prune_opts` returns before `check_sequence` there (`flow.c:145`).
+    pub redundant_skips: Vec<spin_ast::Diagnostic>,
     /// Every `set_lab` (flow.c:610) in INTERNING order — C's global `labtab`, which
     /// `set_lab` builds by PREPENDING (`l->nxt = labtab`), i.e. newest-first. Includes the
     /// generated `:bN` break targets (`pushbreak`, flow.c:819), which the per-proctype

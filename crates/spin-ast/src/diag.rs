@@ -60,6 +60,20 @@ pub enum Diagnostic {
         file: Option<String>,
         name: String,
     },
+    /// C's `check_sequence` redundant-skip report (`flow.c:122-124`): `spin: <file>:<line>,
+    /// redundant skip`, printed under `verbose&32` (`-v` is `verbose += 32`, `main.c:1021`)
+    /// for the second and each later element of a run of unlabelled `is_skip`s in a
+    /// `do`/`if` OPTION.
+    ///
+    /// The `printf` sits OUTSIDE `check_sequence`'s three-way `e != s->frst && e != s->last
+    /// && e != s->extent` removal guard, so C reports candidates it then declines to remove
+    /// — a strictly WIDER signal than the pruning, and the only externally visible trace of
+    /// a candidate that survives. A bare `printf`, not a `non_fatal`, so it leaves `nr_errs`
+    /// alone.
+    ///
+    /// Collected unconditionally in `FlowGraph::redundant_skips` and rendered only by a
+    /// caller that has `verbose&32` — which is exactly where C's own gate is.
+    RedundantSkip { line: u32, file: Option<String> },
     /// A bare `printf` C emits ALONGSIDE a diagnostic, carrying none of `non_fatal`'s
     /// `spin: <file>:<line>, Error:` framing and contributing nothing to `nr_errs`.
     ///
@@ -91,6 +105,7 @@ impl Diagnostic {
             | Diagnostic::NonFatal { line, .. }
             | Diagnostic::EmptyInline { line, .. }
             | Diagnostic::LabelOnOption { line, .. }
+            | Diagnostic::RedundantSkip { line, .. }
             | Diagnostic::Plain { line, .. }
             | Diagnostic::LabelInvisible { line, .. } => *line,
         }
@@ -108,6 +123,7 @@ impl Diagnostic {
             // Plain `printf`s, not `non_fatal`s.
             Diagnostic::EmptyInline { .. }
             | Diagnostic::LabelOnOption { .. }
+            | Diagnostic::RedundantSkip { .. }
             | Diagnostic::Plain { .. }
             | Diagnostic::LabelInvisible { .. } => false,
         }
@@ -129,6 +145,11 @@ impl Diagnostic {
                 let f = file.as_deref().unwrap_or(model_file);
                 // C's `printf("%3d: %s, warning: empty inline definition (%s)\n", ...)`.
                 format!("{line:3}: {f}, warning: empty inline definition ({name})")
+            }
+            Diagnostic::RedundantSkip { line, file } => {
+                let f = file.as_deref().unwrap_or(model_file);
+                // C's `printf("spin: %s:%d, redundant skip\n", n->fn->name, n->ln)`.
+                format!("spin: {f}:{line}, redundant skip")
             }
             // Verbatim, exactly as C's `printf` wrote it.
             Diagnostic::Plain { text, .. } => text.clone(),

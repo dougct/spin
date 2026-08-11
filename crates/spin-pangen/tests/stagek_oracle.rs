@@ -5888,6 +5888,44 @@ fn unless_operand_joins_take_escape_lineno() {
     );
 }
 
+/// A BARE (non-block) normal operand's element is made by `add_seq(No)` inside
+/// `do_unless` (flow.c:268-270) from the NORMAL's own Lextok — `new_el(No)` sets
+/// `m->n = n` (flow.c:296), so it keeps `No->ln`, the `unless` step's own line. That is
+/// the same `No->ln` flow.c:233 gives the UNLESS node, so the two always agree.
+///
+/// C builds the ESCAPE first (flow.c:236-238), and the port let that leave `cur_line` on
+/// the escape's last element, so a bare normal whose escape ended on a LATER line was
+/// stamped with the escape's line instead of its own.
+#[test]
+fn unless_bare_normal_keeps_its_own_line() {
+    assert_gen_txt(
+        "unless_bare_normal_line",
+        &[
+            (
+                "uj_bare_normal_block_escape",
+                "active proctype P(){ byte x;\n x=1 unless { x=2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_bare_normal_atomic_escape",
+                "active proctype P(){ byte x;\n x=1 unless atomic { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_bare_normal_dstep_escape",
+                "active proctype P(){ byte x;\n x=1 unless d_step { x==2;\n  x=3\n }\n}\n",
+            ),
+            (
+                "uj_bare_normal_if_escape",
+                "active proctype P(){ byte x;\n x=1 unless if\n :: x=2\n :: x=3\n fi\n}\n",
+            ),
+            // control: escape entirely on the normal's line, so both rules agree
+            (
+                "uj_bare_normal_same_line",
+                "active proctype P(){ byte x;\n x=1 unless { x=2 }\n\n}\n",
+            ),
+        ],
+    );
+}
+
 /// C3 — the two `d_step` jump mechanisms, which report DIFFERENT errors and fire at
 /// different times, so a single blanket "is this goto inside a d_step?" test cannot
 /// reproduce either. Both are driven by `indstep`, the `DstepStart` value `nn` stamps on

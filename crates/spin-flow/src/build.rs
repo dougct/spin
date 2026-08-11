@@ -1706,7 +1706,19 @@ impl Builder {
             }
             _ => {
                 let esc = self.build_escape_seq(escape);
+                let (esc_line, esc_file) = (self.cur_line, self.cur_file.clone());
+                // C's `add_seq(No)` (flow.c:269) makes the bare normal's element from the
+                // NORMAL's own Lextok (`new_el(No)`, `m->n = n`, flow.c:296), so it keeps
+                // `No->ln` — the `unless` step's line, which is `guard_line` (flow.c:233
+                // takes the UNLESS node's line from the very same `No->ln`). Building the
+                // escape first left `cur_line` on the ESCAPE's last element, so a bare
+                // normal whose escape ended on a later line was stamped with the escape's
+                // line. Restore it, then hand the escape's end back for `lineno_after`.
+                self.cur_line = guard_line;
+                self.cur_file = guard_file.clone();
                 let normal = self.build_operand_seq(body, 2);
+                self.cur_line = esc_line;
+                self.cur_file = esc_file;
                 (normal, esc)
             }
         };

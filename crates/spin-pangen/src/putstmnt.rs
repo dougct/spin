@@ -1202,6 +1202,19 @@ impl<'a> PutCtx<'a> {
             b.extend_from_slice(b"}\n");
             // sorted send (`!!`) on an xr channel is a po-reduction violation
             // (pangen2.c:2601-2605); no-op for a plain `!` send.
+            //
+            // C writes `if (has_sorted && now->val == 1)`, and the `has_sorted`
+            // conjunct is REDUNDANT here: `spin.y:708` is the only producer of a
+            // send's `val == 1`, and it sets the flag in the same assignment
+            // (`$$->val = has_sorted = 1`), so the flag is already 1 whenever the
+            // per-statement test passes. Hence the bare `sorted` below.
+            //
+            // Do NOT "restore the symmetry" with the rand-receive twin at
+            // :1348, which looks like the same shape but is not. There C's test is
+            // `has_random && now->val != 0`, and `val != 0` also catches a NON-random
+            // fifo poll `?<..>` (val 2), which does not set `has_random` — so that
+            // conjunct really does gate, and dropping it would over-emit. The
+            // asymmetry is `!= 0` vs `== 1`, not a C inconsistency.
             if sorted {
                 self.name(b, "\t\tif (q_claim[", chan, "]&1)\n\t\t");
                 b.extend_from_slice(

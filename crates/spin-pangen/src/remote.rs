@@ -25,7 +25,7 @@ use spin_ast::{BinOp, Expr, ForRange, Program, RecvArg, Sequence, StepKind, Stmt
 pub(crate) fn first_unknown_label(
     prog: &Program,
     meta: &crate::globals::ProcMeta,
-) -> Option<(String, String)> {
+) -> Option<(String, String, u32)> {
     for unit in prog.0.iter().rev() {
         let body = match unit {
             Unit::Proc(p) => &p.body,
@@ -34,12 +34,14 @@ pub(crate) fn first_unknown_label(
             Unit::Trace(t) => &t.body,
             _ => continue,
         };
-        let mut found: Option<(String, String)> = None;
+        let mut found: Option<(String, String, u32)> = None;
         crate::walk::seq_visit(body, &mut |e| {
             if found.is_none() {
-                if let Expr::RemoteLabelNum { proc, label, .. } = e {
+                if let Expr::RemoteLabelNum { proc, label, line } = e {
                     if !meta.remote_label_defined(proc, label) {
-                        found = Some((proc.clone(), label.clone()));
+                        // `remotelab` republishes the node's own `ln` as the global
+                        // `lineno` before it fatals (sched.c:1122, `lineno = n->ln`).
+                        found = Some((proc.clone(), label.clone(), *line));
                     }
                 }
             }

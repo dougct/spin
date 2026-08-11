@@ -657,14 +657,18 @@ fn generate_inner(
     // A remote reference `proc@label` to a NON-existent label is fatal (`remotelab`
     // "unknown labelname", sched.c:1133) — the sibling of the plain-goto undefined-
     // label fatal above, for `proc[i]@label`. `meta` carries the resolved label table.
-    if let Some((_proc, label)) = remote::first_unknown_label(&lowered, &meta) {
+    if let Some((_proc, label, line)) = remote::first_unknown_label(&lowered, &meta) {
         // C also prints `fix_dest`'s companion lines for this reference, but during the
         // PARSE — they are raised in `spin_flow`'s `fix_dest` and reach every mode
         // through `parse_diags`, so nothing is prepended here. What is left is
-        // `remotelab`'s own codegen fatal (sched.c:1133); it keeps the bare
-        // `spin: Error:` form because its `lineno` is the remote node's, which the AST
-        // does not carry (see `spin_flow::Builder::fix_dest`). (PD-R)
-        return Err(Error::fatal(format!("unknown labelname: {label}")));
+        // `remotelab`'s own codegen fatal (sched.c:1133), reported at the line
+        // `remotelab` publishes on entry — `lineno = n->ln` (sched.c:1122), the `'q'`
+        // node's own stamp, i.e. the LABEL token's line. (PD-R)
+        return Err(Error::fatal_at(
+            format!("unknown labelname: {label}"),
+            model_path,
+            line,
+        ));
     }
     // Then `dohidden` (a `hidden` channel / non-global) and `genaddproc`→`put_pinit`
     // (an array / struct-with-array proctype parameter).

@@ -567,10 +567,9 @@ fn dstep_for_bound_illegal_line_is_a_known_residual() {
 ///   spin: label 'NOSUCH' (proctype Q)
 ///   spin: m.pml:3, Error: unknown label 'NOSUCH' near 'NOSUCH'
 ///   spin: m.pml:3, Error: unknown labelname: NOSUCH
-/// The port now emits the first and the third. The middle `non_fatal` is a documented
-/// residual: its `lineno` is the LABEL TOKEN's line (measured on a split-line ref) and
-/// its ` near '<yytext>'` tail is 8.4's suffix machinery — and C drops that tail
-/// entirely for a 1-character label (`strlen(yytext) > 1`, main.c:1253).
+/// All three now, byte for byte. The middle one is `fix_dest`'s `non_fatal`
+/// (flow.c:743) at the LABEL TOKEN's line; the third is `remotelab`'s fatal at the same
+/// line (`lineno = n->ln`, sched.c:1122).
 #[test]
 fn unknown_remote_label_prints_the_fix_dest_line() {
     assert_eq!(
@@ -578,7 +577,63 @@ fn unknown_remote_label_prints_the_fix_dest_line() {
             "byte g;\nproctype Q() { g = 1 }\n\
              active proctype P() { run Q(); (Q[0]@NOSUCH) -> skip }\n"
         ),
-        "spin: label 'NOSUCH' (proctype Q)\nspin: Error: unknown labelname: NOSUCH\n"
+        "spin: label 'NOSUCH' (proctype Q)\n\
+         spin: m.pml:3, Error: unknown label 'NOSUCH' near 'NOSUCH'\n\
+         spin: m.pml:3, Error: unknown labelname: NOSUCH\n"
+    );
+}
+
+/// The line both `fix_dest` and `remotelab` report is the LABEL token's, not the
+/// statement's and not the proctype name's: `rem_lab` builds the `'q'` and `EQ` nodes
+/// from all-null `nn`s (main.c:1429-1431), stamped with the lexer `lineno` at a DEFAULT
+/// reduction that pulls no lookahead. Pinned in both directions on a one-newline pair.
+/// Ground truth: the oracle reports `m.pml:3` for the joined form and `m.pml:4` for the
+/// split one.
+#[test]
+fn unknown_remote_label_line_is_the_label_token() {
+    let joined = fatal(
+        "byte g;\nproctype Q() { g = 1 }\n\
+         active proctype P() { run Q(); (Q[0]@NOSUCH)\n-> skip }\n",
+    );
+    assert!(
+        joined.contains("spin: m.pml:3, Error: unknown label 'NOSUCH' near 'NOSUCH'\n"),
+        "{joined}"
+    );
+    let split = fatal(
+        "byte g;\nproctype Q() { g = 1 }\n\
+         active proctype P() { run Q(); (Q[0]@\nNOSUCH) -> skip }\n",
+    );
+    assert!(
+        split.contains("spin: m.pml:4, Error: unknown label 'NOSUCH' near 'NOSUCH'\n"),
+        "{split}"
+    );
+    assert!(
+        split.contains("spin: m.pml:4, Error: unknown labelname: NOSUCH\n"),
+        "{split}"
+    );
+}
+
+/// `main.c:1253` appends ` near '<yytext>'` only when `strlen(yytext) > 1`, and at this
+/// reduction `yytext` is the label NAME the lexer last scanned — so a ONE-CHARACTER
+/// label drops the tail. Both directions, because a branch that can only be taken one
+/// way is not a check. Ground truth: `@N` -> no ` near`, `@NN` -> ` near 'NN'`.
+#[test]
+fn unknown_remote_label_near_tail_needs_a_multichar_label() {
+    let one = fatal(
+        "byte g;\nproctype Q() { g = 1 }\n\
+         active proctype P() { run Q(); (Q[0]@N) -> skip }\n",
+    );
+    assert!(
+        one.contains("spin: m.pml:3, Error: unknown label 'N'\n"),
+        "{one}"
+    );
+    let two = fatal(
+        "byte g;\nproctype Q() { g = 1 }\n\
+         active proctype P() { run Q(); (Q[0]@NN) -> skip }\n",
+    );
+    assert!(
+        two.contains("spin: m.pml:3, Error: unknown label 'NN' near 'NN'\n"),
+        "{two}"
     );
 }
 
@@ -589,8 +644,9 @@ fn remote_ref_inside_the_same_proctype_adds_its_line() {
     assert_eq!(
         fatal("byte g;\nactive proctype P() { (P[0]@NOSUCH) -> skip }\n"),
         "spin: label 'NOSUCH' (proctype P)\n\
+         spin: m.pml:2, Error: unknown label 'NOSUCH' near 'NOSUCH'\n\
          spin: cannot remote ref a label inside the same proctype\n\
-         spin: Error: unknown labelname: NOSUCH\n"
+         spin: m.pml:2, Error: unknown labelname: NOSUCH\n"
     );
 }
 
@@ -604,8 +660,11 @@ fn every_unresolved_remote_label_gets_its_own_line() {
             "byte g;\nproctype Q() { g = 1 }\nproctype R() { g = 2 }\n\
              active proctype P() { run Q(); run R(); (Q[0]@AA) -> (R[1]@BB) -> skip }\n"
         ),
-        "spin: label 'AA' (proctype Q)\nspin: label 'BB' (proctype R)\n\
-         spin: Error: unknown labelname: AA\n"
+        "spin: label 'AA' (proctype Q)\n\
+         spin: m.pml:4, Error: unknown label 'AA' near 'AA'\n\
+         spin: label 'BB' (proctype R)\n\
+         spin: m.pml:4, Error: unknown label 'BB' near 'BB'\n\
+         spin: m.pml:4, Error: unknown labelname: AA\n"
     );
 }
 

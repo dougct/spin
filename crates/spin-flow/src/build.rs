@@ -224,6 +224,12 @@ fn synth_local_names(t0: i32, t1: i32) -> Vec<String> {
     (t0..t1).map(for_temp_name).collect()
 }
 
+/// One remote-label reference: `(proctype, label, line)`. `line` is the node's C
+/// `Lextok->ln` — for both the source `RemoteLabel` and the decomposed `RemoteLabelNum`
+/// that is the LABEL token's line (main.c:1429-1431) — which `fix_dest`'s `non_fatal`
+/// reports and which orders all three of its output lines.
+type RemoteRef = (String, String, u32);
+
 /// Collect the decomposed remote-label refs `RemoteLabelNum { proc, label }` that
 /// appear directly in a *leaf* statement's own expressions, in traversal order. C
 /// fires `rem_lab`/`fix_dest` (main.c:1425) as each `proc[i]@label` expression
@@ -231,7 +237,7 @@ fn synth_local_names(t0: i32, t1: i32) -> Vec<String> {
 /// takes a late `Unique` mid-claim (see [`Builder::fix_dest`]). Only leaf statements
 /// are scanned; compound statements build their nested leaves separately, and those
 /// leaves fire `fix_dest` themselves at the right point in the numbering.
-fn stmt_remote_refs(s: &Stmt, out: &mut Vec<(String, String)>) {
+fn stmt_remote_refs(s: &Stmt, out: &mut Vec<RemoteRef>) {
     match s {
         Stmt::Assign(v, e) => {
             varref_remote_refs(v, out);
@@ -269,7 +275,7 @@ fn stmt_remote_refs(s: &Stmt, out: &mut Vec<(String, String)>) {
     }
 }
 
-fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
+fn expr_remote_refs(e: &Expr, out: &mut Vec<RemoteRef>) {
     match e {
         Expr::Bin(_, l, r) => {
             expr_remote_refs(l, out);
@@ -298,11 +304,16 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
         // The `fix_dest` trigger: the decomposed ref (C's `'q'` node) in the codegen
         // build, and the source form `proc[i]@label` in the sim's undecomposed build —
         // both must split a remotely-referenced goto so the label marks a real state.
-        Expr::RemoteLabelNum { proc, label, .. } => out.push((proc.clone(), label.clone())),
+        Expr::RemoteLabelNum { proc, label, line } => {
+            out.push((proc.clone(), label.clone(), *line))
+        }
         Expr::RemoteLabel {
-            proc, index, label, ..
+            proc,
+            index,
+            label,
+            line,
         } => {
-            out.push((proc.clone(), label.clone()));
+            out.push((proc.clone(), label.clone(), *line));
             if let Some(i) = index {
                 expr_remote_refs(i, out);
             }
@@ -335,7 +346,7 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
     }
 }
 
-fn recv_arg_remote_refs(a: &RecvArg, out: &mut Vec<(String, String)>) {
+fn recv_arg_remote_refs(a: &RecvArg, out: &mut Vec<RemoteRef>) {
     match a {
         RecvArg::Var(v) => varref_remote_refs(v, out),
         RecvArg::Eval(e) => expr_remote_refs(e, out),
@@ -344,7 +355,7 @@ fn recv_arg_remote_refs(a: &RecvArg, out: &mut Vec<(String, String)>) {
     }
 }
 
-fn varref_remote_refs(v: &VarRef, out: &mut Vec<(String, String)>) {
+fn varref_remote_refs(v: &VarRef, out: &mut Vec<RemoteRef>) {
     if let Some(e) = &v.index {
         expr_remote_refs(e, out);
     }
@@ -641,7 +652,7 @@ impl Builder {
     /// from `ProcEntry::labels` (`pant::collect_check2`) — the label still resolves to the
     /// now-`(1)` element — so no status bit is set here. If the label is not a goto (or is
     /// unknown, e.g. a forward ref), nothing changes: C only marks it CHECK2.
-    fn fix_dest(&mut self, proc: &str, label: &str) {
+    fn fix_dest(&mut self, proc: &str, label: &str, ref_line: u32) {
         // Resolve (proc, label) -> the target element and how to allocate the new goto's
         // local seqno (C's `find_maxel`, sched.c:158):
         //  * cross-proctype ref — the target proctype is already built (in `ready`/
@@ -674,30 +685,47 @@ impl Builder {
             //     if (context == a)
             //     printf("spin: cannot remote ref a label inside the same proctype\n");
             //
-            // The two plain `printf`s go into `parse_diags`, which every mode already
-            // merges with the parser's own `Program.2` by source position
-            // (`in_source_order`) — so they land in `-a`'s gen.txt, `-d`, `-C`, `-I` and
-            // the simulator at once, in C's order, which is the point: `fix_dest` runs
-            // from `rem_lab` during the PARSE (spin.y:867 → main.c:1420), so it precedes
-            // anything the later pipeline says. (PD-R)
+            // All three go into `parse_diags`, which every mode already merges with the
+            // parser's own `Program.2` by source position (`in_source_order`) — so they
+            // land in `-a`'s gen.txt, `-d`, `-C`, `-I` and the simulator at once, in C's
+            // order, which is the point: `fix_dest` runs from `rem_lab` during the PARSE
+            // (spin.y:867 -> main.c:1420), so it precedes anything the later pipeline
+            // says. (PD-R)
             //
-            // The middle `non_fatal` is deliberately NOT emitted. Its `lineno` is the one
-            // C had when `rem_lab` reduced — the LABEL TOKEN's line, measured on a ref
-            // split as `(Q[0]@` / `NOSUCH)` to be the second line, not the statement's —
-            // and no `Expr::RemoteLabel`/`RemoteLabelNum` carries a line, so the port
-            // cannot place it. Inventing `cur_line` would be right only for a
-            // single-line reference. The same missing line is what keeps 2.12's
-            // `remote reference in d_step` fatal on its bare `spin: Error:` form; both
-            // close together the day the AST carries a line on remote refs. Consequence
-            // to know: `non_fatal` bumps `nr_errs`, so `-d` still exits 0 where the
-            // oracle exits 1.
+            // All three share `ref_line` as their ordering key because C emits them at
+            // one instant, the `rem_lab` reduction, with a single `lineno` — the LABEL
+            // token's line (`Expr::RemoteLabel`/`RemoteLabelNum`'s `line`). Keeping them
+            // on one key is also what keeps `parse_diags` sorted for `in_source_order`.
+            //
+            // The middle one is a real `non_fatal`, so it renders C's
+            // `spin: <file>:<line>, Error: ` frame and bumps `nr_errs` — which is why
+            // `-d` on such a model exits 1, as the oracle does, and no longer 0.
+            //
+            // Its suffix carries NO `yychar` part. `PNAME '[' expr ']' '@' NAME` (and the
+            // index-less `PNAME '@' NAME`) end in a state with no shift, so bison takes a
+            // DEFAULT reduction: it never pulls a lookahead, `yychar` is still `YYEMPTY`
+            // (-2), and `main.c:1245`'s `if (yychar > 0)` is false. What survives is
+            // `main.c:1253`'s ` near '<yytext>'`, and `yytext` is the label NAME the lexer
+            // last scanned — so it appears exactly when the label is longer than one
+            // character. Measured: `@NOSUCH` -> ` near 'NOSUCH'`, `@N` -> nothing.
             self.g.parse_diags.push(spin_ast::Diagnostic::Plain {
-                line: self.cur_line,
+                line: ref_line,
                 text: format!("spin: label '{label}' (proctype {proc})"),
+            });
+            let near = if label.chars().count() > 1 {
+                format!(" near '{label}'")
+            } else {
+                String::new()
+            };
+            self.g.parse_diags.push(spin_ast::Diagnostic::NonFatal {
+                line: ref_line,
+                file: self.cur_file.clone(),
+                msg: format!("unknown label '{label}'{near}"),
+                counts: true,
             });
             if self.cur_proc.as_deref() == Some(proc) {
                 self.g.parse_diags.push(spin_ast::Diagnostic::Plain {
-                    line: self.cur_line,
+                    line: ref_line,
                     text: "spin: cannot remote ref a label inside the same proctype".to_string(),
                 });
             }
@@ -731,8 +759,8 @@ impl Builder {
     fn fire_bound_fix_dest(&mut self, e: &Expr) {
         let mut refs = Vec::new();
         expr_remote_refs(e, &mut refs);
-        for (proc, label) in refs {
-            self.fix_dest(&proc, &label);
+        for (proc, label, line) in refs {
+            self.fix_dest(&proc, &label, line);
         }
     }
 
@@ -1281,8 +1309,8 @@ impl Builder {
                 // mid-claim, after the enclosing claim's other elements).
                 let mut refs = Vec::new();
                 stmt_remote_refs(other, &mut refs);
-                for (proc, label) in refs {
-                    self.fix_dest(&proc, &label);
+                for (proc, label, line) in refs {
+                    self.fix_dest(&proc, &label, line);
                 }
                 let e = self.new_el(ElNode::Stmt(other.clone()));
                 self.append(seq, e);

@@ -180,8 +180,7 @@ id = "known.diagnostic_saw_suffix"
 kind = "known"
 probe = "r12_else_with_io"
 match = { signature = "L1.generation|stdout|stdout|spin:", probes = [
-  "r12_else_with_io", "r14_remote_bad_label", "r15_hidden_chan",
-  "r20_proctype_array_param",
+  "r12_else_with_io", "r15_hidden_chan", "r20_proctype_array_param",
 ] }
 reason = "PD-Q shape: the port's diagnostic drops C's trailing `saw '<token>'` detail and prints `, statement separator` instead"
 evidence = "oracle `..., Error: dubious use of 'else' combined with i/o,\\tsaw ''}' = 125'`; port `..., statement separator`"
@@ -202,9 +201,9 @@ id = "known.dstep_remote_missing_line_prefix"
 kind = "known"
 probe = "r18_dstep_remote"
 match = { signature = "L1.generation|stdout|stdout|spin:", probes = ["r18_dstep_remote"] }
-reason = "the `illegal operator in 'd_step:' '<expr>'` half was PD-T and landed in 2.12; what is LEFT is the second line's missing `<file>:<line>` prefix, because `remotelab`/`remotevar` set `lineno = n->ln` from the remote-reference node (sched.c:1122/1140) and `Expr::RemoteLabel`/`RemoteVar` carry no line"
-evidence = "oracle `spin: m.pml:4, Error: 'remote reference in d_step'`, port `spin: Error: 'remote reference in d_step'`; the first line now matches byte for byte"
-owner = "ROADMAP 1.3"
+reason = "the `illegal operator in 'd_step:' '<expr>'` half was PD-T and landed in 2.12; what is LEFT is the second line's missing `<file>:<line>` prefix. CORRECTED MECHANISM (measured): `remotelab`/`remotevar` are never reached -- `filterbad` fatals first (dstep.c:129). The `lineno` C prints is a CODEGEN-WALK artifact left by `illegal()`'s own `comment(stdout, e->n, 0)`, whose `'p'` arm calls `putremote`, and `putremote`'s `putstmnt` calls on the PID and on a remote var's array index each re-stamp `lineno` (pangen2.c:2394). Measured: pid on line 5 -> 5; array index on line 7 -> 7; NO pid -> line 2, a leftover from the previous element. An AST line on the remote node reproduces only the pid case, so the widening does NOT close this -- it needs a codegen-time `lineno` tracker"
+evidence = "oracle `spin: m.pml:4, Error: 'remote reference in d_step'`, port `spin: Error: 'remote reference in d_step'`; the first line matches byte for byte"
+owner = "ROADMAP 4.x (codegen `lineno` tracker) -- re-keyed off 1.3, which cannot close it"
 expires = "2027-01-01"
 
 [[scope_out]]

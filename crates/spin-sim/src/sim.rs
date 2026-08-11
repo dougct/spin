@@ -275,16 +275,19 @@ impl<'a> Sim<'a> {
                 // proctype's flow weight is the codegen default 1 — ROADMAP 5.1/B42's to
                 // fix, not this step's. Passing `unwrap_or(0)` is exactly what C passes.
                 // (B4)
+                ..
             } => self.enable(pid, name, args, priority.unwrap_or(0)),
             Expr::Recv { chan, args, random } => {
                 (self.recv_ready(pid, chan, args, *random) == Exec::Done) as i64
             }
-            Expr::RemoteLabel { proc, index, label } => {
+            Expr::RemoteLabel {
+                proc, index, label, ..
+            } => {
                 (self.remote_pc(pid, proc, index.as_deref()) == self.remote_label_num(proc, label))
                     as i64
             }
             Expr::RemotePc { proc, index } => self.remote_pc(pid, proc, index.as_deref()) as i64,
-            Expr::RemoteLabelNum { proc, label } => self.remote_label_num(proc, label) as i64,
+            Expr::RemoteLabelNum { proc, label, .. } => self.remote_label_num(proc, label) as i64,
             Expr::Enabled(x) => {
                 // Guided-trail replay: `enabled()` returns 1 unconditionally (run.c:416,
                 // `case ENABLED: if (s_trail) return 1;`) — BEFORE evaluating the argument
@@ -3469,7 +3472,9 @@ pub(crate) fn render_expr(e: &Expr) -> String {
         Expr::PcValue(x) => format!("pc_value({})", render_expr(x)),
         Expr::GetPriority(x) => format!("get_priority({})", render_expr(x)),
         // A remote label reference is parenthesized by `comment` (`(p[0]@CS)`).
-        Expr::RemoteLabel { proc, index, label } => match index {
+        Expr::RemoteLabel {
+            proc, index, label, ..
+        } => match index {
             Some(i) => format!("({proc}[{}]@{label})", render_expr(i)),
             None => format!("({proc}@{label})"),
         },

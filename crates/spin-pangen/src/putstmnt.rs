@@ -563,6 +563,7 @@ impl<'a> PutCtx<'a> {
                 name,
                 args,
                 priority,
+                ..
             } => {
                 // `(now->val > 0 && !old_priority_rules) ? now->val : 1` (pangen2.c:2447),
                 // over `now->val = ($7) ? $7->val : 0` (spin.y:837) — so an absent clause
@@ -641,7 +642,7 @@ impl<'a> PutCtx<'a> {
                     b.extend_from_slice(b"))->_p)");
                 }
             }
-            Expr::RemoteLabelNum { proc, label } => {
+            Expr::RemoteLabelNum { proc, label, .. } => {
                 // C's `'q'` node (pangen2.c:3242): terse renders the label NAME, else the
                 // resolved state number. Reachable via the assert source-text (terse) arg
                 // of a decomposed remote-label assert `assert(P@L)`.
@@ -2563,6 +2564,7 @@ mod tests {
         let ln = Expr::RemoteLabelNum {
             proc: "p".into(),
             label: "L".into(),
+            line: 1,
         };
         assert_eq!(render(src, |c, _bup, b| c.expr(b, &ln)), "1");
         // Full decomposed EQ renders the whole predicate.

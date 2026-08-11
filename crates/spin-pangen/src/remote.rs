@@ -37,7 +37,7 @@ pub(crate) fn first_unknown_label(
         let mut found: Option<(String, String)> = None;
         crate::walk::seq_visit(body, &mut |e| {
             if found.is_none() {
-                if let Expr::RemoteLabelNum { proc, label } = e {
+                if let Expr::RemoteLabelNum { proc, label, .. } = e {
                     if !meta.remote_label_defined(proc, label) {
                         found = Some((proc.clone(), label.clone()));
                     }
@@ -145,14 +145,23 @@ fn decompose_expr(e: &mut Expr) {
             if let Expr::RemoteLabel { index: Some(i), .. } = e {
                 decompose_expr(i);
             }
-            if let Expr::RemoteLabel { proc, index, label } = std::mem::replace(e, Expr::Const(0)) {
+            if let Expr::RemoteLabel {
+                proc,
+                index,
+                label,
+                line,
+            } = std::mem::replace(e, Expr::Const(0))
+            {
                 *e = Expr::Bin(
                     BinOp::Eq,
                     Box::new(Expr::RemotePc {
                         proc: proc.clone(),
                         index,
                     }),
-                    Box::new(Expr::RemoteLabelNum { proc, label }),
+                    // `rem_lab` gives the `'q'` node and the enclosing `EQ` the SAME
+                    // `ln` — both come from the all-null `nn`s at main.c:1429-1431 — so
+                    // the decomposed label node inherits the source node's line.
+                    Box::new(Expr::RemoteLabelNum { proc, label, line }),
                 );
             }
         }

@@ -250,7 +250,9 @@ pub fn comwork_styled(
         }
         // A `proc[idx]@label` remote ref: C builds an EQ('p','q') node and
         // comwork emits `(proc[idx]@label)` (pangen3.c:318-335).
-        Expr::RemoteLabel { proc, index, label } => {
+        Expr::RemoteLabel {
+            proc, index, label, ..
+        } => {
             b.push(b'(');
             b.extend_from_slice(proc.as_bytes());
             if let Some(i) = index {
@@ -517,6 +519,7 @@ mod tests {
             Box::new(Expr::RemoteLabelNum {
                 proc: "p".into(),
                 label: "L".into(),
+                line: 1,
             }),
         );
         let mut b = Vec::new();

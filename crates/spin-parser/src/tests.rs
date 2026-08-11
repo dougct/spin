@@ -188,6 +188,7 @@ fn run_expression() {
             name: "worker".into(),
             args: vec![],
             priority: None,
+            line: 1,
         }
     );
     assert_eq!(
@@ -196,6 +197,7 @@ fn run_expression() {
             name: "worker".into(),
             args: vec![c(1), v("x")],
             priority: None,
+            line: 1,
         }
     );
     assert_eq!(
@@ -204,8 +206,49 @@ fn run_expression() {
             name: "worker".into(),
             args: vec![c(1)],
             priority: Some(5),
+            line: 1,
         }
     );
+}
+
+/// `nn($2, RUN, $5, ZN)` (spin.y:836): `s = $2 = aname`, so `nn` arm 1 stamps the
+/// PROCTYPE NAME token's line (main.c:1344-1346) — not the `run` keyword's, and not the
+/// last argument's. Both directions are pinned: moving the name off the keyword's line
+/// must move the stamp, and keeping it on the same line must not.
+#[test]
+fn run_node_line_is_the_proctype_name_token() {
+    let line_of = |src: &str| match p(src) {
+        Expr::Run { line, .. } => line,
+        other => panic!("not a run: {other:?}"),
+    };
+    // keyword and name on the same line
+    assert_eq!(line_of("run worker(1)"), 1);
+    // name one line BELOW the keyword -> the name's line, not the keyword's
+    assert_eq!(line_of("run\nworker(1)"), 2);
+    // arguments below the name do NOT move the node's own stamp
+    assert_eq!(line_of("run worker(\n1,\n2)"), 1);
+    // a priority clause below the name does not move it either
+    assert_eq!(line_of("run worker(1)\npriority 5"), 1);
+}
+
+/// `rem_lab` returns `nn(ZN, EQ, tmp1, tmp3)` (main.c:1431) whose `ln` comes from
+/// `tmp3`, an all-null `nn` stamped with the lexer's `lineno` at the reduction
+/// (main.c:1429-1430). `PNAME '[' expr ']' '@' NAME` reduces by DEFAULT (no shift can
+/// follow), so bison pulls no lookahead and that `lineno` is the LABEL token's own line
+/// — not the proctype name's and not the pid's.
+#[test]
+fn remote_label_node_line_is_the_label_token() {
+    let line_of = |src: &str| match parse_expr(src).unwrap() {
+        Expr::RemoteLabel { line, .. } => line,
+        other => panic!("not a remote label: {other:?}"),
+    };
+    assert_eq!(line_of("worker[0]@crit"), 1);
+    // label below the `@` -> the label's line
+    assert_eq!(line_of("worker[0]@\ncrit"), 2);
+    // pid below the proctype name, label below that -> still the label's line
+    assert_eq!(line_of("worker[\n0\n]@\ncrit"), 4);
+    // the index-less form takes the same line
+    assert_eq!(line_of("worker@\ncrit"), 2);
 }
 
 #[test]
@@ -985,7 +1028,8 @@ fn remote_label_reference() {
         Expr::RemoteLabel {
             proc: "worker".into(),
             index: None,
-            label: "crit".into()
+            label: "crit".into(),
+            line: 1,
         }
     );
     // proc[index]@label
@@ -995,6 +1039,7 @@ fn remote_label_reference() {
             proc: "worker".into(),
             index: Some(Box::new(c(2))),
             label: "crit".into(),
+            line: 1,
         }
     );
     // usable in a boolean expression

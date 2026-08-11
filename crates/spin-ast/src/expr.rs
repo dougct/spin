@@ -112,10 +112,19 @@ pub enum Expr {
     /// while the RUN production folds absence and `0` together for the *value*
     /// (`spin.y:837`, `$$->val = ($7) ? $7->val : 0;`). Storing a bare `0` therefore
     /// loses the counter bump for `run X() priority 0`. (B4)
+    ///
+    /// `line` is C's `Lextok->ln`. Every `Lextok` carries an `ln`/`fn` pair that `nn()`
+    /// stamps at CONSTRUCTION (`main.c:1344-1356`) — the first non-null of `s`, `rl`,
+    /// `ll`, else the lexer's current `lineno`. The RUN production is
+    /// `nn($2, RUN, $5, ZN)` (`spin.y:836`), so `s = $2 = aname` and arm 1 applies: the
+    /// line is the PROCTYPE NAME token's, not the `run` keyword's and not the enclosing
+    /// statement's. Read by `putstmnt`'s RUN-arm priority-range fatal, which reports
+    /// `lineno = now->ln` (`pangen2.c:2394`, fatal at `:2468-2470`).
     Run {
         name: String,
         args: Vec<Expr>,
         priority: Option<i64>,
+        line: u32,
     },
     /// A receive *poll* expression `ch?[args]` / `ch??[args]` (`random` set for
     /// `??`). The non-bracketed receive *statement* form lives with statements.
@@ -133,16 +142,37 @@ pub enum Expr {
     /// it is decomposed — exactly as C's `rem_lab` (spin.y:867/main.c:1420) does at
     /// parse time — into `Bin(Eq, RemotePc, RemoteLabelNum)` by the
     /// `spin_pangen` remote-decomposition pass before flow build.
+    ///
+    /// `line` is C's `Lextok->ln` for the `EQ` node `rem_lab` returns
+    /// (`nn(ZN, EQ, tmp1, tmp3)`, main.c:1431): `s` is null, so `nn` arm 2 takes `rl`
+    /// = `tmp3`, the `'q'` node, whose own line came from `tmp2 = nn(ZN, NAME, ZN, ZN)`
+    /// — all-null, so arm 4, the lexer's `lineno` at the reduction. The production
+    /// `PNAME '[' expr ']' '@' NAME` (spin.y:866) ends in a state with no shift, so
+    /// bison takes a DEFAULT reduction and never pulls a lookahead: `lineno` is still
+    /// the LABEL NAME token's line. Measured (`(Q[0]@` / `NOSUCH` / `)` on lines 2/3/4
+    /// → oracle reports 3; label on 2 with `)` on 5 → oracle reports 2).
     RemoteLabel {
         proc: String,
         index: Option<Box<Expr>>,
         label: String,
+        line: u32,
     },
     /// The `_p` (control state) of remote process `proc[index]` — C's `'p'` node
     /// with `sym == _p` (main.c:1426-1428). Renders `((int)((P<fproc> *)Pptr(
     /// BASE+<index> | f_pid(<fproc>)))->_p)` (pangen2.c:3461 `putremote`), terse
     /// `proc[index]._p`. Produced only by the remote-label decomposition; never
     /// parsed directly.
+    ///
+    /// Deliberately carries NO `line`, unlike its `EQ`/`'q'` siblings. Its only
+    /// would-be consumer is the `remote reference in d_step` fatal, and that fatal's
+    /// `lineno` is NOT this node's: `illegal()` (`dstep.c:102-107`) prints the offending
+    /// element through `comment()`, whose `'p'` arm calls `putremote` (`pangen3.c:496`
+    /// → `pangen2.c:3461`), and `putremote`'s `putstmnt` calls on the PID and on a
+    /// remote var's array index each re-stamp the global `lineno` (`pangen2.c:2394`).
+    /// So the reported line is the LAST subexpression the comment rendered — the array
+    /// index when there is one, else the pid, else a leftover from a previous element.
+    /// Measured: pid on line 5 → 5; array index on line 7 → 7; no pid at all → line 2,
+    /// the previous element's. A line on this node reproduces only the middle case.
     RemotePc {
         proc: String,
         index: Option<Box<Expr>>,
@@ -150,7 +180,17 @@ pub enum Expr {
     /// The state number of `label` in proctype `proc` — C's `'q'` node (main.c:1430,
     /// resolved by `remotelab`/`find_lab`). Renders the integer `seqno` (pangen2.c:
     /// 3246), terse the label name. Produced only by the remote-label decomposition.
-    RemoteLabelNum { proc: String, label: String },
+    ///
+    /// `line` is the `'q'` node's `Lextok->ln`, which `rem_lab` builds from an all-null
+    /// `nn` (main.c:1429-1430) and so equals the lexer `lineno` at the reduction — the
+    /// same LABEL NAME line the enclosing `EQ` inherits. `remotelab` re-publishes it as
+    /// the global `lineno` (`sched.c:1122`, `lineno = n->ln`) before its
+    /// `unknown labelname` fatal (`:1133`).
+    RemoteLabelNum {
+        proc: String,
+        label: String,
+        line: u32,
+    },
     /// A remote *variable* reference `proc[index]:var` — C's `'p'` node whose `sym` is
     /// the referenced variable (main.c:1426). Reads process `proc`'s (instance `index`)
     /// local `var`. Renders via `putremote` (pangen2.c:3461): executable

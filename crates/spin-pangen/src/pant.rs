@@ -392,7 +392,7 @@ fn collect_check2(program: &Program, g: &FlowGraph) -> std::collections::HashSet
     let mut refs: Vec<(String, String)> = Vec::new();
     let mut collect = |body: &spin_ast::Sequence| {
         crate::walk::seq_visit(body, &mut |e| {
-            if let Expr::RemoteLabelNum { proc, label } = e {
+            if let Expr::RemoteLabelNum { proc, label, .. } = e {
                 refs.push((proc.clone(), label.clone()));
             }
         });
@@ -2621,6 +2621,7 @@ mod tests {
             name: "A".into(),
             args: vec![Expr::Const(1), Expr::Const(3)],
             priority: None,
+            line: 1,
         }));
         assert_eq!(comment(&ElNode::Stmt(run)), "(run A(1,3))");
     }
@@ -2688,6 +2689,7 @@ mod tests {
                 proc: "P".into(),
                 index: None,
                 label: "L".into(),
+                line: 1,
             })),
             field: None,
         };
@@ -3369,6 +3371,7 @@ mod tests {
                 name: "P".into(),
                 args: vec![],
                 priority: None,
+                line: 1,
             }],
         };
         assert!(any_undo(&ElNode::Stmt(with_run)));

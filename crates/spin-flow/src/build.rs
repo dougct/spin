@@ -298,8 +298,10 @@ fn expr_remote_refs(e: &Expr, out: &mut Vec<(String, String)>) {
         // The `fix_dest` trigger: the decomposed ref (C's `'q'` node) in the codegen
         // build, and the source form `proc[i]@label` in the sim's undecomposed build —
         // both must split a remotely-referenced goto so the label marks a real state.
-        Expr::RemoteLabelNum { proc, label } => out.push((proc.clone(), label.clone())),
-        Expr::RemoteLabel { proc, index, label } => {
+        Expr::RemoteLabelNum { proc, label, .. } => out.push((proc.clone(), label.clone())),
+        Expr::RemoteLabel {
+            proc, index, label, ..
+        } => {
             out.push((proc.clone(), label.clone()));
             if let Some(i) = index {
                 expr_remote_refs(i, out);

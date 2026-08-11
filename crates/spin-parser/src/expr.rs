@@ -290,12 +290,15 @@ impl Parser {
             None
         };
         // nn($2, RUN, $5, ZN) -> s = the proctype name -> its line (the HEAD), not the
-        // args parsed above.
+        // args parsed above. The node keeps that line as its own `Lextok->ln`, which
+        // `putstmnt` republishes as the global `lineno` (pangen2.c:2394) for the RUN
+        // arm's fatals.
         self.nn_line = name_line;
         Ok(Expr::Run {
             name,
             args,
             priority,
+            line: name_line,
         })
     }
 
@@ -324,12 +327,19 @@ impl Parser {
         // has no symbol table, so `P@label` inside an `ltl {}` must still parse.
         if *self.peek() == Tok::Char('@') && chan.field.is_none() {
             self.bump();
+            let label_line = self.peek_line();
             let label = self.name()?;
             self.nn_line = head_line;
+            // `rem_lab`'s EQ node takes its `ln` from the `'q'`/`NAME` pair, both built
+            // by an all-null `nn` and so stamped with the lexer's `lineno` at the
+            // reduction (main.c:1429-1431). `PNAME '[' expr ']' '@' NAME` is a DEFAULT
+            // reduction (no shift follows), so bison pulls no lookahead and that
+            // `lineno` is still the label token's own line.
             return Ok(Expr::RemoteLabel {
                 proc: chan.name,
                 index: chan.index,
                 label,
+                line: label_line,
             });
         }
         // Remote variable reference `PNAME[index]:var` (spin.y `rem_var`, main.c:1444).

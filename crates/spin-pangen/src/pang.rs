@@ -3270,7 +3270,7 @@ fn collect_visible_labels(prog: &Program, separate: u8) -> HashSet<(String, Stri
     fn expr(e: &spin_ast::Expr, out: &mut HashSet<(String, String)>) {
         use spin_ast::Expr::*;
         match e {
-            RemoteLabelNum { proc, label } => {
+            RemoteLabelNum { proc, label, .. } => {
                 out.insert((proc.clone(), label.clone()));
             }
             Bin(_, l, r) => {

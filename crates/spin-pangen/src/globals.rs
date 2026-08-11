@@ -1238,6 +1238,7 @@ mod tests {
             name: "fact".into(),
             args: vec![Expr::Const(7), Expr::Var(VarRef::scalar("c"))],
             priority: None,
+            line: 2,
         })));
         assert!(has_global_node(
             &syms,
@@ -1250,6 +1251,7 @@ mod tests {
             name: "nope".into(),
             args: vec![],
             priority: None,
+            line: 2,
         })));
         assert!(!has_global_node(
             &syms,
@@ -1280,6 +1282,7 @@ mod tests {
             Box::new(Expr::RemoteLabelNum {
                 proc: "p".into(),
                 label: "L".into(),
+                line: 2,
             }),
         ))));
         assert!(has_global_node(&syms, Some("p"), false, &m, &guard));

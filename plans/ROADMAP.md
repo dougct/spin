@@ -8,11 +8,11 @@ One document for everything still open, in the order it should be done:
   landing any Stage P step, because a fix will fail step 5d until its scope-out is retired.
 * **Stage P — the Phase 0-8 gaps** from `AUDIT-RUST-QUALITY-2.md` §8, updated for what has
   landed since, and merged with the 13 new defects the fuzz-v2 validation found.
-  **Phase 0 (harness), Phase 1.0/1.1/1.2/1.4, Phase 2, Phase 4.2 and Phase 6 are DONE** as of 2026-08-10.
-  **← start here.** Wave 2 is IN FLIGHT as of 2026-08-11: the AST source-line widening with
-  1.3/1.5 and the four Phase-2 residuals, `4.4` (`src_ln0`), and `4.3` (the two lost
-  `uerror`s). Wave 3 is `4.1` (it needs `spin-flow/src/build.rs` to itself, so it waits for
-  4.4), then Phase 3 in the pipeline order now recorded under that phase's heading.
+  **Phase 0 (harness), ALL of Phase 1, Phase 2, Phase 4.2/4.3/4.4 and Phase 6 are DONE** as of 2026-08-11.
+  **← start here.** Wave 2 landed 2026-08-11 (14 commits): **Phase 1 is now COMPLETE**, the
+  AST source-line widening is in, and `4.3`/`4.4` are closed. What is left is `4.1`, then
+  **Phase 3** in the pipeline order now recorded under that phase's heading, then Phase 5,
+  then the behaviour-preserving Phases 7 and 8.
 
 > **What the three parallel streams changed about this document.** Landing them corrected
 > the plan in five places, each measured before being written down:
@@ -28,6 +28,22 @@ One document for everything still open, in the order it should be done:
 > * **6.2 was an over-refusal as well as a missing `+=`**: bounding the refusals to the
 >   dispatches that read each bit fixed 12 combinations the port had been rejecting outright.
 
+> **What wave 2's three streams changed.** Three of the four rows they touched were wrong,
+> and the pattern is the same one wave 1 found — a row describes the symptom its finder
+> happened to probe, not the mechanism:
+>
+> * **1.5's row had the mechanism BACKWARDS.** `yychar` *is* the separator when one is
+>   delivered; the real defect is that `yylex` usually does not deliver it.
+> * **1.3's "blast radius is wider than parse errors" is false for the stream half** — the
+>   semantic diagnostics it named were already on stdout. The stream half is ONE site.
+> * **4.4 was 4 mechanisms, not 2 shapes**, and its "8 signatures / 30 occurrences" counted
+>   signature strings rather than root causes; the real figure is 137 per-state divergences
+>   across 52 models, 123 of them from one cause the row only half described.
+> * **4.3's two halves were both narrower and wider than written** — see that row.
+> * **A refusal was the best single result.** 2.12 was filed as "unblocked by the AST
+>   widening" on a mechanism that is never reached; an AST line reproduces 2 of its 4 shapes,
+>   and the stream declined to ship it rather than match the probed cases.
+
 Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases),
 `FUZZ-V2-PLAN.md`, `FUZZ-V2-STATUS.md` (what was built),
 `FUZZ-V2-VALIDATION.md` (the independent audit of it), the codex adversarial review of
@@ -35,29 +51,40 @@ Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases)
 
 ## WHAT IS STILL OPEN — the tracking table
 
-**40 steps across 6 phases.** Everything not listed here is done; the per-phase tables below
-carry the detail and the C citations. Last consolidated 2026-08-10, after Phases 0, 1.0/1.4,
-2 and 6 landed (22 commits, gated with `VERIFY_PAN=1`).
+**35 steps across 5 phases.** Everything not listed here is done; the per-phase tables below
+carry the detail and the C citations. Last consolidated 2026-08-11, after **wave 2** closed
+Phase 1 entirely (1.3, 1.5), the AST source-line widening, 4.3 and 4.4 — 14 commits.
 
 | Phase | Open steps | Count | Gist | Blocked by |
 |---|---|---|---|---|
-| **1 — drop-in killers** | 1.3, 1.5 | 2 | both are diagnostic-shape defects now that the two false rejects are closed: parse errors go to the wrong STREAM (`1.3`) and `non_fatal` reports the separator rather than the token after it (`1.5`) | nothing — **in flight, wave 2** |
+| ~~**1 — drop-in killers**~~ | — | **0** | **PHASE COMPLETE.** 1.0/1.1/1.2/1.4 closed in wave 1; 1.3 (`c96adf2`) and 1.5 (`3a96d5e`) in wave 2 | — |
 | **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14 | 12 rows, **11 commits** | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | order is now WRITTEN DOWN — see "What C's pipeline order actually is" below. **`3.1`+`3.3` are one C loop and must be one commit**; `3.7` is XL and wants its own milestone |
-| **4 — large unported mechanisms** | 4.1, 4.3, 4.4 | 3 | `prune_opts`/`check_sequence` never ported (`4.1`), two `uerror`s the generated verifier lost (`4.3`), the `src_ln0` line map (`4.4`) | Phase 0 (done). `4.3`/`4.4` **in flight, wave 2**; `4.1` waits for `build.rs`. **4.1's blast radius is measured at ZERO** |
+| **4 — large unported mechanisms** | 4.1 | 1 | `prune_opts`/`check_sequence`, still 0 hits workspace-wide — the largest single unported C mechanism left | needs `spin-flow/src/build.rs` to itself. **Blast radius measured at ZERO** (0 of 282 gated models); the real risk is OVER-pruning, and three corrections to the row are recorded below |
 | **5 — simulator default path** | 5.1, 5.2, 5.3, 5.5, 5.6, 5.7, 5.9, 5.10, 5.11 | 9 | divergences reachable with no flags at all. `5.1` shifts the whole random trace, so it and `5.2` are separate commits | `5.5` overlaps 2.9's `!s_trail` guard; `5.11` needs minimisation first |
 | **7 — de-duplication** | 7.1 … 7.9 | 9 | no output change intended | **Phases 1-6** — do not tangle a rename with a correctness bisect |
 | **8 — ergonomics** | 8.1 … 8.5 | 5 | behaviour-preserving. `8.4` owns the parse-error SHAPE that `1.3` splits with | **Phase 4**, explicitly |
 
-Closed and not to be reopened: **0a-0f**, **1.0**, **1.4**, **2.1-2.13** (incl. the unlisted
-**2.2b**), **2.4**, **3.2**, **3.5**, **5.4** (folded into 2.9), **6.1-6.7**. **5.8 is a
-DO-NOT-FIX** — matching `sched.c:769-775` exactly reproduces a C hang.
+Closed and not to be reopened: **0a-0f**, **1.0-1.5** (the WHOLE of Phase 1), **2.1-2.13**
+(incl. the unlisted **2.2b**), **2.4**, **3.2**, **3.5**, **4.2**, **4.3**, **4.4**, **5.4**
+(folded into 2.9), **6.1-6.7**. **5.8 is a DO-NOT-FIX** — matching `sched.c:769-775` exactly
+reproduces a C hang.
 
 ### The three cross-cutting items worth pulling out of the table
 
-* **One AST widening unblocks four residuals.** `Expr::Run` and
-  `Expr::RemoteLabel`/`RemoteVar` carry no source line, which is why 2.2b mis-attributes a
-  split `run`, 2.12 and 2.13 cannot print their `<file>:<line>` prefixes, and 2.13 cannot emit
-  `fix_dest`'s middle `non_fatal` at all. One item, not four — and 1.3 wants it too.
+* ~~**One AST widening unblocks four residuals.**~~ **DONE `9ba2ff4` + `998460b`** — and it
+  unblocked **three**, not four. `Expr::Run`/`RemoteLabel`/`RemoteLabelNum` now carry a line,
+  stamped at construction the way C's `nn()` does (`main.c:1344-1356`, right-operand-first
+  inheritance). That closed 2.2b's attribution (`4c3937a`) and both halves of 2.13 (`41813c0`).
+  **2.12 is NOT in the family and never was.** This document and a comment in `build.rs` both
+  blamed `remotelab`/`remotevar` reading the remote node's line (`sched.c:1122/1140`); those
+  are never reached, because `filterbad` fatals first (`dstep.c:129`). The line C prints is
+  leftover global state from `illegal()`'s own `comment()` walk, whose `'p'` arm reaches
+  `putremote` and whose nested `putstmnt` calls re-stamp `lineno` (`pangen2.c:2394`) — so with
+  no pid the line is **a leftover from the PREVIOUS element**, which no AST field can produce.
+  Measured: pid on line 5 → 5, array index on line 7 → 7, no pid → 2. It needs a codegen-time
+  `lineno` tracker and is re-keyed to a future 4.x. **A residual the widening also cannot
+  reach:** once a `run` has actual parameters C's line is the LAST argument's
+  (`check_param_count` takes `lineno = m->lft->ln`), not the RUN node's.
 * **`3.7` is really two things.** The `run`-of-an-undefined-proctype and send-arity halves are
   small; the undeclared-VARIABLE half needs a real name-resolution pass and is the single
   largest piece of work left in the document. It is also a Phase-1 symptom, not just Phase 3:
@@ -65,6 +92,19 @@ DO-NOT-FIX** — matching `sched.c:769-775` exactly reproduces a C hang.
 * **The reject lane is now a 5-tuple.** `0a`'s tuple compares whole streams and artifact
   CONTENTS, not first lines and file names. Eight rows changed shape when it was widened; a
   step landing in Phases 1/3/5 should expect to touch `tests/reject/MANIFEST.txt`.
+
+### NEW — found by wave 2's streams, outside their lanes, not yet scheduled
+
+All five verified **pre-existing at `d24f6b3`** (base-vs-patched), so none is a wave-2
+regression. Recorded here because an unfiled finding is a lost one.
+
+| id | Finding | Where it belongs |
+|---|---|---|
+| **W2-1** | **`X unless for(…){…}` picks the wrong start state.** `_start0` is 10 where the oracle says 1 (`huntele`/`start_pc`), and it moves `pan.h`/`pan.b`/`pan.c`/`pan.m` — a four-artifact byte divergence, the most serious of these. Repro: `active proctype P(){ byte x;\n x=1 unless for (x : 1 .. 2) {\n  x=3\n }\n}` | a new Phase 4 row — it is a codegen mechanism, not a line map |
+| **W2-2** | **the simulator never raises `remotelab`'s fatal.** On `(Q[0]@NOSUCH)` C prints `refers to wrong proctype` once then fatals `unknown labelname` and exits 1; the port loops the guard, prints it FOUR times, and exits with the `non_fatal` count | Phase 5 (simulator) |
+| **W2-3** | **`spin -a` on an EMPTY file loses a diagnostic.** Oracle prints `spin: empty.pml:1, Error: syntax error` before `no runable process`; the port prints only the latter. Surfaced by `tools/fuzz/run.sh surface`, `L17.empty_file`, and **not scoped out** — that lane is not hard, so it is reported rather than breaking | Phase 3 (it is a missing reject) |
+| **W2-4** | **an `unless` operand's own line needs an AST field.** `g=1 unless assert(g\n==2)` → oracle stamps the assert element line 4, port 3; `(g\n==1) unless g=2` → oracle puts normal+guard+join on 4, port on 3. `Stmt::Unless`'s operands are bare `Stmt`s and only `Step` carries `line`/`head_line` | a second AST widening, sibling to the one 4.4 needed |
+| **W2-5** | **two `lineno_after` residuals**: a multi-line `printf(…)` escape (oracle takes the `)` line) and a multi-line `c_code{…}` escape (oracle takes the `}` line). Neither line is in the AST. Unreachable in the corpus, the 166 probes, or 1 600 generated models | with W2-4 |
 
 ## Ground rules (unchanged, they apply to every step below)
 
@@ -200,7 +240,7 @@ regress.
 | ~~0e~~ | ~~Un-vacuum the five weak corpus lanes~~ | **DONE `cee7807`** — and `corpus_gen`/`corpus_pp` with them: `tests/golden` missing silenced the two lanes the byte-identity claim rests on. Holes proved by fault injection, then re-proved closed. gcc is now a hard requirement (as `corpus_gen` always treated it), the tracked manifest/goldens must exist, `sym`/`flow` no longer `continue` past an unparseable model, and each lane asserts a processed count. | |
 | ~~0f~~ | ~~Extend `compile_verifier` beyond the corpus~~ | **DONE `145e722`** — 166 probe models + 1 N4 fixture: **167 processed, 146 built, 4 scoped, 0 failures, 11 s.** RED on N4 the moment its scope-out goes. Found N4's **second emit site** (`pan.b`'s `unrecv`) and that **3.7 emits uncompilable C**, both now in their rows. Population is a LITERAL 167, because the historical failure here was a 166→11 collapse that stayed green. | |
 
-## Phase 1 — the drop-in killers · **M-L** · [ORACLE]
+## Phase 1 — the drop-in killers · **M-L** · [ORACLE] · **COMPLETE 2026-08-11**
 
 The ways the port is unusable as a `spin` replacement: it rejects valid input, or emits C that
 does not compile. Nothing else before these.
@@ -210,10 +250,10 @@ does not compile. Nothing else before these.
 | ~~1.0~~ | ~~PD-A — `byte a[k]` FALSE REJECT~~ | **DONE `4577543`** — `spin.y:520-535` ported. The mechanism is narrower than "evaluate the bound": C reads `$3->sym->ini->val` AS IT STANDS at that reduction, and `nn()` never sets `val` (`main.c:1338`), so `byte k = 2+2` gives bound **1**, not 4; `chan q = [3] of {byte}` gives 3; a bound that is not a field of the enclosing `typedef` gives 1, because every arm of `lookup` requires `samename(sp->owner, owner)`. Meets 2.5 head-on — `spin.y:474-485` is ONE `if (!initialization_ok)` whose two arms are 2.5 and 1.0, so this reads 2.5's flag rather than porting it twice |
 | ~~1.1~~ | ~~B22 — implied-semicolon FALSE REJECT~~ | **DONE `46c5779`**, with prerequisite **`6b3b7a1` (1.1a)**. `follows_token` keys on the CLASSIFIED name: C's `last_token` (`spinlex.c:1659`) is what `check_name` returned, and `UNAME`/`PNAME`/`INAME` are not in `specials[]`. 1.1a had to land first — `declare` overwrote a name's class on redeclaration where C's four lists resolve by PRIORITY, and with 1.1 applied that pre-existing clobber became a silent accept. Zero corpus bytes moved, measured over 78 models x 9 artifacts |
 | ~~1.2~~ | ~~N4 — `q??eval(<struct>)` emits non-compiling `pan.m`~~ | **DONE `6fc4b8f`** + **`65faa33`** (simulator half). C expands at PARSE time (`spin.y:538`) and keeps the `,`-chain UNDER the `EVAL` node, so nine consumers each carry a chain walk. Five byte divergences, one mechanism — wider than this row recorded. Three C sites emit uncompilable/lossy C ON PURPOSE and are reproduced, not repaired; the non-random form is `Error::Unsupported` because C aborts mid-write (`pangen2.c:3310-3314`), pinned by `n4b.nonrandom_struct_eval`. The simulator half is separate: `a_rcv` runs two loops with INDEPENDENT field cursors (`mesg.c:365-410` vs `:432-451`) |
-| **1.3** | **N1 / PD-Q — parse errors on the wrong stream, in the wrong shape** | Route parse/semantic errors to **stdout** (C's `printf`-based `non_fatal`/`yyerror`, `main.c:1256`), keeping `spin.y:475-479`'s array-init warning and `spinlex.c:1584`'s `value out of range` on stderr — those two really are `fprintf(stderr,…)`. fuzz-v2 shows this is 10 probes wide: the oracle prints `spin: <file>:<line>, Error: syntax error …` (+ often `aborting (ana_stmnt)`), the port prints e.g. `spin: expected an expression, found Semi` with no file:line. The stream half is XS; the **shape** half is step 8.4. **Blast radius is wider than "parse errors"** (0a): several *semantic* diagnostics — `cannot hide channels (q)`, `array in parameter list, a`, `no runable process` — also print bare `spin: Error: …` with no `<file>:<line>,`. Expect to touch every prefix site, not just `yyerror`. | step 0b; `spin -a bad.pml 2>/dev/null` must show the message | **XS** (stream only) |
+| ~~1.3~~ | ~~N1 / PD-Q — parse errors on the wrong stream~~ | **DONE `c96adf2`** — C's `yyerror`/`non_fatal` are `printf`-based (`main.c:1226/1235`), so every parse and semantic diagnostic goes to stdout; the two that genuinely are `fprintf(stderr,…)` stay put (`spin.y:475-479`'s array-init warning, `spinlex.c:1584`'s `value out of range`). **This row's "blast radius is wider than parse errors" was WRONG about the stream half**: `cannot hide channels (q)`, `array in parameter list, a` and `no runable process` were ALREADY on stdout via `print_fatal`. They do diverge, but only in lacking the `<file>:<line>,` prefix — which is the codegen-`lineno` mechanism (see 2.12's re-key), not this one. So the stream half is a SINGLE site and the XS estimate was right for the wrong reason. Sixteen reject rows changed shape; `known.parse_error_stream_and_shape` lost `stderr` and re-keyed to 8.4, which owns the remaining shape half |
 
 | ~~1.4~~ | ~~PORT STACK OVERFLOW on a self-referential typedef~~ | **DONE `92e7352`** — and the root cause was NOT a missing recursion guard. It is classification ORDER: C's `setuname` runs in `utype`'s CLOSING action (`spin.y:261-271`), and it is the only writer of the `Unames` list `isutype` reads, so a typedef's own name is a plain `NAME` inside its own body and the grammar says syntax error. The port declared the name first. With the declaration moved the cyclic graph is UNREPRESENTABLE, so **no depth guard was added** — C has none either. **Correction to what this row used to say:** the model is TWO lines, `typedef T { T a }; T s;` — the variable is the trigger and the proctype is irrelevant |
-| **1.5** | **`non_fatal`'s lookahead is the SEPARATOR, not the token after it (NEW, found by the 1.2 stream)** | C's `non_fatal` (`main.c:1245-1254`) prints `" statement separator"` when `yychar == SEMI` and `"\tsaw '<explain(yychar)>'"` otherwise. By the time it runs, bison has pulled the token AFTER the trailing separator; the port reports the separator itself (`crates/spin-parser/src/stmt.rs:585-594`, `let yychar = self.peek()`). `stmt.rs:586-591` already half-knows this — on `yychar == Semi` it takes `yytext`/line/file from `peek_at(1)` and never advances `yychar`. | **Minimal pair is ONE NEWLINE.** `active proctype P(){ if :: q?1 :: else -> skip fi }` MATCHES; the same with a newline (or an explicit `;`) between `fi` and `}` gives oracle `,\tsaw ''}' = 125'` vs port `, statement separator`. `fi;; }` matches BY COINCIDENCE — the next token is another `;`, so both say "statement separator", which is what pins the diagnosis. Boundary by the token after the separator: `}` diverges, `::` diverges on the `near` tail only, `od`/a statement/another `;`/no separator all match. **Not cosmetic:** the `xr` twin `invalid use of 'else' combined with i/o and xr/xs assertions` is a FATAL, so this costs an exit-status-bearing message. Verified pre-existing against a pristine `1767564` binary. | **S** |
+| ~~1.5~~ | ~~`non_fatal`'s lookahead~~ | **DONE `3a96d5e`** — and **this row described the mechanism BACKWARDS**. C's `yychar` *is* the separator when one is delivered; the point is that `yylex` usually does not deliver it, because `spinlex.c:1945-1961` collapses a run of separators into the following token via `hold = lex()`. Ported that, rather than special-casing the port's `peek()`; confirmed by instrumenting a scratch copy of `Src/` under `/tmp`. A **second half the row did not record**: the port's `yytext` for `follow()`-built operators (`::`, `->`, `++`) was the full spelling where C's is the single byte the lexer consumed. The `fi;; }` coincidence is kept as a regression lock. `pdr.else_with_io`/`pdr.xr_else_io` became MATCH locks, which forced `known.diagnostic_saw_suffix` to be renamed `known.diagnostic_missing_line_prefix` — the harness requires the cited `probe` to be a member of its own `match.probes` |
 
 > **Why 1.0/1.1 first.** A false reject is the only failure mode with no user workaround.
 >
@@ -308,7 +348,7 @@ Two mechanisms inside that loop the rows do not mention, both of which move byte
 | **3.13** | **an `inline` name clobbers an earlier GLOBAL of the same name (NEW, found by the 1.1 stream)** | `prep_inline` does `s->type = PREDEF` (`spinlex.c:1204`), so `byte foo; inline foo(){…}` leaves C with no global `foo` at all and it never reaches the state vector. The port keeps both. | `byte foo; inline foo(){skip} active proctype P(){ foo(); }` -> both sides exit 0, but the port emits one extra `/* hidden variable: */ uchar foo;` in `pan.h` and three extra lines in `pan.c` (`foo = 0;` + an empty `VAR_RANGES` block). **Verified: the variable is emitted HIDDEN, so it sits outside the state vector — this is verdict-equivalent, but NOT byte-exact, which is the project's actual bar.** Reproduces with an explicit `;`, so it is independent of ASI and was not introduced by 1.1. | **S** |
 | **3.14** | **no declaration-position reject when a name collides across namespaces (NEW, found by the 1.1 review)** | C's `check_name` hands back `CONST`/`UNAME`/`PNAME`/`INAME` for a name already in one of the four lists (`spinlex.c:1837-1901`), so the SECOND declaration sees a typename/constant where the grammar wants a fresh NAME and `yyerror`s — `syntax error saw 'a typename'`. It is a `non_fatal`, so C prints, continues, and still writes six `pan.*`. The port has no such check. | Measured over the collision matrix: the oracle exits 1 on every ordering; the port exits 0 with six `pan.*` on `inline`-then-`typedef`, `proctype`-then-`inline`, `mtype`-then-`typedef` and bare `typedef`+`inline`. **Pre-existing, and NOT introduced by 1.1** — 4 of 5 shapes behave identically before and after. The fifth (`typedef T; inline T;` plus a USE of `T`) is the one 1.1 changes, and only because the base port rejected it BY ACCIDENT: the `declare` clobber broke the parse downstream and produced `expected '}', found Name("s")`, not C's diagnostic. Fixing the clobber makes the family uniform, which is what makes it filable as one row. | **L** |
 
-## Phase 4 — the two large unported mechanisms · **L** · [ORACLE, highest regression surface]
+## Phase 4 — the large unported mechanisms · **L** · [ORACLE, highest regression surface] · **4.2/4.3/4.4 DONE, only 4.1 left**
 
 Each gets its own commit and its own adversarial review. Do not combine; do not start before
 Phase 0.
@@ -317,8 +357,8 @@ Phase 0.
 |---|---|---|---|---|---|
 | **4.1** | **B19 — `prune_opts`/`check_sequence` not ported at all** (0 hits workspace-wide; the largest single unported C mechanism found) | port `check_sequence` (`flow.c:108-136`) and call it where C calls `prune_opts($$)` on **every** `IF`/`DO` reduction (`spin.y:616`, `:623`). It unlinks the 2nd+ consecutive **unlabelled** `skip` from each option (`e->status \|= DONE; le->nxt = e->nxt;`), guarded by `e != s->frst && e != s->last && e != s->extent` and `ntyp != PRINT/PRINTM`. `is_skip` and `has_lab(e,0)` both already exist in the port. **Three corrections to this cell, read out of the C on 2026-08-11 before wave 3 was briefed:** (a) `prune_opts` is NOT unconditional — `flow.c:142-144` returns early when `context && claimproc && strcmp(context->name, claimproc) == 0`, so **pruning is skipped inside the never claim**. That omission IS the over-pruning risk the last column names but does not locate. (b) "consecutive unlabelled `skip`s" is too narrow: `is_skip` (`flow.c:99-107`) is `PRINT \|\| PRINTM \|\| ('c' with `lft` a `CONST` of value 1)`, so `printf`/`printm` **increment the run** while `ntyp != PRINT/PRINTM` keeps them from ever being the element removed — `skip; printf("x"); skip` prunes the third element, with a print between the two skips. (c) after the unlink C does `e = le`, rewinding the cursor so `le` stays the true predecessor across consecutive removals. `is_skip`'s only caller is `check_sequence`, so it can be ported as that function's private helper. | `byte x; active proctype P(){ if :: skip; skip; x=1 :: x=2 fi; x=3 }` -> `src_ln0` must become `0,4,0,4,5,3,7,7,8,0` (today `0,4,4,4,...`), `src_file0` 3 ranges (today 1), `pan.t` 751 lines (today 752). Then full gate **+ `VERIFY_PAN=1`**. | **BLAST RADIUS IS ZERO — measured, and this column's original claim is refuted.** 0 of 78 corpus, 0 of 166 probe, 0 of 9 synthetic and 0 of 29 third-party models — **0 of 282 gated models** — contain two consecutive unlabelled `skip`s in an `if`/`do` option. Confirmed two independent ways, one of them C's OWN detector: `-v` prints `redundant skip` from outside the removal guard, and it prints zero lines over the corpus. **Correction (b) does not weaken this.** It widens the predicate, so one might expect the zero to be an artifact of having measured the narrow one — it is not: `-v` is `verbose += 32` (`main.c:1021`) and the `verbose&32` printf sits INSIDE `check_sequence`'s own `is_skip(n) && !has_lab(e, 0)` test, so the measurement was made with C's real predicate, print statements and all. The "changes state numbering across the board" claim is also wrong — `pan.h` is byte-identical in all 12 pruning cases tried. The real risk is the opposite one, **over**-pruning, which this row never named. | **L** |
 | ~~4.2~~ | ~~B1 — `ModelFacts` computed on the pre-lowering program~~ | **DONE `ff269bb`** + **`e46c088`** (REM_REFS) + **`9867483`** (the `W` alias). One `ParseCounts` per ENTRY into the grammar, and there are THREE — `analyze`, `scan_formula` (`ltl_body`, `spin.y:207`, at `context == 0`), and `rescan_claims` (`main.c:1164-1177`) — folded by one `commit` implementing `nn()`'s bump-then-move. That structure is where the row's 1 + 2 = 3 comes from. `REM_REFS` gained two counts (`count_remote_refs` counted post-`decompose`). `W` is the only production aliasing a subtree, so its duplicate is discounted at the parser |
-| **4.3** | **PD-B / PD-C — the generated verifier loses two `uerror`s (NEW, fuzz-v2)** | `D_proctype W(){skip} init{run W()}` — every transition is missing `if (trpt->o_pm&1) uerror("non-determinism in D_proctype")`. `xr g5; g5??v8,…` — missing `uerror("rand receive on xr channel violates po reduction")`. **These are verifier SEMANTICS, not cosmetics: the generated pan no longer detects the condition.** | probes `u02_dproctype`, `s11_xr_poll_sorted`; then `VERIFY_PAN=1` | **M** |
-| **4.4** | **PD-D — `src_ln0` line map wrong (NEW, fuzz-v2)** | Two minimal shapes: a labelled empty statement (`end_L:;` → oracle `0,3,3,4,0`, port `0,2,3,4,0`) and a multi-line `{…} unless {…}` (oracle `…,8,9,0`, port `…,7,9,0`). Also in `pan_s.c` under `-S1`. 8 signatures / 30 occurrences. | probe `s23_unless_do` | **M** |
+| ~~4.3~~ | ~~PD-B / PD-C — the generated verifier loses two `uerror`s~~ | **DONE `594ce82`** (PD-B) + **`83bde27`** (PD-C) + **`2c602e2`** (a comment pinning the twin asymmetry). Both were lost DETECTION, not cosmetics — proven by building and running both verifiers: oracle 1 error, base 0, patched 1, on each. **"Every transition" overstates PD-B**: it is `doforward` (`pangen2.c:965`, gated on `Det = p->det` from `:969`), so the `D_proctype`'s own moves only — not `:init:`, not the predefined cases, not a `d_step` body (that is `putcode`). **PD-C is wider than "rand receive"**: C's predicate mixes scopes — `has_random` is model-wide (`pangen2.c:54`, set by any `??` via `spin.y:690/702/850`) while `now->val != 0` is per-statement — so a NON-random fifo poll `q?<v>` trips it too, once any `??` appears elsewhere. The sorted-send twin at `:2601` correctly drops its `has_sorted` conjunct because `spin.y:708` sets the flag in the same assignment that produces `val == 1`; do not "restore the symmetry" in either direction. Verified complete: the C generator emits six distinct `uerror` strings and the other four were already ported |
+| ~~4.4~~ | ~~PD-D — `src_ln0` line map wrong~~ | **DONE `1cf71de`, `06060ad`, `ae05f27`, `4871500`** — **4 mechanisms, not the 2 shapes this row listed**: (a) a bare label's implicit skip takes the LOOKAHEAD line (`nn(ZN,'c',…)`, `spin.y:637-645`), 11 of 137; (b) the `unless` join takes the escape's CLOSING TOKEN, not its last statement, **123 of 137** — the row's second shape, but only half described; (c) the `if`/`do` guard+join that `do_unless` itself builds, both operands (the `s23_unless_do` probe); (d) a bare NORMAL operand was having `cur_line` leaked onto it. **"8 signatures / 30 occurrences" counts the wrong thing** — the fuzz signature's last field is only the first number of the first differing `src_ln` line (`fz/runner.py::_line_kind`), so one root cause yields many signatures; measured at base, 600 models give **137 per-state divergences across 52 models**. Zero goldens moved (0 of 78 corpus, 0 of 9 synthetic, 0 of 16 third-party; 1 of 166 probes, which moved TO the oracle), and over 1 600 generated models `src_ln`/`src_file` divergences went 52 → 0. Also deleted `build.rs:1600`'s comment: the codex-#11 fix it described was real but every self-terminating test case was written on ONE LINE, where "last statement" and "closing token" coincide — a check that could not fail |
 
 ## Phase 5 — simulator default-path divergences · **M** · [ORACLE]
 

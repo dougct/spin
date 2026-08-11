@@ -732,7 +732,8 @@ impl Parser {
         if *self.peek() == Tok::Provided {
             self.bump();
             self.expect_char('(')?;
-            let e = self.expr(0)?;
+            // `Opt_enabler : PROVIDED l_par full_expr r_par` (spin.y:915).
+            let e = self.full_expr()?;
             self.expect_char(')')?;
             Ok(Some(Box::new(e)))
         } else {

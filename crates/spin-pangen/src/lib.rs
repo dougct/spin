@@ -238,7 +238,7 @@ pub fn ltl_echo(formula: &str) -> Option<String> {
 pub fn nvr_text(program: &spin_ast::Program, model_path: &str) -> Result<Option<String>, Error> {
     match claims::lower_ltl(program, true) {
         Ok(l) => Ok(l.nvr),
-        Err(e) => Err(claim_reject_error(program, model_path, &e)),
+        Err(e) => Err(lower_failed_error(program, model_path, &e)),
     }
 }
 
@@ -412,6 +412,25 @@ pub(crate) fn parse_fatal(program: &spin_ast::Program, model_path: &str) -> Opti
     Some(Error::FatalVerbatim(out))
 }
 
+/// Map a [`claims::LowerFailed`] to the [`Error`] its driver renders.
+pub(crate) fn lower_failed_error(
+    program: &spin_ast::Program,
+    model_path: &str,
+    e: &claims::LowerFailed,
+) -> Error {
+    match e {
+        claims::LowerFailed::Rejected(r) => claim_reject_error(program, model_path, r),
+        // C's SECOND `yyparse()`, over `_spin_nvr.tmp` (main.c:1164-1177), rejected the
+        // claim it had just generated. That is a real C outcome — exit 1, nothing left on
+        // disk — but its stdout is bison error recovery plus `ana_stmnt`'s abort, neither
+        // of which the port reproduces, so it refuses instead of inventing the text. See
+        // [`claims::LowerFailed::NvrReparse`].
+        claims::LowerFailed::NvrReparse(why) => Error::Unsupported(format!(
+            "the generated never claim does not parse ({why}) --              the oracle rejects this model in its `_spin_nvr.tmp` re-read"
+        )),
+    }
+}
+
 /// C's stdout for a claim the translator REFUSED (`claims::ClaimRejected`): the parse-time
 /// diagnostics, then the `ltl <name>: <formula>` echoes for every claim it had already
 /// translated PLUS the failing one, then `tl_non_fatal`'s banner.
@@ -536,7 +555,7 @@ fn generate_inner(
         nvr: nvr_text,
     } = match claims::lower_ltl(program, true) {
         Ok(l) => l,
-        Err(e) => return Err(claim_reject_error(program, model_path, &e)),
+        Err(e) => return Err(lower_failed_error(program, model_path, &e)),
     };
 
     // C parses the spec TWICE. `yyparse()` reads the model, then — once `ltl_list` has

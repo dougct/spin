@@ -16,11 +16,83 @@ use crate::Parser;
 /// Binding power of prefix `~`, unary `-`, and `!` — tighter than `* / %`.
 const UNARY_BP: u8 = 110;
 
+/// A channel-state predicate (`full`/`nfull`/`empty`/`nempty`) reached where the grammar
+/// wants an `expr`. See [`Parser::expr_in`] for the mechanism; the message is the port's
+/// own — C's is `yyerror`'s `syntax error`, rebuilt from the lookahead by
+/// [`crate::ltl_body_reject`] on the one path that reproduces C's text.
+fn probe_is_not_an_expr(tok: &Tok) -> String {
+    format!("a channel-state predicate is not an expr here, found {tok:?}")
+}
+
+/// An operator other than `&&`/`||` applied to a subtree that IS an `Expr`
+/// (`spin.y:898-906` gives `Expr` no other continuation).
+fn expr_takes_only_and_or(tok: &Tok) -> String {
+    format!("a channel-state predicate combines only with && and ||, found {tok:?}")
+}
+
+/// Is this subtree derived from C's `Expr` nonterminal rather than its `expr`?
+///
+/// `Expr : Probe | l_par Expr r_par | Expr AND Expr | Expr AND expr | expr AND Expr |
+/// Expr OR Expr | Expr OR expr | expr OR Expr` (`spin.y:898-906`) — so an `Expr` is
+/// exactly a tree of `&&`/`||` with at least one channel-`Probe` leaf on some path from
+/// the root. Parentheses leave no node in this AST, which is what makes the structural
+/// test exact rather than approximate. A `Probe` can only ever be built where
+/// [`Parser::nud`] allowed one, so no other operator can be on that path.
+fn is_probe_expr(e: &Expr) -> bool {
+    match e {
+        Expr::Probe(..) => true,
+        Expr::Bin(BinOp::And | BinOp::Or, a, b) => is_probe_expr(a) || is_probe_expr(b),
+        _ => false,
+    }
+}
+
+/// [`is_probe_expr`] for the LTL Pratt's node type. `&&`/`||` between two ltl operands
+/// are `Ltl::Bin`, not `Expr::Bin`, so the same `Expr`-vs-`expr` question has to be asked
+/// of both trees. The other `Ltl::Bin` operators cannot carry a probe (their operands are
+/// parsed with `probe_ok` cleared), and neither can the `Or`/`Always` nodes `->`/`W`
+/// expand into (`spin.y:885-889`), because that rewrite happens after the check.
+fn is_probe_ltl(l: &Ltl) -> bool {
+    match l {
+        Ltl::Leaf(e) => is_probe_expr(e),
+        Ltl::Bin(LtlBin::And | LtlBin::Or, a, b) => is_probe_ltl(a) || is_probe_ltl(b),
+        _ => false,
+    }
+}
+
 impl Parser {
-    /// Parse an expression whose operators bind at least as tightly as `min_bp`.
+    /// Parse an expression whose operators bind at least as tightly as `min_bp`, in a
+    /// grammar `expr` slot — a channel-state predicate is a syntax error here.
     pub(crate) fn expr(&mut self, min_bp: u8) -> Result<Expr, String> {
-        let lhs = self.nud()?;
-        self.led_loop(lhs, min_bp)
+        self.expr_in(min_bp, false)
+    }
+
+    /// Parse a grammar `full_expr` (`spin.y:879-880`): `expr | Expr`, the ONLY position
+    /// from which C's `Expr` — and therefore a channel-state predicate — is reachable.
+    /// Its six occurrences are `varref ASGN full_expr` (`:659`), `ASSERT full_expr`
+    /// (`:685`), a bare expression statement (`:712`), `RETURN full_expr` (`:751`),
+    /// `PROVIDED l_par full_expr r_par` (`:915`) and `ltl_body` (`:207`).
+    pub(crate) fn full_expr(&mut self) -> Result<Expr, String> {
+        self.expr_in(0, true)
+    }
+
+    /// The shared body of [`Self::expr`]/[`Self::full_expr`]. `probe_ok` is "C's `Expr`
+    /// nonterminal is reachable in this position".
+    ///
+    /// **The mechanism.** `Probe : FULL|NFULL|EMPTY|NEMPTY l_par varref r_par`
+    /// (`spin.y:908-911`) is reachable ONLY through `Expr` (`:898`), and `Expr` only
+    /// through `full_expr` (`:880`) or another `Expr` via `&&`/`||`/parens (`:899-906`).
+    /// C's comment on `Expr` says why: *"an Expr cannot be negated - to protect Probe
+    /// expressions"* (`:897`). So a probe under `!`, `<>`, `[]`, `U`, `->`, a comparison,
+    /// an argument list or an array index is a bison SYNTAX ERROR, not a semantic one —
+    /// and the port used to accept every one of them.
+    ///
+    /// The flag propagates exactly along C's productions: into a parenthesised
+    /// sub-expression (`Expr : l_par Expr r_par`) and into both operands of `&&`/`||`
+    /// (`Expr AND expr`, `expr AND Expr`, `Expr AND Expr` — and the `OR` triple), and
+    /// nowhere else.
+    fn expr_in(&mut self, min_bp: u8, probe_ok: bool) -> Result<Expr, String> {
+        let lhs = self.nud(probe_ok)?;
+        self.led_loop_in(lhs, min_bp, probe_ok)
     }
 
     /// Parse a sub-expression filling a grammar `expr` slot (a builtin argument,
@@ -40,6 +112,12 @@ impl Parser {
         }
     }
 
+    /// `ltl_body`'s `full_expr` (`spin.y:207`) — the LTL Pratt's entry point, and the one
+    /// place in a formula from which C's `Expr` (a channel-state predicate) is reachable.
+    pub(crate) fn ltl_full_expr(&mut self) -> Result<Ltl, String> {
+        self.ltl_bp_in(0, true)
+    }
+
     /// Parse an LTL formula body as a single Pratt over `spin.y`'s *unified*
     /// precedence ladder (lines 79-97) — the one grammar C uses, where `ltl_expr`
     /// is reachable as an `expr` (`spin.y:872`), so temporal and ProMeLa-expression
@@ -55,13 +133,28 @@ impl Parser {
     /// point where a temporal sub-node stops being rendered by `recursive` and is
     /// handed to `comwork` (which leaks its token number; see [`Expr::Ltl`]).
     pub(crate) fn ltl_bp(&mut self, min_bp: u8) -> Result<Ltl, String> {
-        let mut lhs = self.ltl_nud()?;
+        self.ltl_bp_in(min_bp, false)
+    }
+
+    /// [`Self::ltl_bp`] carrying the `Expr`-reachable flag — see [`Self::expr_in`].
+    fn ltl_bp_in(&mut self, min_bp: u8, probe_ok: bool) -> Result<Ltl, String> {
+        let mut lhs = self.ltl_nud(probe_ok)?;
         while let Some((op, lbp, rbp)) = ltl_infix(self.peek()) {
             if lbp < min_bp {
                 break;
             }
+            // `Expr` has no continuation but `&&`/`||` (`spin.y:899-906`), so every
+            // other operator after a channel-state predicate is C's syntax error — at
+            // the OPERATOR, which is where bison stops (`ltl c { empty(q) U p }` ->
+            // `saw 'U'`, `{ empty(q) -> p }` -> `saw '->'`).
+            let and_or = matches!(op, LtlInfix::Logical(LtlBin::And | LtlBin::Or));
+            if is_probe_ltl(&lhs) && !and_or {
+                return Err(expr_takes_only_and_or(self.peek()));
+            }
             self.bump();
-            let rhs = self.ltl_bp(rbp)?;
+            // Only `&&`/`||` keep an `Expr` operand reachable; `U`/`V`/`->`/`<->` and
+            // every ProMeLa operator take plain `expr`s on both sides.
+            let rhs = self.ltl_bp_in(rbp, probe_ok && and_or)?;
             // `p W q` is the ONE production in the whole grammar that puts the same
             // subtree in two places: `spin.y:885-887` builds `OR(ALWAYS($1), UNTIL($1,
             // $3))`, ALIASING the `Lextok *` rather than copying it. C's parse-time
@@ -83,16 +176,18 @@ impl Parser {
     /// tightest (`%prec NEG`), so their operand is parsed at [`PREFIX_BP`] — above
     /// every infix operator — making e.g. `[] p U q` parse as `([] p) U q` and
     /// `!R & X(q)` as `(!R) & (X q)` (matching the C oracle).
-    fn ltl_nud(&mut self) -> Result<Ltl, String> {
+    fn ltl_nud(&mut self, probe_ok: bool) -> Result<Ltl, String> {
         // `!`/`[]`/`<>`/`X` are temporal/logical (rendered by `recursive`); `~`/`-`
         // are ProMeLa prefix ops (so their result is a leaf, rendered by `comwork`).
+        // Every one of them takes an `expr` operand, so none passes `probe_ok` on —
+        // that is `spin.y:897`'s "an Expr cannot be negated" in one line.
         let un = |s: &mut Self, op: LtlUn| -> Result<Ltl, String> {
             s.bump();
-            Ok(Ltl::Un(op, Box::new(s.ltl_bp(PREFIX_BP)?)))
+            Ok(Ltl::Un(op, Box::new(s.ltl_bp_in(PREFIX_BP, false)?)))
         };
         let pre = |s: &mut Self, op: UnOp| -> Result<Ltl, String> {
             s.bump();
-            let o = s.ltl_bp(PREFIX_BP)?;
+            let o = s.ltl_bp_in(PREFIX_BP, false)?;
             Ok(Ltl::Leaf(Box::new(Expr::Un(op, Box::new(ltl_to_expr(o))))))
         };
         match self.peek() {
@@ -102,36 +197,53 @@ impl Parser {
             Tok::Next => un(self, LtlUn::Next),
             Tok::Char('~') => pre(self, UnOp::BitNot),
             Tok::Char('-') => pre(self, UnOp::Neg), // UMIN
+            // `Expr : l_par Expr r_par` (spin.y:899) — parentheses carry `Expr`-ness
+            // through, so `ltl c { (empty(q)) && p }` parses and `[] (empty(q))` does not.
             Tok::Char('(') => {
                 self.bump();
-                let f = self.ltl_bp(0)?;
+                let f = self.ltl_bp_in(0, probe_ok)?;
                 self.expect_char(')')?;
                 Ok(f)
             }
             // A ProMeLa-expression atom (var/const/run/poll/len/probe/remote/…). Only
             // the *leftmost* term — `nud` does not loop infix; `ltl_bp`'s led loop
             // above handles every infix operator uniformly.
-            _ => Ok(Ltl::Leaf(Box::new(self.nud()?))),
+            _ => Ok(Ltl::Leaf(Box::new(self.nud(probe_ok)?))),
         }
     }
 
     /// The Pratt left-denotation loop: extend an already-parsed `lhs` with infix
     /// operators binding at least as tightly as `min_bp`. Exposed so statement
-    /// parsing can resume an expression after committing its leading `varref`.
-    pub(crate) fn led_loop(&mut self, mut lhs: Expr, min_bp: u8) -> Result<Expr, String> {
+    /// parsing can resume an expression after committing its leading `varref` —
+    /// always from a `full_expr` slot (`spin.y:712`), hence `probe_ok`.
+    pub(crate) fn led_loop(&mut self, lhs: Expr, min_bp: u8) -> Result<Expr, String> {
+        self.led_loop_in(lhs, min_bp, true)
+    }
+
+    /// [`Self::led_loop`] carrying the `Expr`-reachable flag — see [`Self::expr_in`].
+    fn led_loop_in(&mut self, mut lhs: Expr, min_bp: u8, probe_ok: bool) -> Result<Expr, String> {
         while let Some((op, lbp)) = bin_op(self.peek()) {
             if lbp < min_bp {
                 break;
             }
+            // `Expr` has no continuation but `&&`/`||` (`spin.y:899-906`): `empty(q) == 1`
+            // is a syntax error AT THE `==`, and `empty(q) + 1` at the `+`.
+            let and_or = matches!(op, BinOp::And | BinOp::Or);
+            if is_probe_expr(&lhs) && !and_or {
+                return Err(expr_takes_only_and_or(self.peek()));
+            }
             self.bump(); // consume the operator
-            let rhs = self.expr(lbp + 1)?; // left-associative
+                         // `Expr AND expr | expr AND Expr | Expr AND Expr` (and the `OR` triple) are
+                         // the only productions that keep `Expr` reachable in an operand.
+            let rhs = self.expr_in(lbp + 1, probe_ok && and_or)?; // left-associative
             lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
 
-    /// Null-denotation: leaves and prefix operators.
-    fn nud(&mut self) -> Result<Expr, String> {
+    /// Null-denotation: leaves and prefix operators. `probe_ok` is "C's `Expr` is
+    /// reachable in this position" — see [`Self::expr_in`].
+    fn nud(&mut self, probe_ok: bool) -> Result<Expr, String> {
         // Default C `nn` origin = this leaf/operator's own first token. Binary inherits
         // its right operand (rl) via `led_loop`; prefix/paren/ternary/`enabled`-family
         // inherit their operand (ll) via the recursive parse below; the `s`-headed forms
@@ -141,8 +253,16 @@ impl Parser {
             // parenthesised expression, or the conditional `( c -> a : b )`
             Tok::Char('(') => {
                 self.bump();
-                let cond = self.expr(0)?;
+                // `Expr : l_par Expr r_par` (spin.y:899) shares this `(` with `expr :
+                // l_par expr r_par` and the ternary (`:802`/`:825`), so `probe_ok` carries
+                // through — but a `Probe` inside commits the group to `Expr`, and `Expr`
+                // has no ternary production, so the `->` that follows is a syntax error
+                // (measured: `( empty(q) -> 1 : 2 )` -> the oracle's `saw '->'`).
+                let cond = self.expr_in(0, probe_ok)?;
                 if *self.peek() == Tok::Arrow {
+                    if is_probe_expr(&cond) {
+                        return Err(expr_takes_only_and_or(self.peek()));
+                    }
                     self.bump();
                     let then = self.expr(0)?;
                     self.expect_char(':')?;
@@ -172,7 +292,14 @@ impl Parser {
                 Ok(Expr::Nonprogress)
             }
 
-            // channel-status probes `kind ( varref )`
+            // Channel-status probes `kind ( varref )` — `Probe`, and so reachable ONLY
+            // where `Expr` is (`spin.y:898`/`:908-911`). Outside such a position C's
+            // parser has no production to shift the token into and `yyerror`s on it:
+            // `<> empty(q)` reports `saw 'function-name: empty'`, naming this very token.
+            // `len`/`q?[…]` below are plain `expr`s and stay legal everywhere.
+            Tok::Full | Tok::Nfull | Tok::Empty | Tok::Nempty if !probe_ok => {
+                Err(probe_is_not_an_expr(self.peek()))
+            }
             Tok::Full => self.probe(ProbeKind::Full),
             Tok::Nfull => self.probe(ProbeKind::Nfull),
             Tok::Empty => self.probe(ProbeKind::Empty),

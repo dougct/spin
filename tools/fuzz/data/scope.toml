@@ -137,15 +137,6 @@ owner = "ROADMAP 8.4"
 expires = "2027-01-01"
 
 [[scope_out]]
-id = "known.ltl_chan_poll_accepted"
-kind = "known"
-probe = "l07_ltl_chan_probe"
-match = { signature = "L1.generation|exit,file:pan.b,file:pan.c,file:pan.h,file:pan.m,file:pan.t,fileset,stdout|file:pan.b|/*", probes = ["l07_ltl_chan_probe"] }
-reason = "PD-P: the port ACCEPTS an LTL formula the oracle rejects (`empty(q)` inside ltl) and emits a full claim.  The signature gained a `fileset` axis with 6.5: the port now writes `_spin_nvr.tmp` wherever C does, so accepting a formula C rejects also leaves a claim file C never wrote"
-owner = "ROADMAP 3.9"
-expires = "2027-01-01"
-
-[[scope_out]]
 id = "known.silent_accept_cluster"
 kind = "known"
 probe = "r02_undeclared_var"

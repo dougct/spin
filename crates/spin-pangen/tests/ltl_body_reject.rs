@@ -83,6 +83,34 @@ fn rejected_ltl_body_writes_no_claim_file_but_keeps_has_ltl() {
         .contains("trans = (Trans ***) emalloc(3*sizeof(Trans **));"));
 }
 
+/// ROADMAP 3.9 (PD-P) itself, end to end: the probe formula
+/// `[] (len(q) <= 2) && <> empty(q)` is rejected because `Probe` is reachable only
+/// through `Expr` (`spin.y:898-911`) and `<>` takes an `expr`, so the port must produce
+/// the oracle's one diagnostic and no claim — where it used to echo the formula, exit 0
+/// and ship a verifier for a specification Spin refuses.
+#[test]
+fn pd_p_the_roadmap_3_9_formula() {
+    let src = "chan q = [2] of { byte };\nactive proctype P() { q!1; q?_ }\n\
+               ltl c { [] (len(q) <= 2) && <> empty(q) }\n";
+    let g = gen(src);
+    assert_eq!(
+        String::from_utf8(g.gen_txt.clone()).unwrap(),
+        "spin: m.pml:4, Error: syntax error\tsaw 'function-name: empty' near 'empty'\n"
+    );
+    assert_eq!(g.nr_errs, 1);
+    assert_eq!(g.nvr_text, None_text());
+
+    // The `&&` twin the oracle ACCEPTS at parse time (`Expr AND Expr`, spin.y:900), so
+    // the rejection above is the temporal operator's and not `empty(q)`'s.
+    let ok = "chan q = [2] of { byte };\nactive proctype P() { q!1; q?_ }\n\
+              ltl c { [] (len(q) <= 2) && empty(q) }\n";
+    let prog = spin_parser::parse_program(ok).expect("parse");
+    let spin_ast::Unit::Ltl(l) = &prog.0[2] else {
+        panic!("expected ltl")
+    };
+    assert_eq!(l.reject, None);
+}
+
 /// Spelled out so the `None` above is unmistakably the `Option<String>` one:
 /// `nvr_text` distinguishes "never created the file" (`None`) from "created it empty" (`Some("")`).
 #[allow(non_snake_case)]

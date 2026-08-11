@@ -80,7 +80,7 @@ ok.label_redeclared_a    | pdo_label_redeclared.pml     | -a | MATCH          | 
 # PD-P -- the port ACCEPTS an LTL formula the oracle syntax-errors on.
 #         ROADMAP 3.9.
 # ---------------------------------------------------------------------------
-pdp.ltl_chan_probe       | pdp_ltl_chan_probe.pml       | -a | EXPECT_DIVERGE | bytes,exit,fileset,stdout | ROADMAP 3.9 | `empty(q)` inside `ltl` -- oracle `syntax error saw 'function-name: empty'`, port emits a full claim.  `fileset` joined the list with 6.5: the port now writes `_spin_nvr.tmp` wherever C does, so accepting a formula C rejects also leaves behind a claim file C never wrote.  Same widening as `known.ltl_chan_poll_accepted` in scope.toml  `bytes`: the claim the port emits differs from C's in pan.b/c/h/m/t.
+pdp.ltl_chan_probe       | pdp_ltl_chan_probe.pml       | -a | MATCH          | -                   | regression lock | ROADMAP 3.9 CLOSED: `Probe` is reachable only through `Expr`, and `Expr` only through `full_expr` (spin.y:898-911), so `<> empty(q)` is a bison syntax error and `ltl_body : error` (:208) drops the claim while `has_ltl = 1` (:203) still runs.  All five fields agree -- exit 1, the same six `pan.*` byte for byte, and `spin: m.pml:4, Error: syntax error	saw 'function-name: empty' near 'empty'` on stdout
 
 # ---------------------------------------------------------------------------
 # PD-Q / N1 -- the parse-error surface.  The STREAM half is CLOSED (1.3, c96adf2):

@@ -240,7 +240,7 @@ pub(crate) fn dumplabels(
         nvr,
     } = match crate::claims::lower_ltl(program, true) {
         Ok(l) => l,
-        Err(e) => return Err(crate::claim_reject_error(program, model_path, &e)),
+        Err(e) => return Err(crate::lower_failed_error(program, model_path, &e)),
     };
     // `.6` (the ltl-generated claim labels) is dropped by the lowering passes below, which
     // rebuild the program — capture it first.

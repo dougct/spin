@@ -55,6 +55,30 @@ pub(crate) struct ClaimRejected {
     pub(crate) nvr: Option<String>,
 }
 
+/// Why [`lower_ltl`] could not finish.
+#[derive(Debug)]
+pub(crate) enum LowerFailed {
+    /// The LTL translator refused the formula — `tl_main`'s `Fatal`; see [`ClaimRejected`].
+    Rejected(ClaimRejected),
+    /// The generated never claim did not PARSE when read back.
+    ///
+    /// C re-opens `_spin_nvr.tmp` and runs the whole grammar over it again
+    /// (`main.c:1164-1177`), so a claim body the grammar rejects is a genuine C outcome,
+    /// not an internal error: `ltl c { empty(q) }` translates fine, but the claim
+    /// `tl_main` produces negates the channel-state predicate — `(! ((empty(q))))` — and
+    /// `Expr` cannot be negated (`spin.y:897`). The oracle then prints the re-read's
+    /// `syntax error` (twice, via bison error recovery) and `aborting (ana_stmnt)`,
+    /// unlinks everything and exits 1.
+    ///
+    /// The port reproduces the EXIT and the empty CWD but not that text: the duplicate
+    /// needs bison's error recovery and the tail needs `ana_stmnt`. Inventing two of the
+    /// four lines would be worse than refusing, so this becomes an
+    /// [`crate::Error::Unsupported`] — the port's own refusal — rather than a silently
+    /// dropped claim, which is what it used to be (`if let Ok(parsed) = …`), exit 0 and
+    /// six `pan.*` and all.
+    NvrReparse(String),
+}
+
 /// [`lower_ltl`]'s result: the program with claims appended, plus the exact bytes C's
 /// `ltl_list` put in `_spin_nvr.tmp` on the way.
 pub(crate) struct LoweredClaims {
@@ -87,7 +111,7 @@ pub(crate) struct LoweredClaims {
 /// a `nvr_text` copy in `lib.rs` recomputed the identical concatenation for the CLI to
 /// write, which doubled the Büchi construction whenever the on-disk cache missed and,
 /// being a second implementation, could drift from this one without any gate noticing.
-pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims, ClaimRejected> {
+pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims, LowerFailed> {
     let mut units = program.0.clone();
     let mut claims: Vec<Unit> = Vec::new();
     let mut claim_labels: Vec<spin_ast::DumpLabel> = Vec::new(); // `-d` dumplabels (`.6`)
@@ -174,11 +198,11 @@ pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims
         let never_text = match cached_translate_claim(&name, &format!("!({fm})")) {
             Ok(t) => t,
             Err(banner) => {
-                return Err(ClaimRejected {
+                return Err(LowerFailed::Rejected(ClaimRejected {
                     echoed_before: nclaims_before,
                     banner,
                     nvr: Some(nvr_text),
-                })
+                }))
             }
         };
         nvr_text.push_str(&never_text);
@@ -191,17 +215,20 @@ pub(crate) fn lower_ltl(program: &Program, wanted: bool) -> Result<LoweredClaims
         // mark it a claim re-read, so the ltl-claim labels get C's continued `{scope _<K>_}`
         // for `-d` (`.6`). The claim AST is unaffected (a generated claim has no nested-block
         // local decls), so `generate`'s pan.* is byte-identical to the un-seeded parse.
-        if let Ok(parsed) = spin_parser::parse_claim_reparse(
+        // NOT `if let Ok(...)`: C's second `yyparse()` over this text is a real parse
+        // with real diagnostics, so a failure here is an outcome to report, never one to
+        // skip past — see [`LowerFailed::NvrReparse`].
+        let parsed = spin_parser::parse_claim_reparse(
             &nvr_text,
             0,
             Some("_spin_nvr.tmp".into()),
             &mtypes,
             &proctypes,
             program.7,
-        ) {
-            claim_labels = parsed.6;
-            claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
-        }
+        )
+        .map_err(LowerFailed::NvrReparse)?;
+        claim_labels = parsed.6;
+        claims.extend(parsed.0.into_iter().filter(|u| matches!(u, Unit::Never(_))));
     }
 
     units.extend(claims);

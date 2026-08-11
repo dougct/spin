@@ -281,7 +281,9 @@ impl Parser {
         match self.peek().clone() {
             Tok::Assert => {
                 self.bump();
-                Ok(Stmt::Assert(Box::new(self.expr(0)?)))
+                // `ASSERT full_expr` (spin.y:685) — a `full_expr`, so `assert(empty(q))`
+                // is legal where `printf("%d", empty(q))` is not (an `expr` arg).
+                Ok(Stmt::Assert(Box::new(self.full_expr()?)))
             }
             Tok::Print => self.print_stmt(),
             Tok::Printm => {
@@ -347,7 +349,7 @@ impl Parser {
                 // for the top-level case the oracle actually segfaults on a null stub — the
                 // port rejects cleanly instead of crashing).
                 self.bump();
-                let e = self.expr(0)?;
+                let e = self.full_expr()?; // `RETURN full_expr` (spin.y:751)
                 match self.inline_rval.last() {
                     Some(Some((target, line, file))) => {
                         // Stamp the assign at the call site (C's `nn(h, ASGN, …)`), not the
@@ -391,8 +393,11 @@ impl Parser {
                 self.inline_call(None)
             }
             Tok::Name(_) => self.varref_led_stmt(),
-            // run / constants / probes / (expr) / !expr ... used as a guard
-            _ => Ok(Stmt::Expr(Box::new(self.expr(0)?))),
+            // run / constants / probes / (expr) / !expr ... used as a guard.
+            // `Stmnt : full_expr { nn(ZN,'c',$1,ZN) }` (spin.y:712) — the widest of C's
+            // six `full_expr` slots, and the one that makes a bare `empty(q)` an option
+            // guard while `!empty(q)` is a syntax error.
+            _ => Ok(Stmt::Expr(Box::new(self.full_expr()?))),
         }
     }
 
@@ -825,7 +830,9 @@ impl Parser {
                         return self.inline_call(Some((vr, head_line, head_file)));
                     }
                 }
-                Ok(Stmt::Assign(vr, Box::new(self.expr(0)?)))
+                // `Stmnt : varref ASGN full_expr` (spin.y:659), so `x = empty(q)` is
+                // legal — verified against the oracle.
+                Ok(Stmt::Assign(vr, Box::new(self.full_expr()?)))
             }
             Tok::Incr => {
                 self.bump();

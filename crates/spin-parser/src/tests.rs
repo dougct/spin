@@ -165,6 +165,112 @@ fn channel_status_probes() {
     );
 }
 
+/// `Probe` is reachable ONLY through `Expr`, and `Expr` only through `full_expr` or
+/// another `Expr` via `&&`/`||`/parens (`spin.y:898-911`) — *"an Expr cannot be negated -
+/// to protect Probe expressions"* (`:897`).
+///
+/// Every row was measured against the oracle: an ACCEPT row exits 0 there, a REJECT row
+/// exits 1 with `Error: syntax error`. All four probes behave identically — there is no
+/// split — while `len(q)` and the poll-recv forms are plain `expr`s and stay legal in
+/// every position, which is what makes these rows a restriction on `Probe` rather than on
+/// "channel functions".
+#[test]
+fn a_channel_probe_is_an_expr_only_where_c_reaches_the_expr_nonterminal() {
+    // A `full_expr` slot, and the productions that keep `Expr` reachable inside one.
+    for src in [
+        "empty(q)",
+        "full(q)",
+        "nfull(q)",
+        "nempty(q)",
+        "(empty(q))",
+        "((empty(q)))",
+        "empty(q) && full(q)",
+        "1 && empty(q)",
+        "empty(q) || 1",
+        "(empty(q)) && 1",
+        "empty(q) && x == 1",
+        "(x == 1 && empty(q)) || full(q)",
+    ] {
+        assert!(
+            crate::parse_expr(src).is_ok(),
+            "{src}: the oracle accepts this"
+        );
+    }
+    // Every other position is an `expr`, so either the probe token has no production to
+    // shift into (rows 1-6) or the finished `Expr` has no continuation (rows 7-11).
+    for src in [
+        "!empty(q)",
+        "-empty(q)",
+        "~empty(q)",
+        "len(empty(q))",
+        "enabled(empty(q))",
+        "1 == empty(q)",
+        "empty(q) == 1",
+        "empty(q) + 1",
+        "empty(q) & 1",
+        "(empty(q)) == 1",
+        "(empty(q) -> 1 : 2)",
+    ] {
+        assert!(
+            crate::parse_expr(src).is_err(),
+            "{src}: the oracle rejects this with a syntax error"
+        );
+    }
+    // The same positions with `len`/`q?[…]`, which ARE `expr`s: all accepted, so the
+    // rejections above cannot be a blanket ban on channel builtins.
+    for src in [
+        "!len(q)",
+        "len(q) == 1",
+        "len(q) + 1",
+        "!q?[1]",
+        "q?[1] == 1",
+    ] {
+        assert!(
+            crate::parse_expr(src).is_ok(),
+            "{src}: an expr, not an Expr"
+        );
+    }
+}
+
+/// The same rule inside an `ltl {}` body, where `ltl_body`'s `full_expr` (`spin.y:207`)
+/// is the only `Expr`-reachable position: a bare or `&&`-combined probe parses, one under
+/// any temporal operator does not. Measured against the oracle — `ltl c { <> empty(q) }`
+/// is `syntax error saw 'function-name: empty'`, `ltl c { empty(q) U 1 }` is `saw 'U'`,
+/// and `ltl c { empty(q) && <> (x==1) }` is accepted.
+#[test]
+fn a_channel_probe_in_an_ltl_body_follows_the_same_expr_rule() {
+    for src in [
+        "empty(q)",
+        "(empty(q))",
+        "1 && empty(q)",
+        "empty(q) && <> (x == 1)",
+        "[] (len(q) <= 2) && empty(q)",
+    ] {
+        assert!(crate::parse_ltl(src).is_ok(), "{src}: the oracle accepts");
+    }
+    for src in [
+        "<> empty(q)",
+        "[] empty(q)",
+        "X empty(q)",
+        "!empty(q)",
+        "[] (empty(q))",
+        "<> (empty(q) && 1)",
+        "empty(q) U 1",
+        "1 U empty(q)",
+        "empty(q) V 1",
+        "empty(q) -> 1",
+        "empty(q) <-> 1",
+        "[] (len(q) <= 2) && <> empty(q)",
+    ] {
+        assert!(crate::parse_ltl(src).is_err(), "{src}: the oracle rejects");
+    }
+    // …and the temporal operators still take ordinary `expr`s, so the rejections above
+    // are about `Probe`, not about `<>`/`[]`/`U` having stopped working.
+    for src in ["<> len(q)", "[] (len(q) <= 2)", "len(q) U 1", "<> q?[1]"] {
+        assert!(crate::parse_ltl(src).is_ok(), "{src}: an expr operand");
+    }
+}
+
 #[test]
 fn builtins_and_nullary() {
     assert_eq!(p("len(q)"), Expr::Len(VarRef::scalar("q")));

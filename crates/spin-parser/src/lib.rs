@@ -66,10 +66,13 @@ enum NameKind {
     Inline,
 }
 
-/// Parse a single ProMeLa expression from source text.
+/// Parse a single ProMeLa expression from source text. The port's own entry point,
+/// with no C counterpart; it parses a `full_expr`
+/// (`spin.y:879`) because a standalone expression is a complete phrase only in the six
+/// positions where C admits one, and every one of those is a `full_expr`.
 pub fn parse_expr(src: &str) -> Result<Expr, String> {
     let mut p = Parser::new(src);
-    let e = p.expr(0)?;
+    let e = p.full_expr()?;
     p.finish()?;
     Ok(e)
 }
@@ -185,7 +188,7 @@ pub fn ltl_body_reject(
     for name in proctypes {
         p.declare(name, NameKind::Proctype);
     }
-    let ok = p.ltl_bp(0).is_ok()
+    let ok = p.ltl_full_expr().is_ok()
         // `OS : /* empty */ | semi` and `semi : SEMI | ARROW` (spin.y:766-772) — one
         // optional separator. A RUN of them still parses: `yylex`'s separator lookahead
         // (spinlex.c:1945-1961) drops a SEMI whose follower is another `;`, so
@@ -225,7 +228,7 @@ fn parse_ltl_seeded_uncached(src: &str, proctypes: &[String]) -> Result<LtlParse
     for name in proctypes {
         p.declare(name, NameKind::Proctype);
     }
-    let f = p.ltl_bp(0)?;
+    let f = p.ltl_full_expr()?;
     p.finish()?;
     Ok(LtlParse {
         tree: f,

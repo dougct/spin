@@ -12,9 +12,10 @@ One document for everything still open, in the order it should be done:
   — with `1.5` landed but REOPENED as `1.5-R` after its own review found two regressions.
   **← start here.** Waves 2 and 3 landed 2026-08-11: the AST source-line widening, `1.3`,
   `4.3`, `4.4`, `4.1` and `3.9`. **Phase 4 is COMPLETE.** But wave 2's adversarial review
-  found **two regressions in `1.5`**, so **`1.5-R` is the top of the queue** and Phase 1 is
-  NOT closed. After it: the rest of **Phase 3** in the pipeline order recorded under that
-  phase's heading, then Phase 5, then the behaviour-preserving Phases 7 and 8.
+  found **two regressions in `1.5`**, which `1.5-R` then fixed. **Phases 1 and 4 are closed.**
+  Next is the rest of **Phase 3**, in the pipeline order recorded under that phase's heading
+  (note `3.1`+`3.3` are one C loop and therefore one commit), then Phase 5, then the
+  behaviour-preserving Phases 7 and 8.
 
 > **What the three parallel streams changed about this document.** Landing them corrected
 > the plan in five places, each measured before being written down:
@@ -53,27 +54,30 @@ Sources consolidated here: `AUDIT-RUST-QUALITY-2.md` §8 (the original 9 phases)
 
 ## WHAT IS STILL OPEN — the tracking table
 
-**35 steps across 5 phases** — 1 + 11 + 9 + 9 + 5, counted from the rows below rather than
-carried forward, because the running total had drifted. Everything not listed here is done;
+**34 steps across 4 phases** — 11 + 9 + 9 + 5, counted from the rows below rather than carried
+forward, because the running total had drifted once already. Everything not listed here is done;
 the per-phase tables carry the detail and the C citations.
 
 Last consolidated 2026-08-11, after wave 2 (the AST source-line widening, 1.3, 4.3, 4.4) and
-wave 3 (4.1, 3.9). **PHASE 4 IS COMPLETE** — no unported C mechanism of that size is left.
-Against that, wave 2's adversarial review found that **1.5 regressed two consumers of the
-mechanism it introduced**, so the "Phase 1 is COMPLETE" claim made earlier the same day is
-**RETRACTED** and `1.5-R` is open. Twelve findings the streams hit outside their lanes are
-filed below as `W2-1..W2-8` and `W3-1..W3-4`; all are pre-existing.
+wave 3 (4.1, 3.9, and the `1.5-R` regression fix). **PHASES 1 AND 4 ARE BOTH COMPLETE** — no
+unported C mechanism of that size is left, and no way remains for the port to reject valid
+input or emit C that will not compile.
+
+Phase 1 got there on the second attempt: it was marked complete earlier the same day while
+`1.5` was silently regressing two consumers of its own mechanism, the claim was retracted when
+the adversarial review measured it, and `1.5-R` closed it for real. Twelve findings the streams
+hit outside their lanes are filed below as `W2-1..W2-8` and `W3-1..W3-4`; all are pre-existing.
 
 | Phase | Open steps | Count | Gist | Blocked by |
 |---|---|---|---|---|
-| **1 — drop-in killers** | **1.5-R** | **1** | **NOT COMPLETE — this row was marked closed prematurely on 2026-08-11 and the claim is retracted.** 1.0/1.1/1.2/1.4 closed in wave 1 and 1.3 (`c96adf2`) is genuinely closed. **1.5 (`3a96d5e`) ported the right mechanism and REGRESSED two consumers of it** — see 1.5-R below | in flight |
+| ~~**1 — drop-in killers**~~ | — | **0** | **PHASE COMPLETE, on the second attempt.** It was marked closed prematurely earlier on 2026-08-11 while `1.5` was silently regressing two consumers of its own mechanism; that claim was retracted, `1.5-R` was filed with measurements, and it is now genuinely fixed (`4654bbc`, `ae3eabd`). The episode is why this table now demands a base-vs-patched measurement before any row is struck through | — |
 | **3 — accept/reject parity** | 3.1, 3.3, 3.4, 3.6, 3.7, 3.8, 3.10, 3.11, 3.12, 3.13, 3.14 | 11 rows, **10 commits** | the silent-accept cluster: the port writes six `pan.*` and exits 0 where the oracle rejects | order is now WRITTEN DOWN — see "What C's pipeline order actually is" below. **`3.1`+`3.3` are one C loop and must be one commit**; `3.7` is XL and wants its own milestone |
 | ~~**4 — large unported mechanisms**~~ | — | **0 scheduled** | **Every enumerated step is done** — `4.2` in wave 1, `4.3`/`4.4` in wave 2, `4.1` (`830a904`, `77ec4a1`) in wave 3 — so no *listed* unported C mechanism of this size remains. Read with **`W2-1`** below, an unscheduled codegen defect of the same class that will reopen this phase as a new row | — |
 | **5 — simulator default path** | 5.1, 5.2, 5.3, 5.5, 5.6, 5.7, 5.9, 5.10, 5.11 | 9 | divergences reachable with no flags at all. `5.1` shifts the whole random trace, so it and `5.2` are separate commits | `5.5` overlaps 2.9's `!s_trail` guard; `5.11` needs minimisation first |
 | **7 — de-duplication** | 7.1 … 7.9 | 9 | no output change intended | **Phases 1-6** — do not tangle a rename with a correctness bisect |
 | **8 — ergonomics** | 8.1 … 8.5 | 5 | behaviour-preserving. `8.4` owns the parse-error SHAPE that `1.3` splits with | **Phase 4**, explicitly |
 
-Closed and not to be reopened: **0a-0f**, **1.0-1.4** (`1.5` landed but REOPENED as `1.5-R`), **2.1-2.13**
+Closed and not to be reopened: **0a-0f**, **1.0-1.5** incl. **1.5-R** (the whole of Phase 1), **2.1-2.13**
 (incl. the unlisted **2.2b**), **2.4**, **3.2**, **3.5**, **3.9**, **4.1-4.4** (the whole phase), **5.4**
 (folded into 2.9), **6.1-6.7**. **5.8 is a DO-NOT-FIX** — matching `sched.c:769-775` exactly
 reproduces a C hang.
@@ -263,7 +267,7 @@ regress.
 | ~~0e~~ | ~~Un-vacuum the five weak corpus lanes~~ | **DONE `cee7807`** — and `corpus_gen`/`corpus_pp` with them: `tests/golden` missing silenced the two lanes the byte-identity claim rests on. Holes proved by fault injection, then re-proved closed. gcc is now a hard requirement (as `corpus_gen` always treated it), the tracked manifest/goldens must exist, `sym`/`flow` no longer `continue` past an unparseable model, and each lane asserts a processed count. | |
 | ~~0f~~ | ~~Extend `compile_verifier` beyond the corpus~~ | **DONE `145e722`** — 166 probe models + 1 N4 fixture: **167 processed, 146 built, 4 scoped, 0 failures, 11 s.** RED on N4 the moment its scope-out goes. Found N4's **second emit site** (`pan.b`'s `unrecv`) and that **3.7 emits uncompilable C**, both now in their rows. Population is a LITERAL 167, because the historical failure here was a 166→11 collapse that stayed green. | |
 
-## Phase 1 — the drop-in killers · **M-L** · [ORACLE] · **1.0-1.4 CLOSED, `1.5-R` OPEN**
+## Phase 1 — the drop-in killers · **M-L** · [ORACLE] · **COMPLETE (1.0-1.5 + 1.5-R)**
 
 The ways the port is unusable as a `spin` replacement: it rejects valid input, or emits C that
 does not compile. Nothing else before these.
@@ -277,7 +281,7 @@ does not compile. Nothing else before these.
 
 | ~~1.4~~ | ~~PORT STACK OVERFLOW on a self-referential typedef~~ | **DONE `92e7352`** — and the root cause was NOT a missing recursion guard. It is classification ORDER: C's `setuname` runs in `utype`'s CLOSING action (`spin.y:261-271`), and it is the only writer of the `Unames` list `isutype` reads, so a typedef's own name is a plain `NAME` inside its own body and the grammar says syntax error. The port declared the name first. With the declaration moved the cyclic graph is UNREPRESENTABLE, so **no depth guard was added** — C has none either. **Correction to what this row used to say:** the model is TWO lines, `typedef T { T a }; T s;` — the variable is the trigger and the proctype is irrelevant |
 | ~~1.5~~ | ~~`non_fatal`'s lookahead~~ | **DONE `3a96d5e`** — and **this row described the mechanism BACKWARDS**. C's `yychar` *is* the separator when one is delivered; the point is that `yylex` usually does not deliver it, because `spinlex.c:1945-1961` collapses a run of separators into the following token via `hold = lex()`. Ported that, rather than special-casing the port's `peek()`; confirmed by instrumenting a scratch copy of `Src/` under `/tmp`. A **second half the row did not record**: the port's `yytext` for `follow()`-built operators (`::`, `->`, `++`) was the full spelling where C's is the single byte the lexer consumed. The `fi;; }` coincidence is kept as a regression lock. `pdr.else_with_io`/`pdr.xr_else_io` became MATCH locks, which forced `known.diagnostic_saw_suffix` to be renamed `known.diagnostic_missing_line_prefix` — the harness requires the cited `probe` to be a member of its own `match.probes` |
-| **1.5-R** | **the 1.5 port REGRESSED two consumers of the mechanism it introduced (found by the wave-2 adversarial review, both reproduced against a base binary)** | `3a96d5e` correctly ported `yylex`'s `hold = lex()` separator collapse (`spinlex.c:1945-1961`), but two places that reconstruct C's `yychar`/`lineno` still assume the PRE-collapse world. **(a)** `crates/spin-parser/src/stmt.rs:593-601` (`check_else_io`) and `crates/spin-parser/src/lib.rs:603-616` (`note_label_decl`) unconditionally read `peek_at_line(1)`/`peek_at_text(1)` on a separator lookahead — but a DELIVERED separator may now be the COLLAPSED one, for which C has no `hold` at all, so the port pulls a token C has not scanned. **(b)** `crates/spin-flow/src/build.rs:1234` takes a bare label's skip line from `next_line`, which is only C's `lineno` when the collapse does not fire; the in-code comment there asserts the opposite. | **Both measured oracle / BASE(`594ce82^`) / HEAD.** (a) `chan q=[1] of {byte}; active proctype P(){ if :: q?1 :: else -> skip fi` + newline + `;` + newline + `}` → oracle and base `spin: m.pml:3, Error: dubious use of 'else' combined with i/o, statement separator`, **HEAD `m.pml:4`**. A trailing `;` on its own line is ordinary layout. The `xr` twin of this shape is a FATAL, so it bears an exit status. (b) `byte g; active proctype P(){` / ` g=1;` / `L: ;;` / blank / ` g=2` / `}` → oracle and base `src_ln0 = {0,3,4,6,7,0}` (in **pan.c**), **HEAD `{0,3,6,6,7,0}`**; it also moves the no-flag simulator's `m.pml:N (state 2)` line and `pan_s.c` under `-S1`. | **S**, and it BLOCKS calling Phase 1 done |
+| ~~1.5-R~~ | ~~the 1.5 port regressed two consumers of the mechanism it introduced~~ | **DONE `4654bbc`** (the parser half) + **`ae3eabd`** (the flow half). C keeps ONE `lineno`/`Fname`/`yytext`, and all three `yylex` arms that DELIVER a separator have already called `lex()` again, so the state describes `hold` — except in the COLLAPSED arm, where there is no `hold` and the state is the collapsed token's own (`spinlex.c:1919-1960`). `Parser::delivered_sep` stamps that onto the buffered token and both reconstruction sites read one token; the pre-collapse `peek_at(1) == '}'` override is deleted as dead-and-wrong. The flow half needed no new field for the bare label — `Stmt::Label`'s `body_line` already was the right `peek()`, so the override was simply deleted — but `lineno_after` did, because it read a next-step-head proxy the collapse invalidates. **That also closed three join-target lines BASE had wrong too.** All five diagnostic shapes and both `src_ln0` shapes now match oracle and BASE, 1.5's own gains survive, and it was re-verified against 4.1 (which landed in between and changes which elements exist): a model where pruning AND the collapse both fire matches at `{0,4,0,5,6,3,8,8,0}`. **Residual, self-named:** `lineno_after`'s `Print`/`Printm`/`CCode`/`Incr`/`Decr` arm still falls back to `cur_line`, those rules' closing terminal not being in the AST |
 
 > **Why 1.0/1.1 first.** A false reject is the only failure mode with no user workaround.
 >

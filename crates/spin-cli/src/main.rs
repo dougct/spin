@@ -1039,7 +1039,12 @@ fn dispatch_dumptab(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
             // `sched.c:630`'s dumptab arm returns into `main`'s `alldone(nr_errs)`
             // (main.c:1196), exactly as `-a` does, so a parse-time `non_fatal` sets the
             // exit status here too.
-            Exit::Alldone(ExitCode::from(nr_errs.min(255) as u8))
+            //
+            // TRUNCATE, do not saturate. `alldone` ends in `exit(estatus)`
+            // (main.c:283) and POSIX hands the waiter only the low 8 bits, so C's
+            // observable status is `nr_errs % 256` — which is 0, not 255, at exactly
+            // 256 errors. `.min(255)` agreed with that only when `nr_errs % 256 == 255`.
+            Exit::Alldone(ExitCode::from(nr_errs as u8))
         }
         // `tl_main`'s `Fatal` is `exit(1)`, not `fatal()` — nothing is cleaned up.
         Err(spin_pangen::Error::ClaimRejected { stdout, nvr }) => claim_rejected(&stdout, nvr),
@@ -1192,7 +1197,8 @@ fn dispatch_generate(cli: &Cli, prog: &spin_ast::Program, file: &str) -> Exit {
             // `sched()` returns straight after `gensrc()` (sched.c:653) into
             // `alldone(nr_errs)` (main.c:1196), so `spin -a` exits with the `non_fatal`
             // COUNT — a model can carry a diagnostic and still write all six pan.*.
-            Exit::Alldone(ExitCode::from(pan.nr_errs.min(255) as u8))
+            // Truncating, not saturating: see the `-d` arm above.
+            Exit::Alldone(ExitCode::from(pan.nr_errs as u8))
         }
         // `tl_main`'s `Fatal` is `exit(1)`, not `fatal()` — nothing is cleaned up, and
         // the partial `_spin_nvr.tmp` C had already flushed stays on disk.
